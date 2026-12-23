@@ -1,6 +1,6 @@
 import { NetFetch } from '../net/guard';
-import { finish, requestJson, streamLines } from './http';
-import { readSse } from './stream';
+import { finish, joinUrl, requestJson, streamLines } from './http';
+import { eventJson, notStreamed, readSse } from './stream';
 import {
   apiUrl,
   ChatMessage,
@@ -18,6 +18,7 @@ import {
   ProviderError,
   StreamEvent,
   textOf,
+  thinkMarkers,
 } from './types';
 
 interface OpenAiToolDelta {
@@ -26,9 +27,19 @@ interface OpenAiToolDelta {
   function?: { name?: string; arguments?: unknown };
 }
 
+interface OpenAiDelta {
+  content?: string | null;
+  /** reasoning, from vLLM, llama.cpp, DeepSeek and others (reasoning_content) or OpenRouter and Ollama (reasoning) */
+  reasoning_content?: string | null;
+  reasoning?: string | null;
+  tool_calls?: OpenAiToolDelta[];
+}
+
 interface OpenAiChunk {
   choices?: {
-    delta?: { content?: string | null; reasoning_content?: string | null; tool_calls?: OpenAiToolDelta[] };
+    delta?: OpenAiDelta;
+    /** the whole reply, from a server that ignored stream: true */
+    message?: OpenAiDelta;
     finish_reason?: string | null;
   }[];
   usage?: { prompt_tokens?: number; completion_tokens?: number } | null;
@@ -53,14 +64,66 @@ function toOpenAiMessages(messages: ChatMessage[]): unknown[] {
   });
 }
 
+/** The context LM Studio loaded a model with, from its /api/v1/models; undefined while it isn't loaded. */
+function loadedContext(list: unknown, id: string): number | undefined {
+  for (const item of listOf(objectOf(list)?.models)) {
+    const model = objectOf(item);
+    for (const loaded of listOf(model?.loaded_instances)) {
+      const instance = objectOf(loaded);
+      const size = countOf(objectOf(instance?.config)?.context_length);
+      if (size && (model?.key === id || instance?.id === id)) return size;
+    }
+  }
+  return undefined;
+}
+
+/**
+ * The model list of an OpenAI or Anthropic style server, with the context each model runs with where
+ * the server says so: vLLM's max_model_len in the list, llama.cpp's n_ctx in /props, LM Studio's
+ * loaded context in /api/v1/models. Those two are asked of any server and fail quietly where they
+ * don't exist, since a URL that names the API leaves the flavor unknown.
+ */
+export async function listApiModels(net: NetFetch, endpoint: Endpoint, headers: Record<string, string>, signal?: AbortSignal): Promise<ModelInfo[]> {
+  const extra = (path: string): Promise<unknown> => requestJson<unknown>(net, joinUrl(endpoint.baseUrl, path), { headers, signal }).catch(() => undefined);
+  const [list, props, lmStudio] = await Promise.all([requestJson<unknown>(net, apiUrl(endpoint, '/models'), { headers, signal }), extra('/props'), extra('/api/v1/models')]);
+  // llama-server gives each request one slot; default_generation_settings.n_ctx is the context of one
+  const slot = countOf(objectOf(objectOf(props)?.default_generation_settings)?.n_ctx);
+  return listOf(objectOf(list)?.data).flatMap((item): ModelInfo[] => {
+    const id = textOf(objectOf(item)?.id);
+    if (!id) return [];
+    // Ollama's OpenAI API lists its cloud models too
+    const info: ModelInfo = { id, remote: isCloudModelName(id) };
+    const size = countOf(objectOf(item)?.max_model_len) || loadedContext(lmStudio, id) || slot;
+    if (size) info.contextLength = size;
+    // LM Studio lists its embedding models here too, such as text-embedding-nomic-embed-text-v1.5
+    if (looksLikeEmbeddingModel(id)) {
+      info.chat = false;
+      info.detail = 'embedding model';
+    }
+    return [info];
+  });
+}
+
+/** LM Studio loads a model when a request first names it, so its context may be known only after a reply. */
+export async function lmStudioLoaded(
+  net: NetFetch,
+  endpoint: Endpoint,
+  headers: Record<string, string>,
+  model: string,
+  signal?: AbortSignal,
+): Promise<{ contextLength: number; partialOffload: boolean } | undefined> {
+  const contextLength = loadedContext(await requestJson<unknown>(net, joinUrl(endpoint.baseUrl, '/api/v1/models'), { headers, signal }), model);
+  return contextLength ? { contextLength, partialOffload: false } : undefined;
+}
+
 /** Collects streamed tool-call pieces by index; arguments arrive as text fragments. */
 class ToolCallCollector {
   private readonly calls: { id?: string; name: string; args: string }[] = [];
   private readonly byIndex = new Map<number, number>();
 
-  /** One piece, shaped like OpenAiToolDelta; each field is checked. */
-  add(delta: Record<string, unknown>): void {
-    const index = typeof delta.index === 'number' && Number.isInteger(delta.index) ? delta.index : 0;
+  /** One piece, shaped like OpenAiToolDelta; each field is checked. Without an index, its place in the list counts. */
+  add(delta: Record<string, unknown>, position: number): void {
+    const index = typeof delta.index === 'number' && Number.isInteger(delta.index) ? delta.index : position;
     const id = textOf(delta.id);
     let slot = this.byIndex.get(index);
     // a new id on a known index means the server reuses indexes: start another call
@@ -100,29 +163,18 @@ export class OpenAiProvider implements Provider {
     return this.apiKey ? { authorization: `Bearer ${this.apiKey}` } : {};
   }
 
-  async listModels(signal?: AbortSignal): Promise<ModelInfo[]> {
-    const data = await requestJson<{ data?: { id?: string; max_model_len?: unknown }[] }>(this.net, apiUrl(this.endpoint, '/models'), {
-      headers: this.headers(),
-      signal,
-    });
-    // Ollama's OpenAI API lists its cloud models too; vLLM says how much context it runs each model with
-    return (data.data ?? [])
-      .filter((m) => m.id)
-      .map((m) => {
-        const info: ModelInfo = { id: m.id as string, remote: isCloudModelName(m.id as string) };
-        if (typeof m.max_model_len === 'number' && Number.isFinite(m.max_model_len) && m.max_model_len > 0) info.contextLength = m.max_model_len;
-        // LM Studio lists its embedding models here too, such as text-embedding-nomic-embed-text-v1.5
-        if (looksLikeEmbeddingModel(info.id)) {
-          info.chat = false;
-          info.detail = 'embedding model';
-        }
-        return info;
-      });
+  listModels(signal?: AbortSignal): Promise<ModelInfo[]> {
+    return listApiModels(this.net, this.endpoint, this.headers(), signal);
   }
 
   /** LM Studio and llama.cpp give every model a tool format; others can't say. */
   async supportsTools(): Promise<boolean | undefined> {
     return undefined;
+  }
+
+  /** The context LM Studio loaded the model with; other servers have no such list, and the request fails. */
+  loadedInfo(model: string, signal?: AbortSignal): Promise<{ contextLength?: number; partialOffload: boolean } | undefined> {
+    return lmStudioLoaded(this.net, this.endpoint, this.headers(), model, signal);
   }
 
   chat(req: ChatRequest, signal: AbortSignal): AsyncGenerator<StreamEvent> {
@@ -162,36 +214,39 @@ export class OpenAiProvider implements Provider {
         stream: true,
         ...(usage ? { stream_options: { include_usage: true } } : {}),
         temperature: req.temperature,
-        messages: [{ role: 'system', content: req.system }, ...toOpenAiMessages(req.messages)],
+        ...(req.maxTokens ? { max_tokens: req.maxTokens } : {}),
+        messages: [...(req.system ? [{ role: 'system', content: req.system }] : []), ...toOpenAiMessages(req.messages)],
         ...(req.tools?.length ? { tools: req.tools.map((t) => ({ type: 'function', function: t })) } : {}),
       },
     });
     let reason: 'stop' | 'length' = 'stop';
     const calls = new ToolCallCollector();
+    const think = thinkMarkers();
     for await (const ev of readSse(lines)) {
       if (ev.data === '[DONE]') break;
-      let parsed: unknown;
-      try {
-        parsed = JSON.parse(ev.data);
-      } catch {
-        continue; // ignore non-JSON keep-alive data
-      }
-      // OpenAiChunk is the shape; each field is checked, since servers differ
-      const chunk = objectOf(parsed) as Partial<Record<keyof OpenAiChunk, unknown>> | undefined;
+      // OpenAiChunk is the shape; each field is checked, since servers differ. Data that isn't JSON is a keep-alive.
+      const chunk = eventJson(ev) as Partial<Record<keyof OpenAiChunk, unknown>> | undefined;
       if (!chunk) continue;
       if (chunk.error) throw new ProviderError(errorTextOf(chunk.error), 'http');
       const choice = objectOf(listOf(chunk.choices)[0]);
-      const delta = objectOf(choice?.delta);
+      // a server that ignored stream: true sends the whole reply as one message
+      const delta = objectOf(choice?.delta) ?? (ev.whole ? objectOf(choice?.message) : undefined);
+      if (ev.whole && !delta) throw notStreamed(ev.data);
+      if (textOf(delta?.reasoning_content) || textOf(delta?.reasoning)) yield* think.reasoning();
       const text = textOf(delta?.content);
-      if (text) yield { type: 'text', delta: text };
-      for (const tc of listOf(delta?.tool_calls)) {
+      if (text) {
+        yield* think.close();
+        yield { type: 'text', delta: text };
+      }
+      for (const [position, tc] of listOf(delta?.tool_calls).entries()) {
         const piece = objectOf(tc);
-        if (piece) calls.add(piece);
+        if (piece) calls.add(piece, position);
       }
       if (choice?.finish_reason === 'length') reason = 'length';
       const usage = objectOf(chunk.usage);
       if (usage) yield { type: 'usage', input: countOf(usage.prompt_tokens), output: countOf(usage.completion_tokens) };
     }
+    yield* think.close();
     let called = 0;
     for (const ev of calls.events()) {
       called++;

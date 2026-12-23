@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { ConvMessage } from '../src/agent/loop';
 import { compactionCut, SUMMARY_MARK, summaryInput, summaryMessage } from '../src/context/compact';
-import { messageChars, percentOf, promptChars, TokenMeter } from '../src/context/tokens';
+import { messageChars, promptChars, TokenMeter } from '../src/context/tokens';
 import { MASK } from '../src/secrets/filter';
 
 // ---------- tokens ----------
@@ -37,13 +37,6 @@ test('a request counts the system prompt, the messages, their tool calls and the
   const tools = [{ name: 'read_file', description: 'Reads a file.', parameters: { type: 'object' } }];
   assert.equal(promptChars('system', [{ role: 'user', content: 'hello' }], tools), 6 + 17 + JSON.stringify(tools).length);
   assert.equal(promptChars('system', []), 6);
-});
-
-test('the context line shows whole percent, at most 100', () => {
-  assert.equal(percentOf(2048, 8192), 25);
-  assert.equal(percentOf(7000, 8192), 85);
-  assert.equal(percentOf(9000, 8192), 100);
-  assert.equal(percentOf(10, 0), 0);
 });
 
 // ---------- compaction ----------
@@ -120,4 +113,12 @@ test('when one long message is all that is left, its start goes and the earlier 
   const alone = summaryInput([user(`START ${'z'.repeat(5000)} END`)], 3000);
   assert.equal(alone.length, 3000, 'without an earlier summary the end is kept as before');
   assert.match(alone, /z END$/);
+});
+
+test('a long earlier summary takes half the room at most, so the newer turns stay', () => {
+  const older: ConvMessage[] = [summaryMessage(`- ${'s'.repeat(5000)}`, []), user('NEWEST REQUEST')];
+  const text = summaryInput(older, 3000);
+  assert.ok(text.length <= 3000);
+  assert.match(text, /^Summary of the conversation before this:\n- s+ \[…\]\n\n/);
+  assert.match(text, /User: NEWEST REQUEST$/);
 });

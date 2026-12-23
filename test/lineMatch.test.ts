@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { literalMatcher, SlowPatternError, WorkerMatcher } from '../src/tools/lineMatch';
+import { matchLines, SlowPatternError, WorkerMatcher } from '../src/tools/lineMatch';
 
 /** A line that makes (a+)+$ backtrack for hours. */
 const EVIL_LINE = `${'a'.repeat(40)}b`;
@@ -29,8 +29,8 @@ test('a pattern that backtracks forever ends at its limit, and the event loop ke
   const took = Date.now() - started;
   assert.ok(took < 3000, `stopped after ${took} ms`);
   assert.ok(ticks >= 5, `the main thread was free (${ticks} ticks)`);
-  // the next file gets a new worker
-  assert.deepEqual(await m.match('aaa\nb'), [0]);
+  // the search stops there: a later file fails at once
+  await assert.rejects(m.match('aaa\nb'), SlowPatternError);
   m.dispose();
 });
 
@@ -44,8 +44,6 @@ test('Stop ends a slow match at once', async () => {
   m.dispose();
 });
 
-test('a plain-text query matches in place', async () => {
-  const m = literalMatcher(/a\.b/i);
-  assert.deepEqual(await m.match('a.b\naxb\nA.B'), [0, 2]);
-  m.dispose();
+test('a plain-text query matches in place', () => {
+  assert.deepEqual(matchLines(/a\.b/i, 'a.b\naxb\nA.B'), [0, 2]);
 });

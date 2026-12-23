@@ -1,6 +1,6 @@
 # AutomCode: install and usage guide
 
-AutomCode is a coding agent for VS Code that runs against an LLM server you control: one on your PC, one on your network, or one you reach over HTTPS. This guide covers installing it, connecting a server and day-to-day use. For how it works inside, see [ARCHITECTURE.md](ARCHITECTURE.md).
+AutomCode is a coding agent for VS Code that runs against an LLM server you control: one on your PC, one on your network, or one you reach over HTTPS. This guide covers installing it, connecting a server, and how to use each feature. For how it works inside, see [ARCHITECTURE.md](ARCHITECTURE.md).
 
 ## Contents
 1. [What you need](#1-what-you-need)
@@ -18,7 +18,7 @@ AutomCode is a coding agent for VS Code that runs against an LLM server you cont
 - **An LLM server.** Any of these works:
   - [Ollama](https://ollama.com), [LM Studio](https://lmstudio.ai) or llama.cpp's `llama-server` on your PC. AutomCode finds them by itself.
   - vLLM or any other server with an OpenAI-compatible API (`/v1/chat/completions`) or an Anthropic Messages API (`/v1/messages`), on your network or over HTTPS.
-- **A model that can call tools**, for Build and Diag. Most current instruction-tuned coding models can. A model without tool support can still chat in Ask and Plan.
+- **A chat model.** Any instruction-tuned model works. A model with native tool calls works best; one without them gets the tools in text form (see [Models without tool calls](#models-without-tool-calls)).
 - **To build the `.vsix` yourself:** Node.js 22 or later and git.
 
 ## 2. Install
@@ -39,7 +39,7 @@ This writes `automcode-<version>.vsix` into the folder. `npm run package` fetche
 
 Reload VS Code if it asks. The AutomCode icon (a speech bubble with `< >`) appears in the Activity Bar, and the chat opens in the Secondary Side Bar on the right.
 
-**Update:** install the new `.vsix` the same way; it replaces the old version. **Uninstall:** in the Extensions view, right-click AutomCode › **Uninstall**. AutomCode's transcripts stay where they were written (see [Records](#6-records-transcripts-handoff-and-context)).
+**Update:** install the new `.vsix` the same way; it replaces the old version. From 0.6.0 the extension ID is `visualgate.automcode`: if you have `kjabbes.automcode` (0.5.0 or earlier), uninstall it first, then set your API keys again. Your settings stay. **Uninstall:** in the Extensions view, right-click AutomCode › **Uninstall**. AutomCode's transcripts stay where they were written (see [Records](#6-records-transcripts-handoff-and-context)).
 
 ## 3. Connect an LLM server
 The header at the top of the chat always shows the state:
@@ -76,7 +76,17 @@ Run **AutomCode: Add LLM Server** and paste the URL from the server's docs. It c
 ### Models
 - **The default model** is the entry's `model`, else the first model the server lists that can chat. Models that turn text into vectors (embedding models such as `nomic-embed-text`) are skipped; AutomCode tells them by their name. **AutomCode: Select Model**, or a click on the header, picks another.
 - **Cloud models are refused.** Ollama can serve models that actually run on ollama.com (names ending in `-cloud`). AutomCode hides them and never sends them your code.
-- **A model per mode:** `"automcode.models": { "plan": "big-model", "build": "fast-model" }`. A value is a model name or the name of a server in `automcode.servers`.
+- **A model per mode:** `"automcode.models": { "plan": "big-model", "build": "fast-model" }`. A value is a model name or the name of a server in `automcode.servers`. `"summary"` picks the model that writes compaction summaries.
+- **Per server:** an entry can set its own `contextWindow` and `temperature`, for a model that needs them. Summaries use that temperature too.
+
+### Models without tool calls
+Some models have no native tool calls, or their server's chat template has none. AutomCode notices this from the server, or from the server's refusal, and from then on describes the tools in the system prompt. The model answers with a `tool` block, and AutomCode also reads `json` blocks, `<tool_call>` tags and plain JSON. The call then shows as a normal tool row. Nothing needs to be set; the composer says which form a model uses.
+
+Other model quirks AutomCode handles by itself:
+- A chat template without a system role: the instructions go into the first user message.
+- A thinking model: `<think>` blocks and reasoning fields are hidden from the reply and the history.
+- A server that ignores streaming: the reply is read in one piece.
+- A context that is smaller than requested: AutomCode uses the size the server reports, or the size named in its error when a prompt was too long, and compacts and retries once.
 
 ## 4. The chat
 ### Where it lives
@@ -93,21 +103,48 @@ Choose the mode in the composer's footer before you send.
 | **Diag** | Find problems: security issues, overengineering, the cause of a fault. It only reads, and runs a fixed list of read-only commands. For a remote system it writes a script for you to run, and you paste the output back. |
 
 ### Composer
+The footer has **@**, the modes and **Skills** on the left, and **Ⓐ** (Auto) and **Send** on the right.
 - **Enter** sends, **Shift+Enter** starts a new line, **Esc** stops a reply.
-- **@** pins a file or folder. Type **/** for the commands: `/compact`, `/handoff`, `/new`, `/undo`.
+- **@** pins a file, a folder or a skill. Type **/** for the commands: `/compact`, `/handoff`, `/new`, `/undo`.
 - **Stop** keeps what arrived so far. **Retry** on a failed reply sends the request again.
 
 ### Focus
-The model works inside the **focus**: the files and folders you pin. Pin them with `@`, with **Add to Chat** in the Explorer or an editor tab, or by dropping them on the **Focus** view under the chat. The model gets a tree of each pinned folder. Anything outside the focus needs your OK in a card. Without a workspace folder, or in a workspace you haven't trusted, AutomCode only chats.
+The model works inside the **focus**: the files and folders you pin. Pin them with `@`, with **Add to Chat** in the Explorer or an editor tab, or by dropping them on the **Focus** view under the chat. The model gets a tree of each pinned folder and the text of each pinned file, as much as fits its context. Anything outside the focus needs your OK in a card. Without a workspace folder, or in a workspace you haven't trusted, AutomCode only chats.
+
+### Project notes: AUTOMCODE.md
+Put an `AUTOMCODE.md` in the project root or in a pinned folder to tell the model what it should always know: the build command, the code style, folders to leave alone. AutomCode adds its first 200 lines to the system prompt of every request, masked like any other file.
 
 ## 5. Working with the agent
+### Plan, then build
+1. Choose **Plan** and describe what you want. The model reads the code and writes a plan.
+2. The plan ends with a card: **Build this plan** switches to Build and starts, **Keep planning** lets you refine it.
+3. In Build, each change shows as a diff card (see [Changes and Undo](#changes-and-undo)).
+
+### Diag: find problems
+Choose **Diag** and name what to look at: a file, a folder, or a fault ("the login fails after a restart"). Diag reads the code, looks for security issues, overengineering and the cause of the fault, and runs only a fixed list of read-only commands. For a system you can't reach from VS Code, it writes a script for you to run there; paste the output back into the chat.
+
 ### Skills
-A skill is a folder with a `SKILL.md` file that holds instructions for a kind of task. The folder with your skills is set in the AutomCode settings (`automcode.skills.folder`); each skill is one folder inside it. The **Skills** switch in the chat is on by default. With it on, AutomCode adds the skills that fit each message, chosen by the model. To pick a skill for the whole chat, use **@** and choose it from the list; its chip can be removed with its x. Scripts in a skill are never run.
+A skill is a folder with a `SKILL.md` file that holds instructions for a kind of task (the [Agent Skills](https://agentskills.io) layout).
+1. Make a folder for your skills, with one folder per skill. In each, a `SKILL.md` starts with frontmatter:
+   ```markdown
+   ---
+   name: pdf-helper
+   description: Merge, split and read PDF files. Use when the user works with PDFs.
+   ---
+   # Steps
+   …
+   ```
+   The `name` must match the folder name: lowercase letters, digits and hyphens.
+2. Set the folder in your user settings: `"automcode.skills.folder": "C:\\skills"` (or a path that starts with `~`).
+3. Turn on the **Skills** switch in the composer. It starts off in every window; with no folder set, it asks for one.
+4. Send your message. The model picks the skills that fit, and a notice names them. To use a skill for the whole chat, type **@** and choose it; × on its chip removes it.
+
+The model can read a skill's other files (for example `references/api.md`) with `read_skill`, but never files that may hold secrets, and it never runs a skill's scripts. With a small context, the skill list and skill texts are shortened to fit.
 
 ### Manual and Auto
 Every new chat starts in **Manual**: each edit, delete and command waits for you in a card.
 
-**Auto**, the toggle in the composer's footer, lets AutomCode apply edits inside the focus and run safe commands by itself, such as `git status` (see `automcode.auto.safeCommands`). Build and test commands such as `npm test` ask in Auto too, because they run the project's own code; add one to `automcode.auto.safeCommands` to let Auto run it. These always ask, even in Auto:
+**Auto**, the **Ⓐ** button next to Send, lets AutomCode apply edits inside the focus and run safe commands by itself, such as `git status` (see `automcode.auto.safeCommands`). Build and test commands such as `npm test` ask in Auto too, because they run the project's own code; add one to `automcode.auto.safeCommands` to let Auto run it. These always ask, even in Auto:
 - `git push`, `git reset`, installs, deletes, network and system commands (`automcode.auto.deniedCommands`)
 - commands that chain, redirect or use wildcards
 - changes outside the focus
@@ -123,9 +160,9 @@ Commands run in PowerShell on Windows (`automcode.exec.shell`) and `/bin/sh` els
 Paste a link to a web page, a Markdown or text file, or an API description (an OpenAPI or Swagger JSON file). AutomCode asks once for each new host, reads the link with one GET request, and the model then answers from it. It never calls an API itself. PDFs, images and YAML files aren't read, and pages built with JavaScript show little.
 
 ## 6. Records: transcripts, handoff and context
-- **Transcripts.** Each chat is written to a Markdown file as it goes: the conversation, every tool step, your decisions, a table of the changes and the errors. They go to `.automcode/transcripts/` in the workspace folder, or to `automcode.transcripts.folder`. In a git repository AutomCode offers once to add `.automcode/` to `.gitignore`. The transcript button in the header opens the current one.
+- **Transcripts.** Each chat is written to a Markdown file as it goes: the conversation, every tool step, your decisions, a table of the changes and the errors. They go to `.automcode/transcripts/` in the workspace folder, or to `automcode.transcripts.folder`. A new `.automcode/` folder gets its own `.gitignore` with `*`, so git leaves it out; delete that file to commit the records. The transcript button in the header opens the current one.
 - **Handoff.** The Handoff button or `/handoff` writes a document for the next session: goal, plan, what was done, decisions, open points and next steps. **Use as Context** in its title bar starts a new chat with it pinned.
-- **Context line.** The thin line above the composer shows how full the model's context is. From 70 % a **Compact** link appears; from 85 % AutomCode compacts by itself. Compacting replaces older turns with a summary for the model; the chat and the transcript keep everything.
+- **Context line.** The thin line above the composer shows how full the model's context is. From 70 % a **Compact** link appears; from 85 % AutomCode compacts by itself. Compacting replaces older turns with a summary for the model; the chat and the transcript keep everything. A single long request can't be summarised, so there the older tool results shrink to one line each, and the latest two stay whole.
 
 ## 7. Privacy and safety
 - **No telemetry.** AutomCode has no analytics, crash reporting, update checks or cloud fallback. There is no such code, so there is nothing to switch off.
@@ -147,7 +184,8 @@ The **AutomCode** output channel (**View › Output**, then AutomCode) logs each
 | "… looks like an embedding model, which can't chat" | Load a chat model, or name one in `automcode.model`. |
 | A reply stops with "No reply from *host* for 120 s" | A large model can take a while to load. Raise `automcode.timeoutSec`. |
 | The model forgets the start of a long file or chat | The context is too small. Raise `automcode.contextWindow` (sent to Ollama as `num_ctx`) or the context in your server's settings, or use `/compact`. |
-| "*model* can't use tools, so AutomCode only chats with it" | The model has no native tool support. Pick another model, or turn on `automcode.agent.textToolFallback`. |
+| "*model* has no native tool support, so it calls the tools in text form" | Nothing to do. If the model gets the text form wrong often, pick a model with tool calls. |
+| "Not run: your reply hit the output limit …" | The model wrote more than the server lets it in one reply. It usually retries in parts; a larger output limit in the server's settings helps. |
 | "The regular expression took longer than 2 s on one file" | The model searched with a pattern that backtracks without end. It usually retries with a simpler one. |
 | "… ends in a dot or a space, which Windows drops" | Windows would open a different file than the name says, so AutomCode refuses the path. The model retries with the plain name. |
 | The chat doesn't pin a file you drop on it | Hold **Shift** while you drop, or drop it on the Focus view instead. |
@@ -169,8 +207,8 @@ All settings start with `automcode.`. The most used:
 | `auto.deniedCommands` | `git push`, `npm install`, … | Commands that always ask. |
 | `exec.shell` | `powershell` | The shell for commands on Windows. |
 | `agent.maxIterations` | `25` | Model calls per request before AutomCode asks whether to go on. |
-| `agent.textToolFallback` | `false` | Tool calls in the reply text, for models without native tools. |
 | `transcripts.folder` | (empty) | A fixed folder for transcripts and handoff documents. |
+| `skills.folder` | (empty) | Your skills folder, one folder per skill. Machine setting. |
 | `appearance.theme` | `claude` | The chat's look; `vscode` follows your VS Code theme. |
 | `appearance.font` | `sans` | The font for replies; `serif` is the other choice. |
 | `location` | `secondarySideBar` | Where the chat lives. |

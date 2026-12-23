@@ -119,7 +119,7 @@ export const TOOL_SPECS: Record<ToolName, ToolSpec> = {
   },
   run_command: {
     name: 'run_command',
-    description: 'Run one command in the project root (Windows PowerShell) and get its output and exit code. Run one command per call.',
+    description: 'Run one command in the project root and get its output and exit code. Run one command per call.',
     parameters: { type: 'object', properties: { command: { type: 'string' } }, required: ['command'] },
   },
 };

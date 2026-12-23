@@ -42,6 +42,9 @@ export function isInside(child: string, root: string, windows = IS_WINDOWS): boo
   return c.startsWith(r.endsWith(path.sep) ? r : r + path.sep);
 }
 
+/** Two paths name the same file or folder (case and separators as isInside compares them). */
+export const samePath = (a: string, b: string): boolean => isInside(a, b) && isInside(b, a);
+
 /**
  * The real location of a path: the realpath of its deepest existing ancestor plus the rest.
  * Works for files that don't exist yet, so new files can be checked against the focus too.

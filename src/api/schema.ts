@@ -1,6 +1,6 @@
 /**
  * Reading the JSON of an API description: local references, short labels such as "Pet[]" or
- * "string (date-time)", the properties of one object, and the shape of a plain JSON answer.
+ * "string (date-time)", and the properties of one object.
  * Nothing here opens a connection or changes anything.
  */
 
@@ -144,23 +144,4 @@ export function propertiesOf(doc: unknown, schema: unknown, depth = 0): Prop[] {
   // "required" can name a property that an allOf part declares
   for (const p of out.values()) if (required.has(p.name)) p.required = true;
   return [...out.values()];
-}
-
-/** The shape of a JSON value in a few words; nested levels stop at `depth`. */
-export function jsonShape(value: unknown, depth = 2): string {
-  if (value === null) return 'null';
-  if (typeof value === 'boolean') return 'boolean';
-  if (typeof value === 'number') return Number.isInteger(value) ? 'integer' : 'number';
-  if (typeof value === 'string') return 'string';
-  if (Array.isArray(value)) {
-    if (value.length === 0) return 'empty array';
-    return depth > 0 ? `${value.length} items of ${jsonShape(value[0], depth - 1)}` : `${value.length} items`;
-  }
-  if (isObj(value)) {
-    const keys = Object.keys(value);
-    if (depth <= 0) return `object with ${keys.length} ${keys.length === 1 ? 'key' : 'keys'}`;
-    const shown = keys.slice(0, 12).map((k) => `${k}: ${jsonShape(value[k], depth - 1)}`);
-    return `{ ${shown.join(', ')}${keys.length > 12 ? `, … ${keys.length - 12} more` : ''} }`;
-  }
-  return 'unknown';
 }

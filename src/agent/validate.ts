@@ -89,11 +89,29 @@ export function normalizeToolName(raw: string): string {
 }
 
 /** Parses JSON the way models write it: in code fences, with trailing commas, sometimes twice encoded. */
+/** Escapes raw line breaks and tabs inside JSON strings: small models write file contents that way. */
+function escapeRawControls(text: string): string {
+  let out = '';
+  let inString = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (inString && ch === '\\') {
+      out += ch + (text[i + 1] ?? '');
+      i++;
+      continue;
+    }
+    if (ch === '"') inString = !inString;
+    out += inString && ch === '\n' ? '\\n' : inString && ch === '\r' ? '\\r' : inString && ch === '\t' ? '\\t' : ch;
+  }
+  return out;
+}
+
 export function parseLenient(raw: string): unknown {
   let text = raw.trim();
   const fence = /^```[a-z]*\s*([\s\S]*?)\s*```$/i.exec(text);
   if (fence) text = fence[1].trim();
-  const attempts = [text, text.replace(/,\s*([}\]])/g, '$1')];
+  const commas = text.replace(/,\s*([}\]])/g, '$1');
+  const attempts = [text, commas, escapeRawControls(commas)];
   for (const t of attempts) {
     try {
       const v = JSON.parse(t) as unknown;
@@ -170,11 +188,11 @@ const KEY_ALIASES: Record<string, string> = {
   level: 'depth',
 };
 
-function renameKeys(obj: Record<string, unknown>, keep: readonly string[]): Record<string, unknown> {
+function renameKeys(obj: Record<string, unknown>): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(obj)) {
     const lower = k.toLowerCase();
-    const key = keep.includes(lower) ? lower : (KEY_ALIASES[lower] ?? lower);
+    const key = KEY_ALIASES[lower] ?? lower;
     if (!(key in out)) out[key] = v;
   }
   return out;
@@ -210,7 +228,7 @@ function editBlocks(args: Record<string, unknown>): EditBlock[] | string {
   const out: EditBlock[] = [];
   for (const [i, e] of edits.entries()) {
     if (typeof e !== 'object' || e === null) return `Edit ${i + 1} must be an object with search and replace.`;
-    const block = renameKeys(e as Record<string, unknown>, ['search', 'replace']);
+    const block = renameKeys(e as Record<string, unknown>);
     const search = asString(block.search);
     const replace = asString(block.replace) ?? (block.replace === null ? '' : undefined);
     if (search === undefined) return `Edit ${i + 1} has no search text.`;
@@ -255,8 +273,7 @@ export function validateCall(rawName: string, rawArgs: unknown, allowed: readonl
       }
     }
   }
-  const keep = name === 'search_code' ? ['search', 'regex'] : name === 'replace_in_file' ? ['search', 'replace'] : name === 'write_file' ? [] : [];
-  const a = renameKeys(obj, keep);
+  const a = renameKeys(obj);
   const tool = name as ToolName;
 
   switch (tool) {

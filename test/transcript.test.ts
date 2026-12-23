@@ -5,8 +5,8 @@ import path from 'node:path';
 import { after, test } from 'node:test';
 import { MASK } from '../src/secrets/filter';
 import { conversationText, renderHandoff } from '../src/transcript/handoff';
-import { appendLine, expandFolder, findRepoRoot, gitignoreOffer, handoffDir, recordRoot, transcriptsDir } from '../src/transcript/location';
-import { RecordMeta, renderTranscript, SessionRecord } from '../src/transcript/record';
+import { expandFolder, handoffDir, prepareRoot, recordRoot, transcriptsDir } from '../src/transcript/location';
+import { closeFences, RecordMeta, renderTranscript, SessionRecord } from '../src/transcript/record';
 import { claimFile, clock, day, fileStamp, slugify } from '../src/transcript/slug';
 import { RecordFile, writeAtomic } from '../src/transcript/writer';
 import type { ThreadItem, ToolItem } from '../src/ui/protocol';
@@ -103,63 +103,26 @@ test('transcripts go to the setting, the focus, the workspace or VS Code storage
 
 // ---------- keeping them out of git ----------
 
-async function repo(files: Record<string, string> = {}, gitFile = false): Promise<string> {
-  const root = path.join(await tempDir(), 'repo');
-  await mkdir(root);
-  if (gitFile) await writeFile(path.join(root, '.git'), 'gitdir: ../elsewhere/.git/worktrees/repo\n');
-  else await mkdir(path.join(root, '.git', 'info'), { recursive: true });
-  for (const [rel, content] of Object.entries(files)) {
-    await mkdir(path.dirname(path.join(root, rel)), { recursive: true });
-    await writeFile(path.join(root, rel), content);
+const exists = (p: string): Promise<boolean> => readFile(p).then(() => true, () => false);
+
+test('a new .automcode folder in a project ignores itself in git; other folders get nothing', async () => {
+  const base = await tempDir();
+  const fresh = path.join(base, 'a', '.automcode');
+  await prepareRoot({ dir: fresh, place: 'workspace' });
+  assert.equal(await readFile(path.join(fresh, '.gitignore'), 'utf8'), '*\n');
+  // deleting the file is how to commit the records: it is not written again
+  await rm(path.join(fresh, '.gitignore'));
+  await prepareRoot({ dir: fresh, place: 'workspace' });
+  assert.equal(await exists(path.join(fresh, '.gitignore')), false);
+  const existing = path.join(base, 'b', '.automcode');
+  await mkdir(existing, { recursive: true });
+  await prepareRoot({ dir: existing, place: 'focus' });
+  assert.equal(await exists(path.join(existing, '.gitignore')), false);
+  for (const place of ['setting', 'storage'] as const) {
+    const dir = path.join(base, place);
+    await prepareRoot({ dir, place });
+    assert.equal(await exists(path.join(dir, '.gitignore')), false, place);
   }
-  return root;
-}
-
-test('the .gitignore card is offered only while nothing ignores .automcode/', async () => {
-  const plain = await repo({ '.gitignore': 'node_modules/\n' });
-  assert.deepEqual(await gitignoreOffer(path.join(plain, '.automcode')), { file: path.join(plain, '.gitignore'), line: '.automcode/' });
-  for (const rule of ['.automcode/', '.automcode', '/.automcode/', '.automcode/**', '.*', '*.md']) {
-    const r = await repo({ '.gitignore': `dist/\n${rule}\n` });
-    assert.equal(await gitignoreOffer(path.join(r, '.automcode')), undefined, rule);
-  }
-  const excluded = await repo({ '.git/info/exclude': '.automcode/\n' });
-  assert.equal(await gitignoreOffer(path.join(excluded, '.automcode')), undefined);
-  // only the transcripts: the handoff documents would still show up in git
-  const partly = await repo({ '.gitignore': '.automcode/transcripts/\n' });
-  assert.ok(await gitignoreOffer(path.join(partly, '.automcode')));
-});
-
-test('the check reads the .gitignore files between the repo and the folder, and git worktrees', async () => {
-  const nested = await repo({ 'packages/.gitignore': 'app/.automcode/\n' });
-  assert.equal(await gitignoreOffer(path.join(nested, 'packages', 'app', '.automcode')), undefined);
-  // anchored to the top: it doesn't cover the folder further down
-  const anchored = await repo({ '.gitignore': '/.automcode/\n' });
-  assert.deepEqual(await gitignoreOffer(path.join(anchored, 'packages', 'app', '.automcode')), { file: path.join(anchored, '.gitignore'), line: '.automcode/' });
-  const worktree = await repo({}, true);
-  assert.equal(await findRepoRoot(path.join(worktree, 'src')), worktree);
-  assert.equal((await gitignoreOffer(path.join(worktree, '.automcode')))?.file, path.join(worktree, '.gitignore'));
-});
-
-test('outside a git working tree there is nothing to offer', async (t) => {
-  const dir = await tempDir();
-  if (await findRepoRoot(dir)) return t.skip('the temp folder lies inside a git repo');
-  assert.equal(await gitignoreOffer(path.join(dir, '.automcode')), undefined);
-});
-
-test('the added line keeps the file\'s line endings', async () => {
-  const dir = await tempDir();
-  const fresh = path.join(dir, 'fresh', '.gitignore');
-  await mkdir(path.dirname(fresh));
-  await appendLine(fresh, '.automcode/', '\r\n');
-  assert.equal(await readFile(fresh, 'utf8'), '.automcode/\r\n');
-  const crlf = path.join(dir, 'crlf');
-  await writeFile(crlf, 'node_modules/\r\ndist/');
-  await appendLine(crlf, '.automcode/', '\n');
-  assert.equal(await readFile(crlf, 'utf8'), 'node_modules/\r\ndist/\r\n.automcode/\r\n');
-  const lf = path.join(dir, 'lf');
-  await writeFile(lf, 'dist/\n');
-  await appendLine(lf, '.automcode/', '\r\n');
-  assert.equal(await readFile(lf, 'utf8'), 'dist/\n.automcode/\n');
 });
 
 // ---------- writing ----------
@@ -231,7 +194,6 @@ function chat(record: SessionRecord): ThreadItem[] {
     tool('t4', 'replace_in_file', 'Edit src/other.ts', 'rejected', 'rejected'),
     tool('t5', 'run_command', 'Run npm test', 'error', 'exit 1'),
     tool('t6', 'replace_in_file', 'Edit src/gone.ts', 'error', 'error'),
-    { kind: 'card', id: 'c1', card: 'gitignore', text: 'CARD-TEXT-NOT-IN-TRANSCRIPT', state: 'open' },
     { kind: 'notice', id: 'n1', text: 'Compacted the context.', details: '- first point\n\n- second point' },
     { kind: 'user', id: 'u2', text: 'And now the tests', mode: 'ask' },
     { kind: 'assistant', id: 'a2', text: '', status: 'error', mode: 'ask', error: 'Error: The server answered 500: mock crash\nstack' },
@@ -300,7 +262,15 @@ test('the transcript masks secrets, drops thinking and closes a cut-off code blo
   assert.ok(md.includes(`ghp_${MASK}`));
   assert.doesNotMatch(md, /plan it|<think>/);
   assert.equal(md.split('\n').filter((l) => l.startsWith('```')).length % 2, 0);
-  assert.doesNotMatch(md, /CARD-TEXT-NOT-IN-TRANSCRIPT/);
+});
+
+test('an open code block is closed with its own kind of fence', () => {
+  assert.equal(closeFences('text\n```ts\nconst a = 1;'), 'text\n```ts\nconst a = 1;\n```');
+  assert.equal(closeFences('```ts\na\n```\nafter'), '```ts\na\n```\nafter', 'closed stays as it is');
+  // a ~~~ block with a ``` sample inside stays open after it
+  assert.equal(closeFences('~~~md\n```js\nx\n```'), '~~~md\n```js\nx\n```\n~~~');
+  assert.equal(closeFences('````md\n```\ninner'), '````md\n```\ninner\n````', 'a shorter fence does not close a longer one');
+  assert.equal(closeFences('``` and `code` in one line'), '``` and `code` in one line', 'backticks after it: no fence');
 });
 
 test('an empty record says so in every table', () => {

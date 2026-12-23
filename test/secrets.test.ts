@@ -136,6 +136,30 @@ test('a private key in a search keeps its line count: the body lines are masked,
   );
 });
 
+test('KEY=value lines after a diff or list marker are masked: git diff, show and log -p run in Auto and Diag', () => {
+  const cases: [string, string][] = [
+    ['+DB_PASSWORD=hunter2secret', `+DB_PASSWORD=${MASK}`],
+    ['-DB_PASSWORD=hunter2secret', `-DB_PASSWORD=${MASK}`],
+    ['+ API_KEY: abcdef123456', `+ API_KEY: ${MASK}`],
+    ['- POSTGRES_PASSWORD=hunter2secret', `- POSTGRES_PASSWORD=${MASK}`],
+    ['+  - POSTGRES_PASSWORD=hunter2secret', `+  - POSTGRES_PASSWORD=${MASK}`],
+    ['+export GITHUB_TOKEN=tok_9876543210', `+export GITHUB_TOKEN=${MASK}`],
+    ['+    "password": "hunter22xy",', `+    "password": "${MASK}",`],
+  ];
+  for (const [text, expected] of cases) assert.equal(masked(text), expected, text);
+  // a diff of code and the diff's own header lines stay readable
+  for (const text of ['+  token: getToken(),', '+const API_KEY = process.env.API_KEY;', '+++ b/.env', '--- a/.env', '+max_tokens: 4096']) {
+    assert.equal(masked(text), text, text);
+  }
+});
+
+test("git's rev:path names a file after the colon, so HEAD~1:.env is a secret file too", () => {
+  for (const name of ['HEAD~1:.env', ':.env', 'v1.0:.npmrc', 'main:config/.env', 'HEAD^:.aws/config', 'HEAD~2:.aws/credentials']) {
+    assert.equal(isSensitiveFile(name), true, name);
+  }
+  for (const name of ['HEAD~1:src/app.ts', 'HEAD:README.md', 'v1.0:.env.example']) assert.equal(isSensitiveFile(name), false, name);
+});
+
 test('a file that may hold credentials by its name is recognized, extension or not', () => {
   for (const name of ['.aws\\credentials', 'C:\\Users\\me\\.aws\\config', 'credentials', '.pypirc', '.my.cnf']) {
     assert.equal(isSensitiveFile(name), true, name);

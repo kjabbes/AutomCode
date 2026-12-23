@@ -168,3 +168,75 @@ test('every setting the code reads is contributed', () => {
   assert.ok(keys.length >= 15, `found ${keys.length}`);
   for (const key of keys) assert.ok(props[key], key);
 });
+
+// ---------- the chat view: its stylesheets and components (no DOM here, so they are read as text) ----------
+
+/** Every rule of a stylesheet, with the at-rule around it ('' at the top level); comments left out. */
+function cssRules(file: string): { at: string; selector: string; body: string }[] {
+  const css = readFileSync(file, 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
+  const rules: { at: string; selector: string; body: string }[] = [];
+  const open: string[] = [];
+  let start = 0;
+  for (let i = 0; i < css.length; i++) {
+    if (css[i] !== '{' && css[i] !== '}') continue;
+    const text = css.slice(start, i).trim().replace(/\s+/g, ' ');
+    if (css[i] === '{') open.push(text);
+    else {
+      const selector = open.pop() ?? '';
+      if (!selector.startsWith('@')) rules.push({ at: open.join(' '), selector, body: text });
+    }
+    start = i + 1;
+  }
+  return rules;
+}
+
+const COMPONENTS_CSS = 'webview/styles/components.css';
+
+test("the chat view's stylesheets write each style once", () => {
+  const seen = new Set<string>();
+  for (const file of ['webview/styles/base.css', COMPONENTS_CSS]) {
+    for (const { at, selector } of cssRules(file)) {
+      const key = `${at} ${selector}`;
+      assert.ok(!seen.has(key), `${file}: a second rule for ${selector}${at ? ` in ${at}` : ''}`);
+      seen.add(key);
+    }
+  }
+  // the buttons of the welcome's cards and of the thread's cards share one rule
+  const rows = cssRules(COMPONENTS_CSS).filter((r) => r.selector.split(',').some((s) => /\.actions$/.test(s.trim())));
+  assert.deepEqual(rows.map((r) => r.selector), ['.actions']);
+  // the summary in a notice is Markdown, so the .md rules shape it
+  assert.match(readFileSync('webview/components/thread.ts', 'utf8'), /class: 'md notice-md'/);
+});
+
+test('Retry shows only on the last item of the thread', () => {
+  // the stylesheet hides it on every other item and skips the announcer, the thread's last child
+  const rule = cssRules(COMPONENTS_CSS).find((r) => r.selector === '.thread > :not(:nth-last-child(2)) .retry');
+  assert.equal(rule?.body, 'display: none;');
+  const thread = readFileSync('webview/components/thread.ts', 'utf8');
+  assert.match(thread, /class: 'text-btn retry'/);
+  // the announcer goes in first, and every item goes in before it
+  assert.deepEqual(thread.match(/this\.el\.(?:append|appendChild|prepend|insertBefore|replaceChildren)\([^)]*\)/g), [
+    'this.el.append(this.announcer)',
+    'this.el.insertBefore(node.el, this.announcer)',
+  ]);
+});
+
+test('Esc stops a reply with one message, and in the slash menu it only closes the menu', () => {
+  // main.ts listens on the whole view; the composer stops only from its Stop button
+  assert.match(readFileSync('webview/main.ts', 'utf8'), /document\.addEventListener\('keydown', \(ev\) => \{\s*if \(ev\.key === 'Escape' && busy\) post\(\{ type: 'stop' \}\);/);
+  const composer = readFileSync('webview/components/composer.ts', 'utf8');
+  assert.equal(composer.match(/actions\.onStop\(\)/g)?.length, 1);
+  // the menu keeps its Esc from reaching main.ts
+  assert.match(composer, /case 'Escape':\s*ev\.stopPropagation\(\);/);
+});
+
+test('the welcome offers the last transcript in every state: with the quick actions, or in a row of its own', () => {
+  const welcome = readFileSync('webview/components/welcome.ts', 'utf8');
+  assert.equal(welcome.match(/'Open last transcript'/g)?.length, 1);
+  // update() adds it after render(), whatever render() showed
+  const update = welcome.slice(welcome.indexOf('function update('), welcome.indexOf('function setRecords('));
+  assert.match(update, /render\(s\);[\s\S]*'Open last transcript'/);
+  // under a card it is a list of its own, spaced by .quick-after
+  assert.match(update, /class: 'quick quick-after'/);
+  assert.ok(cssRules(COMPONENTS_CSS).some((r) => r.selector === '.quick-after'));
+});

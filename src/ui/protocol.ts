@@ -4,6 +4,8 @@
  */
 
 export type Mode = 'ask' | 'plan' | 'build' | 'diag';
+export const MODES: readonly Mode[] = ['ask', 'plan', 'build', 'diag'];
+export const MODE_LABEL: Record<Mode, string> = { ask: 'Ask', plan: 'Plan', build: 'Build', diag: 'Diag' };
 export type EndpointKind = 'loopback' | 'lan' | 'remote';
 
 export type ToolName =
@@ -46,7 +48,6 @@ export interface ServerStatus {
   flavor?: string;
   model?: string;
   /** number of usable (local) models on all connected servers */
-  modelCount?: number;
   /** cloud models the servers offer that AutomCode refuses */
   blockedCount?: number;
   /** base URLs that were probed (offline state) */
@@ -115,7 +116,6 @@ export const CHOICES = {
   question: ['answer'],
   plan: ['build', 'keep'],
   pause: ['continue', 'stop'],
-  gitignore: ['add', 'later'],
 } as const;
 
 export type ToolState = 'running' | 'waiting' | 'done' | 'error' | 'rejected' | 'stopped' | 'undone';
@@ -146,8 +146,7 @@ export interface ToolItem {
 export interface CardItem {
   kind: 'card';
   id: string;
-  /** gitignore: the transcripts' folder isn't ignored by git yet; `text` names the .gitignore */
-  card: 'plan' | 'pause' | 'gitignore';
+  card: 'plan' | 'pause';
   text?: string;
   state: 'open' | 'closed';
   choice?: string;
@@ -235,6 +234,9 @@ export type HostToView =
   | { type: 'toolsNotes'; notes: Partial<Record<Mode, string>> }
   | { type: 'context'; context?: ContextInfo }
   | { type: 'records'; records: RecordsInfo };
+
+/** What the session tells the views: every message except the ones the view builds itself. */
+export type SessionEvent = Exclude<HostToView, { type: 'snapshot' | 'appearance' }>;
 
 export type ViewToHost =
   | { type: 'ready' }

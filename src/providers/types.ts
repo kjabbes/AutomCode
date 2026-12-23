@@ -41,8 +41,17 @@ export interface ModelInfo {
   chat?: false;
   /** short description, e.g. "7B · Q4_K_M" */
   detail?: string;
-  /** the context size the server runs the model with, where it says so (vLLM's max_model_len) */
+  /**
+   * the context size the server runs the model with, where it says so: vLLM's max_model_len,
+   * llama.cpp's n_ctx, or the context LM Studio loaded the model with
+   */
   contextLength?: number;
+}
+
+/** Ollama gives a model without a tag the tag latest, so "qwen2.5-coder" is "qwen2.5-coder:latest". */
+export function sameModel(a: string, b: string): boolean {
+  const bare = (name: string): string => name.replace(/:latest$/, '');
+  return bare(a) === bare(b);
 }
 
 export interface ToolCall {
@@ -50,6 +59,8 @@ export interface ToolCall {
   name: string;
   /** parsed arguments, or the raw text when the model sent something that isn't valid JSON */
   args: unknown;
+  /** the reply hit the output limit before this call was complete */
+  cut?: boolean;
 }
 
 /** A tool definition in the OpenAI function shape; each provider converts it. */
@@ -76,6 +87,8 @@ export interface ChatRequest {
   idleMs: number;
   /** native tool definitions; left out when the model gets no tools or uses the text format */
   tools?: ToolSpec[];
+  /** a cap on the reply in tokens, for short helper requests: num_predict for Ollama, max_tokens elsewhere */
+  maxTokens?: number;
 }
 
 export type DoneReason = 'stop' | 'length' | 'tool_calls' | 'aborted' | 'error';
@@ -113,10 +126,30 @@ export class ProviderError extends Error {
 
 /**
  * Servers answer this way when a model can't take tool definitions: Ollama says "… does not support
- * tools", and vLLM started without tool parsing says '"auto" tool choice requires --enable-auto-tool-choice …'.
+ * tools", vLLM started without tool parsing '"auto" tool choice requires --enable-auto-tool-choice …',
+ * llama-server without --jinja "tools param requires --jinja flag", LiteLLM "… does not support
+ * parameters: ['tools'] …", and other gateways "does not support tool calling" or "No endpoints found
+ * that support tool use".
  */
+/** A chat template without a system role (Gemma 2, early Mistral templates on vLLM, TGI or llama-server). */
+export function isNoSystemRoleError(message: string | undefined): boolean {
+  return /system role|role ['"]?system['"]? is not supported|roles must alternate/i.test(message ?? '');
+}
+
+/**
+ * A refusal because the prompt is longer than the model's context, and the context size when the
+ * server names it: vLLM and OpenAI-compatible gateways, llama-server, LM Studio, Anthropic, TGI.
+ */
+export function contextOverflow(message: string | undefined): { limit?: number } | undefined {
+  const m = message ?? '';
+  if (!/maximum context length|context_length_exceeded|exceeds the (?:available )?context|context length of only|prompt is too long|max_new_tokens`? must be <=/i.test(m)) return undefined;
+  const n = /maximum context length is (\d+)|context size \((\d+) tokens?\)|context length of only (\d+)|(\d+) maximum|must be <= (\d+)/i.exec(m);
+  const limit = Number(n?.slice(1).find(Boolean));
+  return { limit: limit > 0 ? limit : undefined };
+}
+
 export function isNoToolsError(message: string | undefined): boolean {
-  return /does not support tools|tools? (?:are|is) not supported|tool use is not supported|doesn't support tool|tool choice requires|enable-auto-tool-choice/i.test(
+  return /does(?: not|n't) support tool|tools? (?:use |calling )?(?:are|is) not supported|support tool use|tool choice requires|enable-auto-tool-choice|requires --jinja|does not support parameters\b[^\]}]*\btools\b/i.test(
     message ?? '',
   );
 }
@@ -155,6 +188,21 @@ export function argsObject(args: unknown): Record<string, unknown> {
     }
   }
   return {};
+}
+
+/**
+ * Reasoning that a server sends in a field of its own (Ollama's thinking, reasoning_content, an
+ * Anthropic thinking block) isn't kept. Only its <think> markers go into the reply, so the chat shows
+ * "Thinking…" while it lasts.
+ */
+export function thinkMarkers(): { reasoning(): StreamEvent[]; close(): StreamEvent[] } {
+  let open = false;
+  const mark = (next: boolean): StreamEvent[] => {
+    if (open === next) return [];
+    open = next;
+    return [{ type: 'text', delta: next ? '<think>' : '</think>' }];
+  };
+  return { reasoning: () => mark(true), close: () => mark(false) };
 }
 
 /** Parses streamed argument text; keeps the raw text when it isn't valid JSON. */

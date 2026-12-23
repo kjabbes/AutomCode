@@ -3,9 +3,6 @@
  * it lives in memory for the chat and is never written to disk.
  */
 
-/** OpenAPI 3.x or Swagger 2.0 document, or any other JSON answer of an API */
-export type ApiKind = 'openapi' | 'swagger' | 'json';
-
 export interface ApiParam {
   name: string;
   /** path, query, header, cookie or formData */
@@ -51,8 +48,7 @@ export interface ApiOperation {
 export interface LoadedApi {
   /** the link as read, normalized by URL */
   link: string;
-  kind: ApiKind;
-  /** "OpenAPI 3.0.3", "Swagger 2.0" or "JSON" */
+  /** "OpenAPI 3.0.3" or "Swagger 2.0" */
   format: string;
   title: string;
   version?: string;
@@ -66,8 +62,6 @@ export interface LoadedApi {
   schemas: Record<string, unknown>;
   /** the document itself, for $ref lookups */
   doc: unknown;
-  /** kind json: the top-level shape, one line per key */
-  shape: string[];
   /** size of the text as read */
   bytes: number;
 }

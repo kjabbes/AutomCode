@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { classifyLink } from '../src/link/classify';
 import { refuseBinary } from '../src/link/read';
 import { decodeEntities, htmlToText } from '../src/page/html';
-import { headingsOf, makePage, MAX_PAGE_CHARS, PART_CHARS, pageFind, pageOverview, pagePart, pageSection, partBounds, SECTION_CHARS } from '../src/page/page';
+import { headingsOf, LoadedPage, makePage, MAX_PAGE_CHARS, PART_CHARS, pageFind, pageOverview, pagePart, pagePromptText, pageSection, partBounds, PREVIEW_CHARS, SECTION_CHARS } from '../src/page/page';
 
 const BASE = 'https://docs.example.com/guide/start';
 
@@ -79,14 +79,14 @@ test('a long text is cut into parts at line breaks, and the parts add up to the 
 });
 
 test('a part is shown with its place in the text, and a part that does not exist is a problem', () => {
-  const page = makePage({ link: BASE, format: 'text', text: 'abc\n'.repeat(3000), bytes: 100, fallbackTitle: 'x' });
+  const page = makePage({ link: BASE, format: 'text', text: 'abc\n'.repeat(3000), fallbackTitle: 'x' });
   const first = pagePart(page, 1);
   if (!('text' in first)) assert.fail('part 1 should exist');
   assert.match(first.text, /^Part 1 of \d+ \(characters 1–\d+ of 12000\):\nabc/);
   const bad = pagePart(page, 99);
   if (!('problem' in bad)) assert.fail('part 99 should not exist');
   assert.match(bad.problem, /^The page has \d+ parts \(1 to \d+\)\./);
-  const empty = makePage({ link: BASE, format: 'text', text: '', bytes: 0, fallbackTitle: 'x' });
+  const empty = makePage({ link: BASE, format: 'text', text: '', fallbackTitle: 'x' });
   assert.deepEqual(pagePart(empty, 1), { problem: 'This page has no text.' });
 });
 
@@ -95,7 +95,6 @@ test('a section is the text under its heading, up to the next heading of the sam
     link: BASE,
     format: 'text',
     text: '# Guide\n\nIntro.\n\n## Install\n\nRun it.\n\n### Windows\n\nUse setup.exe.\n\n## Configure\n\nSet X.\n',
-    bytes: 1,
     fallbackTitle: 'x',
   });
   const install = pageSection(page, 'install');
@@ -110,7 +109,7 @@ test('a section is the text under its heading, up to the next heading of the sam
 });
 
 test('a long section is cut at SECTION_CHARS, with a note', () => {
-  const page = makePage({ link: BASE, format: 'text', text: `# Big\n\n${'word '.repeat(4000)}`, bytes: 1, fallbackTitle: 'x' });
+  const page = makePage({ link: BASE, format: 'text', text: `# Big\n\n${'word '.repeat(4000)}`, fallbackTitle: 'x' });
   const cut = pageSection(page, 'Big');
   if (!('text' in cut)) assert.fail('the section should exist');
   assert.ok(cut.text.length <= SECTION_CHARS + 200);
@@ -118,7 +117,7 @@ test('a long section is cut at SECTION_CHARS, with a note', () => {
 });
 
 test('a search lists each place with its part, and says when nothing matches', () => {
-  const page = makePage({ link: BASE, format: 'text', text: `Token one.\n${'a'.repeat(7000)}\nToken two.`, bytes: 1, fallbackTitle: 'x' });
+  const page = makePage({ link: BASE, format: 'text', text: `Token one.\n${'a'.repeat(7000)}\nToken two.`, fallbackTitle: 'x' });
   const found = pageFind(page, 'TOKEN');
   if (!('text' in found)) assert.fail('there are matches');
   assert.match(found.text, /^2 matches for "TOKEN":$/m);
@@ -137,7 +136,6 @@ test('the contents are shown with their nesting, and the overview says how to re
     title: 'Guide – Docs',
     description: 'Set it up.',
     text: '# Setup\n\nIntro.\n\n## Install\n\nRun it.\n\n### Linux\n\nSee below.',
-    bytes: 2048,
     fallbackTitle: 'docs.example.com',
   });
   const text = pageOverview(page);
@@ -150,13 +148,13 @@ test('the contents are shown with their nesting, and the overview says how to re
 });
 
 test('a page is titled by its title, then its first heading, then its host or file name', () => {
-  assert.equal(makePage({ link: BASE, format: 'html', title: 'T', text: '# H', bytes: 1, fallbackTitle: 'F' }).title, 'T');
-  assert.equal(makePage({ link: BASE, format: 'text', text: '# H', bytes: 1, fallbackTitle: 'F' }).title, 'H');
-  assert.equal(makePage({ link: BASE, format: 'text', text: 'none', bytes: 1, fallbackTitle: 'F' }).title, 'F');
+  assert.equal(makePage({ link: BASE, format: 'html', title: 'T', text: '# H', fallbackTitle: 'F' }).title, 'T');
+  assert.equal(makePage({ link: BASE, format: 'text', text: '# H', fallbackTitle: 'F' }).title, 'H');
+  assert.equal(makePage({ link: BASE, format: 'text', text: 'none', fallbackTitle: 'F' }).title, 'F');
 });
 
 test('a page keeps at most MAX_PAGE_CHARS, and the overview says the rest is not read', () => {
-  const page = makePage({ link: BASE, format: 'text', text: 'x'.repeat(MAX_PAGE_CHARS + 10), bytes: 1, fallbackTitle: 'x' });
+  const page = makePage({ link: BASE, format: 'text', text: 'x'.repeat(MAX_PAGE_CHARS + 10), fallbackTitle: 'x' });
   assert.equal(page.text.length, MAX_PAGE_CHARS);
   assert.equal(page.chars, MAX_PAGE_CHARS + 10);
   assert.match(pageOverview(page), /The page is longer than 400000 characters; the rest isn't read\./);
@@ -191,6 +189,80 @@ test('a JSON answer that is not valid JSON is an error, and binary data is refus
   assert.equal(broken.ok, false);
   const binary = classifyLink('abc\u0000def', 'application/octet-stream', new URL(BASE), 8);
   assert.equal(binary.ok, false);
+});
+
+/** The page a link is read as; the test fails when it is an API description or an error. */
+function pageOf(body: string, type: string, link = `${BASE}/README.md`): LoadedPage {
+  const r = classifyLink(body, type, new URL(link), body.length);
+  if (!r.ok || r.loaded.kind !== 'page') assert.fail(r.ok ? 'an API description, not a page' : r.error);
+  return r.loaded.page;
+}
+
+test('the type and the text decide together: a README that starts with a badge or a tag stays Markdown, HTML sent as text is a page', () => {
+  const badge = pageOf('[![CI](https://ci.example.com/badge.svg)](https://ci.example.com)\n\n# Tool\n\n## Install\n\nnpm i tool\n', 'text/plain; charset=utf-8');
+  assert.equal(badge.format, 'text');
+  assert.equal(badge.title, 'Tool');
+  assert.match(badge.text, /^\[!\[CI\]/);
+
+  const centered = pageOf('<p align="center"><img src="logo.png"></p>\n\n# Tool\n\n## Install\n\nnpm i tool\n', 'text/markdown');
+  assert.equal(centered.format, 'text');
+  const install = pageSection(centered, 'Install');
+  if (!('text' in install)) assert.fail('the Install heading is kept');
+  assert.equal(install.text, 'Section: Install\n## Install\n\nnpm i tool');
+
+  const html = pageOf('<!doctype html><html><head><title>Docs</title></head><body><h1>Hi</h1><p>Text.</p></body></html>', 'text/plain', `${BASE}/docs`);
+  assert.equal(html.format, 'html');
+  assert.equal(html.title, 'Docs');
+  assert.equal(pageOf('<div><h2>Notes</h2></div>', '').format, 'html', 'without a type, a text that starts with a tag is a page');
+  const api = classifyLink('{"openapi":"3.0.0","info":{"title":"T","version":"1"},"paths":{}}', 'text/html', new URL(BASE), 60);
+  assert.ok(api.ok && api.loaded.kind === 'api', 'an API description sent as text/html is still an API');
+  // NDJSON is no single JSON value, so it is read as text rather than refused
+  assert.match(pageOf('{"a":1}\n{"a":2}\n', 'application/x-ndjson', `${BASE}/events.ndjson`).text, /^\{"a":1\}\n\{"a":2\}/);
+});
+
+test('JSON that is no API description is read as a text document, with its values and its secrets masked', () => {
+  const json = JSON.stringify({ name: 'tool', version: '1.2.3', dependencies: { express: '^4.21.0' }, api_key: 'abcd1234efgh5678' }, null, 2);
+  for (const type of ['application/json', 'text/plain']) {
+    const page = pageOf(json, type, `${BASE}/package.json`);
+    assert.equal(page.format, 'text');
+    assert.equal(page.title, 'package.json');
+    assert.match(page.text, /"version": "1\.2\.3"/);
+    assert.match(page.text, /"express": "\^4\.21\.0"/);
+    assert.match(page.text, /"api_key": "«masked»"/);
+    assert.doesNotMatch(page.text, /abcd1234efgh5678/);
+  }
+  assert.equal(pageOf('[1, 2, 3]', 'application/json', `${BASE}/list`).text, '[1, 2, 3]');
+});
+
+test('a page is masked before anything is cut from it: a token across a part boundary or the end of the preview stays hidden', () => {
+  const token = 'sk-proj-abcdefghijklmnopqrstuvwxyz0123456789';
+  // the token starts 5 characters before the end of part 1, and 12 before the end of the preview
+  const split = makePage({ link: BASE, format: 'text', text: `${'a'.repeat(PART_CHARS - 6)} ${token} end`, fallbackTitle: 'x' });
+  assert.equal(partBounds(split.text).length - 1, 2, 'the token is cut between part 1 and part 2');
+  for (const n of [1, 2]) {
+    const part = pagePart(split, n);
+    if (!('text' in part)) assert.fail(`part ${n} exists`);
+    assert.doesNotMatch(part.text, /abcd|6789/);
+  }
+  const preview = makePage({ link: BASE, format: 'text', text: `${'a'.repeat(PREVIEW_CHARS - 13)} ${token}`, fallbackTitle: 'x' });
+  assert.doesNotMatch(pagePromptText(preview), /abcd/);
+});
+
+test('a search runs on the masked text: a hit that joins lines shows no secret, and a secret is not found', () => {
+  const page = makePage({ link: BASE, format: 'text', text: 'Settings\nDB_HOST=localhost\nDB_PASSWORD=hunter2isgood\n', fallbackTitle: 'x' });
+  const hit = pageFind(page, 'DB_HOST');
+  if (!('text' in hit)) assert.fail('DB_HOST is in the text');
+  // the hit puts its lines on one line, where the KEY=value rule can't see the value any more
+  assert.match(hit.text, /DB_HOST=localhost DB_PASSWORD=«masked»/);
+  assert.ok('problem' in pageFind(page, 'hunter2'), 'a search finds no secret');
+});
+
+test('a page with a very long line is masked in little time', () => {
+  const started = Date.now();
+  const page = makePage({ link: BASE, format: 'text', text: `${'a'.repeat(200_000)}\nDEPLOY_KEY=abcdef123456\n`, fallbackTitle: 'x' });
+  const ms = Date.now() - started;
+  assert.ok(ms < 1000, `masking took ${ms} ms`);
+  assert.match(page.text, /^DEPLOY_KEY=«masked»$/m);
 });
 
 test('binary types are refused with what they are, and a PDF gets a hint', () => {

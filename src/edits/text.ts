@@ -1,3 +1,5 @@
+import { MASK } from '../secrets/filter';
+
 /** A text file split into what the model sees (LF text) and what must survive a write (EOL, BOM). */
 export interface TextFile {
   /** content with \n line endings and without a BOM */
@@ -52,11 +54,24 @@ const PLACEHOLDERS = [
   /(?:\.\.\.|…)\s*existing code\s*(?:\.\.\.|…)/i,
 ];
 
-/** Placeholder lines in `next` that weren't in `previous` already. */
-export function findPlaceholders(next: string, previous: string): string[] {
+/** The lines of `next` that weren't in `previous` already, trimmed. */
+function newLines(next: string, previous: string): string[] {
   const before = new Set(previous.split('\n').map((l) => l.trim()));
   return next
     .split('\n')
-    .filter((l) => !before.has(l.trim()) && PLACEHOLDERS.some((p) => p.test(l)))
-    .map((l) => l.trim());
+    .map((l) => l.trim())
+    .filter((l) => !before.has(l));
+}
+
+/** Placeholder lines in `next` that weren't in `previous` already. */
+export function findPlaceholders(next: string, previous: string): string[] {
+  return newLines(next, previous).filter((l) => PLACEHOLDERS.some((p) => p.test(l)));
+}
+
+/**
+ * Lines in `next` with the mask of a secret value that weren't in `previous` already. The model
+ * sees «masked» in place of each secret, so writing such a line would replace the real value.
+ */
+export function findMaskedLines(next: string, previous: string): string[] {
+  return newLines(next, previous).filter((l) => l.includes(MASK));
 }

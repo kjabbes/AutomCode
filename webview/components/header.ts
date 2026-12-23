@@ -1,8 +1,6 @@
-import type { Mode, ModelRoute, Pin, ServerStatus } from '../../src/ui/protocol';
+import { type Mode, MODE_LABEL, type ModelRoute, type Pin, type ServerStatus } from '../../src/ui/protocol';
 import { h, setHidden } from '../dom';
 import { icon } from '../icons';
-
-const MODE_LABEL: Record<Mode, string> = { ask: 'Ask', plan: 'Plan', build: 'Build', diag: 'Diag' };
 
 /** The route of the mode; a status without routes (no model) still names its server. */
 function routeOf(s: ServerStatus, mode: Mode): (Partial<ModelRoute> & { model?: string }) | undefined {

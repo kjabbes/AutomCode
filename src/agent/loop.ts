@@ -1,6 +1,6 @@
 import type { ChatMessage, ToolCall } from '../providers/types';
 import type { Mode } from '../ui/protocol';
-import { announcesWork, looksLikePlan, NUDGE } from './prompts';
+import { announcesWork, APPLY_NUDGE, looksLikePlan, NUDGE } from './prompts';
 
 /** A message in the conversation plus what AutomCode keeps about it. */
 export type ConvMessage = ChatMessage & {
@@ -65,7 +65,7 @@ const firstLine = (s: string): string => s.replace(/^Error:\s*/, '').split('\n')
 /**
  * One user turn: model call, tools, model call… until the model answers without a tool call.
  * Guards: an iteration limit, at most 2 automatic retries after failed calls, a stop after
- * 3 identical calls in a row, and one nudge when a Build reply only announces work.
+ * 3 identical calls in a row, and one nudge when a Build reply only announces work or only shows code.
  */
 export async function runTurn(h: TurnHost): Promise<void> {
   let calls = 0;
@@ -73,6 +73,7 @@ export async function runTurn(h: TurnHost): Promise<void> {
   let failures = 0;
   let lastProblem = '';
   let nudged = false;
+  let toolRan = false;
   const recent: string[] = [];
 
   for (;;) {
@@ -86,15 +87,17 @@ export async function runTurn(h: TurnHost): Promise<void> {
     if (reply.status !== 'done') return;
 
     if (reply.calls.length === 0) {
-      if (h.mode === 'build' && h.toolsOn() && !nudged && announcesWork(reply.text)) {
+      const nudge = announcesWork(reply.text) ? NUDGE : !toolRan && reply.text.includes('```') ? APPLY_NUDGE : undefined;
+      if (h.mode === 'build' && h.toolsOn() && !nudged && nudge) {
         nudged = true;
-        h.remember({ role: 'user', content: NUDGE });
+        h.remember({ role: 'user', content: nudge });
         continue;
       }
       if (h.mode === 'plan' && looksLikePlan(reply.text)) h.planCard();
       return;
     }
 
+    toolRan = true;
     let end = false;
     for (const call of reply.calls) {
       if (end || h.signal.aborted) {

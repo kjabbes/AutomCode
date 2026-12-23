@@ -8,6 +8,8 @@ const circle = (cx: number, cy: number, r: number): string =>
 
 const PATHS = {
   arrowUp: ['M12 19V5.5', 'M6.5 11 12 5.5l5.5 5.5'],
+  // the Auto toggle: an A in a circle
+  auto: [circle(12, 12, 9), 'M8.5 16.5 12 7.5l3.5 9', 'M9.8 13.2h4.4'],
   plus: ['M12 5v14', 'M5 12h14'],
   chevronDown: ['m7.5 10 4.5 4.5 4.5-4.5'],
   globe: [circle(12, 12, 9), 'M3 12h18', 'M12 3c2.4 2.6 3.7 5.6 3.7 9s-1.3 6.4-3.7 9', 'M12 3c-2.4 2.6-3.7 5.6-3.7 9s1.3 6.4 3.7 9'],

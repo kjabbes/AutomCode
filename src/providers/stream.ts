@@ -1,5 +1,5 @@
 /** Line, NDJSON and SSE readers for streamed HTTP bodies. No network access here. */
-import { ProviderError } from './types';
+import { errorTextOf, objectOf, ProviderError } from './types';
 
 /** Splits a byte stream into lines (without \r\n). Multi-byte characters may span chunks. */
 export async function* readLines(body: ReadableStream<Uint8Array>): AsyncGenerator<string> {
@@ -29,6 +29,8 @@ export async function* readLines(body: ReadableStream<Uint8Array>): AsyncGenerat
   }
 }
 
+const startOf = (text: string): string => (text.length > 80 ? `${text.slice(0, 80)}…` : text);
+
 /** Parses newline-delimited JSON; blank lines are skipped. A line that isn't JSON ends the stream with a ProviderError. */
 export async function* readNdjson(lines: AsyncIterable<string>): AsyncGenerator<unknown> {
   for await (const line of lines) {
@@ -39,8 +41,7 @@ export async function* readNdjson(lines: AsyncIterable<string>): AsyncGenerator<
       value = JSON.parse(trimmed);
     } catch {
       // such as a proxy's HTML page
-      const start = trimmed.length > 80 ? `${trimmed.slice(0, 80)}…` : trimmed;
-      throw new ProviderError(`The server sent a line that isn't JSON: ${start}`, 'protocol');
+      throw new ProviderError(`The server sent a line that isn't JSON: ${startOf(trimmed)}`, 'protocol');
     }
     yield value;
   }
@@ -49,15 +50,37 @@ export async function* readNdjson(lines: AsyncIterable<string>): AsyncGenerator<
 export interface SseEvent {
   event?: string;
   data: string;
+  /** set when the body wasn't an event stream at all: `data` is the whole body (see readSse) */
+  whole?: true;
 }
 
-/** Server-sent events: `event:` and `data:` fields, dispatched on a blank line. */
+/** What an error field says, as text or JSON. */
+function errorOf(value: string): unknown {
+  try {
+    const parsed = JSON.parse(value) as unknown;
+    return objectOf(parsed)?.error ?? parsed;
+  } catch {
+    return value;
+  }
+}
+
+/**
+ * Server-sent events: `event:` and `data:` fields, dispatched on a blank line. An `error:` field, as
+ * llama-server sends when a reply fails after it started, ends the stream with a ProviderError. A body
+ * without any event, from a server that ignored stream: true or answered 200 with a JSON error, comes
+ * out as one event with `whole` set.
+ */
 export async function* readSse(lines: AsyncIterable<string>): AsyncGenerator<SseEvent> {
   let event: string | undefined;
   let data: string[] = [];
+  let seen = false;
+  const body: string[] = [];
   for await (const line of lines) {
     if (line === '') {
-      if (data.length > 0) yield { event, data: data.join('\n') };
+      if (data.length > 0) {
+        seen = true;
+        yield { event, data: data.join('\n') };
+      }
       event = undefined;
       data = [];
       continue;
@@ -69,6 +92,27 @@ export async function* readSse(lines: AsyncIterable<string>): AsyncGenerator<Sse
     if (value.startsWith(' ')) value = value.slice(1);
     if (field === 'event') event = value;
     else if (field === 'data') data.push(value);
+    else if (field === 'error') throw new ProviderError(errorTextOf(errorOf(value)), 'http');
+    else if (!seen && field !== 'id' && field !== 'retry') body.push(line);
   }
   if (data.length > 0) yield { event, data: data.join('\n') };
+  else if (!seen && body.length > 0) yield { data: body.join('\n'), whole: true };
+}
+
+/** A body the server sent instead of a stream, which isn't a reply AutomCode can read. */
+export function notStreamed(body: string): ProviderError {
+  return new ProviderError(`The server didn't stream its reply: ${startOf(body.trim())}`, 'protocol');
+}
+
+/** The JSON object an event carries, or undefined, such as for keep-alive text. A whole body that isn't one is an error. */
+export function eventJson(ev: SseEvent): Record<string, unknown> | undefined {
+  let value: unknown;
+  try {
+    value = JSON.parse(ev.data);
+  } catch {
+    value = undefined;
+  }
+  const json = objectOf(value);
+  if (!json && ev.whole) throw notStreamed(ev.data);
+  return json;
 }

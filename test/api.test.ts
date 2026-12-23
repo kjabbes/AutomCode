@@ -1,12 +1,16 @@
 import assert from 'node:assert/strict';
 import { createServer, IncomingMessage, Server, ServerResponse } from 'node:http';
 import { after, test } from 'node:test';
-import { parseApiDocument } from '../src/api/parse';
+import { apiFrom } from '../src/api/parse';
 import { findOperation, findSchema, operationText, outlineText, promptOutline, schemaProblem, schemaText } from '../src/api/render';
+import { classifyLink } from '../src/link/classify';
+import type { LoadedLink } from '../src/link/classify';
 import { linksIn, readLink } from '../src/link/read';
 import type { LoadedApi } from '../src/api/types';
 import { createGuardedFetch } from '../src/net/guard';
 import { maskSecrets } from '../src/secrets/filter';
+import { executeTool } from '../src/tools/execute';
+import type { ToolEnv } from '../src/tools/execute';
 
 const LINK = 'https://pets.example.com/openapi.json';
 
@@ -106,11 +110,12 @@ const PETS = {
   },
 };
 
-function parse(doc: unknown, link = LINK): LoadedApi {
-  const text = typeof doc === 'string' ? doc : JSON.stringify(doc);
-  const r = parseApiDocument(text, link, text.length);
-  if (!r.ok) assert.fail(r.error);
-  return r.api;
+/** An API description read as read_link reads it: the JSON text of the link, through classifyLink. */
+function parse(doc: unknown): LoadedApi {
+  const text = JSON.stringify(doc);
+  const r = classifyLink(text, 'application/json', new URL(LINK), text.length);
+  if (!r.ok || r.loaded.kind !== 'api') assert.fail(r.ok ? 'not an API description' : r.error);
+  return r.loaded.api;
 }
 
 const opOf = (api: LoadedApi, ref: string) => {
@@ -121,7 +126,6 @@ const opOf = (api: LoadedApi, ref: string) => {
 
 test('an OpenAPI 3 document becomes an overview: servers, auth, operations and schemas', () => {
   const api = parse(PETS);
-  assert.equal(api.kind, 'openapi');
   assert.equal(api.format, 'OpenAPI 3.0.3');
   assert.equal(api.title, 'Pet Shop');
   assert.equal(api.version, '2.1.0');
@@ -215,7 +219,7 @@ test('a large list is capped, and the rest is one call away', () => {
   for (let i = 0; i < 250; i++) paths[`/item${i}`] = { get: { operationId: `op${i}`, summary: `Item ${i}`, responses: { '200': { description: 'ok' } } } };
   const api = parse({ openapi: '3.0.0', info: { title: 'Big', version: '1' }, paths });
   assert.match(outlineText(api), /^… 50 more operations\. Use filter to narrow the list\.$/m);
-  assert.match(promptOutline(api), /^    … 210 more: read_link with filter$/m);
+  assert.match(promptOutline(api), /^    … 210 more operations$/m);
   assert.equal(promptOutline(api).split('\n').filter((l) => l.startsWith('    GET')).length, 40);
 });
 
@@ -257,7 +261,6 @@ test('a Swagger 2 document gets its base URL, its body parameter and its form fi
       Order: { type: 'object', required: ['petId'], properties: { petId: { type: 'integer' }, status: { type: 'string', enum: ['placed', 'delivered'] } } },
     },
   });
-  assert.equal(api.kind, 'swagger');
   assert.equal(api.format, 'Swagger 2.0');
   assert.deepEqual(api.servers, ['https://store.example.com/v2']);
   assert.deepEqual(api.auth, ['basic: HTTP basic', 'key: API key in query "api_key"', 'oauth: OAuth2 (implicit)']);
@@ -273,27 +276,31 @@ test('a Swagger 2 document gets its base URL, its body parameter and its form fi
   assert.equal(findSchema(api, 'Order'), 'Order');
 });
 
-test('any other JSON gets its shape, and a page or a YAML file says what to read instead', () => {
-  const api = parse({ status: 'ok', items: [{ id: 1, name: 'a' }, { id: 2, name: 'b' }], total: 2, when: null });
-  assert.equal(api.kind, 'json');
-  assert.equal(api.shape[0], 'Top level: object with 4 keys');
-  assert.ok(api.shape.includes('items: 2 items of { id: integer, name: string }'));
-  assert.ok(api.shape.includes('total: integer'));
-  assert.ok(api.shape.includes('when: null'));
-  assert.match(outlineText(api), /a JSON answer, not an API description/);
+test('only OpenAPI 3.x and Swagger 2.0 are API descriptions; other JSON, a YAML description and a docs page are read as pages', () => {
+  assert.equal(apiFrom({ status: 'ok', items: [{ id: 1, name: 'a' }], total: 1 }, LINK, 40), undefined);
+  assert.equal(apiFrom([{ openapi: '3.0.0' }], LINK, 20), undefined);
+  assert.equal(apiFrom({ swagger: '1.2', apis: [] }, LINK, 20), undefined);
+  assert.equal(apiFrom({ openapi: '3.1.0', info: { title: 'T' } }, LINK, 40)?.format, 'OpenAPI 3.1.0');
 
-  const html = parseApiDocument('<!doctype html><html><body>Docs</body></html>', LINK, 40);
-  assert.ok(!html.ok && /web page \(HTML\)/.test(html.error));
-  const yaml = parseApiDocument('openapi: 3.0.3\ninfo:\n  title: x\n', LINK, 40);
-  assert.ok(!yaml.ok && /This description is YAML/.test(yaml.error));
-  const broken = parseApiDocument('{"a": ', LINK, 6);
-  assert.ok(!broken.ok && /doesn't hold JSON/.test(broken.error));
-});
+  const other = classifyLink('{"status":"ok","total":2}', 'application/json', new URL(LINK), 25);
+  if (!other.ok || other.loaded.kind !== 'page') assert.fail('other JSON is a text document');
+  assert.equal(other.loaded.page.text, '{"status":"ok","total":2}');
 
-test('a JSON answer has no operations to look at', () => {
-  const api = parse({ status: 'ok' });
-  assert.match(outlineText(api, 'x'), /a JSON answer/);
-  assert.match(promptOutline(api), /^JSON answer from https:\/\/pets\.example\.com\/openapi\.json/);
+  const yaml = 'openapi: 3.0.3\ninfo:\n  title: Pets\npaths:\n  /pets:\n    get:\n      summary: List pets\n';
+  for (const type of ['application/yaml', 'text/yaml', 'text/plain', '']) {
+    const r = classifyLink(yaml, type, new URL('https://pets.example.com/openapi.yaml'), yaml.length);
+    if (!r.ok || r.loaded.kind !== 'page') assert.fail(`YAML sent as "${type}" is a text document`);
+    assert.equal(r.loaded.page.title, 'openapi.yaml');
+    assert.match(r.loaded.page.text, /summary: List pets/);
+  }
+
+  const docs = classifyLink('<!doctype html><html><head><title>Pets API</title></head><body><h1>Pets API</h1></body></html>', 'text/html', new URL('https://pets.example.com/docs'), 90);
+  if (!docs.ok || docs.loaded.kind !== 'page') assert.fail('an API docs page is a web page');
+  assert.equal(docs.loaded.page.format, 'html');
+  // a page sent as JSON is an error, and the parser's message, which can quote the text, is left out
+  const wrong = classifyLink('<!doctype html><html><body>Sign in</body></html>', 'application/json', new URL(LINK), 50);
+  assert.ok(!wrong.ok);
+  assert.equal(wrong.error, "The server says this link is JSON, but its text isn't valid JSON.");
 });
 
 test('secrets in an example are masked in what the model is given', () => {
@@ -386,6 +393,35 @@ test('a server that is too slow is given up on, and Stop ends the read at once',
   assert.ok(!stopped.ok && stopped.stopped === true);
 });
 
+test('read_link gives the model the values of other JSON with its secrets masked, and the row counts what was masked', async () => {
+  const body = JSON.stringify({ name: 'tool', version: '1.2.3', api_key: 'abcd1234efgh5678' }, null, 2);
+  const s = await serve((_req, res) => plain(res, 200, body));
+  // only what read_link uses: the links of this chat, a host allowed for it, no card
+  const env = {
+    trusted: true,
+    signal: never,
+    links: new Map<string, LoadedLink>(),
+    chatHosts: new Set([new URL(s.base).host]),
+    allowedHosts: [],
+    update: () => undefined,
+  } as unknown as ToolEnv;
+  const url = `${s.base}/package.json`;
+
+  const first = await executeTool({ name: 'read_link', args: { url } }, env);
+  assert.equal(first.state, 'done');
+  assert.match(first.content, /"version": "1\.2\.3"/);
+  assert.match(first.content, /"api_key": "«masked»"/);
+  assert.doesNotMatch(first.content, /abcd1234efgh5678/);
+  assert.equal(first.masked, 1, 'the page was masked when it was read, and the row still counts the value');
+
+  const found = await executeTool({ name: 'read_link', args: { url, find: 'api_key' } }, env);
+  assert.match(found.content, /"api_key": "«masked»"/);
+  assert.equal(found.masked, 1);
+  const probe = await executeTool({ name: 'read_link', args: { url, find: 'abcd1234' } }, env);
+  assert.equal(probe.state, 'error', 'a search for the secret finds nothing');
+  assert.equal(s.hits(), 1, 'the link is read once; the rest comes from the copy');
+});
+
 test('a redirect within the same host is followed, and one to another host is refused', async () => {
   const other = await serve((_req, res) => plain(res, 200, '{"elsewhere":true}'));
   const s = await serve((req, res) => {
@@ -399,23 +435,13 @@ test('a redirect within the same host is followed, and one to another host is re
       res.end();
     }
   });
-  const sameHost = createGuardedFetch(() => [`127.0.0.1:${s.port}`], { sameHostRedirects: true });
+  const sameHost = createGuardedFetch(() => [`127.0.0.1:${s.port}`]);
   const followed = await readLink(sameHost, new URL(`${s.base}/start`), never);
   assert.ok(followed.ok);
   assert.equal(followed.text, '{"here":true}');
 
   const refused = await readLink(sameHost, new URL(`${s.base}/elsewhere`), never);
-  assert.ok(!refused.ok && /redirects to 127\.0\.0\.1:\d+\. AutomCode reads only the address you gave/.test(refused.error));
+  assert.ok(!refused.ok && /redirects to 127\.0\.0\.1:\d+\. AutomCode only contacts the address you gave/.test(refused.error));
   assert.equal(other.hits(), 0, 'the other host was never contacted');
 });
 
-test('without sameHostRedirects, a redirect is followed as before', async () => {
-  const other = await serve((_req, res) => plain(res, 200, '{"elsewhere":true}'));
-  const s = await serve((_req, res) => {
-    res.writeHead(302, { location: `${other.base}/x` });
-    res.end();
-  });
-  const got = await readLink(createGuardedFetch(() => []), new URL(s.base), never);
-  assert.ok(got.ok);
-  assert.equal(got.text, '{"elsewhere":true}');
-});

@@ -1,9 +1,9 @@
 {
   "name": "automcode",
   "displayName": "AutomCode",
-  "description": "Local-first coding agent for VS Code. Runs against your own LLM server, no telemetry.",
-  "version": "0.5.0",
-  "publisher": "kjabbes",
+  "description": "A coding agent for VS Code that runs against your own LLM server. Any chat model, approvals for every change, no telemetry.",
+  "version": "0.6.0",
+  "publisher": "visualgate",
   "license": "MIT",
   "icon": "media/icon.png",
   "repository": {
@@ -624,11 +624,6 @@
           "minimum": 1,
           "maximum": 200,
           "description": "Model calls per request before AutomCode pauses and asks whether to go on."
-        },
-        "automcode.agent.textToolFallback": {
-          "type": "boolean",
-          "default": false,
-          "markdownDescription": "For models without native tool support: describe the tools in the prompt and read tool calls from the reply text. Less reliable than native tools. When off, AutomCode only chats with such models."
         },
         "automcode.skills.folder": {
           "type": "string",

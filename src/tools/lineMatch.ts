@@ -7,23 +7,12 @@ export class SlowPatternError extends Error {
   }
 }
 
-/** Finds the lines of a text that match. */
-export interface LineMatcher {
-  /** indices (from 0) of the lines of `text` that match */
-  match(text: string, signal?: AbortSignal): Promise<number[]>;
-  dispose(): void;
-}
-
-function matchLines(re: RegExp, text: string): number[] {
+/** The indices (from 0) of the lines of `text` that `re` matches. A plain-text query is escaped, so it can't backtrack and runs in place. */
+export function matchLines(re: RegExp, text: string): number[] {
   const hits: number[] = [];
   const lines = text.split('\n');
   for (let i = 0; i < lines.length; i++) if (re.test(lines[i])) hits.push(i);
   return hits;
-}
-
-/** A plain-text query: escaped, so it can't backtrack, and fast enough to run in place. */
-export function literalMatcher(re: RegExp): LineMatcher {
-  return { match: async (text) => matchLines(re, text), dispose: () => undefined };
 }
 
 /**
@@ -41,92 +30,67 @@ parentPort.on('message', ({ id, text }) => {
 });
 `;
 
-interface Waiting {
-  id: number;
-  resolve(hits: number[]): void;
-  reject(e: Error): void;
-}
-
 /**
  * A pattern from the model, matched in a worker thread: one like (a+)+$ can run for hours on a
- * single line, and the extension host must not hang meanwhile. When a file takes longer than
- * `limitMs`, the worker is ended and the match fails with SlowPatternError.
+ * single line, and the extension host must not hang meanwhile. One worker serves one search. When
+ * a file takes longer than `limitMs`, on Stop, or when the worker fails, the worker ends, and that
+ * match and every later one fail: the search stops there.
  */
-export class WorkerMatcher implements LineMatcher {
-  private worker?: Worker;
-  private waiting?: Waiting;
+export class WorkerMatcher {
+  private readonly worker: Worker;
+  private pending?: { id: number; resolve(hits: number[]): void; reject(e: Error): void };
+  private ended?: Error;
   private seq = 0;
 
   constructor(
-    private readonly re: RegExp,
+    re: RegExp,
     private readonly limitMs = 2000,
-  ) {}
-
-  private start(): Worker {
-    if (this.worker) return this.worker;
-    const worker = new Worker(WORKER_SOURCE, { eval: true, workerData: { source: this.re.source, flags: this.re.flags } });
+  ) {
+    this.worker = new Worker(WORKER_SOURCE, { eval: true, workerData: { source: re.source, flags: re.flags } });
     // an idle worker must not keep VS Code or a test run alive; a running match has its timer for that
-    worker.unref();
-    // a worker that was ended already must not answer for the next one
-    worker.on('message', (m: { id: number; hits: number[] }) => {
-      if (this.worker === worker && this.waiting?.id === m.id) this.waiting.resolve(m.hits);
+    this.worker.unref();
+    this.worker.on('message', (m: { id: number; hits: number[] }) => {
+      if (this.pending?.id === m.id) this.pending.resolve(m.hits);
     });
-    worker.on('error', (e) => {
-      if (this.worker === worker) this.waiting?.reject(e);
-    });
-    worker.on('exit', () => {
-      if (this.worker !== worker) return;
-      this.worker = undefined;
-      this.waiting?.reject(new Error('The search worker stopped.'));
-    });
-    this.worker = worker;
-    return worker;
+    this.worker.on('error', (e) => this.end(e));
+    this.worker.on('exit', () => this.end(new Error('The search worker stopped.')));
+  }
+
+  private end(why: Error): void {
+    this.ended ??= why;
+    this.pending?.reject(why);
+    void this.worker.terminate();
   }
 
   match(text: string, signal?: AbortSignal): Promise<number[]> {
     if (signal?.aborted) return Promise.reject(new Error('Stopped.'));
-    let worker: Worker;
-    try {
-      worker = this.start();
-    } catch (e) {
-      return Promise.reject(e instanceof Error ? e : new Error(String(e)));
-    }
+    if (this.ended) return Promise.reject(this.ended);
     const id = ++this.seq;
     return new Promise<number[]>((resolve, reject) => {
-      const done = (): void => {
+      const timer = setTimeout(() => this.end(new SlowPatternError(this.limitMs)), this.limitMs);
+      const onAbort = (): void => this.end(new Error('Stopped.'));
+      signal?.addEventListener('abort', onAbort, { once: true });
+      const settle = (): void => {
         clearTimeout(timer);
         signal?.removeEventListener('abort', onAbort);
-        this.waiting = undefined;
+        this.pending = undefined;
       };
-      const timer = setTimeout(() => {
-        done();
-        this.dispose();
-        reject(new SlowPatternError(this.limitMs));
-      }, this.limitMs);
-      const onAbort = (): void => {
-        done();
-        this.dispose();
-        reject(new Error('Stopped.'));
-      };
-      signal?.addEventListener('abort', onAbort, { once: true });
-      this.waiting = {
+      this.pending = {
         id,
         resolve: (hits) => {
-          done();
+          settle();
           resolve(hits);
         },
         reject: (e) => {
-          done();
+          settle();
           reject(e);
         },
       };
-      worker.postMessage({ id, text });
+      this.worker.postMessage({ id, text });
     });
   }
 
   dispose(): void {
-    const worker = this.worker;
-    this.worker = undefined;
-    void worker?.terminate();
+    this.end(new Error('The search is over.'));
   }
 }

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { callSignature, ConvMessage, ModelReply, runTurn, ToolRun, TurnHost } from '../src/agent/loop';
-import { announcesWork, looksLikePlan, NUDGE, systemPrompt } from '../src/agent/prompts';
+import { announcesWork, looksLikePlan, APPLY_NUDGE, NUDGE, systemPrompt } from '../src/agent/prompts';
 import { CHANGING_TOOLS, TOOL_SPECS, toolsFor } from '../src/agent/tools';
 import { parseTextToolCalls, TEXT_TOOL_MARKER, toTextConversation } from '../src/agent/toolText';
 import { normalizeToolName, parseLenient, validateCall } from '../src/agent/validate';
@@ -97,7 +97,24 @@ test('a ```tool block becomes a call and disappears from the visible text', () =
   const plainJson = '```json\n{"name": "Ada", "age": 36}\n```';
   assert.deepEqual(parseTextToolCalls(plainJson).calls, [], 'ordinary JSON is not a call');
   const broken = parseTextToolCalls(`${TEXT_TOOL_MARKER}\n{"name": "read_file", "arguments": \n\`\`\``);
-  assert.equal(broken.calls[0]?.name, 'invalid');
+  assert.equal(broken.calls[0]?.name, 'read_file', 'the name is recovered, so the model hears what was wrong');
+  assert.equal(typeof broken.calls[0]?.args, 'string');
+});
+
+test('the text format reads the shapes small models write, and runs only the first call', () => {
+  const readme = `${TEXT_TOOL_MARKER}\n{"name": "write_file", "arguments": {"path": "README.md", "content": "# App\\n\\n\`\`\`sh\\nnpm test\\n\`\`\`\\n"}}\n\`\`\``;
+  assert.deepEqual(parseTextToolCalls(readme).calls, [{ name: 'write_file', args: { path: 'README.md', content: '# App\n\n\`\`\`sh\nnpm test\n\`\`\`\n' } }], 'a fence inside the content');
+  const oneLine = 'Reading.\n\`\`\`tool {"name": "read_file", "arguments": {"path": "a.ts"}}\`\`\`';
+  assert.deepEqual(parseTextToolCalls(oneLine), { visible: 'Reading.', calls: [{ name: 'read_file', args: { path: 'a.ts' } }] });
+  const tagged = 'Let me look.\n<tool_call>\n{"name": "list_files", "arguments": {"path": "src"}}\n</tool_call>';
+  assert.deepEqual(parseTextToolCalls(tagged), { visible: 'Let me look.', calls: [{ name: 'list_files', args: { path: 'src' } }] });
+  const bare = '{"function": {"name": "read_file", "arguments": "{\\"path\\": \\"b.ts\\"}"}}';
+  assert.deepEqual(parseTextToolCalls(bare).calls, [{ name: 'read_file', args: { path: 'b.ts' } }], 'a bare object, arguments as a string');
+  const invented = `${TEXT_TOOL_MARKER}\n{"name": "read_file", "arguments": {"path": "a.ts"}}\n\`\`\`\n[Result of read_file]\nmade up\n${TEXT_TOOL_MARKER}\n{"name": "delete_file", "arguments": {"path": "a.ts"}}\n\`\`\``;
+  assert.deepEqual(parseTextToolCalls(invented).calls, [{ name: 'read_file', args: { path: 'a.ts' } }], 'an invented result and a second block never run');
+  const rawNewline = `${TEXT_TOOL_MARKER}\n{"name": "write_file", "arguments": {"path": "a.txt", "content": "one\ntwo"}}\n\`\`\``;
+  assert.deepEqual(parseTextToolCalls(rawNewline).calls, [{ name: 'write_file', args: { path: 'a.txt', content: 'one\ntwo' } }], 'a raw line break inside a string');
+  assert.deepEqual(parseTextToolCalls('{"name": "Ada", "arguments": {"x": 1}}').calls, [], 'a bare object needs a known tool');
 });
 
 test('tool messages become text for models without tool messages', () => {
@@ -116,6 +133,7 @@ test('tool messages become text for models without tool messages', () => {
 
 test('streaming text hides a tool block as soon as it starts', () => {
   assert.equal(stripToolBlocks('Reading now.\n```tool\n{"name": "rea'), 'Reading now.');
+  assert.equal(stripToolBlocks('Reading now.\n<tool_call>\n{"name": "rea'), 'Reading now.');
   assert.deepEqual(visibleText('<think>hmm</think>Hello'), { text: 'Hello', thinking: false });
   assert.deepEqual(visibleText('<think>still thinking'), { text: '', thinking: true });
 });
@@ -243,6 +261,18 @@ test('one nudge when Build only announces work', async () => {
     r.remembered.filter((m) => m.role === 'user').map((m) => m.content),
     [NUDGE],
   );
+});
+
+test('one nudge when a Build reply shows code but changed nothing', async () => {
+  const code = 'Here is the fix:\n```ts\nexport const x = 1;\n```';
+  const r = await loop({ replies: [reply(code), reply(code)] });
+  assert.equal(r.modelCalls, 2, 'nudged once, not twice');
+  assert.deepEqual(
+    r.remembered.filter((m) => m.role === 'user').map((m) => m.content),
+    [APPLY_NUDGE],
+  );
+  const ask = await loop({ mode: 'ask', replies: [reply(code)] });
+  assert.equal(ask.modelCalls, 1, 'Ask may show code');
 });
 
 test('a plan reply in Plan mode gets the plan card', async () => {

@@ -1,11 +1,11 @@
 import type { ChatMessage } from '../providers/types';
 import type { ToolName } from '../ui/protocol';
 import { TOOL_SPECS } from './tools';
-import { parseLenient } from './validate';
+import { normalizeToolName, parseLenient } from './validate';
 
 /**
- * The text tool format, for models without native tool calling (setting agent.textToolFallback).
- * The tools are described in the system prompt; the model answers with one fenced block:
+ * The text tool format, for models without native tool calling: the tools are described in the
+ * system prompt, and the model answers with one fenced block:
  *
  *   ```tool
  *   {"name": "read_file", "arguments": {"path": "src/app.ts"}}
@@ -40,30 +40,71 @@ export interface ParsedText {
   calls: { name: string; args: unknown }[];
 }
 
-/** Finds ```tool blocks (and ```json blocks shaped like a tool call) in a reply. */
-export function parseTextToolCalls(text: string): ParsedText {
-  const calls: { name: string; args: unknown }[] = [];
-  let visible = text;
-  const re = /```(tool|json)[ \t]*\r?\n([\s\S]*?)(?:```|$)/g;
-  for (const m of text.matchAll(re)) {
-    const tagged = m[1] === 'tool';
-    let value: unknown;
+type RawCall = { name: string; args: unknown };
+
+const TOOL_NAMES = new Set(Object.keys(TOOL_SPECS));
+
+/**
+ * The call in a parsed value: name, tool or function.name, with arguments, args, parameters or
+ * function.arguments. Outside a ```tool block (`strict`) only a known tool with an object of
+ * arguments counts, so ordinary JSON in an answer stays text.
+ */
+function callOf(value: unknown, strict: boolean): RawCall | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const o = value as Record<string, unknown>;
+  const fn = o.function && typeof o.function === 'object' ? (o.function as Record<string, unknown>) : undefined;
+  const name = [o.name, o.tool, fn?.name].find((n): n is string => typeof n === 'string');
+  if (!name) return undefined;
+  let args = o.arguments ?? o.args ?? o.parameters ?? fn?.arguments ?? fn?.parameters;
+  if (typeof args === 'string') {
     try {
-      value = parseLenient(m[2]);
+      args = parseLenient(args);
     } catch {
-      if (tagged) {
-        calls.push({ name: 'invalid', args: m[2] });
-        visible = visible.replace(m[0], '');
-      }
-      continue;
+      // validateCall says the arguments aren't valid JSON
     }
-    const obj = value as { name?: unknown; tool?: unknown; arguments?: unknown; args?: unknown; parameters?: unknown };
-    const name = typeof obj?.name === 'string' ? obj.name : typeof obj?.tool === 'string' ? obj.tool : undefined;
-    if (!name || (!tagged && obj.arguments === undefined)) continue;
-    calls.push({ name, args: obj.arguments ?? obj.args ?? obj.parameters ?? {} });
-    visible = visible.replace(m[0], '');
   }
-  return { visible: visible.trim(), calls };
+  if (strict && (!TOOL_NAMES.has(normalizeToolName(name)) || !args || typeof args !== 'object' || Array.isArray(args))) return undefined;
+  return { name, args: args ?? {} };
+}
+
+function tryCall(raw: string, strict: boolean): RawCall | undefined {
+  try {
+    return callOf(parseLenient(raw), strict);
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Finds the first tool call in a reply: a ```tool block, a ```json block shaped like a call,
+ * <tool_call> tags, or a reply that is one JSON object. Only that call runs; everything after it is
+ * dropped, so an invented "[Result of …]" or a second block never counts. A block runs to the first
+ * closing fence after which its JSON parses, so a fence inside a string (a README) doesn't cut it.
+ */
+export function parseTextToolCalls(text: string): ParsedText {
+  for (const m of text.matchAll(/```(tool|json)\b[ \t]*\r?\n?/g)) {
+    const strict = m[1] !== 'tool';
+    const start = m.index + m[0].length;
+    const visible = text.slice(0, m.index).trim();
+    const ends: number[] = [];
+    for (let end = text.indexOf('```', start); end >= 0; end = text.indexOf('```', end + 3)) ends.push(end);
+    for (const end of [...ends, text.length]) {
+      const call = tryCall(text.slice(start, end), strict);
+      if (call) return { visible, calls: [call] };
+    }
+    if (strict) continue;
+    // a broken ```tool block: its name if it can be found, so the model hears what was wrong
+    const body = text.slice(start, ends[0] ?? text.length);
+    const name = /"(?:name|tool)"\s*:\s*"([^"]+)"/.exec(body)?.[1] ?? 'invalid';
+    return { visible, calls: [{ name, args: body }] };
+  }
+  const tag = /<tool_call>\s*([\s\S]*?)\s*(?:<\/tool_call>|$)/.exec(text);
+  const tagged = tag ? tryCall(tag[1], true) : undefined;
+  if (tag && tagged) return { visible: text.slice(0, tag.index).trim(), calls: [tagged] };
+  const whole = text.trim();
+  const bare = whole.startsWith('{') && whole.endsWith('}') ? tryCall(whole, true) : undefined;
+  if (bare) return { visible: '', calls: [bare] };
+  return { visible: whole, calls: [] };
 }
 
 /** The conversation for a model without tool messages: calls as ```tool blocks, results as user messages. */
@@ -71,7 +112,7 @@ export function toTextConversation(messages: ChatMessage[]): ChatMessage[] {
   const out: ChatMessage[] = [];
   const push = (m: ChatMessage): void => {
     const last = out[out.length - 1];
-    if (last && last.role === m.role && m.role !== 'tool' && last.role !== 'tool') last.content += `\n\n${m.content}`;
+    if (last && last.role === m.role) last.content += `\n\n${m.content}`;
     else out.push({ ...m });
   };
   for (const m of messages) {

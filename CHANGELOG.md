@@ -1,8 +1,18 @@
 # Changelog
 
-## Unreleased (0.6.0, in progress)
-Security review and fixes; the Skills work follows in the same release.
-- **Skills (Agent Skills, SKILL.md):** one folder per skill, set in `automcode.skills.folder`. A Skills switch in the chat (on by default; turning it on asks for the folder when none is set) adds the skills that fit each message: an AI step picks them, and a skill picked with `@` is added to every message of the chat. Text-only models get skills too. New tool `read_skill` reads a skill, or one file in its `references`, `assets` or `scripts` folder, read only. Skill text is masked like any other file.
+## 0.6.0
+Skills, every model gets the tools, small contexts, and a security review.
+- **New extension ID:** `visualgate.automcode` (it was `kjabbes.automcode`). VS Code sees it as a new extension, so uninstall the old one first, then set your API keys again. Your `automcode.*` settings stay.
+- **Skills (Agent Skills, SKILL.md):** one folder per skill, set in `automcode.skills.folder`. A Skills switch in the chat (off by default; turning it on asks for the folder when none is set) adds the skills that fit each message: an AI step picks them, and a skill picked with `@` is added to every message of the chat. The AI step reads loose replies from small models, asks at temperature 0 with a short cap, and runs only while a skill is left to pick. New tool `read_skill` reads a skill or any file of its folder, except files that may hold secrets; it is offered only while the chat has skills. Skill text and descriptions are masked like any other file.
+- **Every model gets the tools.** A model without native tool calls always uses the text format; `automcode.agent.textToolFallback` is gone. The parser reads `tool` and `json` blocks, `<tool_call>` tags and plain JSON, and a call shows as its tool row.
+- **More servers work:** chat templates without a system role, replies that come in one piece, reasoning in its own field, errors sent with HTTP 200, llama-server's `n_ctx` and LM Studio's loaded context, Ollama names without `:latest`, and Add LLM Server for `/v1/messages` URLs.
+- **Small contexts:** pinned files, `AUTOMCODE.md` and links share a quarter of the context; skills get their own shares. `read_file` stops where the budget ends and says where to read on, command output keeps its end, and any longer result is cut. A server that refuses a prompt as too long teaches AutomCode its context size, which then compacts and asks once more. In one long request, older tool results shrink to one line.
+- **Output limit:** a tool call cut off at the server's output limit isn't run; the model is told to write large files in parts.
+- **Build:** a reply that only shows code, with no tool run, gets one nudge to apply it.
+- **Auto** is a circled A (Ⓐ) next to Send: muted for Manual, the accent colour for Auto.
+- **Transcripts:** a new `.automcode/` folder gets its own `.gitignore`, so the `.gitignore` card is gone. Open code blocks are closed by their own kind of fence, in user messages and handoffs too.
+- **Redirects:** every request follows redirects only on the host it was sent to.
+- **Summaries** use the server entry's temperature.
 - **Host environment:** the OS, the shell and the common tools found on PATH go into the system prompt, names only.
 - **Commands in Auto:** a character outside plain ASCII asks, because PowerShell reads curly quotes and dashes as quotes and parameters. Parentheses and commas count as shell syntax, so `dir (rm …)` asks. `--output` and `git -O` ask. `node --version --run x` asks: a version check takes no other argument. A bare file name outside a narrower focus asks, as a link does.
 - **Build and test commands** (`npm test`, `npm run build`, `dotnet test`, `npx tsc --noEmit`) are no longer in the default Auto list: they run the project's own code. List them in `automcode.auto.safeCommands` to let Auto run them.

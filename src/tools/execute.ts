@@ -16,14 +16,14 @@ import { isBinaryBuffer, renderTree, walk } from '../context/tree';
 import type { CheckpointStore } from '../edits/checkpoints';
 import { summarizeDiff } from '../edits/diff';
 import { applyEdits } from '../edits/matcher';
-import { countLines, decodeText, encodeText, findPlaceholders, toLf } from '../edits/text';
+import { countLines, decodeText, encodeText, findMaskedLines, findPlaceholders, toLf } from '../edits/text';
 import { classifyCommand, classifyDiagCommand, CommandPolicy, DIAG_COMMANDS, PathCheck, Verdict } from '../exec/policy';
 import { runCommand } from '../exec/run';
-import { classifyHost, NetFetch } from '../net/guard';
-import { isSensitiveFile, maskSecrets, maskSecretsKeepingLines } from '../secrets/filter';
-import { bodyForModel, escapeTags, MAX_FILE, parseSkill, scanSkills, skillFileAllowed } from '../skills/skills';
+import { classifyHost, createGuardedFetch, isAllowlisted } from '../net/guard';
+import { isSensitiveFile, MASK, maskSecrets, maskSecretsKeepingLines } from '../secrets/filter';
+import { bodyForModel, escapeTags, MAX_FILE, parseSkill, scanSkills } from '../skills/skills';
 import type { Approval, ToolItem } from '../ui/protocol';
-import { LineMatcher, literalMatcher, SlowPatternError, WorkerMatcher } from './lineMatch';
+import { matchLines, SlowPatternError, WorkerMatcher } from './lineMatch';
 
 /** What only VS Code can do. Tests run without it. */
 export interface HostHooks {
@@ -42,23 +42,9 @@ export interface Decision {
   text?: string;
 }
 
-/** What a chat keeps for links: the ones read so far, and the hosts allowed for this chat only. */
-export interface LinkAccess {
-  /** a link read earlier in this chat, by its address */
-  cached(link: string): LoadedLink | undefined;
-  /** every link read in this chat */
-  loaded(): LoadedLink[];
-  /** keeps a link for the rest of the chat */
-  store(link: string, loaded: LoadedLink): void;
-  /** the host needs no question: the settings allow it, or it was allowed for this chat */
-  allowed(link: URL): boolean;
-  /** "Allow for this chat" */
-  allowChat(host: string): void;
-  /** the guarded GET for one link; the link's host is allowed for that call, and redirects stay on that host */
-  fetcher(host: string): NetFetch;
-}
-
 export interface ToolEnv {
+  /** about a quarter of the model's context, in characters: no single result may fill it */
+  resultChars: number;
   /** project root: relative paths and commands start here */
   base: string;
   /** false in an untrusted workspace: executeTool then runs nothing, whichever tool was asked for */
@@ -73,7 +59,12 @@ export interface ToolEnv {
   /** Diag mode: nothing is changed, and only the commands of classifyDiagCommand run */
   readOnly: boolean;
   /** links read in this chat, and the guarded GET for a link */
-  links: LinkAccess;
+  /** the links read in this chat, by address: read_link adds to it */
+  links: Map<string, LoadedLink>;
+  /** hosts allowed for this chat only ("Allow for this chat"); read_link adds to it */
+  chatHosts: Set<string>;
+  /** the hosts the settings allow */
+  allowedHosts: readonly string[];
   shell: 'powershell' | 'pwsh';
   excludes: readonly string[];
   newFileEol: '\n' | '\r\n';
@@ -106,6 +97,8 @@ export interface ToolOutcome {
 }
 
 const MAX_READ_LINES = 400;
+/** read_file cuts a longer line, such as a minified bundle's, after masking */
+const MAX_LINE_CHARS = 2000;
 const MAX_FILE_BYTES = 20 * 1024 * 1024;
 const MAX_SEARCH_FILE_BYTES = 1024 * 1024;
 const MAX_HITS = 50;
@@ -221,10 +214,22 @@ async function readFileTool(args: ToolArgs['read_file'], env: ToolEnv): Promise<
   if (total === 0) return { content: `${r.rel} is empty.`, state: 'done', meta: 'empty' };
   const offset = Math.min(Math.max(args.offset ?? 1, 1), total);
   const limit = Math.min(Math.max(args.limit ?? MAX_READ_LINES, 1), MAX_READ_LINES);
-  const slice = lines.slice(offset - 1, offset - 1 + limit);
+  // the result budget ends a read too, so one file can't fill the context; the offset note stays exact
+  const slice: string[] = [];
+  let used = 0;
+  for (const l of lines.slice(offset - 1, offset - 1 + limit)) {
+    const size = Math.min(l.length, MAX_LINE_CHARS) + 1;
+    if (slice.length > 0 && used + size > env.resultChars) break;
+    slice.push(l);
+    used += size;
+  }
   const end = offset - 1 + slice.length;
   const masked = maskSecrets(slice.join('\n'));
-  let content = `${r.rel} (lines ${offset}-${end} of ${total})\n${masked.text}`;
+  const shown = masked.text
+    .split('\n')
+    .map((l) => (l.length > MAX_LINE_CHARS ? `${l.slice(0, MAX_LINE_CHARS)}… [line cut at ${MAX_LINE_CHARS} of ${l.length} characters]` : l))
+    .join('\n');
+  let content = `${r.rel} (lines ${offset}-${end} of ${total})\n${shown}`;
   if (end < total) content += `\n[Lines ${end + 1}-${total} not shown. Call read_file with offset=${end + 1} to read on.]`;
   if (masked.count) content += `\n[${plural(masked.count, 'secret value')} masked.]`;
   const partial = offset > 1 || end < total;
@@ -270,7 +275,7 @@ async function searchCodeTool(args: ToolArgs['search_code'], env: ToolEnv): Prom
   let skippedSensitive = 0;
   const deadline = Date.now() + 15_000;
   // a pattern from the model runs in a worker, so one that backtracks forever can't hang VS Code
-  const matcher: LineMatcher = args.regex ? new WorkerMatcher(re) : literalMatcher(re);
+  const worker = args.regex ? new WorkerMatcher(re) : undefined;
   const searchFile = async (abs: string): Promise<void> => {
     if (isSensitiveFile(abs)) {
       skippedSensitive++;
@@ -284,7 +289,7 @@ async function searchCodeTool(args: ToolArgs['search_code'], env: ToolEnv): Prom
     // The search runs on the masked text: a query can't learn a secret from which lines match, and
     // the line numbers still point at the right lines.
     const text = maskSecretsKeepingLines(original);
-    const found = await matcher.match(text, env.signal);
+    const found = worker ? await worker.match(text, env.signal) : matchLines(re, text);
     if (found.length === 0) return;
     const lines = text.split('\n');
     const originals = original.split('\n');
@@ -324,15 +329,14 @@ async function searchCodeTool(args: ToolArgs['search_code'], env: ToolEnv): Prom
     }
     return fail(`The search failed: ${e instanceof Error ? e.message : String(e)}`);
   } finally {
-    matcher.dispose();
+    worker?.dispose();
   }
-  const masked = { text: hits.join('\n'), count: maskedHits };
-  let content = hits.length ? masked.text : `No matches for "${args.query}".`;
+  let content = hits.length ? hits.join('\n') : `No matches for "${args.query}".`;
   if (more) content += `\n[${MAX_HITS} of ${MAX_HITS + more} hits shown. Narrow the query or the path.]`;
   if (skippedSensitive) content += `\n[${plural(skippedSensitive, 'file')} that may hold secrets ${skippedSensitive === 1 ? 'was' : 'were'} not searched.]`;
-  if (masked.count) content += `\n[${plural(masked.count, 'secret value')} masked.]`;
+  if (maskedHits) content += `\n[${plural(maskedHits, 'secret value')} masked.]`;
   const total = hits.length + more;
-  return { content, state: 'done', meta: total === 0 ? 'no matches' : plural(total, 'hit'), masked: masked.count };
+  return { content, state: 'done', meta: total === 0 ? 'no matches' : plural(total, 'hit'), masked: maskedHits };
 }
 
 async function askUserTool(args: ToolArgs['ask_user'], env: ToolEnv): Promise<ToolOutcome> {
@@ -364,8 +368,20 @@ interface Change {
   format: { eol: '\n' | '\r\n'; bom: boolean };
 }
 
-/** Shows the diff card when needed, then writes the file with a checkpoint for Undo. */
+/**
+ * Refuses new text that would lose what it stands for, then shows the diff card when needed and
+ * writes the file with a checkpoint for Undo.
+ */
 async function applyChange(c: Change, env: ToolEnv): Promise<ToolOutcome> {
+  const placeholder = findPlaceholders(c.afterText, c.beforeText)[0];
+  if (placeholder) {
+    return fail(`Refused: "${placeholder}" stands for code that was left out, and writing it would lose that code. Write the actual code. To change only part of a file, use replace_in_file: the lines outside its search text stay as they are.`, 'placeholder');
+  }
+  // in Auto inside the focus there is no card, so without this check the mask would overwrite the real secret unseen
+  const masked = findMaskedLines(c.afterText, c.beforeText)[0];
+  if (masked) {
+    return fail(`Refused: "${masked}" contains ${MASK}, the mark for a secret value you weren't shown, and writing it would put the mark in place of the real value. Don't write lines with ${MASK}: change only the other lines with replace_in_file.`, 'masked');
+  }
   const isNew = c.before === undefined;
   const sum = summarizeDiff(c.beforeText, c.afterText);
   const meta = isNew ? `new · ${plural(countLines(c.afterText), 'line')}` : `+${sum.added} −${sum.removed}`;
@@ -390,7 +406,8 @@ async function applyChange(c: Change, env: ToolEnv): Promise<ToolOutcome> {
     const strip = (e: string): string => e.replace(/^line \d+: /, '');
     const now = await env.hooks.errors(c.abs, true).catch(() => []);
     const fresh = now.filter((e) => !errorsBefore.some((b) => strip(b) === strip(e))).slice(0, 20);
-    if (fresh.length) content += `\nErrors reported for ${c.rel} after the change:\n${fresh.join('\n')}`;
+    // a diagnostic can quote the code it is about, a secret value included
+    if (fresh.length) content += `\nErrors reported for ${c.rel} after the change:\n${maskSecrets(fresh.join('\n')).text}`;
   }
   return { content, state: 'done', meta, checkpoint };
 }
@@ -406,16 +423,14 @@ async function replaceInFileTool(args: ToolArgs['replace_in_file'], env: ToolEnv
   const buf = await readFile(r.abs);
   const dec = decodeText(buf);
   if (!dec.ok) return fail(dec.reason);
-  const result = applyEdits(dec.text, args.edits);
+  // a miss shows the lines closest to the search text, but none of a file that may hold secrets:
+  // the model hasn't been shown them, and only read_file asks the user first
+  const result = applyEdits(dec.text, args.edits, !(await mayHoldSecrets(r.abs)));
   if (!result.ok) {
     const which = args.edits.length > 1 ? `Edit ${result.index + 1} of ${args.edits.length}` : 'The edit';
     return fail(`${which} failed in ${r.rel}: ${result.error}\nNothing was changed. Read the file again and copy the search text exactly.`, 'no match');
   }
   if (result.text === dec.text) return fail(`The edits leave ${r.rel} unchanged.`, 'no change');
-  const placeholders = findPlaceholders(result.text, dec.text);
-  if (placeholders.length) {
-    return fail(`Refused: the new text contains "${placeholders[0]}", which would delete code. Write the actual code.`, 'placeholder');
-  }
   return applyChange({ abs: r.abs, rel: r.rel, before: buf, beforeText: dec.text, afterText: result.text, format: dec }, env);
 }
 
@@ -427,8 +442,6 @@ async function writeFileTool(args: ToolArgs['write_file'], env: ToolEnv): Promis
   let afterText = toLf(args.content);
   if (!st) {
     env.update({ title: `Create ${r.rel}` });
-    const placeholders = findPlaceholders(afterText, '');
-    if (placeholders.length) return fail(`Refused: the file contains "${placeholders[0]}". Write the complete content.`, 'placeholder');
     return applyChange({ abs: r.abs, rel: r.rel, before: undefined, beforeText: '', afterText, format: { eol: env.newFileEol, bom: false } }, env);
   }
   env.update({ title: `Rewrite ${r.rel}` });
@@ -439,10 +452,6 @@ async function writeFileTool(args: ToolArgs['write_file'], env: ToolEnv): Promis
   if (!dec.ok) return fail(dec.reason);
   if (dec.text.endsWith('\n') && afterText !== '' && !afterText.endsWith('\n')) afterText += '\n';
   if (afterText === dec.text) return { content: `${r.rel} already has exactly this content.`, state: 'done', meta: 'no change' };
-  const placeholders = findPlaceholders(afterText, dec.text);
-  if (placeholders.length) {
-    return fail(`Refused: the new content contains "${placeholders[0]}", which would delete code. Write the complete file, or use replace_in_file.`, 'placeholder');
-  }
   return applyChange({ abs: r.abs, rel: r.rel, before: buf, beforeText: dec.text, afterText, format: dec }, env);
 }
 
@@ -504,10 +513,11 @@ async function runCommandTool(args: ToolArgs['run_command'], env: ToolEnv): Prom
   });
   clearTimeout(timer);
   if (res.error) return fail(res.error);
+  // masked first, then cut to the result budget: the model gets the end, and no secret half-masked
   const masked = maskSecrets(res.output.trimEnd());
-  const output = masked.text || '(no output)';
+  const output = masked.text.slice(-env.resultChars) || '(no output)';
   const details = masked.text.slice(-20_000) || '(no output)';
-  const note = res.truncated ? ' (only the end of the output is shown)' : '';
+  const note = res.truncated || masked.text.length > env.resultChars ? ' (only the end of the output is shown)' : '';
   if (res.stopped) return { content: `Stopped by the user. Output so far:\n${output}`, state: 'stopped', meta: 'stopped', details, masked: masked.count };
   if (res.timedOut) {
     return { content: `The command didn't finish within ${COMMAND_TIMEOUT_MS / 60000} minutes and was stopped. Output so far${note}:\n${output}`, state: 'error', meta: 'timed out', details, masked: masked.count };
@@ -516,8 +526,8 @@ async function runCommandTool(args: ToolArgs['run_command'], env: ToolEnv): Prom
 }
 
 /**
- * read_skill: the full text of a skill, or one file in its references, assets or scripts folder.
- * Read only. A file must stay inside the skill folder, be text, and be at most 64 KB; it is masked
+ * read_skill: the full text of a skill, or one file of its folder. Read only. A file must stay
+ * inside the skill folder, be text, at most 64 KB, and not hold secrets by its name; it is masked
  * like any other file the model reads, and a script is shown, never run.
  */
 async function readSkillTool(args: ToolArgs['read_skill'], env: ToolEnv): Promise<ToolOutcome> {
@@ -530,14 +540,17 @@ async function readSkillTool(args: ToolArgs['read_skill'], env: ToolEnv): Promis
     const parsed = parseSkill(text);
     return { content: bodyForModel('body' in parsed ? parsed.body : text), state: 'done', meta: skill.name };
   }
-  if (!skillFileAllowed(args.path)) return fail('A skill file must be in references/, assets/ or scripts/.', 'not allowed');
+  const problem = pathProblem(args.path);
+  if (problem) return fail(problem, 'not allowed');
   const target = path.resolve(skill.dir, args.path);
+  if (!isInside(target, skill.dir)) return fail(`${args.path} is not a file of the skill ${skill.name}.`, 'not found');
   // the real place on disk must still be inside the skill: a link out of it is refused
   const real = realPathOrUndefined(target);
   const root = realpathSync.native(skill.dir);
   if (!real || !isInside(real, root)) return fail(`${args.path} is not a file of the skill ${skill.name}.`, 'not found');
   const st = await statOrUndefined(real);
   if (!st || !st.isFile()) return fail(`${args.path} is not a file.`, 'not found');
+  if (isSensitiveFile(real)) return fail(`${args.path} may hold secrets, so it isn't sent.`, 'not shared');
   if (st.size > MAX_FILE) return fail(`${args.path} is larger than 64 KB.`, 'too large');
   const buf = await readFile(real);
   if (isBinaryBuffer(buf)) return fail(`${args.path} is a binary file.`, 'binary');
@@ -571,7 +584,7 @@ const addressOf = (loaded: LoadedLink): string => (loaded.kind === 'api' ? loade
 async function readLinkTool(args: ToolArgs['read_link'], env: ToolEnv): Promise<ToolOutcome> {
   let given = args.url?.trim();
   if (!given) {
-    const known = env.links.loaded();
+    const known = [...env.links.values()];
     if (known.length === 1) given = addressOf(known[0]);
     else if (known.length === 0) return fail('Give the link to read: the address that starts with http:// or https://.', 'no link');
     else return fail(`Several links are read in this chat: ${known.map(addressOf).join(', ')}. Give the link to use.`, 'no link');
@@ -588,23 +601,24 @@ async function readLinkTool(args: ToolArgs['read_link'], env: ToolEnv): Promise<
     return fail(`${link.host} is a public address, and public addresses need https. Give the https link.`, 'not read');
   }
 
-  let loaded = env.links.cached(link.href);
+  let loaded = env.links.get(link.href);
   if (!loaded) {
-    if (env.links.loaded().length >= MAX_LINKS_PER_CHAT) {
+    if (env.links.size >= MAX_LINKS_PER_CHAT) {
       return fail(`This chat already has ${MAX_LINKS_PER_CHAT} links read. Start a New chat to read another.`, 'limit');
     }
-    if (!env.links.allowed(link)) {
+    if (!env.chatHosts.has(link.host) && !isAllowlisted(link, env.allowedHosts)) {
       const d = await env.ask({ type: 'network', url: link.href, host: link.host, kind: classifyHost(link.hostname) });
       if (d.choice === 'stop') return stopped();
       if (d.choice === 'deny') return { content: `The user didn't allow reading ${link.href}.`, state: 'rejected', meta: 'not read' };
-      if (d.choice === 'chat') env.links.allowChat(link.host);
+      if (d.choice === 'chat') env.chatHosts.add(link.host);
     }
-    const got = await readLink(env.links.fetcher(link.host), link, env.signal);
+    // the link's host is allowed for this one read, and redirects stay on it
+    const got = await readLink(createGuardedFetch(() => [...env.allowedHosts, ...env.chatHosts, link.host]), link, env.signal);
     if (!got.ok) return got.stopped ? stopped() : fail(got.error, 'not read');
     const classified = classifyLink(got.text, got.contentType, link, got.bytes);
     if (!classified.ok) return fail(classified.error, 'not read');
     loaded = classified.loaded;
-    env.links.store(link.href, loaded);
+    env.links.set(link.href, loaded);
   }
   env.update({ title: readTitle(loaded) });
   return loaded.kind === 'api' ? apiAnswer(loaded.api, args) : pageAnswer(loaded.page, args);
@@ -613,9 +627,6 @@ async function readLinkTool(args: ToolArgs['read_link'], env: ToolEnv): Promise<
 function apiAnswer(api: LoadedApi, args: ToolArgs['read_link']): ToolOutcome {
   const op = args.operation?.trim();
   const schema = args.schema?.trim();
-  if ((op || schema) && api.kind === 'json') {
-    return fail('This link holds a JSON answer, not an API description, so it has no operations or schemas. read_link without operation shows its shape.', 'no operations');
-  }
   let text: string;
   let meta: string;
   if (op) {
@@ -630,7 +641,7 @@ function apiAnswer(api: LoadedApi, args: ToolArgs['read_link']): ToolOutcome {
     meta = `schema ${name}`;
   } else {
     text = outlineText(api, args.filter?.trim() || undefined);
-    meta = api.kind === 'json' ? 'JSON answer' : `${api.format} · ${api.operations.length} operations`;
+    meta = `${api.format} · ${api.operations.length} operations`;
   }
   const pageArgs = args.part !== undefined || args.section?.trim() || args.find?.trim();
   const note = pageArgs ? 'part, section and find work on web pages; for an API description use operation, schema or filter.\n\n' : '';
@@ -666,8 +677,10 @@ function pageAnswer(page: LoadedPage, args: ToolArgs['read_link']): ToolOutcome 
     text = `${pageOverview(page)}\n\n${'problem' in first ? first.problem : first.text}`;
     meta = `${parts} ${parts === 1 ? 'part' : 'parts'} · ${page.chars} characters`;
   }
-  const masked = maskSecrets(note + text);
-  return { content: masked.text, state: 'done', meta, details: masked.text, masked: masked.count || undefined };
+  const masked = maskSecrets(note + text).text;
+  // the page text was masked when it was read, so the row counts the masked values in this answer
+  const count = masked.split(MASK).length - 1;
+  return { content: masked, state: 'done', meta, details: masked, masked: count || undefined };
 }
 
 export async function executeTool(call: ValidCall, env: ToolEnv): Promise<ToolOutcome> {

@@ -1,14 +1,16 @@
 import { classifyHost, NetFetch } from '../net/guard';
-import { joinUrl, toProviderError } from './http';
-import { AnthropicProvider } from './anthropic';
+import { hostOf, joinUrl, toProviderError } from './http';
+import { AnthropicProvider, API_VERSION } from './anthropic';
 import { OllamaProvider } from './ollama';
 import { OpenAiProvider } from './openai';
-import { ApiStyle, apiUrl, Endpoint, Flavor, Provider } from './types';
+import { ApiStyle, apiUrl, Endpoint, Flavor, objectOf, Provider } from './types';
 
 /** Ollama, LM Studio, llama.cpp (current default), llama.cpp (Docker / older default). */
 export const DEFAULT_PORTS = [11434, 1234, 9931, 8080];
 const LOOPBACK_PROBE_MS = 1500;
 const OTHER_PROBE_MS = 5000;
+/** A URL without an API path never tries the Anthropic Messages API, so the messages name its URL. */
+const MESSAGES_URL = '…/v1/messages';
 
 /** Where to look and which API to expect. */
 export interface ProbeTarget {
@@ -38,10 +40,6 @@ export function createProvider(endpoint: Endpoint, net: NetFetch, apiKey?: strin
   }
 }
 
-function isObject(v: unknown): v is Record<string, unknown> {
-  return typeof v === 'object' && v !== null;
-}
-
 async function get(net: NetFetch, url: string, timeoutMs: number, headers: Record<string, string>) {
   const res = await net(url, { headers, signal: AbortSignal.timeout(timeoutMs) });
   let json: unknown;
@@ -54,15 +52,7 @@ async function get(net: NetFetch, url: string, timeoutMs: number, headers: Recor
   } else {
     await res.body?.cancel().catch(() => undefined);
   }
-  return { ok: res.ok, status: res.status, json };
-}
-
-function hostOf(url: string): string {
-  try {
-    return new URL(url).host;
-  } catch {
-    return url;
-  }
+  return { ok: res.ok, status: res.status, json: objectOf(json) };
 }
 
 /** Probe timeout: short on this computer, longer for servers that may sit behind TLS and a proxy. */
@@ -85,19 +75,21 @@ export async function probeServer(net: NetFetch, target: ProbeTarget, opts: { ke
   const host = hostOf(base);
   const bearer: Record<string, string> = key ? { authorization: `Bearer ${key}` } : {};
   const found = (s: ApiStyle, flavor: Flavor): ProbeOutcome => ({ endpoint: { baseUrl: base, style: s, flavor, apiPrefix } });
-  const denied = (): ProbeOutcome => ({ needsKey: true, problem: key ? `${host} refused the API key.` : `${host} needs an API key.` });
+  // without an API in the URL the key went as a Bearer token, but Anthropic Messages servers want x-api-key
+  const refused = `${host} refused the API key.${style === 'auto' ? ` If it speaks the Anthropic Messages API, use its ${MESSAGES_URL} URL.` : ''}`;
+  const denied = (): ProbeOutcome => ({ needsKey: true, problem: key ? refused : `${host} needs an API key.` });
   const modelsUrl = apiUrl({ baseUrl: base, style: 'openai', flavor: 'openai', apiPrefix }, '/models');
   try {
     if (style === 'ollama' || !styleFixed) {
       const r = await get(net, joinUrl(base, '/api/tags'), timeoutMs, bearer);
-      if (r.ok && isObject(r.json) && Array.isArray(r.json.models)) return found('ollama', 'ollama');
+      if (r.ok && Array.isArray(r.json?.models)) return found('ollama', 'ollama');
       if (style === 'ollama') {
         if (r.status === 401 || r.status === 403) return denied();
         return { problem: `${host} answered (${r.status}), but not like an Ollama server.` };
       }
     }
     if (style === 'anthropic') {
-      const headers: Record<string, string> = { 'anthropic-version': '2023-06-01' };
+      const headers: Record<string, string> = { 'anthropic-version': API_VERSION };
       if (key) headers['x-api-key'] = key;
       const r = await get(net, modelsUrl, timeoutMs, headers);
       if (r.status === 401 || r.status === 403) return denied();
@@ -106,19 +98,19 @@ export async function probeServer(net: NetFetch, target: ProbeTarget, opts: { ke
     }
     if (style === 'auto') {
       const lm = await get(net, joinUrl(base, '/api/v1/models'), timeoutMs, bearer);
-      if (lm.ok && isObject(lm.json)) return found('openai', 'lmstudio');
+      if (lm.ok && lm.json) return found('openai', 'lmstudio');
       const props = await get(net, joinUrl(base, '/props'), timeoutMs, bearer);
-      if (props.ok && isObject(props.json) && ('default_generation_settings' in props.json || 'total_slots' in props.json)) {
+      if (props.ok && props.json && ('default_generation_settings' in props.json || 'total_slots' in props.json)) {
         return found('openai', 'llamacpp');
       }
     }
     const r = await get(net, modelsUrl, timeoutMs, bearer);
-    if (r.ok && isObject(r.json) && Array.isArray(r.json.data)) return found('openai', 'openai');
+    if (r.ok && Array.isArray(r.json?.data)) return found('openai', 'openai');
     if (r.status === 401 || r.status === 403) return denied();
     // the URL or the entry says OpenAI: some gateways have no model list, the entry can name the model
     if (style === 'openai') return found('openai', 'openai');
     return {
-      problem: `${host} answered (${r.status}), but not with an API AutomCode knows. Use the endpoint URL from the server's docs, such as …/v1/chat/completions.`,
+      problem: `${host} answered (${r.status}), but not with an API AutomCode knows. Use the endpoint URL from the server's docs, such as …/v1/chat/completions or ${MESSAGES_URL}.`,
     };
   } catch (e) {
     return { problem: toProviderError(e, base, false, timeoutMs).message };

@@ -111,7 +111,6 @@ textarea {
 /* Like the editor's default (editor.fontLigatures: false): "===" stays three characters. */
 code,
 pre,
-kbd,
 .diff {
   font-variant-ligatures: none;
   font-feature-settings: "liga" 0, "calt" 0;

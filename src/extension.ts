@@ -1,7 +1,7 @@
 import path from 'node:path';
 import * as vscode from 'vscode';
 import { ChatSession } from './chat/session';
-import { isInside } from './context/paths';
+import { samePath } from './context/paths';
 import { walk } from './context/tree';
 import { pruneCheckpoints } from './edits/checkpoints';
 import { ApiKeyStore } from './keys';
@@ -18,7 +18,6 @@ import type { Pin } from './ui/protocol';
 import { addServer, clearApiKey, selectModel, ServerCommandDeps, setApiKey } from './ui/serverCommands';
 import { ChatView } from './ui/view';
 
-const samePath = (a: string, b: string): boolean => isInside(a, b) && isInside(b, a);
 
 /** The session of the window, so deactivate can write the transcript's last steps. */
 let active: ChatSession | undefined;
@@ -27,7 +26,7 @@ export function activate(context: vscode.ExtensionContext): void {
   const log = vscode.window.createOutputChannel('AutomCode', { log: true });
   const keys = new ApiKeyStore(context.secrets);
   // configured servers count as allowed: they are machine-scoped user settings, like the allowlist
-  const net = createGuardedFetch(() => allowedHostsFor(readSettings()), { sameHostRedirects: true });
+  const net = createGuardedFetch(() => allowedHostsFor(readSettings()));
   const storageDir = context.globalStorageUri.fsPath;
   const session = new ChatSession({
     net,
@@ -39,21 +38,14 @@ export function activate(context: vscode.ExtensionContext): void {
     hooks: {
       ...editorHooks(),
       openRecord: (file, kind) => openRecord(file, kind),
-      progress: (title, task) =>
-        Promise.resolve(
-          vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title, cancellable: true }, (_progress, token) => {
-            const controller = new AbortController();
-            token.onCancellationRequested(() => controller.abort());
-            return task(controller.signal);
-          }),
-        ),
     },
   });
   active = session;
   const diffs = new DiffDocs();
 
   const openSettings = async (): Promise<void> => {
-    await vscode.commands.executeCommand('workbench.action.openSettings', '@ext:kjabbes.automcode');
+    // the ID comes from the manifest: publisher.name
+    await vscode.commands.executeCommand('workbench.action.openSettings', `@ext:${context.extension.id}`);
   };
   const servers: ServerCommandDeps = { session, keys, openSettings };
   /** Shows the chat where automcode.location puts it. Right after a move, VS Code may not show that view yet. */
@@ -132,6 +124,7 @@ export function activate(context: vscode.ExtensionContext): void {
   };
 
   const createHandoff = async (): Promise<void> => {
+    await focusView(); // the chat shows the work, and its Stop button cancels it
     const result = await session.createHandoff();
     if (result.file) await openRecord(result.file, 'handoff');
     else if (result.problem) void vscode.window.showInformationMessage(result.problem);
@@ -180,7 +173,7 @@ export function activate(context: vscode.ExtensionContext): void {
     openTranscript,
     createHandoff,
   });
-  session.attach(view);
+  session.attach((event) => view.post(event));
   const focusTree = new FocusTree(session, () => readWorkspace().roots);
   // The AutomCode icon in the Activity Bar opens this empty view while the chat is on the right. Its
   // welcome content says where the chat is; showing the view opens the chat there, so one click is enough.
@@ -224,7 +217,7 @@ export function activate(context: vscode.ExtensionContext): void {
       const picked = uris?.length ? uris : uri ? [uri] : vscode.window.activeTextEditor ? [vscode.window.activeTextEditor.document.uri] : [];
       const files = picked.filter((u) => u.scheme === 'file').map((u) => u.fsPath);
       if (files.length === 0) {
-        void vscode.window.showInformationMessage('AutomCode can only pin files and folders on this computer.');
+        void vscode.window.showInformationMessage(NOT_LOCAL);
         return;
       }
       await session.addPins(files);
@@ -248,7 +241,6 @@ export function activate(context: vscode.ExtensionContext): void {
       } else if (e.affectsConfiguration('automcode.model') || e.affectsConfiguration('automcode.models')) {
         void session.reroute();
       }
-      if (e.affectsConfiguration('automcode.agent.textToolFallback')) session.refreshToolsNotes();
       if (e.affectsConfiguration('automcode.appearance')) view.postAppearance();
       if (e.affectsConfiguration('automcode.transcripts')) void session.refreshRecords();
     }),

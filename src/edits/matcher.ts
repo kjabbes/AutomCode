@@ -1,3 +1,4 @@
+import { MASK, maskSecretsKeepingLines } from '../secrets/filter';
 import { toLf } from './text';
 
 export interface EditBlock {
@@ -58,10 +59,15 @@ function reindent(replace: string[], search: string[], found: string[]): string[
   });
 }
 
-/** Shows the region of the file most like the search text, with line numbers, so the model can retry. */
-function closest(fileLines: string[], search: string[]): string {
+/**
+ * Shows the region of the file most like the search text, so the model can retry. The file is
+ * masked first, as everywhere the model reads it (a private key's body too, whose BEGIN line may
+ * lie above the region), and the lines carry no numbers, which small models copy into the search.
+ */
+function closest(text: string, search: string[]): string {
   const wanted = search.map(norm).filter((l) => l !== '');
   if (wanted.length === 0) return '';
+  const fileLines = maskSecretsKeepingLines(text).split('\n');
   let best = -1;
   let bestScore = 0;
   for (let i = 0; i < fileLines.length; i++) {
@@ -77,12 +83,12 @@ function closest(fileLines: string[], search: string[]): string {
   if (best < 0) return '';
   const from = Math.max(0, best - 2);
   const to = Math.min(fileLines.length, best + search.length + 2);
-  const width = String(to).length;
-  const region = fileLines.slice(from, to).map((l, k) => `${String(from + k + 1).padStart(width)}| ${l}`);
-  return `\nThe closest match is at lines ${best + 1}-${Math.min(fileLines.length, best + search.length)}:\n${region.join('\n')}`;
+  const region = fileLines.slice(from, to).join('\n');
+  const masked = region.includes(MASK) ? `\n${MASK} hides a secret value: leave its line out of the search text.` : '';
+  return `\nThe closest match is at lines ${best + 1}-${Math.min(fileLines.length, best + search.length)}. Lines ${from + 1}-${to} as they are in the file:\n${region}${masked}`;
 }
 
-function applyOne(text: string, block: EditBlock): OneResult {
+function applyOne(text: string, block: EditBlock, showClosest: boolean): OneResult {
   const search = toLf(block.search);
   const replace = toLf(block.replace);
   if (search.trim() === '') {
@@ -124,14 +130,17 @@ function applyOne(text: string, block: EditBlock): OneResult {
       error: `The search text appears ${matches.length} times (lines ${matches.slice(0, 8).map((m) => m + 1).join(', ')}). Include more surrounding lines so it matches once.`,
     };
   }
-  return { ok: false, error: `The search text wasn't found.${closest(fileLines, searchLines)}` };
+  return { ok: false, error: `The search text wasn't found.${showClosest ? closest(text, searchLines) : ''}` };
 }
 
-/** Applies all blocks in order, or none: the first failure returns the error and the text is unchanged. */
-export function applyEdits(text: string, edits: EditBlock[]): ApplyResult {
+/**
+ * Applies all blocks in order, or none: the first failure returns the error and the text is unchanged.
+ * showClosest false leaves the closest region out of a miss: for a file that may hold secrets.
+ */
+export function applyEdits(text: string, edits: EditBlock[], showClosest = true): ApplyResult {
   let current = text;
   for (let i = 0; i < edits.length; i++) {
-    const r = applyOne(current, edits[i]);
+    const r = applyOne(current, edits[i], showClosest);
     if (!r.ok) return { ok: false, index: i, error: r.error };
     current = r.text;
   }

@@ -3,14 +3,11 @@
  * dependency and no network access: the session probes the servers this module lists.
  */
 import { classifyHost } from '../net/guard';
-import type { Mode } from '../ui/protocol';
-import type { ApiStyle, ModelInfo } from './types';
+import { type Mode, MODE_LABEL, MODES } from '../ui/protocol';
+import { type ApiStyle, type ModelInfo, sameModel } from './types';
 
 export const API_STYLES = ['auto', 'ollama', 'openai', 'anthropic'] as const;
 export type ApiStyleSetting = (typeof API_STYLES)[number];
-
-export const MODES: readonly Mode[] = ['ask', 'plan', 'build', 'diag'];
-const MODE_LABEL: Record<Mode, string> = { ask: 'Ask', plan: 'Plan', build: 'Build', diag: 'Diag' };
 
 /** The server settings: automcode.servers, and the single server of earlier versions. */
 export interface ServerConfig {
@@ -25,8 +22,6 @@ export interface ServerConfig {
 export interface ServerEntry {
   /** unique; names the server in the header, the model picker and automcode.models */
   name: string;
-  /** the URL as configured, for messages */
-  url: string;
   /** scheme, host, port and any path in front of the API, e.g. https://llm.example.com */
   baseUrl: string;
   /** path in front of /chat/completions, /models and /messages: '/v1' unless the URL says otherwise */
@@ -147,7 +142,6 @@ function fromSettings(raw: readonly unknown[]): ServerList {
     }
     const contextWindow = clampNumber(o.contextWindow, 2048, 1_048_576);
     parsed.push({
-      url,
       baseUrl: location.baseUrl,
       apiPrefix: location.apiPrefix,
       apiStyle: style !== 'auto' ? style : (location.style ?? 'auto'),
@@ -194,7 +188,6 @@ export function readServers(config: ServerConfig): ServerList {
     entries: [
       {
         name: nameFor(location.baseUrl),
-        url,
         baseUrl: location.baseUrl,
         apiPrefix: location.apiPrefix,
         apiStyle: fixed ? config.apiStyle : (location.style ?? 'auto'),
@@ -246,7 +239,7 @@ export interface ServerView {
 
 export type Resolved = { ok: true; index: number; model: string } | { ok: false; problem: string };
 
-const isCloud = (s: ServerView, id: string): boolean => s.models.some((m) => m.id === id && m.remote);
+const isCloud = (s: ServerView, id: string): boolean => s.models.some((m) => sameModel(m.id, id) && m.remote);
 
 /**
  * The model a server uses unless told otherwise: its entry's model, else the first local one it
@@ -275,7 +268,7 @@ export function resolveRef(ref: string, servers: readonly ServerView[]): Resolve
   const cloud = up.some(({ s }) => isCloud(s, want));
   const pick =
     up.find(({ s }) => s.model === want && !isCloud(s, want)) ??
-    up.find(({ s }) => s.models.some((m) => m.id === want && !m.remote)) ??
+    up.find(({ s }) => s.models.some((m) => sameModel(m.id, want) && !m.remote)) ??
     (cloud ? undefined : up.find(({ s }) => !s.listed));
   if (pick) return { ok: true, index: pick.index, model: want };
   if (cloud) return { ok: false, problem: `${want} runs in the cloud, and AutomCode won't use it` };

@@ -65,6 +65,8 @@ export function runCommand(command: string, opts: RunOptions): Promise<RunResult
     let settled = false;
 
     const exe = opts.shell === 'pwsh' ? 'pwsh.exe' : 'powershell.exe';
+    // no input: a command that waits for some (python, npm init) reads its end at once instead of hanging the turn
+    const stdio: ['ignore', 'pipe', 'pipe'] = ['ignore', 'pipe', 'pipe'];
     const child = IS_WINDOWS
       ? spawn(
           exe,
@@ -77,14 +79,15 @@ export function runCommand(command: string, opts: RunOptions): Promise<RunResult
             '-EncodedCommand',
             Buffer.from(powershellScript(command), 'utf16le').toString('base64'),
           ],
-          { cwd: opts.cwd, windowsHide: true, env: process.env },
+          { cwd: opts.cwd, windowsHide: true, env: process.env, stdio },
         )
-      : spawn('/bin/sh', ['-c', command], { cwd: opts.cwd, env: process.env, detached: true });
+      : spawn('/bin/sh', ['-c', command], { cwd: opts.cwd, env: process.env, detached: true, stdio });
 
     const finish = (result: Partial<RunResult> & { exitCode: number | null }): void => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      clearTimeout(afterExit);
       opts.signal.removeEventListener('abort', onAbort);
       // a CRLF split across two chunks survives the per-chunk replace
       resolve({ output: output.replace(/\r\n/g, '\n'), truncated, timedOut, stopped, ...result });
@@ -118,6 +121,18 @@ export function runCommand(command: string, opts: RunOptions): Promise<RunResult
       if (child.pid) killTree(child.pid);
     }, opts.timeoutMs);
 
+    // A process the command left running (Start-Process, `x &`) can hold the output open after the
+    // shell has exited, and Stop can't reach it by the shell's id. 'close' would wait for it, so the
+    // result counts a second after the shell's exit; a normal 'close' comes first.
+    let afterExit: ReturnType<typeof setTimeout> | undefined;
+    child.on('exit', (code) => {
+      if (settled) return;
+      afterExit = setTimeout(() => {
+        child.stdout.destroy();
+        child.stderr.destroy();
+        finish({ exitCode: code });
+      }, 1000);
+    });
     child.on('error', (e) => finish({ exitCode: null, error: `Couldn't start ${IS_WINDOWS ? exe : '/bin/sh'}: ${e.message}` }));
     child.on('close', (code) => finish({ exitCode: code }));
   });

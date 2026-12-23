@@ -25,15 +25,17 @@ function isSensitiveName(name: string): boolean {
 /**
  * Names of files that typically hold secrets. `.env.example` and `.env.sample` are fine.
  * Windows opens `key.pem.`, `key.pem ` and `key.pem::$DATA` as key.pem, so the name also counts
- * without a stream suffix and without trailing dots and spaces. The AWS CLI keeps its keys in
- * `.aws/credentials` and `.aws/config`, which have no extension.
+ * without a stream suffix and without trailing dots and spaces. git names a file of a commit
+ * after a colon (`HEAD~1:.env`, `:.env`), so the part after the last colon counts too. The AWS
+ * CLI keeps its keys in `.aws/credentials` and `.aws/config`, which have no extension.
  */
 export function isSensitiveFile(path: string): boolean {
   const parts = path.split(/[\\/]/);
   const name = parts.pop() ?? '';
-  if (/^\.aws$/i.test(parts[parts.length - 1] ?? '') && /^(credentials|config)$/i.test(name.replace(/[. ]+$/, ''))) return true;
-  const noStream = name.replace(/:.*$/, '');
-  return [name, noStream, name.replace(/[. ]+$/, ''), noStream.replace(/[. ]+$/, '')].some(isSensitiveName);
+  const afterColon = (s: string): string => s.slice(s.lastIndexOf(':') + 1);
+  const names = [name, name.replace(/:.*$/, ''), afterColon(name)].flatMap((n) => [n, n.replace(/[. ]+$/, '')]);
+  if (/^\.aws$/i.test(afterColon(parts[parts.length - 1] ?? '')) && names.some((n) => /^(credentials|config)$/i.test(n))) return true;
+  return names.some(isSensitiveName);
 }
 
 /**
@@ -45,8 +47,11 @@ const SECRET_WORD = String.raw`(?:password|passwd|pwd|secret|token|api[_-]?keys?
 /** The word may carry an index: API_KEY_1, API_KEYS[0]. */
 const KEY_END = String.raw`${SECRET_WORD}(?:\[\d{1,3}\]|[_-]?\d{1,3})?`;
 
-/** Lines of a .env, YAML or INI file also name a key with a _KEY suffix: MY_KEY=… (code does not, so `SORT_KEY = "name"` stays). */
-const LINE_KEY_END = String.raw`(?:${KEY_END}|[A-Za-z0-9]+_KEY)`;
+/**
+ * Lines of a .env, YAML or INI file also name a key with a _KEY suffix: MY_KEY=… (code does not, so `SORT_KEY = "name"` stays).
+ * One character before _KEY is enough, as the rule takes the rest of the name before it; a + there made a long line take minutes.
+ */
+const LINE_KEY_END = String.raw`(?:${KEY_END}|[A-Za-z0-9]_KEY)`;
 
 /** Values that are clearly not secrets: type names, booleans and placeholders. */
 const HARMLESS_WORD = /^(?:string|number|boolean|bool|any|unknown|object|null|none|nil|undefined|true|false|required|optional|str|int)$/i;
@@ -110,9 +115,10 @@ const VALUE_RULES: Rule[] = [
   // a URL's query string, where the parameter name ends in a secret word: ?token=…, &X-Amz-Signature=…
   [/([?&][A-Za-z0-9_.-]*(?:access_token|token|secret|password|passwd|pwd|signature|sig|api[_-]?key|apikey|auth)(?:[_-][A-Za-z0-9_.-]*)?=)([A-Za-z0-9._~%+/=-]{8,})/gi, (_m, p) => `${p}${MASK}`],
   // "key": "value" as a member of an object (JSON, a JS object literal): a quoted key after a { or a comma,
-  // or at the start of a line, so a string used as a value (`? 'password' : …`) is left alone
+  // or at the start of a line, also after the + or - of a diff line, so a string used as a value
+  // (`? 'password' : …`) is left alone
   [
-    new RegExp(String.raw`(?<=(?:^|[{,])[ \t]*)(["'])([A-Za-z0-9_.-]*${KEY_END})\1(\s*:\s*)(["'])([^"'\r\n]{4,}?)\4`, 'gim'),
+    new RegExp(String.raw`(?<=(?:^[-+]?|[{,])[ \t]*)(["'])([A-Za-z0-9_.-]*${KEY_END})\1(\s*:\s*)(["'])([^"'\r\n]{4,}?)\4`, 'gim'),
     (m, q, key, sep, q2, value) => (harmless(key, value) ? m : `${q}${key}${q}${sep}${q2}${MASK}${q2}`),
   ],
   // key = "value" or key: 'value' in code and config
@@ -126,11 +132,12 @@ const VALUE_RULES: Rule[] = [
     (m, lead, key, sep, value) => (harmless(key, value) ? m : `${lead}${key}${sep}${MASK}`),
   ],
   // KEY=value, KEY: value or KEY = value on its own line (.env, YAML, INI, a set or export line, $env:KEY, and
-  // the "file:line:" prefix of a Select-String hit). Code such as `token: getToken(),` has brackets or commas
+  // the "file:line:" prefix of a Select-String hit), also after up to two list or diff markers: `- KEY: value`,
+  // `+DB_PASSWORD=…` from git diff, `+  - KEY=…`. Code such as `token: getToken(),` has brackets or commas
   // and is left alone. A trailing "# comment" stays.
   [
     new RegExp(
-      String.raw`^([ \t]*(?:-[ \t]+)?(?:(?:export|set|setx|ENV|-e)[ \t]+|\$env:)?(?:\S*?:\d+:[ \t]*)?)([A-Za-z0-9_.-]*${LINE_KEY_END})([ \t]*[:=][ \t]*)([^\s#;'",()\[\]{}\x60][^#;'",()\[\]{}\x60\r\n]{3,}?)((?:[ \t]+#[^\r\n]*)?)[ \t]*$`,
+      String.raw`^([ \t]*(?:[-+][ \t]*){0,2}(?:(?:export|set|setx|ENV|-e)[ \t]+|\$env:)?(?:\S*?:\d+:[ \t]*)?)([A-Za-z0-9_.-]*${LINE_KEY_END})([ \t]*[:=][ \t]*)([^\s#;'",()\[\]{}\x60][^#;'",()\[\]{}\x60\r\n]{3,}?)((?:[ \t]+#[^\r\n]*)?)[ \t]*$`,
       'gim',
     ),
     (m, lead, key, sep, value, comment) => (harmless(key, value) ? m : `${lead}${key}${sep}${MASK}${comment}`),

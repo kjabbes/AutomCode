@@ -33,7 +33,7 @@ const clip = (s: string, max: number): string => (s.length > max ? `${s.slice(0,
 
 /**
  * The older turns as the summary model reads them: requests and replies, and tool results cut
- * short. Too long, it keeps an earlier summary and the most recent part. Masked like everything
+ * short. Too long, it keeps an earlier summary (at most half) and the most recent part. Masked like everything
  * else, before any cut, so a cut can't leave part of a secret that no rule recognises any more.
  */
 export function summaryInput(older: readonly ConvMessage[], maxChars: number): string {
@@ -47,6 +47,8 @@ export function summaryInput(older: readonly ConvMessage[], maxChars: number): s
     return `Result of ${m.summary ?? m.name}:\n${clip(content, 1500)}`;
   });
   const keepFirst = older[0]?.compacted ? 1 : 0;
+  // a long earlier summary gets half the room at most, so the newer turns always have some
+  if (keepFirst) parts[0] = clip(parts[0], Math.floor(maxChars / 2));
   const marker = (n: number): string => `[${n} older message${n === 1 ? '' : 's'} left out]`;
   let total = parts.reduce((n, p) => n + p.length + 2, 0);
   let dropped = 0;

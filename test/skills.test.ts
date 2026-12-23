@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
 import { findTools, hostBlock } from '../src/host/profile';
-import { activeBlock, bodyForModel, catalogText, escapeTags, hasBlock, parseRoute, parseSkill, scanSkills, skillFileAllowed } from '../src/skills/skills';
+import { activeBlock, bodyForModel, catalogText, escapeTags, hasBlock, parseRoute, parseSkill, routerMessages, scanSkills } from '../src/skills/skills';
 import type { ValidCall } from '../src/agent/validate';
 import { MASK } from '../src/secrets/filter';
 import { executeTool, ToolEnv } from '../src/tools/execute';
@@ -99,26 +99,34 @@ test('the router reply is read from its JSON: only catalog names, no duplicates,
   assert.deepEqual(parseRoute('Sure: {"skills": ["pdf-helper", "pdf-helper", "unknown"], "reason": "x"}', names), ['pdf-helper']);
   assert.deepEqual(parseRoute('{"skills": ["pdf-helper","git-review","sql-check","extra"]}', names), ['pdf-helper', 'git-review', 'sql-check']);
   assert.deepEqual(parseRoute('{"skills": []}', names), []);
-  assert.deepEqual(parseRoute('no json here', names), [], 'anything else chooses no skill');
-  assert.deepEqual(parseRoute('{"skills": "pdf-helper"}', names), []);
-  assert.deepEqual(parseRoute('{broken json', names), []);
+  assert.equal(parseRoute('no json here', names), undefined, 'no list at all is a miss');
+  assert.equal(parseRoute('{broken json', names), undefined);
+  // as small models write it
+  assert.deepEqual(parseRoute('{"skills": "pdf-helper, git-review"}', names), ['pdf-helper', 'git-review'], 'one string with names');
+  assert.deepEqual(parseRoute('```json\n{"skills": ["PDF-Helper"]}\n```', names), ['pdf-helper'], 'in a fence, any case');
+  assert.deepEqual(parseRoute('{"skills": [\'git-review\',], "reason": "x"', names), ['git-review'], 'broken JSON around the list');
+  assert.deepEqual(parseRoute('I would pick ["sql-check"].', names), ['sql-check'], 'just a list');
 });
 
-test('read_skill reads only references, assets and scripts, never the skill file or a path out', () => {
-  assert.equal(skillFileAllowed('references/api.md'), true);
-  assert.equal(skillFileAllowed('scripts/run.sh'), true);
-  assert.equal(skillFileAllowed('assets/logo.txt'), true);
-  assert.equal(skillFileAllowed('SKILL.md'), false);
-  assert.equal(skillFileAllowed('references/../../secret.txt'), false);
-  assert.equal(skillFileAllowed('../other/SKILL.md'), false);
-  assert.equal(skillFileAllowed('secrets/key.txt'), false);
+test('the catalog and the router list fit a budget: descriptions are cut evenly, the rest counted', () => {
+  const skills = Array.from({ length: 30 }, (_, i) => ({ name: `skill-${i}`, description: 'd'.repeat(500), dir: '', hash: '' }));
+  const catalog = catalogText(skills, 3000) ?? '';
+  const lines = catalog.split('\n').filter((l) => l.startsWith('- skill-'));
+  assert.equal(lines.length, 30, 'every skill keeps its name');
+  assert.ok(lines.every((l) => l.length <= 100));
+  assert.doesNotMatch(catalogText(skills, 3000, false) ?? '', /read_skill/, 'no tools, no read_skill');
+  const few = catalogText(skills, 200) ?? '';
+  assert.match(few, /- and \d+ more skills: the user adds them with @/);
+  const router = routerMessages(skills, `${'a'.repeat(3000)}END`, 3000);
+  assert.ok(router.system.length < 3600);
+  assert.match(router.user, /a\n\[…\]\na+END\n\nWhich skills fit this request\? Reply with the JSON only\.$/);
 });
 
 test('the host profile names the tools found on PATH, and no paths or user names', async () => {
   const dir = await folder({ 'git': 'x', 'node': 'x' });
   assert.deepEqual(findTools(['git', 'ssh', 'node'], { PATH: dir }, 'linux'), ['git', 'node']);
   const block = hostBlock('powershell', ['git', 'node'], 'win32');
-  assert.match(block, /^<local_environment>\nOS: Windows \| Shell: powershell \(run_command runs one command in it\) \| Tools found: git, node\n<\/local_environment>$/);
+  assert.match(block, /^<local_environment>\nOS: Windows \| Shell: powershell \| Tools found: git, node\n<\/local_environment>$/);
   assert.equal(block.includes(dir), false);
   assert.match(hostBlock('powershell', [], 'linux'), /OS: Linux \| Shell: sh .*Tools found: none of the usual ones/);
 });
@@ -128,6 +136,8 @@ test('read_skill returns the body, masks a reference, and refuses anything outsi
     'pdf-helper/SKILL.md': skillText('pdf-helper', 'PDF work.'),
     'pdf-helper/references/api.md': 'API_KEY=abcdef123456\nSee the table.\n',
     'pdf-helper/SECRET.txt': 'not a reference',
+    'pdf-helper/FORMS.md': 'Fill in the form.\n',
+    'pdf-helper/.env': 'TOKEN=abc\n',
   });
   const env = { trusted: true, skillFolder: dir, signal: new AbortController().signal } as unknown as ToolEnv;
   const read = (args: { name: string; path?: string }) => executeTool({ name: 'read_skill', args } as ValidCall, env);
@@ -141,9 +151,12 @@ test('read_skill returns the body, masks a reference, and refuses anything outsi
   assert.match(ref.content, new RegExp(`API_KEY=${MASK}`));
   assert.doesNotMatch(ref.content, /abcdef123456/);
 
-  for (const path of ['../../etc/passwd', 'SECRET.txt', 'references/../SECRET.txt']) {
+  // any file of the skill folder, but not a path out, a stream, or a file that holds secrets by its name
+  assert.equal((await read({ name: 'pdf-helper', path: 'FORMS.md' })).state, 'done', 'a plain file at the skill root');
+  for (const path of ['../../etc/passwd', '../other/SKILL.md', 'references/api.md:hidden', '.env', 'SECRET.txt']) {
     assert.equal((await read({ name: 'pdf-helper', path })).state, 'error', path);
   }
+  assert.match((await read({ name: 'pdf-helper', path: '.env' })).content, /may hold secrets, so it isn't sent/);
   assert.match((await read({ name: 'nope' })).content, /No skill called "nope"/);
   const none = await executeTool({ name: 'read_skill', args: { name: 'x' } } as ValidCall, { ...env, skillFolder: '' } as ToolEnv);
   assert.match(none.content, /No skill folder is set/);

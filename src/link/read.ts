@@ -1,6 +1,6 @@
 /**
  * Reads one link: a single GET through the network guard, with a timeout, a size limit and no
- * credentials. Redirects are checked by the guard (sameHostRedirects), so a link can't lead to
+ * credentials. The guard follows redirects only on the same host, so a link can't lead to
  * another host. What the answer is (an API description, a web page, a text) is decided by
  * link/classify.ts.
  */

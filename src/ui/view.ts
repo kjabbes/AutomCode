@@ -1,10 +1,10 @@
 import * as vscode from 'vscode';
-import { ChatSession, SessionEvents } from '../chat/session';
+import type { ChatSession } from '../chat/session';
 import { readAppearance, readSettings } from '../settings';
 import type { DroppedItems } from '../shared/dropData';
 import { asDroppedItems } from './drops';
 import { renderHtml } from './html';
-import { ContextInfo, HostToView, Mode, Pin, RecordsInfo, ServerStatus, ThreadItem, ViewToHost } from './protocol';
+import { HostToView, Mode, MODES, ViewToHost } from './protocol';
 
 export interface ViewActions {
   selectModel(): Promise<void>;
@@ -26,8 +26,6 @@ export interface ViewActions {
   createHandoff(): Promise<void>;
 }
 
-const MODES: readonly Mode[] = ['ask', 'plan', 'build', 'diag'];
-
 function asMode(value: unknown): Mode {
   return MODES.includes(value as Mode) ? (value as Mode) : 'ask';
 }
@@ -39,7 +37,7 @@ const str = (v: unknown): string | undefined => (typeof v === 'string' ? v : und
  * serves both chat views: package.json shows the one for the Primary or the Secondary Side Bar,
  * following automcode.location, and a view that was open before a move may still be alive.
  */
-export class ChatView implements vscode.WebviewViewProvider, SessionEvents {
+export class ChatView implements vscode.WebviewViewProvider {
   static readonly viewIds = { primarySideBar: 'automcode.chat', secondarySideBar: 'automcode.chatSecondary' } as const;
   /**
    * Stands in for the chat in the Activity Bar's container while the chat is in the Secondary Side Bar,
@@ -58,7 +56,7 @@ export class ChatView implements vscode.WebviewViewProvider, SessionEvents {
     this.views.set(view.viewType, view);
     view.webview.options = {
       enableScripts: true,
-      localResourceRoots: [vscode.Uri.joinPath(this.extensionUri, 'dist'), vscode.Uri.joinPath(this.extensionUri, 'media')],
+      localResourceRoots: [vscode.Uri.joinPath(this.extensionUri, 'dist')],
     };
     view.webview.html = renderHtml(view.webview, this.extensionUri, readAppearance());
     view.webview.onDidReceiveMessage((m: ViewToHost) => this.handle(m, view));
@@ -76,7 +74,8 @@ export class ChatView implements vscode.WebviewViewProvider, SessionEvents {
     this.post({ type: 'appearance', appearance: readAppearance() });
   }
 
-  private post(message: HostToView): void {
+  /** Sends a message to every open chat view; the session's events come through here. */
+  post(message: HostToView): void {
     for (const view of this.views.values()) void view.webview.postMessage(message);
   }
 
@@ -154,13 +153,10 @@ export class ChatView implements vscode.WebviewViewProvider, SessionEvents {
         void this.setSkills(m.on === true);
         break;
       case 'unpinSkill':
-        if (str(m.name)) {
-          this.session.pinSkill(m.name, false);
-          this.postSkills();
-        }
+        if (str(m.name)) this.session.pinSkill(m.name, false);
         break;
       case 'pickFiles':
-        void this.actions.pickFiles().then(() => this.postSkills());
+        void this.actions.pickFiles();
         break;
       case 'unpin':
         if (str(m.path)) this.session.removePin(m.path);
@@ -185,55 +181,10 @@ export class ChatView implements vscode.WebviewViewProvider, SessionEvents {
     }
   }
 
-  // SessionEvents
-
-  status(status: ServerStatus): void {
-    this.post({ type: 'status', status });
-  }
-  itemAdd(item: ThreadItem): void {
-    this.post({ type: 'itemAdd', item });
-  }
-  itemUpdate(item: ThreadItem): void {
-    this.post({ type: 'itemUpdate', item });
-  }
-  itemDelta(id: string, delta: string): void {
-    this.post({ type: 'itemDelta', id, delta });
-  }
-  itemRemove(id: string): void {
-    this.post({ type: 'itemRemove', id });
-  }
-  busy(busy: boolean): void {
-    this.post({ type: 'busy', busy });
-  }
-  cleared(): void {
-    this.post({ type: 'cleared' });
-  }
-  pins(pins: Pin[]): void {
-    this.post({ type: 'pins', pins });
-  }
-  auto(auto: boolean): void {
-    this.post({ type: 'auto', auto });
-  }
-  /** The skills switch and the skills picked with @: the switch needs a folder, and asks for one when none is set. */
+  /** The skills switch needs a folder: turning it on asks for one when none is set. */
   private async setSkills(on: boolean): Promise<void> {
     const needsFolder = on && readSettings().skillsFolder === '';
     const ok = !needsFolder || (await this.actions.chooseSkillFolder());
     this.session.setSkills(on && ok);
-    this.postSkills();
-  }
-  private postSkills(): void {
-    this.post({ type: 'skills', on: this.session.skillsEnabled, pins: this.session.skillPinNames });
-  }
-  mode(mode: Mode): void {
-    this.post({ type: 'mode', mode });
-  }
-  toolsNotes(notes: Partial<Record<Mode, string>>): void {
-    this.post({ type: 'toolsNotes', notes });
-  }
-  context(context: ContextInfo | undefined): void {
-    this.post({ type: 'context', context });
-  }
-  records(records: RecordsInfo): void {
-    this.post({ type: 'records', records });
   }
 }

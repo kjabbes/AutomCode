@@ -45,7 +45,3 @@ export class TokenMeter {
   }
 }
 
-/** How full the context is, in whole percent. */
-export function percentOf(used: number, size: number): number {
-  return size > 0 ? Math.min(100, Math.round((used / size) * 100)) : 0;
-}

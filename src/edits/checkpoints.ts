@@ -8,7 +8,6 @@ import path from 'node:path';
  */
 interface Stored {
   path: string;
-  existed: boolean;
   /** base64 of the file before the change */
   before?: string;
   /** sha256 of the file right after the change; "absent" after a delete */
@@ -42,7 +41,7 @@ export class CheckpointStore {
   async save(file: string, before: Buffer | undefined, after: Buffer | undefined): Promise<string> {
     await mkdir(this.dir, { recursive: true });
     const id = `${Date.now()}-${randomUUID().slice(0, 8)}`;
-    const data: Stored = { path: file, existed: before !== undefined, before: before?.toString('base64'), after: hash(after), time: Date.now() };
+    const data: Stored = { path: file, before: before?.toString('base64'), after: hash(after), time: Date.now() };
     await writeFile(path.join(this.dir, `${id}.json`), JSON.stringify(data));
     return id;
   }
@@ -61,7 +60,7 @@ export class CheckpointStore {
   /** Puts the file back the way it was before the step. Returns its path. */
   async restore(id: string): Promise<string> {
     const cp = await this.load(id);
-    if (cp.existed && cp.before !== undefined) {
+    if (cp.before !== undefined) {
       await mkdir(path.dirname(cp.path), { recursive: true });
       await writeFile(cp.path, Buffer.from(cp.before, 'base64'));
     } else {

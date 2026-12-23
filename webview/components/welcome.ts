@@ -48,27 +48,18 @@ export function createWelcome(actions: WelcomeActions) {
   const button = (primary: boolean, ico: IconName, label: string, onclick: () => void): HTMLElement =>
     h('button', { class: primary ? 'btn-primary' : 'btn-ghost', type: 'button', onclick }, icon(ico), label);
 
-  /** "Open last transcript" works without a server, so it is offered in every state. */
-  function lastTranscriptRow(): HTMLElement | null {
-    if (!records.last) return null;
-    return h(
-      'div',
-      { class: 'quick quick-after' },
-      h('button', { class: 'quick-row', type: 'button', onclick: () => actions.onOpenTranscript() }, icon('transcript'), h('span', null, 'Open last transcript')),
-    );
-  }
-
   function update(s: ServerStatus): void {
     status = s;
     title.textContent = greeting();
     body.replaceChildren();
     render(s);
-    const last = lastTranscriptRow();
-    if (last) {
-      // with the quick actions it joins their list; under a card it gets its own
-      const quick = body.querySelector('.quick:not(.quick-after)');
-      if (quick) quick.append(...last.children);
-      else body.append(last);
+    // "Open last transcript" works without a server, so it is offered in every state:
+    // it joins the quick actions, or gets a row of its own under a card
+    if (records.last) {
+      const row = h('button', { class: 'quick-row', type: 'button', onclick: () => actions.onOpenTranscript() }, icon('transcript'), h('span', null, 'Open last transcript'));
+      const quick = body.querySelector('.quick');
+      if (quick) quick.append(row);
+      else body.append(h('div', { class: 'quick quick-after' }, row));
     }
   }
 

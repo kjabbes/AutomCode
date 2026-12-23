@@ -7,8 +7,6 @@ export interface PromptContext {
   mode: Mode;
   format: ToolFormat;
   tools: readonly ToolName[];
-  /** the project root that relative paths start from */
-  base?: string;
   /** trees of the pinned folders, contents of pinned files, or the project tree */
   focus?: string;
   /** the links read in this chat (API outlines and pages), already masked */
@@ -39,7 +37,7 @@ const WITH_TOOLS = [
 const CHANGE_RULES = [
   'To change a file, read it first, then use replace_in_file with search text copied exactly from the file. Keep each search short but unique.',
   'Use write_file only for new files or complete rewrites, and always write the whole content: never placeholders like "// ... rest unchanged".',
-  'run_command runs one Windows PowerShell command in the project root. Run one command per call.',
+  'run_command runs one command in the project root, in the shell named in <local_environment>. Run one command per call.',
 ];
 
 /** Diag: what to look for, what to ask first, and how remote systems are handled. Short, as above. */
@@ -94,6 +92,8 @@ export function systemPrompt(ctx: PromptContext): string {
 
 /** One nudge when a Build reply only announces work ("I'll now update…") instead of calling a tool. */
 export const NUDGE = 'Go ahead: use the tools to do it now.';
+/** For a Build reply that shows code but changed nothing: small models often answer a change request that way. */
+export const APPLY_NUDGE = 'If the user asked for a change, apply it now with replace_in_file or write_file instead of showing the code.';
 
 export function announcesWork(text: string): boolean {
   const tail = text.trim().slice(-400);

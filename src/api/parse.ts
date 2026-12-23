@@ -1,32 +1,19 @@
 /**
- * Turns the text of a link into a LoadedApi: OpenAPI 3.x and Swagger 2.0 documents are read into
- * operations, parameters, bodies, responses and schemas; any other JSON answer gets its shape.
- * Pure functions, so the tests need no network.
+ * Turns the JSON of a link into a LoadedApi: OpenAPI 3.x and Swagger 2.0 documents are read into
+ * operations, parameters, bodies, responses and schemas. Any other JSON is no API description, and
+ * link/classify.ts reads it as a text document. Pure functions, so the tests need no network.
  */
-import { cut, deref, firstLine, isObj, jsonShape, listOf, Obj, str, stringsOf } from './schema';
+import { deref, firstLine, isObj, listOf, Obj, str, stringsOf } from './schema';
 import type { ApiBody, ApiOperation, ApiParam, ApiResponse, LoadedApi } from './types';
-
-export type ParseResult = { ok: true; api: LoadedApi } | { ok: false; error: string };
 
 const METHODS = ['get', 'put', 'post', 'delete', 'options', 'head', 'patch', 'trace'] as const;
 
-const HTML_MESSAGE =
-  'The link is a web page (HTML), not a JSON description. Look for the JSON address of the API, often …/openapi.json, …/swagger.json, …/v3/api-docs or …/api-docs.';
-const YAML_MESSAGE = 'This description is YAML. AutomCode reads JSON for now: use the JSON address of the same API.';
-
-export function parseApiDocument(text: string, link: string, bytes: number): ParseResult {
-  const body = text.replace(/^\uFEFF/, '').trimStart();
-  if (body.startsWith('<')) return { ok: false, error: HTML_MESSAGE };
-  let doc: unknown;
-  try {
-    doc = JSON.parse(body);
-  } catch (e) {
-    if (/^(openapi|swagger)\s*:/m.test(body)) return { ok: false, error: YAML_MESSAGE };
-    return { ok: false, error: `The link doesn't hold JSON (${cut((e as Error).message, 120)}).` };
-  }
-  if (isObj(doc) && typeof doc.openapi === 'string') return { ok: true, api: fromOpenApi(doc, link, bytes) };
-  if (isObj(doc) && doc.swagger === '2.0') return { ok: true, api: fromSwagger(doc, link, bytes) };
-  return { ok: true, api: fromJson(doc, link, bytes) };
+/** The API that an OpenAPI 3.x or Swagger 2.0 document describes; undefined for any other JSON. */
+export function apiFrom(doc: unknown, link: string, bytes: number): LoadedApi | undefined {
+  if (!isObj(doc)) return undefined;
+  if (typeof doc.openapi === 'string') return fromOpenApi(doc, link, bytes);
+  if (doc.swagger === '2.0') return fromSwagger(doc, link, bytes);
+  return undefined;
 }
 
 function fromOpenApi(doc: Obj, link: string, bytes: number): LoadedApi {
@@ -34,7 +21,6 @@ function fromOpenApi(doc: Obj, link: string, bytes: number): LoadedApi {
   const components: Obj = isObj(doc.components) ? doc.components : {};
   return {
     link,
-    kind: 'openapi',
     format: `OpenAPI ${String(doc.openapi)}`,
     title: str(info.title) ?? 'Untitled API',
     version: str(info.version),
@@ -44,7 +30,6 @@ function fromOpenApi(doc: Obj, link: string, bytes: number): LoadedApi {
     operations: operationsOf(doc, false),
     schemas: isObj(components.schemas) ? components.schemas : {},
     doc,
-    shape: [],
     bytes,
   };
 }
@@ -56,7 +41,6 @@ function fromSwagger(doc: Obj, link: string, bytes: number): LoadedApi {
   const host = str(doc.host) ?? url.host;
   return {
     link,
-    kind: 'swagger',
     format: 'Swagger 2.0',
     title: str(info.title) ?? 'Untitled API',
     version: str(info.version),
@@ -66,32 +50,6 @@ function fromSwagger(doc: Obj, link: string, bytes: number): LoadedApi {
     operations: operationsOf(doc, true),
     schemas: isObj(doc.definitions) ? doc.definitions : {},
     doc,
-    shape: [],
-    bytes,
-  };
-}
-
-/** Any other JSON: the top level and its keys, each with a short shape. */
-function fromJson(value: unknown, link: string, bytes: number): LoadedApi {
-  const shape: string[] = [];
-  if (isObj(value)) {
-    const keys = Object.keys(value);
-    shape.push(`Top level: object with ${keys.length} ${keys.length === 1 ? 'key' : 'keys'}`);
-    for (const key of keys.slice(0, 40)) shape.push(`${key}: ${jsonShape(value[key])}`);
-  } else {
-    shape.push(`Top level: ${jsonShape(value)}`);
-  }
-  return {
-    link,
-    kind: 'json',
-    format: 'JSON',
-    title: `JSON answer from ${new URL(link).host}`,
-    servers: [],
-    auth: [],
-    operations: [],
-    schemas: {},
-    doc: value,
-    shape,
     bytes,
   };
 }

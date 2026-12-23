@@ -15,8 +15,10 @@ import {
   objectOf,
   Provider,
   ProviderError,
+  sameModel,
   StreamEvent,
   textOf,
+  thinkMarkers,
 } from './types';
 
 interface OllamaTagModel {
@@ -121,7 +123,8 @@ export class OllamaProvider implements Provider {
       headers: this.headers(),
       signal,
     });
-    const m = (data.models ?? []).find((x) => x.name === model || x.model === model);
+    const named = (name: unknown): boolean => typeof name === 'string' && sameModel(name, model);
+    const m = (data.models ?? []).find((x) => named(x.name) || named(x.model));
     if (!m) return undefined;
     const partialOffload = typeof m.size === 'number' && typeof m.size_vram === 'number' && m.size_vram < m.size;
     return { contextLength: m.context_length, partialOffload };
@@ -143,29 +146,36 @@ export class OllamaProvider implements Provider {
       body: {
         model: req.model,
         stream: true,
-        messages: [{ role: 'system', content: req.system }, ...toOllamaMessages(req.messages)],
-        options: { num_ctx: req.contextWindow, temperature: req.temperature },
+        messages: [...(req.system ? [{ role: 'system', content: req.system }] : []), ...toOllamaMessages(req.messages)],
+        options: { num_ctx: req.contextWindow, temperature: req.temperature, ...(req.maxTokens ? { num_predict: req.maxTokens } : {}) },
         ...(req.tools?.length ? { tools: req.tools.map((t) => ({ type: 'function', function: t })) } : {}),
       },
     });
     let calls = 0;
+    const think = thinkMarkers();
     for await (const raw of readNdjson(lines)) {
       // OllamaChatChunk is what Ollama sends; each field is checked, since another server may send less
       const chunk = objectOf(raw) as Partial<Record<keyof OllamaChatChunk, unknown>> | undefined;
       if (!chunk) continue;
       if (chunk.error) throw new ProviderError(errorTextOf(chunk.error), 'http');
       const message = objectOf(chunk.message);
+      if (textOf(message?.thinking)) yield* think.reasoning();
       const text = textOf(message?.content);
-      if (text) yield { type: 'text', delta: text };
+      if (text) {
+        yield* think.close();
+        yield { type: 'text', delta: text };
+      }
       for (const item of listOf(message?.tool_calls)) {
         const tc = objectOf(item);
         const fn = objectOf(tc?.function);
         const name = textOf(fn?.name);
         if (!name?.trim()) continue;
         calls++;
+        yield* think.close();
         yield { type: 'tool_call', call: { id: textOf(tc?.id) || `call_${calls}`, name, args: fn?.arguments ?? {} } };
       }
       if (chunk.done === true) {
+        yield* think.close();
         yield { type: 'usage', input: countOf(chunk.prompt_eval_count), output: countOf(chunk.eval_count) };
         yield { type: 'done', reason: chunk.done_reason === 'length' ? 'length' : calls > 0 ? 'tool_calls' : 'stop' };
         return;

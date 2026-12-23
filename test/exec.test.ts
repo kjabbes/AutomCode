@@ -1,14 +1,17 @@
 import assert from 'node:assert/strict';
 import { realpathSync } from 'node:fs';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
-import { isInside } from '../src/context/paths';
-import { classifyCommand, classifyDiagCommand, DEFAULT_DENIED_COMMANDS, DEFAULT_SAFE_COMMANDS, tokenize } from '../src/exec/policy';
+import { Focus, isInside } from '../src/context/paths';
+import { CheckpointStore } from '../src/edits/checkpoints';
+import { classifyCommand, classifyDiagCommand, DEFAULT_DENIED_COMMANDS, DEFAULT_SAFE_COMMANDS, DIAG_COMMANDS, tokenize } from '../src/exec/policy';
 import type { ValidCall } from '../src/agent/validate';
 import { runCommand } from '../src/exec/run';
-import { executeTool, ToolEnv } from '../src/tools/execute';
+import { MASK } from '../src/secrets/filter';
+import { executeTool, HostHooks, ToolEnv } from '../src/tools/execute';
+import type { Approval } from '../src/ui/protocol';
 
 const base = path.resolve('/work/project');
 const policy = { safe: DEFAULT_SAFE_COMMANDS, denied: DEFAULT_DENIED_COMMANDS };
@@ -19,10 +22,12 @@ test('Diag runs only read-only commands from its own list', () => {
   for (const c of ['git status', 'git diff', 'git log --oneline -5', 'Get-Content src/app.ts', 'Select-String -Path src -Pattern TODO', 'node --version']) {
     assert.equal(diag(c).safe, true, c);
   }
-  // build and test commands write files, so Diag leaves them out, though Auto allows them
+  // build and test commands run the project's own code and write files, so Diag leaves them out, and so does Auto's default
   for (const c of ['npm test', 'npm run build', 'dotnet build', 'npx tsc --noEmit', 'Remove-Item x', 'git reset --hard']) {
     assert.equal(diag(c).safe, false, c);
   }
+  // one list: Auto's default runs what Diag runs
+  assert.deepEqual(DEFAULT_SAFE_COMMANDS, DIAG_COMMANDS);
 });
 
 test('Diag refuses a command that writes a file, leaves the focus, chains or reaches a provider', () => {
@@ -168,6 +173,46 @@ test('git -O reads an order file, so it asks', () => {
   assert.match(verdict('git diff -O..\\outside\\order.txt').reason, /order file/);
 });
 
+test('the stop-parsing token and splatting ask, in Auto and in Diag: PowerShell expands what follows them', () => {
+  // after --% PowerShell expands %USERPROFILE%, and @PWD (also after quotes) splats a variable: the checks would see other names
+  const cases = [
+    'git diff --no-index --% %USERPROFILE%\\Documents\\x.txt README.md',
+    'type @PROFILE',
+    'Get-Content @PWD',
+    'Get-Content ""@PWD',
+    "dir ''@HOME",
+    'git show @',
+  ];
+  for (const c of cases) {
+    assert.equal(verdict(c).safe, false, c);
+    assert.match(verdict(c).reason, /chain, redirect or expand/, c);
+    assert.equal(diag(c).safe, false, c);
+  }
+  // an @ inside a word is plain text
+  assert.equal(verdict('git log --author=ann@example.com').safe, true);
+});
+
+test('outside Windows a backslash asks: /bin/sh reads it as an escape, so .e\\nv runs as .env', () => {
+  const sh = (command: string) => classifyCommand(command, policy, { base, inside: (p) => isInside(p, base), windows: false });
+  // sh runs .e\nv as .env and ..\/..\/x as ../../x, names the checks would not see
+  for (const c of ['git diff --no-index .e\\nv README.md', 'ls ..\\/..\\/x', 'git show HEAD:.e\\nv']) {
+    assert.equal(sh(c).safe, false, c);
+    assert.match(sh(c).reason, /escape/, c);
+    assert.equal(classifyDiagCommand(c, { base, inside: (p) => isInside(p, base), windows: false }).safe, false, c);
+  }
+  assert.equal(sh('git diff src/app.ts').safe, true);
+  // PowerShell reads a backslash as a path separator
+  assert.equal(classifyCommand('dir .\\src', policy, { base, inside: (p) => isInside(p, base), windows: true }).safe, true);
+});
+
+test("git's rev:path names a file after the colon, so HEAD~0:.env asks, in Auto and in Diag", () => {
+  for (const c of ['git show HEAD~0:.env', 'git show :.env', 'git show v1.0:.npmrc', 'git show HEAD^:.aws/config']) {
+    assert.match(verdict(c).reason, /may contain secrets/, c);
+    assert.equal(diag(c).safe, false, c);
+  }
+  assert.equal(verdict('git show HEAD~1:src/app.ts').safe, true);
+});
+
 const windowsOnly = { skip: process.platform !== 'win32' && 'Windows paths and PowerShell' };
 
 test('a drive path outside the focus asks', windowsOnly, () => {
@@ -258,4 +303,145 @@ test('live output arrives while the command runs', async () => {
   const chunks: string[] = [];
   await run('node -e "console.log(\'first\'); setTimeout(() => console.log(\'second\'), 300)"', { onOutput: (t) => chunks.push(t) });
   assert.match(chunks.join(''), /first\nsecond/);
+});
+
+test('a command gets no input, so one that waits for some ends at once instead of at the timeout', async () => {
+  const r = await run('node -e "process.stdin.resume(); process.stdin.on(\'end\', () => console.log(\'no input\'))"', { timeoutMs: 20_000 });
+  assert.equal(r.timedOut, false);
+  assert.match(r.output, /no input/);
+});
+
+test('a command that leaves a process holding its output still ends with its shell', async () => {
+  const started = Date.now();
+  // the detached child inherits the output pipes and lives on for 10 s after node and the shell exit
+  const r = await run(
+    'node -e "require(\'child_process\').spawn(process.execPath, [\'-e\', \'setTimeout(() => {}, 10000)\'], { stdio: \'inherit\', detached: true }).unref(); console.log(\'started\')"',
+  );
+  assert.equal(r.exitCode, 0, r.output);
+  assert.match(r.output, /started/);
+  assert.ok(Date.now() - started < 8000, `took ${Date.now() - started} ms`);
+});
+
+// ---------- read_file and edits ----------
+
+/** Auto in a temp project: every card is kept and answered 'apply'. */
+async function toolEnv(hooks: HostHooks = {}): Promise<{ dir: string; env: ToolEnv; asked: Approval[] }> {
+  const dir = await mkdtemp(path.join(tmpdir(), 'automcode-tools-'));
+  temps.push(dir);
+  const asked: Approval[] = [];
+  const env = {
+    base: dir,
+    trusted: true,
+    skillFolder: '',
+    workspaceRoots: [dir],
+    focus: await Focus.create([dir]),
+    auto: true,
+    autoScope: 'editsAndSafeCommands',
+    policy,
+    readOnly: false,
+    shell: 'powershell',
+    excludes: [],
+    newFileEol: '\n',
+    signal: new AbortController().signal,
+    checkpoints: new CheckpointStore(path.join(dir, '.checkpoints')),
+    hooks,
+    ask: async (a: Approval) => {
+      asked.push(a);
+      return { choice: 'apply' };
+    },
+    update: () => undefined,
+    addToFocus: async () => undefined,
+    rememberDiff: () => undefined,
+  } as unknown as ToolEnv;
+  return { dir, env, asked };
+}
+
+test('the result budget ends a read where the model can read on, and keeps the end of command output', async () => {
+  const { dir, env } = await toolEnv();
+  env.resultChars = 1000;
+  env.ask = async () => ({ choice: 'run' });
+  await writeFile(path.join(dir, 'long.txt'), Array.from({ length: 100 }, (_, i) => `line ${i + 1} ${'z'.repeat(40)}`).join('\n'));
+  const read = await executeTool({ name: 'read_file', args: { path: 'long.txt' } }, env);
+  // 9 lines of 48 characters and 11 of 49, newlines counted, fit in 1,000
+  assert.match(read.content, /^long\.txt \(lines 1-20 of 100\)/);
+  assert.match(read.content, /Lines 21-100 not shown\. Call read_file with offset=21 to read on\./);
+  assert.equal(read.meta, 'lines 1-20 of 100');
+  const ran = await executeTool({ name: 'run_command', args: { command: '1..400 | ForEach-Object { "row $_" }' } }, env);
+  assert.equal(ran.state, 'done', ran.content);
+  assert.match(ran.content, /^Exit code 0 \(only the end of the output is shown\)\n/);
+  assert.match(ran.content, /row 400$/);
+  assert.doesNotMatch(ran.content, /row 1\r?\n/);
+  assert.ok(ran.content.length < 1100, `${ran.content.length} characters`);
+});
+
+test('read_file cuts a line longer than 2,000 characters, and masks before it cuts', async () => {
+  const { dir, env } = await toolEnv();
+  // the token straddles the cut: cut first, its start would be too short for the token rule
+  await writeFile(path.join(dir, 'bundle.js'), `${'x'.repeat(1985)} ghp_${'A'.repeat(36)} ${'y'.repeat(3000)}\nshort();\n`);
+  const out = await executeTool({ name: 'read_file', args: { path: 'bundle.js' } }, env);
+  assert.equal(out.state, 'done', out.content);
+  const [, first, second] = out.content.split('\n');
+  // masked, the line has 4,999 characters, and the first 2,000 end in one y
+  assert.equal(first, `${'x'.repeat(1985)} ghp_${MASK} y… [line cut at 2000 of 4999 characters]`);
+  assert.equal(second, 'short();');
+});
+
+test('a failed edit shows the closest lines masked, and none of a file that may hold secrets', async () => {
+  const { dir, env, asked } = await toolEnv();
+  await writeFile(path.join(dir, 'config.yaml'), 'host: db.internal\npassword: hunter2-secret\nport: 5432\n');
+  const near = await executeTool({ name: 'replace_in_file', args: { path: 'config.yaml', edits: [{ search: `password: ${MASK}\nport: 5432`, replace: `password: ${MASK}\nport: 5433` }] } }, env);
+  assert.equal(near.state, 'error');
+  assert.match(near.content, new RegExp(`closest match is at lines 2-3[\\s\\S]*\\npassword: ${MASK}\\nport: 5432\\n`));
+  assert.doesNotMatch(near.content, /hunter2/);
+
+  await writeFile(path.join(dir, '.env'), 'DB_HOST=db.internal\nDB_PASSWORD=hunter2-secret\n');
+  const secret = await executeTool({ name: 'replace_in_file', args: { path: '.env', edits: [{ search: 'DB_HOST=localhost', replace: 'DB_HOST=db' }] } }, env);
+  assert.equal(secret.state, 'error');
+  assert.match(secret.content, /The search text wasn't found\.\nNothing was changed\./);
+  assert.doesNotMatch(secret.content, /db\.internal|hunter2|closest/);
+  assert.equal(asked.length, 0, 'nothing was asked or shown');
+});
+
+test('new text with a masked value is refused before any card, so the mask never replaces the real secret', async () => {
+  const { dir, env, asked } = await toolEnv();
+  const file = path.join(dir, 'config.yaml');
+  const original = 'password: hunter2-secret\nport: 5432\n';
+  await writeFile(file, original);
+  // in Auto inside the focus no card would show the change: the model wrote back what it was shown
+  const rewrite = await executeTool({ name: 'write_file', args: { path: 'config.yaml', content: `password: ${MASK}\nport: 5433\n` } }, env);
+  assert.equal(rewrite.state, 'error');
+  assert.match(rewrite.content, /Refused: "password: «masked»" contains «masked», the mark for a secret value you weren't shown/);
+  const edit = await executeTool({ name: 'replace_in_file', args: { path: 'config.yaml', edits: [{ search: 'port: 5432', replace: `token: ${MASK}\nport: 5433` }] } }, env);
+  assert.match(edit.content, /Refused: "token: «masked»"/);
+  // a copy into a new file would hold the mark instead of the value
+  const created = await executeTool({ name: 'write_file', args: { path: 'copy.ini', content: `API_KEY=${MASK}\n` } }, env);
+  assert.match(created.content, /Refused: "API_KEY=«masked»"/);
+  assert.equal(await readFile(file, 'utf8'), original);
+  assert.equal(asked.length, 0);
+});
+
+test('a placeholder for left-out code is refused the same way by a new file, a rewrite and an edit', async () => {
+  const { dir, env } = await toolEnv();
+  await writeFile(path.join(dir, 'app.js'), 'function a() {\n  return 1;\n}\n');
+  const placeholder = '// ... rest of the file unchanged';
+  const calls: ValidCall[] = [
+    { name: 'write_file', args: { path: 'new.js', content: `start();\n${placeholder}\n` } },
+    { name: 'write_file', args: { path: 'app.js', content: `function a() {\n  return 2;\n}\n${placeholder}\n` } },
+    { name: 'replace_in_file', args: { path: 'app.js', edits: [{ search: 'return 1;', replace: `return 2;\n  ${placeholder}` }] } },
+  ];
+  for (const call of calls) {
+    const out = await executeTool(call, env);
+    assert.equal(out.state, 'error', call.name);
+    assert.match(out.content, /Refused: "\/\/ \.\.\. rest of the file unchanged" stands for code that was left out/, call.name);
+  }
+  assert.equal(await readFile(path.join(dir, 'app.js'), 'utf8'), 'function a() {\n  return 1;\n}\n');
+});
+
+test('the errors reported after a change are masked: a diagnostic can quote a secret', async () => {
+  const diagnostic = 'line 1: Type \'"sk-proj-abcdefghijklmnop1234"\' is not assignable to type \'number\'.';
+  const { dir, env } = await toolEnv({ errors: async (_file, settle) => (settle ? [diagnostic] : []) });
+  await writeFile(path.join(dir, 'a.ts'), 'const n: number = 1;\n');
+  const out = await executeTool({ name: 'replace_in_file', args: { path: 'a.ts', edits: [{ search: '= 1', replace: '= "sk-proj-abcdefghijklmnop1234"' }] } }, env);
+  assert.equal(out.state, 'done', out.content);
+  assert.match(out.content, /Errors reported for a\.ts after the change:\nline 1: Type '"sk-proj-«masked»"' is not assignable/);
 });

@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { IS_WINDOWS } from '../context/paths';
 import { isSensitiveFile } from '../secrets/filter';
 
 /**
@@ -11,11 +12,11 @@ export interface CommandPolicy {
 }
 
 /**
- * Commands Auto runs by itself. Build and test commands run the project's own code (its scripts,
- * its tests, its build steps) with the full environment, so they are not here: add one to
- * automcode.auto.safeCommands to let Auto run it without asking.
+ * The only commands Diag mode runs (ARCHITECTURE.md, section 11). Every entry must only read:
+ * Diag runs nothing else. Fixed in code, not read from automcode.auto.safeCommands, so a wider
+ * setting can't add writes to Diag. No npm test or build here: they write files.
  */
-export const DEFAULT_SAFE_COMMANDS = [
+export const DIAG_COMMANDS: readonly string[] = [
   'git status',
   'git diff',
   'git log',
@@ -32,6 +33,14 @@ export const DEFAULT_SAFE_COMMANDS = [
   'npm --version',
   'python --version',
 ];
+
+/**
+ * Commands Auto runs by itself: the Diag list. A wider default would be [...DIAG_COMMANDS, 'x'],
+ * never an entry added to DIAG_COMMANDS. Build and test commands run the project's own code (its
+ * scripts, its tests, its build steps) with the full environment, so they are not here: add one
+ * to automcode.auto.safeCommands to let Auto run it without asking.
+ */
+export const DEFAULT_SAFE_COMMANDS: readonly string[] = DIAG_COMMANDS;
 
 export const DEFAULT_DENIED_COMMANDS = [
   'git push',
@@ -93,29 +102,6 @@ export interface Verdict {
 }
 
 /**
- * The only commands Diag mode runs (ARCHITECTURE.md, section 11). Fixed in code, not read from
- * automcode.safeCommands, so a wider setting can't add writes to Diag. No npm test or build here:
- * they write files.
- */
-export const DIAG_COMMANDS = [
-  'git status',
-  'git diff',
-  'git log',
-  'git show',
-  'git branch --list',
-  'git rev-parse',
-  'dir',
-  'ls',
-  'Get-ChildItem',
-  'Get-Content',
-  'type',
-  'Select-String',
-  'node --version',
-  'npm --version',
-  'python --version',
-];
-
-/**
  * Splits a command into words the way a shell does: quotes group, also in the middle of a word
  * (--output="a b" is one word, `--output=a b`), and are removed.
  */
@@ -166,9 +152,11 @@ function containsSequence(tokens: string[], entry: string[]): boolean {
 /**
  * Shell syntax that can chain, redirect, group, substitute or expand: never run without asking.
  * Parentheses and commas are here because `(rm x)` or `dir (Remove-Item x)` would otherwise hide a
- * denied word inside one token, where the word check can't see it.
+ * denied word inside one token, where the word check can't see it. PowerShell expands %VAR% after
+ * the stop-parsing token --%, and splats a variable from an @ that starts a word or follows a
+ * quote (`@PWD`, `""@PWD`).
  */
-const SHAPE = /[;|<>`&$\r\n{}(),]|@\(/;
+const SHAPE = /[;|<>`&$\r\n{}(),]|--%|(?<![^\s"'])@/;
 
 /** Anything outside tab and printable ASCII. */
 const NON_ASCII = /[^\t\x20-\x7E]/;
@@ -176,11 +164,7 @@ const NON_ASCII = /[^\t\x20-\x7E]/;
 /** `node --version` and the like: such an entry matches only the whole command. */
 const isVersionCheck = (entry: string[]): boolean => /^(--version|-V)$/.test(entry[entry.length - 1] ?? '');
 
-/**
- * Safe means all of: no chaining or redirection, starts with an allowed entry, matches no
- * denied entry, and every path argument stays inside the focus. A denied entry wins over an
- * allowed one, unless the allowed one extends it (`npx tsc --noEmit` against `npx`).
- */
+/** Where a command runs and what counts as inside the focus. */
 export interface PathCheck {
   /** where relative arguments start: the command's working folder */
   base: string;
@@ -188,8 +172,15 @@ export interface PathCheck {
   inside(p: string): boolean;
   /** the real path of an existing file or folder, with links, junctions and 8.3 short names resolved; undefined when it doesn't exist */
   realPath?(p: string): string | undefined;
+  /** the shell's rules: PowerShell on Windows, /bin/sh elsewhere (default: this system) */
+  windows?: boolean;
 }
 
+/**
+ * Safe means all of: no chaining or redirection, starts with an allowed entry, matches no
+ * denied entry, and every path argument stays inside the focus. A denied entry wins over an
+ * allowed one, unless the allowed one extends it (`npx tsc --noEmit` against `npx`).
+ */
 export function classifyCommand(command: string, policy: CommandPolicy, opts: PathCheck): Verdict {
   const cmd = command.trim();
   if (!cmd) return { safe: false, reason: 'The command is empty.' };
@@ -197,6 +188,10 @@ export function classifyCommand(command: string, policy: CommandPolicy, opts: Pa
   if (shape) {
     const what = shape[0] === '\n' || shape[0] === '\r' ? 'a line break' : `"${shape[0]}"`;
     return { safe: false, reason: `Needs your OK: contains ${what}, which can chain, redirect or expand commands.` };
+  }
+  // /bin/sh reads a backslash as an escape: `.e\nv` runs as .env and `..\/x` as ../x, names the checks below can't see
+  if (!(opts.windows ?? IS_WINDOWS) && cmd.includes('\\')) {
+    return { safe: false, reason: 'Needs your OK: contains "\\", which /bin/sh reads as an escape, so the names it runs can differ from the ones shown.' };
   }
   // PowerShell reads curly quotes and dashes as quotes and parameter prefixes, and the word split below
   // can't see them: “..\outside\x” is a path outside the focus, and –Path is a parameter. Plain ASCII only.

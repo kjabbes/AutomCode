@@ -102,7 +102,6 @@ function defaults(): SessionSettings {
     deniedCommands: DEFAULT_DENIED_COMMANDS,
     shell: 'powershell',
     maxIterations: 25,
-    textToolFallback: false,
     transcriptsFolder: '',
     skillsFolder: '',
     summaryModel: '',
@@ -135,16 +134,12 @@ async function makeSession(opts: Options = {}) {
     // the session registers the card right after it shows it
     setTimeout(() => session.decide(item.id, choice, text), 0);
   };
-  session.attach({
-    status: (s) => statuses.push(s),
-    itemDelta: (_id, d) => deltas.push(d),
-    itemAdd: (item) => {
-      if (item.kind === 'card' && item.state === 'open' && item.card === 'pause') answer(item);
-    },
-    itemUpdate: (item) => {
-      if (item.kind === 'tool' && item.state === 'waiting' && item.approval) answer(item);
-    },
-    mode: (m) => modes.push(m),
+  session.attach((e) => {
+    if (e.type === 'status') statuses.push(e.status);
+    else if (e.type === 'itemDelta') deltas.push(e.delta);
+    else if (e.type === 'itemAdd' && e.item.kind === 'card' && e.item.state === 'open' && e.item.card === 'pause') answer(e.item);
+    else if (e.type === 'itemUpdate' && e.item.kind === 'tool' && e.item.state === 'waiting' && e.item.approval) answer(e.item);
+    else if (e.type === 'mode') modes.push(e.mode);
   });
   await session.findServer();
   return { session, statuses, deltas, asked, modes, settings, workspace };
@@ -180,13 +175,12 @@ test('finds the server and picks the first local model', async () => {
   assert.equal(s.state, 'connected');
   assert.equal(s.kind, 'loopback');
   assert.equal(s.model, 'mock-coder:7b');
-  assert.equal(s.modelCount, 3);
   assert.equal(s.blockedCount, 1);
 });
 
 test('a cloud model in the settings is never used', async () => {
   const { session } = await makeSession({ settings: { model: 'gpt-oss:120b-cloud' } });
-  assert.equal(session.currentModel, 'mock-coder:7b');
+  assert.equal(session.status.model, 'mock-coder:7b');
 });
 
 test('a chat turn streams into the thread', async () => {
@@ -529,6 +523,21 @@ test('ask_user shows the question and returns the answer', async () => {
   assert.match(lastReply(session), /The user answered: toSlug/);
 });
 
+test('pins, AUTOMCODE.md and links share one budget, so a small context still has room', async () => {
+  const big = Array.from({ length: 300 }, (_, i) => `const line${i} = '${'x'.repeat(80)}';`).join('\n');
+  const root = await project({ 'big.js': big, 'AUTOMCODE.md': '# Notes\nmemory-marker-77\n' });
+  const { session } = await makeSession({ root, settings: { servers: [{ url: mock.url, contextWindow: 4096 }] } });
+  await session.addPins([path.join(root, 'big.js')]);
+  const from = mock.stats.bodies.length;
+  await session.send('hello', 'ask');
+  const system: string = mock.stats.bodies[from].messages[0].content;
+  assert.match(system, /const line0 =/);
+  assert.doesNotMatch(system, /const line299 =/);
+  assert.match(system, /\[… cut to save space\]/);
+  assert.doesNotMatch(system, /memory-marker-77/);
+  assert.ok(lastReply(session).length > 0);
+});
+
 test('a file outside the pins needs a card; Deny keeps it out', async () => {
   const root = await project({ 'README.md': '# Demo\n', 'src/a.js': 'export {};\n' });
   const { session, asked } = await makeSession({ root, decide: choose('outside', 'deny') });
@@ -769,7 +778,8 @@ test('Ask mode cannot write, even when the model tries', async () => {
   assert.equal(await exists(path.join(root, 'sneaky.txt')), false);
   assert.deepEqual(
     (lastBody().tools as { function: { name: string } }[]).map((t) => t.function.name).sort(),
-    ['ask_user', 'list_files', 'read_file', 'read_link', 'read_skill', 'search_code'],
+    // read_skill only comes with skills
+    ['ask_user', 'list_files', 'read_file', 'read_link', 'search_code'],
   );
 });
 
@@ -785,7 +795,7 @@ test('Diag cannot write, even when the model tries', async () => {
   assert.equal(await exists(path.join(root, 'sneaky.txt')), false);
   assert.deepEqual(
     (lastBody().tools as { function: { name: string } }[]).map((t) => t.function.name).sort(),
-    ['ask_user', 'list_files', 'read_file', 'read_link', 'read_skill', 'run_command', 'search_code'],
+    ['ask_user', 'list_files', 'read_file', 'read_link', 'run_command', 'search_code'],
   );
 });
 
@@ -1013,7 +1023,7 @@ test('a link that redirects to another host is refused', async () => {
   const row = toolRows(session)[0];
   assert.equal(row.state, 'error');
   assert.match(row.details ?? '', new RegExp(`redirects to localhost:${site.port}\\.`));
-  assert.match(row.details ?? '', /give that address instead/);
+  assert.match(row.details ?? '', /use that address instead/);
 });
 
 test('a public link over plain http is refused before any question', async () => {
@@ -1165,7 +1175,8 @@ test('a plan gets the Build card, which switches to Build', async () => {
   const card = session.items.find((i): i is CardItem => i.kind === 'card' && i.card === 'plan');
   assert.equal(card?.state, 'open');
   assert.equal(session.decide(card?.id ?? '', 'build'), true);
-  await waitFor(() => !session.busy && replies(session).length === 2);
+  // the mock's Build reply shows code without a tool call, so it gets the one nudge to apply it
+  await waitFor(() => !session.busy && replies(session).length === 3);
   assert.deepEqual(modes, ['build']);
   const user = session.items.filter((i) => i.kind === 'user').at(-1);
   assert.equal(user?.kind === 'user' && user.mode, 'build');
@@ -1211,34 +1222,26 @@ test('without a folder or trust, the tools are off', async () => {
   assert.match(lastReply(session), /mock reply/);
 });
 
-test('a model without tool support only chats', async () => {
-  const root = await project({ 'package.json': PACKAGE });
-  const { session } = await makeSession({ root, settings: { model: 'mock-notools:1b' } });
-  assert.match(session.toolsNote('ask') ?? '', /can't use tools/);
-  await session.send('read package.json', 'ask');
-  assert.equal(toolRows(session).length, 0);
-  assert.equal(lastBody().tools, undefined);
-});
-
 test('a mode whose model has no tools gets its own note', async () => {
   const root = await project({ 'package.json': PACKAGE });
   const { session } = await makeSession({ root, settings: { models: { ask: 'mock-notools:1b' } } });
-  assert.match(session.toolsNote('ask') ?? '', /mock-notools:1b can't use tools/);
+  assert.match(session.toolsNote('ask') ?? '', /mock-notools:1b has no native tool support/);
   assert.equal(session.toolsNote('build'), undefined);
   assert.deepEqual(Object.keys(session.toolsNotes()), ['ask']);
 });
 
-test('the text fallback runs tools for a model without tool support', async () => {
+test('a model without tool support calls the tools in text form', async () => {
   const root = await project({ 'package.json': PACKAGE });
-  const { session } = await makeSession({ root, settings: { model: 'mock-notools:1b', textToolFallback: true } });
+  const { session } = await makeSession({ root, settings: { model: 'mock-notools:1b' } });
   assert.match(session.toolsNote('ask') ?? '', /text form/);
   await session.send('read package.json', 'ask');
+  assert.equal(lastBody().tools, undefined, 'no tool definitions go to it');
   assert.equal(toolRows(session)[0]?.state, 'done');
   assert.match(lastReply(session), /^Done\./);
   assert.ok(replies(session).every((r) => !r.text.includes('```tool')), 'no bubble shows the raw tool block');
 });
 
-test('"does not support tools" from the server switches to chat', async () => {
+test('"does not support tools" from the server switches to the text format', async () => {
   const root = await project({ 'package.json': PACKAGE });
   const { session } = await makeSession({ root, settings: { apiStyle: 'openai', serverUrl: `${mock.url}/v1`, model: 'mock-notools:1b' } });
   assert.equal(session.toolsNote('ask'), undefined, 'an OpenAI-style server cannot say beforehand');
@@ -1247,7 +1250,34 @@ test('"does not support tools" from the server switches to chat', async () => {
     replies(session).map((r) => r.status),
     ['done'],
   );
-  assert.match(session.toolsNote('ask') ?? '', /can't use tools/);
+  assert.match(session.toolsNote('ask') ?? '', /text form/);
+  assert.equal(toolRows(session)[0]?.state, 'done', 'the same message still runs its tool');
+});
+
+test('a call cut off at the output limit is answered with how to write in parts', async () => {
+  const root = await project();
+  // Ollama drops a cut call itself; an OpenAI-style server sends it with broken arguments
+  const { session } = await makeSession({ root, settings: { apiStyle: 'openai', serverUrl: `${mock.url}/v1` } });
+  await session.send('cut', 'build');
+  const row = toolRows(session)[0];
+  assert.deepEqual([row?.state, row?.meta], ['error', 'cut off']);
+  assert.match(row?.details ?? '', /Write large files in parts/);
+  assert.ok(replies(session).some((r) => r.note === 'The reply stopped at the length limit.'), 'the length note stays visible');
+});
+
+test('a chat template without a system role gets the instructions in the first user message', async () => {
+  const gw = await startMockServer({ port: 0, quiet: true, tokenDelayMs: 0, models: ['mock-nosystem:1b'] });
+  try {
+    const { session } = await makeSession({ settings: { serverUrl: gw.url, model: 'mock-nosystem:1b' } });
+    await session.send('hello', 'ask');
+    assert.equal(replies(session).at(-1)?.status, 'done');
+    const body = gw.stats.bodies.at(-1) as { messages: { role: string; content: string }[] };
+    assert.equal(body.messages.some((m) => m.role === 'system'), false);
+    assert.match(body.messages[0].content, /^You are AutomCode/);
+    assert.match(body.messages[0].content, /\n\nhello$/);
+  } finally {
+    await gw.close();
+  }
 });
 
 // ---------- several servers, and a model per mode (Phase 3b) ----------
@@ -1263,7 +1293,6 @@ test('Plan can use its own server and model; Build keeps the default', async () 
   assert.deepEqual([st.server, st.model], ['local', 'mock-coder:7b']);
   assert.deepEqual([st.routes?.plan?.server, st.routes?.plan?.model, st.routes?.plan?.routed], ['gpu', 'mock-planner:14b', true]);
   assert.deepEqual([st.routes?.build?.server, st.routes?.build?.model, st.routes?.build?.routed], ['local', 'mock-coder:7b', undefined]);
-  assert.equal(st.modelCount, 5);
 
   const a = mock.stats.chatRequests;
   const b = mockB.stats.chatRequests;
@@ -1275,8 +1304,9 @@ test('Plan can use its own server and model; Build keeps the default', async () 
 
   const card = session.items.find((i): i is CardItem => i.kind === 'card' && i.card === 'plan');
   assert.equal(session.decide(card?.id ?? '', 'build'), true);
-  await waitFor(() => !session.busy && replies(session).length === 2);
-  assert.deepEqual([mock.stats.chatRequests - a, mockB.stats.chatRequests - b], [1, 1]);
+  // the code-only Build reply gets one nudge, so the default server answers twice
+  await waitFor(() => !session.busy && replies(session).length === 3);
+  assert.deepEqual([mock.stats.chatRequests - a, mockB.stats.chatRequests - b], [2, 1]);
   const build = replies(session).at(-1);
   assert.deepEqual([build?.model, build?.server, build?.routed], ['mock-coder:7b', 'local', undefined]);
 });
@@ -1299,7 +1329,7 @@ test('one entry with the endpoint URL from the docs and a model is all it takes'
   const gw = await startMockServer({ port: 0, quiet: true, tokenDelayMs: 0, apis: ['openai'], models: ['org/coder-32b'] });
   try {
     const { session } = await makeSession({ settings: { servers: [{ url: `${gw.url}/v1/chat/completions`, model: 'org/coder-32b' }] } });
-    assert.deepEqual([session.status.state, session.status.flavor, session.currentModel], ['connected', 'openai', 'org/coder-32b']);
+    assert.deepEqual([session.status.state, session.status.flavor, session.status.model], ['connected', 'openai', 'org/coder-32b']);
     await session.send('What does readConfig do?', 'ask');
     assert.match(lastReply(session), /mock reply/);
     assert.equal(gw.stats.bodies.at(-1)?.model, 'org/coder-32b');
@@ -1333,7 +1363,7 @@ test('a gateway without a model list uses the model its entry names', async () =
     assert.deepEqual([unnamed.session.status.state, unnamed.session.status.model], ['connected', undefined]);
     assert.match(unnamed.session.status.problem ?? '', /Name the model in automcode\.model, or as "model"/);
     const named = await makeSession({ settings: { servers: [{ url, model: 'm1' }] } });
-    assert.equal(named.session.currentModel, 'm1');
+    assert.equal(named.session.status.model, 'm1');
     await named.session.send('hello', 'ask');
     assert.match(lastReply(named.session), /mock reply/);
   } finally {
@@ -1344,31 +1374,35 @@ test('a gateway without a model list uses the model its entry names', async () =
 test('with nothing configured, every loopback server is found', async () => {
   const { session } = await makeSession({ settings: { serverUrl: '' }, ports: [mock.port, await freePort(), mockB.port] });
   assert.deepEqual(
-    session.serverList.map((s) => [s.name, s.discovered]),
-    [
-      ['ollama', true],
-      [`ollama-${mockB.port}`, true],
-    ],
+    session.serverList.map((s) => s.name),
+    ['ollama', `ollama-${mockB.port}`],
   );
   assert.equal(session.serverSource, 'discover');
-  assert.equal(session.currentModel, 'mock-coder:7b');
+  assert.equal(session.status.model, 'mock-coder:7b');
 });
 
 test('automcode.model can name a server or a model, and a change reroutes', async () => {
   const { session, settings } = await makeSession({ settings: { servers: [{ url: mock.url }, { url: mockB.url, name: 'gpu' }] } });
-  assert.deepEqual([session.status.server, session.currentModel], ['local', 'mock-coder:7b']);
+  assert.deepEqual([session.status.server, session.status.model], ['local', 'mock-coder:7b']);
   settings.model = 'gpu';
   await session.reroute();
-  assert.deepEqual([session.status.server, session.currentModel], ['gpu', 'big-coder:30b']);
+  assert.deepEqual([session.status.server, session.status.model], ['gpu', 'big-coder:30b']);
   settings.model = 'mock-planner:14b';
   await session.reroute();
-  assert.deepEqual([session.status.server, session.currentModel], ['gpu', 'mock-planner:14b']);
+  assert.deepEqual([session.status.server, session.status.model], ['gpu', 'mock-planner:14b']);
 });
 
-test('a server entry can set its own context size and temperature', async () => {
+test('a server entry can set its own context size and temperature, also for summaries', async () => {
   const { session } = await makeSession({ settings: { servers: [{ url: mock.url, contextWindow: 4096, temperature: 0.7 }] } });
   await session.send('hello', 'ask');
   assert.equal(mock.stats.lastNumCtx, 4096);
+  assert.equal((lastBody().options as { temperature?: number }).temperature, 0.7);
+  // some models take only the temperature their server entry sets
+  for (const q of ['two', 'three']) await session.send(q, 'ask');
+  const before = mock.stats.special.summary ?? 0;
+  await session.send('/compact', 'ask');
+  assert.equal((mock.stats.special.summary ?? 0) - before, 1);
+  // /compact sends only the summary request
   assert.equal((lastBody().options as { temperature?: number }).temperature, 0.7);
 });
 
@@ -1376,7 +1410,6 @@ test('a server entry can set its own context size and temperature', async () => 
 
 const SECRET = 'ghp_1234567890abcdefghijABCDEFGHIJ1234';
 const lastNotice = (s: ChatSession): string => s.items.filter((i): i is NoticeItem => i.kind === 'notice').at(-1)?.text ?? '';
-const gitignoreCard = (s: ChatSession): CardItem | undefined => s.items.find((i): i is CardItem => i.kind === 'card' && i.card === 'gitignore');
 const summaries = (m: Mock): number => m.stats.special.summary ?? 0;
 const sentMessages = () => lastBody().messages as { role: string; content: string }[];
 
@@ -1527,6 +1560,24 @@ test('a nearly full context is compacted before the next request', async () => {
   assert.match(JSON.stringify(sent), /bbbbbbbbbb/);
 });
 
+test('in one long turn, older tool results shrink to one line when the context fills up', async () => {
+  const names = ['one', 'two', 'three', 'four'];
+  // 30 lines of 100 characters: about 765 tokens each as a result
+  const root = await project(Object.fromEntries(names.map((n) => [`${n}.txt`, `${n}-start\n${`${'x'.repeat(99)}\n`.repeat(30)}`])));
+  const { session, settings } = await makeSession({ root, settings: { contextWindow: 100_000 } });
+  await session.send('hello', 'ask');
+  // room for the prompt and two of the results, not three
+  settings.contextWindow = Math.floor(((session.context?.used ?? 0) + 2000) / 0.85);
+  const from = mock.stats.bodies.length;
+  await session.send(names.map((n) => `read ${n}.txt`).join('\n'), 'ask');
+  assert.equal(toolRows(session).filter((t) => t.state === 'done').length, 4);
+  const last = JSON.stringify(mock.stats.bodies.slice(from).at(-1));
+  // booleans: the request is too long to print
+  assert.ok(/three-start/.test(last) && /four-start/.test(last), 'the latest two stay whole');
+  assert.ok(!/one-start|two-start/.test(last), 'the older two give way');
+  assert.ok(/Read one\.txt · 31 lines · output removed to save space/.test(last), 'their summary line stays');
+});
+
 test('automcode.models.summary picks the model that writes summaries', async () => {
   const root = await project();
   const { session } = await makeSession({ root, settings: { servers: [{ url: mock.url }, { url: mockB.url, name: 'gpu' }], summaryModel: 'gpu' } });
@@ -1575,6 +1626,36 @@ test("a server's own context size counts, unless the entry sets one", async () =
   }
 });
 
+test('LM Studio loading a model with too little context shows the loaded size, also when it refused the request', async () => {
+  const gw = await startMockServer({ port: 0, quiet: true, tokenDelayMs: 0, apis: ['openai'], contextLength: 1024, contextFrom: 'lmstudio' });
+  try {
+    const { session } = await makeSession({ root: await project(), settings: { servers: [{ url: gw.url }] } });
+    await session.send('hello', 'build');
+    assert.equal(replies(session).at(-1)?.status, 'error', 'the prompt is larger than the loaded context');
+    assert.equal(session.context?.size, 1024, 'learned from the refusal');
+    await waitFor(() => /loaded with a 1,024-token context, less than the 8,192 requested/.test(session.context?.notes.join('\n') ?? ''));
+  } finally {
+    await gw.close();
+  }
+});
+
+test('a server that refuses a too long prompt teaches its context size: compacted, the request goes again', async () => {
+  // the size shows only in the refusal; the first two turns fit, the third doesn't
+  const gw = await startMockServer({ port: 0, quiet: true, tokenDelayMs: 0, apis: ['openai'], contextLength: 3500, contextFrom: 'error' });
+  try {
+    const { session } = await makeSession({ root: await project(), settings: { servers: [{ url: gw.url }] } });
+    for (const [word, ch] of [['first', 'a'], ['second', 'b'], ['third', 'c']]) await session.send(`${word} ${ch.repeat(3000)}`, 'ask');
+    assert.equal(gw.stats.special.summary, 1);
+    assert.match(lastReply(session), /mock reply/);
+    assert.equal(replies(session).filter((r) => r.status === 'error').length, 0);
+    assert.equal(session.context?.size, 3500);
+    assert.match(session.context?.notes.join('\n') ?? '', /refused a prompt as too long for its context, so AutomCode counts with 3,500 tokens/);
+    assert.match(lastNotice(session), /^The context was 100 % full, so AutomCode compacted it/);
+  } finally {
+    await gw.close();
+  }
+});
+
 test("a handoff is written next to the transcript, with the model's paragraph", async () => {
   const root = await project();
   const opened: [string, string][] = [];
@@ -1615,6 +1696,18 @@ test('without an answer from the model, the handoff marks the missing paragraph'
   assert.match(md, /## Goal\n\n> Explain the cache\n/);
 });
 
+test('Stop during the handoff still writes it, without the paragraph', async () => {
+  const { session } = await makeSession();
+  await session.send('Explain the cache', 'ask');
+  const pending = session.createHandoff();
+  assert.equal(session.busy, true, 'the chat shows the handoff as work in progress');
+  session.stop();
+  const result = await pending;
+  assert.equal(session.busy, false);
+  const md = await readFile(result.file ?? '', 'utf8');
+  assert.match(md, /_Not written: it was cancelled\./);
+});
+
 test('an empty chat has nothing to hand off', async () => {
   const { session } = await makeSession();
   assert.deepEqual(await session.createHandoff(), { problem: 'There is nothing to hand off yet: the chat is empty.' });
@@ -1622,36 +1715,14 @@ test('an empty chat has nothing to hand off', async () => {
   assert.match(lastNotice(session), /^There is nothing to hand off yet/);
 });
 
-test('in a git repo the first turn offers to keep .automcode/ out of git, once', async () => {
-  const root = await project({ '.gitignore': 'node_modules/' });
-  await mkdir(path.join(root, '.git'));
+test('the transcripts folder keeps itself out of git, without touching the project\'s .gitignore', async () => {
+  const root = await project({ '.gitignore': 'node_modules/\n' });
   const { session } = await makeSession({ root });
   await session.send('hello', 'ask');
-  const card = gitignoreCard(session);
-  assert.deepEqual([card?.state, card?.text], ['open', '.gitignore']);
-  assert.equal(session.decide(card?.id ?? '', 'add'), true);
-  await waitFor(() => gitignoreCard(session)?.state === 'closed');
-  assert.equal(gitignoreCard(session)?.choice, 'add');
-  assert.equal(await readFile(path.join(root, '.gitignore'), 'utf8'), 'node_modules/\n.automcode/\n');
-  await session.send('hello again', 'ask');
-  assert.equal(session.items.filter((i) => i.kind === 'card' && i.card === 'gitignore').length, 1, 'asked once');
-  assert.match(await transcriptText(session), /\n- \d{2}:\d{2} Add \.automcode\/ to \.gitignore → Add\n/);
-});
-
-test('"Not now" leaves .gitignore alone, and an ignored folder gets no card', async () => {
-  const root = await project();
-  await mkdir(path.join(root, '.git'));
-  const { session } = await makeSession({ root });
-  await session.send('hello', 'ask');
-  assert.equal(session.decide(gitignoreCard(session)?.id ?? '', 'later'), true);
-  assert.equal(gitignoreCard(session)?.choice, 'later');
-  assert.equal(await exists(path.join(root, '.gitignore')), false);
-
-  const ignored = await project({ '.gitignore': '.automcode/\n' });
-  await mkdir(path.join(ignored, '.git'));
-  const other = await makeSession({ root: ignored });
-  await other.session.send('hello', 'ask');
-  assert.equal(gitignoreCard(other.session), undefined);
+  await session.transcriptFile();
+  assert.equal(await readFile(path.join(root, '.automcode', '.gitignore'), 'utf8'), '*\n');
+  assert.equal(await readFile(path.join(root, '.gitignore'), 'utf8'), 'node_modules/\n');
+  assert.equal(session.items.some((i) => i.kind === 'card'), false, 'no card to answer');
 });
 
 test('Use as Context pins the workspace first, then the document', async () => {
@@ -1679,10 +1750,17 @@ test('the AI router picks a skill for the message: its text goes in once, and a 
   const skillsRoot = await project({ 'pdf-helper/SKILL.md': PDF_SKILL, 'git-review/SKILL.md': GIT_SKILL });
   const root = await project({ 'notes.txt': 'x\n' });
   const { session } = await makeSession({ root, settings: { skillsFolder: skillsRoot } });
+  session.setSkills(true);
+  const from = mock.stats.bodies.length;
   await session.send('please merge this pdf-helper file', 'ask');
+  // the router request: temperature 0, and a cap that leaves a thinking model room
+  const router = mock.stats.bodies.slice(from).find((b) => /You choose which skills fit a request/.test(JSON.stringify(b.messages?.[0] ?? '')));
+  assert.deepEqual(router?.options, { num_ctx: 8192, temperature: 0, num_predict: 1024 });
+  assert.match(JSON.stringify(router?.messages), /Which skills fit this request\? Reply with the JSON only\./);
   const first = bodyText(lastBody());
   assert.match(first, /<active_skill name="pdf-helper" hash="[0-9a-f]{12}" source="routed">/);
   assert.match(first, /Use pdftotext for the text\./);
+  assert.match(await transcriptText(session), /Skills for this message: pdf-helper/, 'the transcript records the skills used');
   assert.doesNotMatch(first, /name="git-review"/, 'only the skill the request names');
   assert.match(bodyText(lastBody()), /<available_skills>/, 'the catalog is in the system prompt');
 
@@ -1695,16 +1773,17 @@ test('a skill picked with @ is in every message of the chat, with no router call
   const skillsRoot = await project({ 'git-review/SKILL.md': GIT_SKILL });
   const root = await project({ 'notes.txt': 'x\n' });
   const { session } = await makeSession({ root, settings: { skillsFolder: skillsRoot } });
+  session.setSkills(true);
   session.pinSkill('git-review', true);
   await session.send('hello there', 'ask');
   assert.match(bodyText(lastBody()), /<active_skill name="git-review" hash="[0-9a-f]{12}" source="pinned">/);
 });
 
-test('with the skills switch off: no router call, no skill text, and no catalog in the system prompt', async () => {
+test('the skills switch is off by default: no router call, no skill text, no catalog in the system prompt', async () => {
   const skillsRoot = await project({ 'pdf-helper/SKILL.md': PDF_SKILL });
   const root = await project({ 'notes.txt': 'x\n' });
   const { session } = await makeSession({ root, settings: { skillsFolder: skillsRoot } });
-  session.setSkills(false);
+  assert.equal(session.skillsEnabled, false);
   const routerCallsBefore = mock.stats.special.route ?? 0;
   await session.send('please merge this pdf-helper file', 'ask');
   assert.equal(mock.stats.special.route ?? 0, routerCallsBefore, 'the router was not called');

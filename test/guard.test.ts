@@ -73,7 +73,7 @@ test('the guarded fetch refuses a blocked host before connecting', async () => {
   await assert.rejects(guarded('http://203.0.113.5:11434/api/tags'), { name: 'NetworkBlockedError' });
 });
 
-test('with sameHostRedirects, a redirect to another host is refused before it can get the key or the prompt', async () => {
+test('a redirect to another host is refused before it can get the key or the prompt', async () => {
   const seen: string[] = [];
   const other = http.createServer((req, res) => {
     seen.push(String(req.headers.authorization ?? ''));
@@ -90,7 +90,7 @@ test('with sameHostRedirects, a redirect to another host is refused before it ca
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   const { port } = server.address() as AddressInfo;
   try {
-    const guarded = createGuardedFetch(() => [], { sameHostRedirects: true });
+    const guarded = createGuardedFetch(() => []);
     await assert.rejects(
       guarded(`http://127.0.0.1:${port}/v1/chat/completions`, {
         method: 'POST',
@@ -108,7 +108,8 @@ test('with sameHostRedirects, a redirect to another host is refused before it ca
 
 test('the guarded fetch checks every redirect target', async () => {
   const server = http.createServer((_req, res) => {
-    res.writeHead(302, { location: 'http://203.0.113.5/collect' });
+    // the same host, but not HTTP: the next hop's check refuses it
+    res.writeHead(302, { location: `ftp://127.0.0.1:${(server.address() as AddressInfo).port}/collect` });
     res.end();
   });
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));

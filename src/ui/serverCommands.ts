@@ -3,10 +3,10 @@ import type { ChatSession, ServerSummary } from '../chat/session';
 import type { ApiKeyStore } from '../keys';
 import { checkUrl, classifyHost, createGuardedFetch } from '../net/guard';
 import { createProvider, probeServer, ProbeOutcome, ProbeTarget } from '../providers/discovery';
-import { allowedHostsFor, MODES, parseServerUrl, readServers, resolveRef, ServerView } from '../providers/servers';
+import { allowedHostsFor, parseServerUrl, readServers, resolveRef, ServerView } from '../providers/servers';
 import type { ModelInfo } from '../providers/types';
 import { readSettings } from '../settings';
-import type { Mode } from './protocol';
+import { type Mode, MODE_LABEL, MODES } from './protocol';
 
 export interface ServerCommandDeps {
   session: ChatSession;
@@ -14,13 +14,7 @@ export interface ServerCommandDeps {
   openSettings(): Promise<void>;
 }
 
-const MODE_LABEL: Record<Mode, string> = { ask: 'Ask', plan: 'Plan', build: 'Build', diag: 'Diag' };
-
 const config = (): vscode.WorkspaceConfiguration => vscode.workspace.getConfiguration('automcode');
-
-function viewsOf(list: ServerSummary[]): ServerView[] {
-  return list.map((s) => ({ name: s.name, connected: s.connected, model: s.model, models: s.models, listed: s.listed }));
-}
 
 type ModelItem = vscode.QuickPickItem & {
   server?: ServerSummary;
@@ -101,7 +95,7 @@ export async function selectModel(d: ServerCommandDeps): Promise<void> {
  * when this is its model. A model name always means the first server that has it.
  */
 async function setDefault(list: ServerSummary[], server: ServerSummary, model: string): Promise<void> {
-  const views = viewsOf(list);
+  const views: ServerView[] = list;
   const index = list.indexOf(server);
   const byModel = resolveRef(model, views);
   const byName = resolveRef(server.name, views);
@@ -199,7 +193,7 @@ export async function addServer(d: ServerCommandDeps): Promise<void> {
   const raw = await vscode.window.showInputBox({
     title,
     prompt: "The server's URL as its docs give it. AutomCode works out the API from it.",
-    placeHolder: 'http://127.0.0.1:11434 or https://llm.example.com/v1/chat/completions',
+    placeHolder: 'http://127.0.0.1:11434, https://llm.example.com/v1/chat/completions or …/v1/messages',
     ignoreFocusOut: true,
     validateInput: (v) => {
       if (!v.trim()) return undefined;
@@ -221,7 +215,7 @@ export async function addServer(d: ServerCommandDeps): Promise<void> {
     void vscode.window.showErrorMessage(blocked.reason ?? `AutomCode won't contact ${host}.`);
     return;
   }
-  const net = createGuardedFetch(() => allowed, { sameHostRedirects: true });
+  const net = createGuardedFetch(() => allowed);
   const target: ProbeTarget = { baseUrl: location.baseUrl, apiPrefix: location.apiPrefix, apiStyle: location.style ?? 'auto', styleFixed: false };
   let key: string | undefined = (await d.keys.all())[location.baseUrl];
   let probe: ProbeOutcome = await connecting(host, () => probeServer(net, target, { key }));
@@ -238,11 +232,14 @@ export async function addServer(d: ServerCommandDeps): Promise<void> {
   }
 
   let models: ModelInfo[] = [];
+  let listed = false;
   if (probe.endpoint) {
-    const endpoint = probe.endpoint;
-    models = await createProvider(endpoint, net, key)
-      .listModels(AbortSignal.timeout(5000))
-      .catch(() => []);
+    try {
+      models = await createProvider(probe.endpoint, net, key).listModels(AbortSignal.timeout(5000));
+      listed = true;
+    } catch {
+      // no model list: the entry has to name the model
+    }
   } else if (probe.needsKey) {
     void vscode.window.showErrorMessage(`${probe.problem ?? `${host} refused the key.`} Nothing was added.`);
     return;
@@ -262,11 +259,15 @@ export async function addServer(d: ServerCommandDeps): Promise<void> {
     if (!pick) return;
     model = pick.id || undefined;
   } else {
+    // without a model list the server only works with a name; one that lists none yet, or isn't answering, can get it later
+    const needed = probe.endpoint !== undefined && !listed;
+    const why = !probe.endpoint ? `${host} isn't answering now.` : listed ? `${host} lists no local model yet.` : `${host} has no model list, so AutomCode needs the name.`;
     const typed = await vscode.window.showInputBox({
       title,
-      prompt: `${probe.endpoint ? `${host} didn't list its models.` : `${host} isn't answering now.`} Enter the model name as the server's docs give it.`,
-      placeHolder: 'Model name',
+      prompt: `${why} Enter the model name as the server's docs give it.`,
+      placeHolder: needed ? 'Model name' : 'Model name, or leave it empty to decide later',
       ignoreFocusOut: true,
+      validateInput: (v) => (needed && !v.trim() ? 'A model name is needed.' : undefined),
     });
     if (typed === undefined) return;
     model = typed.trim() || undefined;

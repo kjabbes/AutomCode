@@ -1,8 +1,8 @@
 # AutomCode
 
-A coding agent for VS Code that runs against your own LLM server. It can read your code, plan changes, edit files and run commands. Every step waits for your approval unless you switch it to Auto.
+A coding agent for VS Code that runs against your own LLM server: on your PC, on your network, or one you reach over HTTPS. It reads your code, plans changes, edits files and runs commands, and every step waits for your OK unless you turn on Auto. It works with any chat model: a model without native tool calls gets the tools in text form, and a small context gets a smaller prompt.
 
-**Status: version 0.5.0, all five phases built.** The agent works: pinning (also by drag and drop), the 9 tools, diffs with Apply and Undo, Manual or Auto with a command policy, several LLM servers with a model per mode, and the Diag mode. Each chat is written to a Markdown transcript, a handoff document carries a session over to the next one, and a context line shows how full the model's context is. Phase 5 hardened it against a server that is off, broken server output, runaway searches, large folders and Windows path tricks, and packaged it as a `.vsix`. So far it has been tested against a mock server; tests with real models come next. There is no release to download yet: you build the `.vsix` yourself (see [Install](#install)).
+**Status: version 0.6.0.** Everything below works and is covered by about 450 tests against a mock server; tests with real models come next. There is no release to download yet: you build the `.vsix` yourself (see [Install](#install)). [GUIDE.md](GUIDE.md) is the how-to for every feature.
 
 <img width="1204" height="676" alt="image" src="https://github.com/user-attachments/assets/a483119f-08f9-4a65-a8ea-831d22787cc2" />
 
@@ -23,15 +23,18 @@ Available now:
 - **A model per mode.** Several servers can be connected at once, and each mode can use its own model, for example a large model for plans and a fast one for building. The header always shows which server and model answer.
 - **Chat.** A calm chat in light and dark with four modes: Ask, Plan, Build and Diag. Replies stream in and can be stopped at any time. It sits on the right, in the Secondary Side Bar, or on the left (see [The chat on the right or the left](#the-chat-on-the-right-or-the-left)).
 - **Focus.** Drag files and folders onto the Focus view under the chat, or pin them with `@` or with **Add to Chat** in the Explorer or an editor tab. The model gets a tree of each pinned folder and works inside the focus. Anything outside it needs your OK.
+- **Any model.** Every model gets the tools. A model without native tool calls writes them in text, and AutomCode reads the usual shapes (a `tool` or `json` block, `<tool_call>`, plain JSON). Chat templates without a system role, thinking models and servers that only answer in one piece work too. The context size comes from the server where it says so (Ollama, LM Studio, llama.cpp, vLLM), or from the error when a prompt was too long.
+- **Small contexts.** Pinned files, `AUTOMCODE.md`, links and skills share a budget that grows with the model's context, and long tool results are cut where the model can read on.
 - **Tools.** The model reads, lists and searches files, asks you questions, edits, creates and deletes files, and runs commands. Each step shows as one quiet row you can open.
 - **Changes.** Every edit shows a diff preview with Apply and Reject, and can be opened in VS Code's diff editor. Each applied change can be undone, step by step.
-- **Manual or Auto.** Manual asks before every edit, delete and command. Auto applies edits inside the focus and runs safe commands such as `git status` by itself. Build and test commands such as `npm test` ask unless you list them in `automcode.auto.safeCommands`, because they run the project's own code. `git push`, installs, changes outside the focus, network and system commands always ask.
+- **Manual or Auto.** The Ⓐ button next to Send switches between them; every new chat starts in Manual. Manual asks before every edit, delete and command. Auto applies edits inside the focus and runs safe commands such as `git status` by itself. Build and test commands such as `npm test` ask unless you list them in `automcode.auto.safeCommands`, because they run the project's own code. `git push`, installs, changes outside the focus, network and system commands always ask.
 - **Plans.** A plan written in Plan mode ends with a "Build this plan" card.
+- **Skills.** Agent Skills: a folder with a `SKILL.md` per skill. Set the folder in `automcode.skills.folder` and turn the Skills switch on in the chat (it starts off). The model then picks the skills that fit each message, and `@` picks one for the whole chat. This works with every model, also one without tool calls. Scripts in a skill are never run.
 - **Diag.** Finds problems in code, such as harmful security issues and overengineering, and helps find the cause of a fault in a running system. Diag only reads, and runs a fixed list of read-only commands. For a remote system it writes a script for you to run, and you paste the output back.
 - **Links.** Paste a link to a web page, a Markdown or text document, or an API description (an OpenAPI or Swagger JSON file) into the chat. AutomCode asks once for each new host, reads the link with one GET request, and then answers from it: a page in parts, by section or by search; an API's endpoints, parameters, bodies, responses and schemas. It never calls an API itself. What you read stays in the chat until New chat. YAML files, PDFs and images aren't read; for a PDF, copy the text you need into the chat. A page built with JavaScript shows little, because AutomCode doesn't run scripts.
-- **Transcripts.** Each chat is written to a Markdown file as it goes: the conversation, every tool step, your decisions, a table of the changes with their checkpoints, and the errors. They go to `.automcode/transcripts/` in the workspace folder, or to a folder you choose with `automcode.transcripts.folder`. In a git repository AutomCode offers once to add `.automcode/` to `.gitignore`.
+- **Transcripts.** Each chat is written to a Markdown file as it goes: the conversation, every tool step, your decisions, a table of the changes with their checkpoints, and the errors. They go to `.automcode/transcripts/` in the workspace folder, or to a folder you choose with `automcode.transcripts.folder`. A new `.automcode/` folder gets its own `.gitignore`, so git leaves it out.
 - **Handoff.** The Handoff button or `/handoff` writes a document for the next session: the goal, the approved plan, what was done, the decisions, the open points and suggested next steps. Only the short "Architecture and approach" paragraph comes from the model. **Use as Context** in the document's title bar starts a new chat with it pinned.
-- **Context line.** A thin line above the composer shows how full the model's context is, counted with the server's own numbers once it reports them. From 70 % a **Compact** link appears; `/compact` does the same. Compacting replaces the older turns with a summary for the model, and the chat and the transcript keep everything. From 85 % AutomCode compacts by itself.
+- **Context line.** A thin line above the composer shows how full the model's context is, counted with the server's own numbers once it reports them. From 70 % a **Compact** link appears; `/compact` does the same. Compacting replaces the older turns with a summary for the model, and the chat and the transcript keep everything. From 85 % AutomCode compacts by itself; in one long request it shortens the older tool results instead.
 
 ## Install
 You need VS Code 1.106 or later, and Node.js 22 or later to build the package.
@@ -43,7 +46,7 @@ npm install
 npm run package
 ```
 
-Then install `automcode-0.5.0.vsix`: in the Extensions view, click **…** › **Install from VSIX…**, or run `code --install-extension automcode-0.5.0.vsix`. [GUIDE.md](GUIDE.md) covers connecting a server, the modes, Manual and Auto, the records and troubleshooting.
+Then install `automcode-0.6.0.vsix`: in the Extensions view, click **…** › **Install from VSIX…**, or run `code --install-extension automcode-0.6.0.vsix`. If you have 0.5.0 or earlier, uninstall it first: the extension ID changed to `visualgate.automcode`. [GUIDE.md](GUIDE.md) covers connecting a server, the modes, Manual and Auto, the records and troubleshooting.
 
 ## The chat on the right or the left
 The chat opens in the **Secondary Side Bar** on the right, so the Explorer keeps its place on the left. The AutomCode icon in the Activity Bar opens it there. The side bar on the left then shows a short note with **Open Chat** and **Move Chat Here**. **Ctrl+Alt+B** (**Cmd+Alt+B** on macOS) shows and hides the Secondary Side Bar, and **AutomCode: Open Chat** brings the chat up from anywhere.
@@ -105,7 +108,7 @@ You need Node.js 22 or later and VS Code 1.106 or later.
    | `outside`, `secret` | Tries to read a file outside the focus, or `.env`. |
    | `badjson`, `loop`, `announce` | Sends a broken call, repeats a call, or only promises work, to try the guards. |
 
-   Edits and deletes need Build mode. Commands run in Build, or in Diag when they are on Diag's read-only list (for example `run node --version`). The model `mock-notools:1b` has no tool support, so you can see how AutomCode chats with such a model.
+   Edits and deletes need Build mode. Commands run in Build, or in Diag when they are on Diag's read-only list (for example `run node --version`). The model `mock-notools:1b` has no tool support, so you can see how such a model gets the tools in text form.
 
 6. To try the records, look at `.automcode/transcripts/` in the project after the first message, or click the transcript button in the header. After three messages, `/compact` summarises the first one (the test server sends a fixed summary), and `/handoff` writes and opens a handoff document. Type `/` in the composer for the list of commands.
 
@@ -118,7 +121,7 @@ If Ollama is already running on port 11434, the test server doesn't start and Au
 `npm test` runs the unit and integration tests, the network-call scan and the colour contrast check.
 
 ## Documents
-- [GUIDE.md](GUIDE.md): installing and using AutomCode.
+- [GUIDE.md](GUIDE.md): installing AutomCode, and a how-to for every feature.
 - [CHANGELOG.md](CHANGELOG.md): what changed in each version.
 - [RESEARCH.md](RESEARCH.md): what we learned from Claude Code, Cline, Roo Code, Kilo Code and Continue, and from the local LLM servers.
 - [ARCHITECTURE.md](ARCHITECTURE.md): decisions, modules, the safety rules, design tokens and the sidebar layout.

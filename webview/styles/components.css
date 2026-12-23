@@ -66,6 +66,14 @@
   --icon-size: 14px;
 }
 
+/* the buttons of a card: the welcome's and the ones that wait for you in the thread */
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
 .text-btn {
   padding: 1px 6px;
   border-radius: var(--radius-sm);
@@ -254,7 +262,8 @@
   font-weight: 600;
 }
 
-.card p {
+/* the card's text; a hint under the buttons keeps the .hint spacing and colour */
+.card p:not(.hint) {
   margin: 0 0 var(--space-3);
   color: var(--text-muted);
 }
@@ -278,13 +287,6 @@
   --icon-size: 14px;
   margin-top: 1px;
   color: var(--warn);
-}
-
-.card .actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-2);
 }
 
 /* ---------- thread ---------- */
@@ -373,6 +375,11 @@
 .notice-text {
   flex: 1;
   min-width: 0;
+}
+
+/* Only the last item, if it is a failed reply, can be retried. The thread's last child is the announcer. */
+.thread > :not(:nth-last-child(2)) .retry {
+  display: none;
 }
 
 /* ---------- markdown ---------- */
@@ -607,9 +614,13 @@
 .composer-wrap {
   flex: none;
   padding: var(--space-2) var(--space-3) var(--space-3);
+  /* for the narrow sidebars below */
+  container-type: inline-size;
 }
 
 .composer {
+  /* the slash menu is placed above it */
+  position: relative;
   padding: var(--space-2) var(--space-2) var(--space-2) var(--space-3);
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-lg);
@@ -693,7 +704,28 @@
   box-shadow: var(--seg-shadow);
 }
 
-.auto-toggle,
+.foot-right {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+/* Auto: an A in a circle next to Send; muted for Manual, the accent for Auto */
+.auto-toggle {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  color: var(--text-muted);
+  transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
+}
+
+.auto-toggle .svg-icon {
+  --icon-size: 20px;
+}
+
 .skills-toggle {
   padding: 0 10px;
   border: 1px solid transparent;
@@ -710,9 +742,13 @@
   color: var(--text);
 }
 
-.auto-toggle[aria-pressed="true"],
 .skills-toggle[aria-pressed="true"] {
   border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+
+.auto-toggle[aria-pressed="true"] {
   background: var(--accent-soft);
   color: var(--accent-text);
 }
@@ -743,21 +779,11 @@
   --icon-size: 16px;
 }
 
-.card .hint {
-  margin: var(--space-3) 0 0;
-  color: var(--text-faint);
-}
-
 /* ---------- narrow sidebars ---------- */
-
-.composer-wrap {
-  container-type: inline-size;
-}
 
 /* Keeps the footer on one line in a sidebar of about 300 px. */
 @container (max-width: 330px) {
   .mode-btn,
-  .auto-toggle,
   .skills-toggle {
     padding: 0 6px;
   }
@@ -1009,14 +1035,6 @@
   line-height: var(--lh-code);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-}
-
-.approval .actions,
-.flow-card .actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-2);
 }
 
 .flow-card .approval-title {
@@ -1424,10 +1442,6 @@
 
 /* ---------- slash menu above the composer ---------- */
 
-.composer {
-  position: relative;
-}
-
 .slash-menu {
   position: absolute;
   right: 0;
@@ -1498,18 +1512,11 @@
   cursor: pointer;
 }
 
+/* the summary is Markdown (class md), so the .md rules shape it */
 .notice-md {
   margin-top: var(--space-1);
   padding: var(--space-1) var(--space-3);
   border-left: 2px solid var(--border-strong);
   font-size: var(--text-small);
   color: var(--text-muted);
-}
-
-.notice-md > :first-child {
-  margin-top: 0;
-}
-
-.notice-md > :last-child {
-  margin-bottom: 0;
 }

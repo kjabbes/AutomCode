@@ -1,4 +1,4 @@
-import type { Appearance, HostToView, Mode, Pin, RecordsInfo, ServerStatus, ViewToHost } from '../src/ui/protocol';
+import { type Appearance, type HostToView, type Mode, MODES, type Pin, type RecordsInfo, type ServerStatus, type ViewToHost } from '../src/ui/protocol';
 import { Composer } from './components/composer';
 import { createContextLine } from './components/contextLine';
 import { createDropZone } from './components/dropZone';
@@ -13,7 +13,6 @@ interface UiState {
   draft: string;
 }
 
-const MODES: readonly Mode[] = ['ask', 'plan', 'build', 'diag'];
 
 const vscode = acquireVsCodeApi<UiState>();
 const saved = vscode.getState();
@@ -165,9 +164,9 @@ window.addEventListener('message', (event: MessageEvent<HostToView>) => {
       composer.setAuto(m.auto);
       composer.setSkills(m.skills);
       composer.setSkillPins(m.skillPins);
-      applyToolsNotes(m.toolsNotes ?? {});
+      applyToolsNotes(m.toolsNotes);
       contextLine.set(m.context);
-      applyRecords(m.records ?? { transcript: false, last: false });
+      applyRecords(m.records);
       stickToBottom = true;
       keepBottom();
       break;

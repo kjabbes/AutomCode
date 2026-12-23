@@ -1,6 +1,7 @@
 import { NetFetch } from '../net/guard';
-import { finish, requestJson, streamLines } from './http';
-import { readSse } from './stream';
+import { finish, streamLines } from './http';
+import { listApiModels, lmStudioLoaded } from './openai';
+import { eventJson, notStreamed, readSse } from './stream';
 import {
   apiUrl,
   argsObject,
@@ -9,7 +10,7 @@ import {
   countOf,
   Endpoint,
   errorTextOf,
-  isCloudModelName,
+  listOf,
   ModelInfo,
   objectOf,
   parseArgs,
@@ -17,16 +18,17 @@ import {
   ProviderError,
   StreamEvent,
   textOf,
+  thinkMarkers,
 } from './types';
 
-const API_VERSION = '2023-06-01';
+export const API_VERSION = '2023-06-01';
 const MAX_TOKENS = 4096;
 
 interface MessagesEvent {
   type?: string;
   index?: number;
   content_block?: { type?: string; id?: string; name?: string; input?: unknown };
-  delta?: { type?: string; text?: string; partial_json?: string; stop_reason?: string };
+  delta?: { type?: string; text?: string; thinking?: string; partial_json?: string; stop_reason?: string };
   usage?: { input_tokens?: number; output_tokens?: number };
   message?: { usage?: { input_tokens?: number; output_tokens?: number } };
   error?: { message?: string };
@@ -58,6 +60,22 @@ function toAnthropicMessages(messages: ChatMessage[]): { role: 'user' | 'assista
   return out;
 }
 
+/**
+ * A server that ignored stream: true sends the whole reply as one body: a message, or an error. A
+ * message comes back as the events a stream would have had, so it is read the same way.
+ */
+function wholeEvents(body: Record<string, unknown>, raw: string): Record<string, unknown>[] {
+  if (body.type === 'error' || body.error) return [body];
+  if (body.type !== 'message') throw notStreamed(raw);
+  const blocks = listOf(body.content).flatMap((item, index) => {
+    const block = objectOf(item);
+    if (!block) return [];
+    const delta = block.type === 'text' ? { type: 'text_delta', text: block.text } : block.type === 'thinking' ? { type: 'thinking_delta', thinking: block.thinking } : undefined;
+    return [{ type: 'content_block_start', index, content_block: block }, ...(delta ? [{ type: 'content_block_delta', index, delta }] : []), { type: 'content_block_stop', index }];
+  });
+  return [{ type: 'message_start', message: body }, ...blocks, { type: 'message_delta', delta: { stop_reason: body.stop_reason }, usage: body.usage }];
+}
+
 /** Servers that speak the Anthropic Messages API (/v1/messages), e.g. Ollama, LM Studio, llama.cpp. */
 export class AnthropicProvider implements Provider {
   constructor(
@@ -72,16 +90,18 @@ export class AnthropicProvider implements Provider {
     return h;
   }
 
-  async listModels(signal?: AbortSignal): Promise<ModelInfo[]> {
-    const data = await requestJson<{ data?: { id?: string }[] }>(this.net, apiUrl(this.endpoint, '/models'), {
-      headers: this.headers(),
-      signal,
-    });
-    return (data.data ?? []).filter((m) => m.id).map((m) => ({ id: m.id as string, remote: isCloudModelName(m.id as string) }));
+  /** The same list as the OpenAI style: these servers answer /v1/models in its shape. */
+  listModels(signal?: AbortSignal): Promise<ModelInfo[]> {
+    return listApiModels(this.net, this.endpoint, this.headers(), signal);
   }
 
   async supportsTools(): Promise<boolean | undefined> {
     return undefined;
+  }
+
+  /** The context LM Studio loaded the model with; other servers have no such list, and the request fails. */
+  loadedInfo(model: string, signal?: AbortSignal): Promise<{ contextLength?: number; partialOffload: boolean } | undefined> {
+    return lmStudioLoaded(this.net, this.endpoint, this.headers(), model, signal);
   }
 
   chat(req: ChatRequest, signal: AbortSignal): AsyncGenerator<StreamEvent> {
@@ -97,9 +117,10 @@ export class AnthropicProvider implements Provider {
       body: {
         model: req.model,
         stream: true,
-        max_tokens: MAX_TOKENS,
-        temperature: req.temperature,
-        system: req.system,
+        max_tokens: req.maxTokens ?? MAX_TOKENS,
+        // the Messages API takes 0 to 1; the settings allow up to 2
+        temperature: Math.min(1, req.temperature),
+        system: req.system || undefined,
         messages: toAnthropicMessages(req.messages),
         ...(req.tools?.length
           ? { tools: req.tools.map((t) => ({ name: t.name, description: t.description, input_schema: t.parameters })) }
@@ -109,50 +130,54 @@ export class AnthropicProvider implements Provider {
     let reason: 'stop' | 'length' | 'tool_calls' = 'stop';
     let input: number | undefined;
     const tools = new Map<number, { id: string; name: string; json: string }>();
-    for await (const ev of readSse(lines)) {
-      let parsed: unknown;
-      try {
-        parsed = JSON.parse(ev.data);
-      } catch {
-        continue;
-      }
-      // MessagesEvent is the shape; each field is checked, since servers differ
-      const data = objectOf(parsed) as Partial<Record<keyof MessagesEvent, unknown>> | undefined;
-      if (!data) continue;
-      const type = textOf(data.type) ?? ev.event;
-      const index = typeof data.index === 'number' ? data.index : 0;
-      if (type === 'error') throw new ProviderError(errorTextOf(data.error), 'http');
-      if (type === 'message_start') input = countOf(objectOf(objectOf(data.message)?.usage)?.input_tokens);
-      const block = objectOf(data.content_block);
-      if (type === 'content_block_start' && block?.type === 'tool_use') {
-        const given = objectOf(block.input);
-        const start = given && Object.keys(given).length > 0 ? JSON.stringify(given) : '';
-        tools.set(index, { id: textOf(block.id) || `call_${tools.size + 1}`, name: textOf(block.name) ?? '', json: start });
-      }
-      const delta = objectOf(data.delta);
-      if (type === 'content_block_delta') {
-        const text = textOf(delta?.text);
-        if (delta?.type === 'text_delta' && text) yield { type: 'text', delta: text };
-        const part = textOf(delta?.partial_json);
-        if (delta?.type === 'input_json_delta' && part) {
+    const think = thinkMarkers();
+    read: for await (const ev of readSse(lines)) {
+      const body = eventJson(ev);
+      if (!body) continue;
+      for (const event of ev.whole ? wholeEvents(body, ev.data) : [body]) {
+        // MessagesEvent is the shape; each field is checked, since servers differ
+        const data = event as Partial<Record<keyof MessagesEvent, unknown>>;
+        const type = textOf(data.type) ?? ev.event;
+        const index = typeof data.index === 'number' ? data.index : 0;
+        if (type === 'error' || data.error) throw new ProviderError(errorTextOf(data.error), 'http');
+        if (type === 'message_start') input = countOf(objectOf(objectOf(data.message)?.usage)?.input_tokens);
+        const block = objectOf(data.content_block);
+        if (type === 'content_block_start' && block?.type === 'tool_use') {
+          const given = objectOf(block.input);
+          const start = given && Object.keys(given).length > 0 ? JSON.stringify(given) : '';
+          tools.set(index, { id: textOf(block.id) || `call_${tools.size + 1}`, name: textOf(block.name) ?? '', json: start });
+        }
+        const delta = objectOf(data.delta);
+        if (type === 'content_block_delta') {
+          if (delta?.type === 'thinking_delta' && textOf(delta.thinking)) yield* think.reasoning();
+          const text = textOf(delta?.text);
+          if (delta?.type === 'text_delta' && text) {
+            yield* think.close();
+            yield { type: 'text', delta: text };
+          }
+          const part = textOf(delta?.partial_json);
+          if (delta?.type === 'input_json_delta' && part) {
+            const tool = tools.get(index);
+            if (tool) tool.json += part;
+          }
+        }
+        if (type === 'content_block_stop') {
           const tool = tools.get(index);
-          if (tool) tool.json += part;
+          if (tool?.name.trim()) {
+            tools.delete(index);
+            yield* think.close();
+            yield { type: 'tool_call', call: { id: tool.id, name: tool.name, args: parseArgs(tool.json) } };
+          }
         }
-      }
-      if (type === 'content_block_stop') {
-        const tool = tools.get(index);
-        if (tool?.name.trim()) {
-          tools.delete(index);
-          yield { type: 'tool_call', call: { id: tool.id, name: tool.name, args: parseArgs(tool.json) } };
+        if (type === 'message_delta') {
+          if (delta?.stop_reason === 'max_tokens') reason = 'length';
+          else if (delta?.stop_reason === 'tool_use') reason = 'tool_calls';
+          yield { type: 'usage', input, output: countOf(objectOf(data.usage)?.output_tokens) };
         }
+        if (type === 'message_stop') break read;
       }
-      if (type === 'message_delta') {
-        if (delta?.stop_reason === 'max_tokens') reason = 'length';
-        else if (delta?.stop_reason === 'tool_use') reason = 'tool_calls';
-        yield { type: 'usage', input, output: countOf(objectOf(data.usage)?.output_tokens) };
-      }
-      if (type === 'message_stop') break;
     }
+    yield* think.close();
     yield { type: 'done', reason };
   }
 }

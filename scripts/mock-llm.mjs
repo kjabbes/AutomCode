@@ -15,6 +15,7 @@
 //   slow   streams slowly (try the Stop button)    fail   drops the connection mid-reply
 //   stall  sends one word, then nothing            think  starts with a <think> block
 //   error  answers HTTP 500                        flaky  fails the first time, works on retry
+//   reason streams reasoning in the API's own field first (thinking, reasoning_content, a thinking block)
 // Anything else gets a sample reply for the mode (Ask, Plan, Build or Diag).
 //
 // When the request offers tools, lines that start with a directive make the mock act like an agent,
@@ -27,6 +28,7 @@
 //   outside          read_file ../outside.txt       secret          read_file .env
 //   badjson          a broken call, then a good one loop            the same call again and again
 //   announce         says "I'll…" without a call    sneaky          write_file, even in Ask mode
+//   cut              a write_file cut off at the output limit: broken arguments, and the reply ends as 'length'
 // api <link>                 read_link (the overview)     apiop <link> <operation>   read_link with operation
 // apischema <link> <name>    read_link with schema
 // The model mock-notools:1b has no tool support: the server refuses requests that carry tools.
@@ -201,7 +203,7 @@ function promptTokens(system, messages, tools, ratio) {
 function scenario(lastUser, system) {
   const text = lastUser.toLowerCase();
   const mode = modeOf(system);
-  for (const word of ['error', 'flaky', 'fail', 'stall', 'slow', 'think']) {
+  for (const word of ['error', 'flaky', 'fail', 'stall', 'slow', 'think', 'reason']) {
     if (new RegExp(`\\b${word}\\b`).test(text)) return { kind: word, mode };
   }
   return { kind: 'normal', mode };
@@ -213,7 +215,7 @@ function tokens(text) {
 
 // ---------- the scripted agent ----------
 
-const VERBS = ['read', 'edit', 'create', 'delete', 'run', 'list', 'search', 'regex', 'searchfile', 'ask', 'outside', 'secret', 'badjson', 'loop', 'announce', 'sneaky', 'api', 'apiop', 'apischema', 'page', 'pagepart', 'pagesection', 'pagefind'];
+const VERBS = ['read', 'edit', 'create', 'delete', 'run', 'list', 'search', 'regex', 'searchfile', 'ask', 'outside', 'secret', 'badjson', 'cut', 'loop', 'announce', 'sneaky', 'api', 'apiop', 'apischema', 'page', 'pagepart', 'pagesection', 'pagefind'];
 const DIRECTIVE = new RegExp(`^(${VERBS.join('|')})\\b[ \\t]*(.*)$`, 'i');
 const NUDGE = 'Go ahead: use the tools to do it now.';
 const TEXT_TOOL_MARKER = '```tool';
@@ -350,6 +352,9 @@ function agentStep(view, mode, available) {
         plan.push(() => ({ calls: [{ name: 'read_file', args: {}, raw: '{"path": ' }] }));
         plan.push(() => call('read_file', { path: 'package.json' }));
         break;
+      case 'cut':
+        plan.push(() => ({ calls: [{ name: 'write_file', args: {}, raw: '{"path": "notes/long.md", "content": "The first part of a long file' }], cut: true }));
+        break;
       case 'loop':
         return results.length < 30 ? call('read_file', { path: 'package.json' }) : { text: 'Giving up.' };
       case 'announce':
@@ -403,9 +408,10 @@ function offeredTools(body, system) {
   return [];
 }
 
-function textCall(c) {
+/** A call in the text format; one cut off at the output limit has no closing fence. */
+function textCall(c, cut) {
   const json = c.raw ? `{"name": "${c.name}", "arguments": ${c.raw}` : JSON.stringify({ name: c.name, arguments: c.args });
-  return `${TEXT_TOOL_MARKER}\n${json}\n${FENCE}`;
+  return `${TEXT_TOOL_MARKER}\n${json}${cut ? '' : `\n${FENCE}`}`;
 }
 
 const pieces = (s, size = 12) => s.match(new RegExp(`[\\s\\S]{1,${size}}`, 'g')) ?? [''];
@@ -436,12 +442,15 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 /**
  * @param {{ port?: number, host?: string, tokenDelayMs?: number, slowDelayMs?: number, quiet?: boolean,
  *   models?: string[], apis?: ('ollama' | 'openai' | 'anthropic')[], prefixes?: string[], apiKey?: string, listModels?: boolean,
- *   tokenRatio?: number, contextLength?: number, strictFields?: boolean }} [options]
+ *   tokenRatio?: number, contextLength?: number, contextFrom?: 'vllm' | 'llamacpp' | 'lmstudio' | 'error', strictFields?: boolean }} [options]
  *   models: names to offer instead of MOCK_MODELS; apis: which APIs to serve; prefixes: paths of the
  *   OpenAI and Anthropic routes (default /v1); apiKey: required on every request; listModels: false
  *   answers 404 on the model list; tokenRatio: scales the prompt token counts; contextLength: the
- *   OpenAI model list reports it as max_model_len, as vLLM does; strictFields: refuses stream_options
- *   with HTTP 400, as strict servers do.
+ *   context the server reports, where contextFrom says: as max_model_len in the OpenAI model list
+ *   (vllm, the default), as n_ctx in /props (llamacpp), or in /api/v1/models for a model that a
+ *   request has loaded, which then refuses a longer request with HTTP 400 (lmstudio), or only in that
+ *   refusal, worded as vLLM words it (error); strictFields:
+ *   refuses stream_options with HTTP 400, as strict servers do.
  */
 export async function startMockServer({
   port = 11434,
@@ -456,6 +465,7 @@ export async function startMockServer({
   listModels = true,
   tokenRatio = 1,
   contextLength,
+  contextFrom = 'vllm',
   strictFields = false,
 } = {}) {
   const log = quiet ? () => {} : (msg) => console.log(`mock-llm: ${msg}`);
@@ -478,6 +488,8 @@ export async function startMockServer({
   const offered = models ? customModels(models) : MOCK_MODELS;
   const localIds = new Set(offered.filter((m) => !m.remote_host).map((m) => m.name));
   const serves = (api) => apis.includes(api);
+  /** models a request has named: LM Studio loads a model then */
+  const usedModels = new Set();
   let callSeq = 0;
 
   /** Streams text word by word through `write`; stops when the client goes away. */
@@ -545,6 +557,20 @@ export async function startMockServer({
       sendJson(res, 400, errorBody(style, `registry.ollama.ai/library/${body.model} does not support tools`));
       return undefined;
     }
+    if (/nosystem/.test(String(body.model)) && (body.system || (Array.isArray(body.messages) && body.messages.some((m) => m.role === 'system')))) {
+      sendJson(res, 400, errorBody(style, 'System role not supported'));
+      return undefined;
+    }
+    usedModels.add(body.model);
+    const asked = Math.ceil(JSON.stringify(body).length / 4);
+    if ((contextFrom === 'lmstudio' || contextFrom === 'error') && contextLength && asked > contextLength) {
+      // LM Studio has loaded the model now, and refuses a request longer than its context
+      const why = contextFrom === 'lmstudio'
+        ? `mock: the model is loaded with a context length of only ${contextLength} tokens, which is not enough`
+        : `This model's maximum context length is ${contextLength} tokens. However, you requested ${asked} tokens.`;
+      sendJson(res, 400, errorBody(style, why));
+      return undefined;
+    }
     const special = specialReply(system, messages);
     if (special) {
       stats.special[special.kind] = (stats.special[special.kind] ?? 0) + 1;
@@ -559,9 +585,9 @@ export async function startMockServer({
       const step = agentStep(view, mode, available);
       if (step) {
         log(`${style} ${body.model} ${mode}/agent: ${step.calls ? step.calls.map((c) => c.name).join(', ') : 'text'}`);
-        if (step.calls && textMode) return { agent: true, text: step.calls.map(textCall).join('\n'), calls: [] };
+        if (step.calls && textMode) return { agent: true, text: step.calls.map((c) => textCall(c, step.cut)).join('\n'), calls: [], cut: step.cut };
         stats.toolCalls += step.calls?.length ?? 0;
-        return { agent: true, text: step.text ?? '', calls: step.calls ?? [] };
+        return { agent: true, text: step.text ?? '', calls: step.calls ?? [], cut: step.cut };
       }
     }
     const lastUser = view?.userText ?? '';
@@ -569,7 +595,8 @@ export async function startMockServer({
     if (failFirst(res, sc.kind, style)) return undefined;
     log(`${style} ${body.model} ${sc.mode}/${sc.kind}`);
     const text = sc.kind === 'slow' ? SLOW_TEXT : sc.kind === 'think' ? `<think>Checking what the user needs first.</think>\n\n${SAMPLES[sc.mode]}` : SAMPLES[sc.mode];
-    return { agent: false, text, calls: [], kind: sc.kind, delay: sc.kind === 'slow' ? slowDelayMs : tokenDelayMs };
+    const reasoning = sc.kind === 'reason' ? 'Checking what the user needs first.' : undefined;
+    return { agent: false, text, reasoning, calls: [], kind: sc.kind, delay: sc.kind === 'slow' ? slowDelayMs : tokenDelayMs };
   }
 
   const server = http.createServer(async (req, res) => {
@@ -598,7 +625,15 @@ export async function startMockServer({
       return sendJson(res, 200, { capabilities, model_info: { 'llama.context_length': 32768 } });
     }
     if ((serves('openai') || serves('anthropic')) && listModels && req.method === 'GET' && api('/models')) {
-      return sendJson(res, 200, { object: 'list', data: [...offered].map((m) => ({ id: m.name, object: 'model', ...(contextLength ? { max_model_len: contextLength } : {}) })) });
+      const size = contextLength && contextFrom === 'vllm' ? { max_model_len: contextLength } : {};
+      return sendJson(res, 200, { object: 'list', data: [...offered].map((m) => ({ id: m.name, object: 'model', ...size })) });
+    }
+    if (contextFrom === 'llamacpp' && req.method === 'GET' && path === '/props') {
+      return sendJson(res, 200, { default_generation_settings: { n_ctx: contextLength, params: {} }, total_slots: 1, model_path: 'mock.gguf' });
+    }
+    if (contextFrom === 'lmstudio' && req.method === 'GET' && path === '/api/v1/models') {
+      const instances = (name) => (usedModels.has(name) ? [{ id: name, config: { context_length: contextLength } }] : []);
+      return sendJson(res, 200, { models: offered.map((m) => ({ type: 'llm', key: m.name, loaded_instances: instances(m.name), max_context_length: 131072 })) });
     }
 
     if (serves('ollama') && req.method === 'POST' && path === '/api/chat') {
@@ -614,13 +649,15 @@ export async function startMockServer({
       const line = (obj) => res.write(`${JSON.stringify(obj)}\n`);
       const created_at = new Date().toISOString();
       const done = (count) => {
-        if (reply.calls.length) {
+        // Ollama parses calls itself, so one cut off at the output limit never arrives
+        if (reply.calls.length && !reply.cut) {
           const tool_calls = reply.calls.map((c) => ({ function: { name: c.name, arguments: c.args } }));
           line({ model: body.model, created_at, message: { role: 'assistant', content: '', tool_calls }, done: false });
         }
-        line({ model: body.model, created_at, message: { role: 'assistant', content: '' }, done: true, done_reason: 'stop', prompt_eval_count: prompt, eval_count: count });
+        line({ model: body.model, created_at, message: { role: 'assistant', content: '' }, done: true, done_reason: reply.cut ? 'length' : 'stop', prompt_eval_count: prompt, eval_count: count });
         res.end();
       };
+      for (const word of tokens(reply.reasoning ?? '')) line({ model: body.model, created_at, message: { role: 'assistant', content: '', thinking: word }, done: false });
       if (reply.calls.length && !reply.text) return done(1);
       await stream(res, reply.text, reply, (word) => line({ model: body.model, created_at, message: { role: 'assistant', content: word }, done: false }), done);
       return;
@@ -642,13 +679,14 @@ export async function startMockServer({
       const chunk = (delta, finish_reason = null) =>
         res.write(`data: ${JSON.stringify({ id: 'mock', object: 'chat.completion.chunk', model: body.model, choices: [{ index: 0, delta, finish_reason }] })}\n\n`);
       chunk({ role: 'assistant', content: '' });
+      for (const word of tokens(reply.reasoning ?? '')) chunk({ reasoning_content: word });
       const done = () => {
         reply.calls.forEach((c, index) => {
           const args = c.raw ?? JSON.stringify(c.args);
           chunk({ tool_calls: [{ index, id: `call_${++callSeq}`, type: 'function', function: { name: c.name, arguments: '' } }] });
           for (const piece of pieces(args)) chunk({ tool_calls: [{ index, function: { arguments: piece } }] });
         });
-        chunk({}, reply.calls.length ? 'tool_calls' : 'stop');
+        chunk({}, reply.cut ? 'length' : reply.calls.length ? 'tool_calls' : 'stop');
         // with include_usage, OpenAI sends one more chunk without choices that carries the counts
         if (usage) res.write(`data: ${JSON.stringify({ id: 'mock', object: 'chat.completion.chunk', model: body.model, choices: [], usage: { prompt_tokens: prompt, completion_tokens: tokens(reply.text).length || 1 } })}\n\n`);
         res.write('data: [DONE]\n\n');
@@ -668,22 +706,29 @@ export async function startMockServer({
       res.writeHead(200, { 'content-type': 'text/event-stream' });
       const event = (type, data) => res.write(`event: ${type}\ndata: ${JSON.stringify({ type, ...data })}\n\n`);
       event('message_start', { message: { id: 'mock', role: 'assistant', model: body.model, usage: { input_tokens: prompt, output_tokens: 0 } } });
+      // a thinking block comes first, so the text block has the next index
+      const first = reply.reasoning ? 1 : 0;
+      if (reply.reasoning) {
+        event('content_block_start', { index: 0, content_block: { type: 'thinking', thinking: '' } });
+        for (const word of tokens(reply.reasoning)) event('content_block_delta', { index: 0, delta: { type: 'thinking_delta', thinking: word } });
+        event('content_block_stop', { index: 0 });
+      }
       const hasText = !(reply.calls.length && !reply.text);
       const done = (count) => {
-        if (hasText) event('content_block_stop', { index: 0 });
+        if (hasText) event('content_block_stop', { index: first });
         reply.calls.forEach((c, i) => {
-          const index = i + (hasText ? 1 : 0);
+          const index = first + i + (hasText ? 1 : 0);
           event('content_block_start', { index, content_block: { type: 'tool_use', id: `toolu_${++callSeq}`, name: c.name, input: {} } });
           for (const piece of pieces(c.raw ?? JSON.stringify(c.args))) event('content_block_delta', { index, delta: { type: 'input_json_delta', partial_json: piece } });
           event('content_block_stop', { index });
         });
-        event('message_delta', { delta: { stop_reason: reply.calls.length ? 'tool_use' : 'end_turn' }, usage: { output_tokens: count } });
+        event('message_delta', { delta: { stop_reason: reply.cut ? 'max_tokens' : reply.calls.length ? 'tool_use' : 'end_turn' }, usage: { output_tokens: count } });
         event('message_stop', {});
         res.end();
       };
       if (!hasText) return done(1);
-      event('content_block_start', { index: 0, content_block: { type: 'text', text: '' } });
-      await stream(res, reply.text, reply, (word) => event('content_block_delta', { index: 0, delta: { type: 'text_delta', text: word } }), done);
+      event('content_block_start', { index: first, content_block: { type: 'text', text: '' } });
+      await stream(res, reply.text, reply, (word) => event('content_block_delta', { index: first, delta: { type: 'text_delta', text: word } }), done);
       return;
     }
 

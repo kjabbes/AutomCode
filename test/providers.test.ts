@@ -1,12 +1,14 @@
 import assert from 'node:assert/strict';
-import { createServer } from 'node:net';
+import { createServer as createHttpServer, ServerResponse } from 'node:http';
+import { AddressInfo, createServer } from 'node:net';
 import { after, before, test } from 'node:test';
 import { startMockServer } from '../scripts/mock-llm.mjs';
 import { createGuardedFetch } from '../src/net/guard';
 import { createProvider, discoverLocal, probeServer, ProbeTarget } from '../src/providers/discovery';
 import { ApiStyleSetting, parseServerUrl } from '../src/providers/servers';
 import { TOOL_SPECS } from '../src/agent/tools';
-import { ApiStyle, ChatMessage, ChatRequest, Endpoint, isNoToolsError, StreamEvent, ToolCall } from '../src/providers/types';
+import { ApiStyle, ChatMessage, ChatRequest, contextOverflow, Endpoint, isNoToolsError, StreamEvent, ToolCall } from '../src/providers/types';
+import { stripThinking } from '../src/shared/think';
 
 type Mock = Awaited<ReturnType<typeof startMockServer>>;
 let mock: Mock;
@@ -44,8 +46,8 @@ function request(text: string, overrides: Partial<ChatRequest> = {}): ChatReques
   };
 }
 
-async function run(style: ApiStyle, req: ChatRequest, stopAfter?: number) {
-  const provider = createProvider({ baseUrl: mock.url, style, flavor: style }, net);
+async function run(style: ApiStyle, req: ChatRequest, stopAfter?: number, baseUrl = mock.url) {
+  const provider = createProvider({ baseUrl, style, flavor: style }, net);
   const controller = new AbortController();
   const events: StreamEvent[] = [];
   let texts = 0;
@@ -82,6 +84,39 @@ async function withMock<T>(options: Parameters<typeof startMockServer>[0], run: 
     await m.close();
   }
 }
+
+/** A server that answers every request with `answer`, for replies the mock doesn't send. */
+async function withServer<T>(answer: (res: ServerResponse) => void | Promise<void>, run: (url: string) => Promise<T>): Promise<T> {
+  const server = createHttpServer((_req, res) => void answer(res));
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  try {
+    return await run(`http://127.0.0.1:${(server.address() as AddressInfo).port}`);
+  } finally {
+    server.closeAllConnections();
+    await new Promise((resolve) => server.close(resolve));
+  }
+}
+
+/** Answers with this body, after `delayMs` (unless the client gives up first). */
+const answer =
+  (type: string, body: string, delayMs = 0) =>
+  async (res: ServerResponse): Promise<void> => {
+    if (delayMs > 0) {
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(resolve, delayMs);
+        res.on('close', () => {
+          clearTimeout(timer);
+          resolve();
+        });
+      });
+    }
+    if (res.destroyed) return;
+    res.writeHead(200, { 'content-type': type });
+    res.end(body);
+  };
+
+const sse = (...data: unknown[]): string => data.map((d) => `data: ${typeof d === 'string' ? d : JSON.stringify(d)}\n\n`).join('');
+const messageOf = (ev: StreamEvent): string => (ev.type === 'done' ? (ev.message ?? '') : '');
 
 async function chatText(endpoint: Endpoint, model: string, key?: string): Promise<string> {
   let text = '';
@@ -285,11 +320,42 @@ test('"no tools" answers are recognized in the wording of each server', () => {
     'registry.ollama.ai/library/gemma:2b does not support tools',
     'HTTP 400: "auto" tool choice requires --enable-auto-tool-choice and --tool-call-parser to be set',
     'Tools are not supported for this model.',
+    // llama-server started without --jinja
+    'The server answered 500: tools param requires --jinja flag',
+    // LiteLLM
+    "litellm.UnsupportedParamsError: ollama does not support parameters: ['tools'], for model=llama2. To drop these, set `litellm.drop_params=True`",
+    // gateways and hosted APIs
+    'This model does not support tool calling.',
+    "Model doesn't support tool use",
+    'Tool calling is not supported for this model',
+    'No endpoints found that support tool use. Try disabling "read_file".',
   ]) {
     assert.ok(isNoToolsError(message), message);
   }
-  for (const message of ["The model 'm1' does not exist.", "This model's maximum context length is 32768 tokens.", 'Invalid API key', undefined]) {
+  for (const message of [
+    "The model 'm1' does not exist.",
+    "This model's maximum context length is 32768 tokens.",
+    'Invalid API key',
+    "litellm.UnsupportedParamsError: openai does not support parameters: ['top_k'], for model=gpt. Tools stay on.",
+    undefined,
+  ]) {
     assert.ok(!isNoToolsError(message), String(message));
+  }
+});
+
+test('a prompt too long for the context is recognised, with the size when the server names it', () => {
+  const cases: [string, number | undefined][] = [
+    ["This model's maximum context length is 32768 tokens. However, you requested 40000 tokens.", 32768], // vLLM, OpenAI
+    ['request (9000 tokens) exceeds the available context size (8192 tokens), try increasing it', 8192], // llama-server
+    ['the request exceeds the available context size, try increasing it', undefined],
+    ['the model is loaded with context length of only 4096 tokens, which is not enough', 4096], // LM Studio
+    ['prompt is too long: 210000 tokens > 200000 maximum', 200000], // Anthropic
+    ['Input validation error: `inputs` tokens + `max_new_tokens` must be <= 4096. Given: 4000', 4096], // TGI
+    ['{"code":"context_length_exceeded"}', undefined],
+  ];
+  for (const [message, limit] of cases) assert.deepEqual(contextOverflow(message), { limit }, message);
+  for (const message of ['Invalid API key', 'System role not supported', 'Tool calling is not supported for this model', undefined]) {
+    assert.equal(contextOverflow(message), undefined, String(message));
   }
 });
 
@@ -349,4 +415,209 @@ test("vLLM's max_model_len becomes the model's context size", async () => {
   });
   const plain = await createProvider({ baseUrl: mock.url, style: 'openai', flavor: 'openai' }, net).listModels();
   assert.ok(plain.every((m) => m.contextLength === undefined));
+});
+
+test("llama.cpp's n_ctx and LM Studio's loaded context become the model's context size, for both API styles", async () => {
+  await withMock({ apis: ['openai', 'anthropic'], contextLength: 4096, contextFrom: 'llamacpp' }, async (gw) => {
+    assert.equal((await probeServer(net, target(gw.url))).endpoint?.flavor, 'llamacpp');
+    for (const style of ['openai', 'anthropic'] as const) {
+      // a URL that names the API leaves the flavor unknown, so the size is asked for anyway
+      const models = await createProvider({ baseUrl: gw.url, style, flavor: style }, net).listModels();
+      assert.ok(models.length > 0 && models.every((m) => m.contextLength === 4096), style);
+    }
+  });
+  await withMock({ apis: ['openai', 'anthropic'], contextLength: 8192, contextFrom: 'lmstudio' }, async (gw) => {
+    assert.equal((await probeServer(net, target(gw.url))).endpoint?.flavor, 'lmstudio');
+    for (const style of ['openai', 'anthropic'] as const) {
+      const endpoint: Endpoint = { baseUrl: gw.url, style, flavor: style };
+      const model = style === 'openai' ? 'mock-coder:7b' : 'mock-small:3b';
+      const provider = createProvider(endpoint, net);
+      // LM Studio loads a model when a request first names it
+      assert.equal((await provider.listModels()).find((m) => m.id === model)?.contextLength, undefined, style);
+      assert.equal(await provider.loadedInfo?.(model), undefined, style);
+      assert.match(await chatText(endpoint, model), /mock reply/);
+      assert.deepEqual(await provider.loadedInfo?.(model), { contextLength: 8192, partialOffload: false }, style);
+      assert.equal((await provider.listModels()).find((m) => m.id === model)?.contextLength, 8192, style);
+    }
+  });
+});
+
+test('the Anthropic style lists models like the OpenAI style: embedding models and the context size', async () => {
+  await withMock({ apis: ['anthropic'], models: ['text-embedding-nomic-embed-text-v1.5', 'coder:7b'], contextLength: 32768 }, async (gw) => {
+    const models = await createProvider({ baseUrl: gw.url, style: 'anthropic', flavor: 'anthropic' }, net).listModels();
+    assert.deepEqual(
+      models.map((m) => [m.id, m.chat, m.contextLength]),
+      [
+        ['text-embedding-nomic-embed-text-v1.5', false, 32768],
+        ['coder:7b', undefined, 32768],
+      ],
+    );
+  });
+});
+
+test('the Anthropic style sends a temperature of at most 1, as the Messages API wants', async () => {
+  await run('anthropic', request('hello', { temperature: 1.6 }));
+  assert.equal(mock.stats.bodies.at(-1)?.temperature, 1);
+  await run('openai', request('hello', { temperature: 1.6 }));
+  assert.equal(mock.stats.bodies.at(-1)?.temperature, 1.6, 'other styles keep it');
+});
+
+test('Ollama finds a loaded model by its name without the tag', async () => {
+  await withMock({ models: ['plain:latest'] }, async (gw) => {
+    const provider = createProvider({ baseUrl: gw.url, style: 'ollama', flavor: 'ollama' }, net);
+    assert.match(await chatText(provider.endpoint, 'plain:latest'), /mock reply/);
+    assert.deepEqual(await provider.loadedInfo?.('plain'), { contextLength: 8192, partialOffload: false });
+  });
+});
+
+for (const style of ['ollama', 'openai', 'anthropic'] as const) {
+  test(`${style}: reasoning in a field of its own shows as thinking, then the answer`, async () => {
+    const { events, text } = await run(style, request('reason first'));
+    assert.deepEqual(events[0], { type: 'text', delta: '<think>' }, 'the chat shows "Thinking…" from the first piece');
+    assert.ok(text.startsWith('<think></think>'), text.slice(0, 40));
+    assert.match(stripThinking(text).text, /^Here's what `readConfig` does/);
+  });
+
+  test(`${style}: a reply cut at the output limit ends as 'length'`, async () => {
+    const { events, last } = await run(style, request('cut', { tools: [TOOL_SPECS.write_file] }));
+    assert.deepEqual(last, { type: 'done', reason: 'length' });
+    // a call that was cut off keeps its broken arguments as text; Ollama parses calls itself and drops it
+    assert.deepEqual(
+      callsOf(events).map((c) => typeof c.args),
+      style === 'ollama' ? [] : ['string'],
+    );
+  });
+}
+
+test('openai: reasoning in a "reasoning" field counts too', async () => {
+  const body = sse({ choices: [{ delta: { reasoning: 'Let me' } }] }, { choices: [{ delta: { reasoning: ' check.' } }] }, { choices: [{ delta: { content: 'Answer.' } }] }, '[DONE]');
+  await withServer(answer('text/event-stream', body), async (url) => {
+    assert.equal((await run('openai', request('hi'), undefined, url)).text, '<think></think>Answer.');
+  });
+});
+
+test('openai: a server that ignored stream: true still gives its whole reply', async () => {
+  const reply = {
+    object: 'chat.completion',
+    choices: [
+      {
+        index: 0,
+        // two calls without index or id: each is a call of its own
+        message: {
+          role: 'assistant',
+          content: 'Reading both.',
+          tool_calls: [
+            { type: 'function', function: { name: 'read_file', arguments: '{"path":"a.ts"}' } },
+            { type: 'function', function: { name: 'read_file', arguments: '{"path":"b.ts"}' } },
+          ],
+        },
+        finish_reason: 'tool_calls',
+      },
+    ],
+    usage: { prompt_tokens: 12, completion_tokens: 5 },
+  };
+  await withServer(answer('application/json', JSON.stringify(reply, null, 2)), async (url) => {
+    const { events, text, last } = await run('openai', request('hi', { tools: TOOLS }), undefined, url);
+    assert.equal(text, 'Reading both.');
+    assert.deepEqual(
+      callsOf(events).map((c) => [c.id, c.args]),
+      [
+        ['call_1', { path: 'a.ts' }],
+        ['call_2', { path: 'b.ts' }],
+      ],
+    );
+    assert.ok(events.some((e) => e.type === 'usage' && e.input === 12));
+    assert.deepEqual(last, { type: 'done', reason: 'tool_calls' });
+  });
+});
+
+test('anthropic: a server that ignored stream: true still gives its whole message', async () => {
+  const message = {
+    type: 'message',
+    role: 'assistant',
+    content: [
+      { type: 'thinking', thinking: 'The user wants a.ts.' },
+      { type: 'text', text: 'Reading it.' },
+      { type: 'tool_use', id: 'toolu_1', name: 'read_file', input: { path: 'a.ts' } },
+    ],
+    stop_reason: 'max_tokens',
+    usage: { input_tokens: 12, output_tokens: 5 },
+  };
+  await withServer(answer('application/json', JSON.stringify(message)), async (url) => {
+    const { events, text, last } = await run('anthropic', request('hi', { tools: TOOLS }), undefined, url);
+    assert.equal(text, '<think></think>Reading it.');
+    assert.deepEqual(callsOf(events), [{ id: 'toolu_1', name: 'read_file', args: { path: 'a.ts' } }]);
+    assert.ok(events.some((e) => e.type === 'usage' && e.input === 12 && e.output === 5));
+    assert.deepEqual(last, { type: 'done', reason: 'length' });
+  });
+});
+
+test('a JSON error with status 200 is an error, in either shape', async () => {
+  const openAiShape = JSON.stringify({ error: { message: 'model is still loading' } });
+  const anthropicShape = JSON.stringify({ type: 'error', error: { type: 'overloaded_error', message: 'model is still loading' } });
+  for (const [style, body] of [
+    ['openai', openAiShape],
+    ['anthropic', anthropicShape],
+    ['anthropic', openAiShape],
+  ] as const) {
+    await withServer(answer('application/json', body), async (url) => {
+      const { last } = await run(style, request('hi'), undefined, url);
+      assert.equal(last.type === 'done' && last.reason, 'error', style);
+      assert.match(messageOf(last), /model is still loading/, style);
+    });
+  }
+});
+
+test('a page or other JSON instead of a stream is an error that shows its start', async () => {
+  for (const [type, body] of [
+    ['text/html', '<html><body>Sign in to the proxy</body></html>'],
+    ['application/json', '{"status":"queued"}'],
+  ]) {
+    await withServer(answer(type, body), async (url) => {
+      for (const style of ['openai', 'anthropic'] as const) {
+        const { last } = await run(style, request('hi'), undefined, url);
+        assert.equal(last.type === 'done' && last.reason, 'error', `${style} ${type}`);
+        assert.match(messageOf(last), new RegExp(`didn't stream its reply: ${body.slice(0, 12)}`), `${style} ${type}`);
+      }
+    });
+  }
+});
+
+test("llama-server's error line in the middle of a stream is an error", async () => {
+  const body = `${sse({ choices: [{ delta: { content: 'Partial' } }] })}error: {"code":500,"message":"the slot was released","type":"server_error"}\n\n`;
+  await withServer(answer('text/event-stream', body), async (url) => {
+    const { text, last } = await run('openai', request('hi'), undefined, url);
+    assert.equal(text, 'Partial');
+    assert.equal(last.type === 'done' && last.reason, 'error');
+    assert.match(messageOf(last), /the slot was released/);
+  });
+});
+
+test('the first line may take three times the idle timeout, since the model may still be loading', async () => {
+  const loaded = `${JSON.stringify({ message: { role: 'assistant', content: 'Loaded.' }, done: true, done_reason: 'stop' })}\n`;
+  await withServer(answer('application/x-ndjson', loaded, 1200), async (url) => {
+    const { text, last } = await run('ollama', request('hi', { idleMs: 600 }), undefined, url);
+    assert.equal(text, 'Loaded.');
+    assert.deepEqual(last, { type: 'done', reason: 'stop' });
+  });
+  await withServer(answer('application/x-ndjson', loaded, 5000), async (url) => {
+    const { last } = await run('ollama', request('hi', { idleMs: 600 }), undefined, url);
+    assert.match(messageOf(last), /No reply from 127\.0\.0\.1:\d+ for 2 s/);
+  });
+});
+
+test('a URL without an API path points to the Anthropic Messages URL', async () => {
+  await withMock({ apis: ['anthropic'], listModels: false }, async (gw) => {
+    assert.match((await probeServer(net, target(gw.url))).problem ?? '', /such as …\/v1\/chat\/completions or …\/v1\/messages\.$/);
+  });
+  await withMock({ apis: ['openai'], apiKey: 'test-key-123' }, async (gw) => {
+    const host = `127.0.0.1:${gw.port}`;
+    // the key went as a Bearer token, which an Anthropic Messages server doesn't read
+    assert.equal(
+      (await probeServer(net, target(gw.url), { key: 'wrong' })).problem,
+      `${host} refused the API key. If it speaks the Anthropic Messages API, use its …/v1/messages URL.`,
+    );
+    assert.equal((await probeServer(net, target(`${gw.url}/v1/chat/completions`), { key: 'wrong' })).problem, `${host} refused the API key.`, 'a URL that names the API');
+    assert.equal((await probeServer(net, target(gw.url))).problem, `${host} needs an API key.`, 'no key yet');
+  });
 });

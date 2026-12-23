@@ -1,8 +1,10 @@
 /**
  * A web page or text document read into a chat: its text is kept in memory (never on disk) and the
  * model asks for what it needs, a part at a time, one section, or a search. Every answer is capped.
+ * The text is masked when it is read, so no answer cut from it can split a secret.
  */
 import { cut } from '../api/schema';
+import { maskSecrets } from '../secrets/filter';
 
 /** Characters in one part. Parts end at a line break where one is near the boundary. */
 export const PART_CHARS = 6000;
@@ -18,16 +20,14 @@ const LITTLE_TEXT_CHARS = 300;
 export interface LoadedPage {
   /** the address as read, normalized by URL */
   link: string;
-  /** html: read from a web page; text: a plain text or Markdown document */
+  /** html: read from a web page; text: a plain text, Markdown or JSON document */
   format: 'html' | 'text';
   title: string;
   description?: string;
-  /** the readable text, at most MAX_PAGE_CHARS */
+  /** the readable text with its secrets masked, at most MAX_PAGE_CHARS */
   text: string;
   /** characters in the whole text, before the cap */
   chars: number;
-  /** size of the answer as received */
-  bytes: number;
 }
 
 export interface PageHeading {
@@ -44,19 +44,20 @@ export function makePage(input: {
   title?: string;
   description?: string;
   text: string;
-  bytes: number;
   /** used when the document has no title and no heading */
   fallbackTitle: string;
 }): LoadedPage {
-  const headings = headingsOf(input.text.split('\n'));
+  // masked once, before anything is cut from it or searched: a part, a section, a search hit or the
+  // preview can't split a secret, and find can't probe for one
+  const text = maskSecrets(input.text).text;
+  const headings = headingsOf(text.split('\n'));
   return {
     link: input.link,
     format: input.format,
     title: input.title || headings[0]?.text || input.fallbackTitle,
     description: input.description,
-    text: input.text.slice(0, MAX_PAGE_CHARS),
-    chars: input.text.length,
-    bytes: input.bytes,
+    text: text.slice(0, MAX_PAGE_CHARS),
+    chars: text.length,
   };
 }
 

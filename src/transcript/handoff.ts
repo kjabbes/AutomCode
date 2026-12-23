@@ -1,7 +1,8 @@
 import { maskSecrets } from '../secrets/filter';
 import { visibleText } from '../shared/think';
 import type { AssistantItem, CardItem, ThreadItem, ToolItem } from '../ui/protocol';
-import { changesTable, closeFences, fileOf, MODE_LABEL, SessionRecord } from './record';
+import { MODE_LABEL } from '../ui/protocol';
+import { changesTable, closeFences, fileOf, SessionRecord } from './record';
 import { clock, day } from './slug';
 
 /** The one LLM call of a handoff: a short paragraph, from the conversation only. */
@@ -94,7 +95,7 @@ export function renderHandoff(h: HandoffInput): string {
   if (plan?.built) lines.push('', '### Approved plan', '', closeFences(plan.text));
 
   lines.push('', '## Architecture and approach', '');
-  if ('text' in h.approach) lines.push(h.approach.text.trim());
+  if ('text' in h.approach) lines.push(closeFences(h.approach.text.trim()));
   else lines.push(`_Not written: ${h.approach.missing} Write it yourself, or create the handoff again once the model answers._`);
 
   lines.push('', '## Focus and key files', '', `- Focus: ${h.focus}`);

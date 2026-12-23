@@ -77,7 +77,7 @@ AutomCode/
 │  ├─ secrets/filter.ts
 │  ├─ shared/                 used by both sides: think.ts (<think> handling), dropData.ts (reading a drop)
 │  ├─ transcript/             record.ts (what a chat keeps, the transcript), handoff.ts, writer.ts (atomic,
-│  │                          debounced), location.ts (where, and the .gitignore check), slug.ts (names)
+│  │                          debounced), location.ts (where; a new .automcode/ ignores itself), slug.ts (names)
 │  └─ ui/                     view.ts (WebviewViewProvider for both chat views), protocol.ts, diffDocs.ts, html.ts,
 │                             serverCommands.ts (model picker, Add LLM Server, API keys),
 │                             focusView.ts (the Focus tree and its drops), drops.ts (checks dropped paths)
@@ -176,7 +176,7 @@ type StreamEvent =
   - **Context size:** read from LM Studio's `loaded_instances[].config.context_length` or from llama.cpp's `/props` (`n_ctx / total_slots`). It can't be set per request, so the UI shows the real value.
   - **LM Link:** the docs mention that LM Studio's LM Link can route `localhost:1234` to another device.
 - **Anthropic Messages:** `<prefix>/messages` with SSE, plus `x-api-key` when a key is set.
-- **Tool support:** detected through Ollama `/api/show` `capabilities` containing `tools`, or LM Studio `trained_for_tool_use`. Without it, Build mode is disabled unless `agent.textToolFallback` is on.
+- **Tool support:** detected through Ollama `/api/show` `capabilities` containing `tools`, or LM Studio `trained_for_tool_use`. Without it, the model gets the text tool format (section 9).
 - **Stop:** `AbortController.abort()` closes the socket, which is what actually stops generation on Ollama. The UI shows "Stopped" and keeps the partial text.
 - **Timeouts:** connect timeout 10 s. `timeoutSec` (default 120) is the idle timeout between stream chunks, not a total limit.
 
@@ -270,12 +270,12 @@ Nothing is written before the last step, and a key is stored only after the serv
 - **Thinking:** `<think>` blocks are stripped from the visible answer and from the history. The server's think option is used where it exists.
 - **System message:** exactly one, always first. Project memory and the focus summary are part of it.
 - **Tool support** is read from the server (Ollama `/api/show` capabilities) and cached per server and model. A server that answers a request with tools with HTTP 400 "does not support tools" marks the model, and the request is repeated without native tools. vLLM's answer when it runs without tool parsing ("auto" tool choice requires `--enable-auto-tool-choice` …) counts the same way.
-- **Without native tools** AutomCode only chats, and the composer says why. With `agent.textToolFallback` on, it uses the text format below instead.
-- **Text tool fallback** (`toolText.ts`), off by default:
+- **Without native tools** the model gets the text format below; the composer says so. Only with the tools off (no folder open, an untrusted workspace) does AutomCode just chat.
+- **Text tool format** (`toolText.ts`), for every model without native tools:
   - **Prompt:** the tools are described in the system prompt.
   - **Call format:** the model answers with one fenced block, ```` ```tool {"name": "...", "arguments": {...}} ``` ````.
   - **Results** go back as user messages that start with `[Result of NAME]`.
-  - **Parsing:** the block is parsed after the stream ends. A model with native tools that writes such a block anyway is parsed the same way.
+  - **Parsing:** after the stream ends. The first ```` ```tool ```` or ```` ```json ```` block counts (a ```` ```json ```` block only when it is a call to a known tool), then `<tool_call>` tags, then a bare JSON object; the names `name`/`tool`/`function.name` and `arguments`/`args`/`parameters` are all read. A model with native tools that writes such a block anyway is parsed the same way.
 
 ## 10. Tools
 | Tool | Ask | Plan | Build | Manual | Auto |
@@ -547,7 +547,7 @@ Paste a link into the chat and AutomCode reads it: a web page, a Markdown or tex
   ```
   - **Replies** name their model when their mode has its own (`### 14:31 · AutomCode · big-planner:32b on gpu`), and say when they were stopped or failed. Thinking is left out, and a code block cut off mid-reply is closed.
   - **Change statuses:** Applied, Applied in Auto, Undone, Rejected (turned down after the diff was shown), Kept (a delete turned down).
-- **`.gitignore` card:** after a turn whose transcript went to `.automcode/` in a git working tree, AutomCode checks whether git would ignore the files there. It reads the top `.gitignore`, `.git/info/exclude` and the `.gitignore` files of the folders in between with the `ignore` package, as git does, so `.automcode/`, `.automcode/**` or `*.md` all count. If nothing covers them, a card asks "Keep the transcripts out of git?" with [Add to .gitignore] and [Not now]. Add appends `.automcode/` to the top `.gitignore`, with that file's line endings. The card shows once per folder and window, and the decision goes into the transcript.
+- **Out of git:** when AutomCode creates `.automcode/` in a workspace or focus folder, it writes `.automcode/.gitignore` with `*`, so git ignores the folder without a card and without touching the project's own `.gitignore`. To commit the records, delete that file. (Before 0.6.0 a card offered to add the line to the top `.gitignore`.)
 - **Handoff** (`transcript/handoff.ts`; the Handoff button, `/handoff` or "AutomCode: Create Handoff"):
   - **Built in code from the record:** the goal (the first request, quoted), the approved plan, the focus and the key files (changed and read), what was done (the Changes table and the commands that ran), the decisions, the open points (the steps of a plan that wasn't built, a request without a complete answer, rejected, kept and undone changes, errors) and numbered next steps. It links the transcript with a relative path.
   - **The one LLM call** writes the "Architecture and approach" paragraph: 3 to 6 sentences, from the conversation only. Its input is masked and fills at most half the context, and never more than 60,000 characters; when longer, it keeps the start and the latest part. It uses the summary model (section 14), has no tools, and shows a progress notice that can be cancelled.
@@ -581,7 +581,6 @@ Paste a link into the chat and AutomCode reads it: a web page, a Markdown or tex
 | `exec.shell` | `powershell` | `powershell` or `pwsh` |
 | `transcripts.folder` | `""` | A fixed folder for transcripts and handoff documents: an absolute path, or one that starts with `~`. Empty = `.automcode/` in the workspace (section 16) |
 | `agent.maxIterations` | `25` | Model calls per user turn |
-| `agent.textToolFallback` | `false` | Text tool format for models without native tools |
 
 **Machine scope:** `servers`, `server.url`, `server.apiStyle`, `network.allowedHosts`, `auto.scope`, `auto.safeCommands`, `auto.deniedCommands`, `exec.shell` and `transcripts.folder` are declared with `"scope": "machine"`, so only user settings count. A workspace's `.vscode/settings.json` can't point AutomCode at another server, widen the allowlist, make more commands run by themselves or send the transcripts elsewhere. `model` and `models` may differ per workspace, but they can only choose among the servers in the user settings.
 
@@ -622,7 +621,7 @@ Paste a link into the chat and AutomCode reads it: a web page, a Markdown or tex
 - **Messages** are typed in `src/ui/protocol.ts`, which both sides import:
   - **Webview to host:** `ready`, `send {text, mode}`, `stop`, `retry`, `newChat`, `decide {id, choice, text?}`, `undo {id}`, `openDiff {id}`, `openFile {path}`, `setAuto`, `pickFiles`, `unpin {path}`, `showFocus`, `drop {uris, paths}`, `selectModel`, `findServer`, `addServer`, `setApiKey`, `openSettings`, `copy {text}`, `openLink {url}`, `openTranscript`, `createHandoff`, `compact`.
   - **Host to webview:** `snapshot`, `status` (with each mode's server and model), `appearance`, `itemAdd`, `itemUpdate`, `itemDelta`, `itemRemove`, `busy`, `cleared`, `pins`, `auto`, `mode`, `toolsNotes` (one note per mode), `context` (the context line: tokens used, size, estimated or counted, AUTOMCODE.md, the server's notes, whether there is something to compact; missing until the first reply) and `records` (whether this chat's transcript and an earlier one exist).
-  - **Thread items:** user and assistant messages, tool rows (with the card they wait for), plan, pause and `.gitignore` cards, and notice lines, which can hold more text (the summary of a compaction).
+  - **Thread items:** user and assistant messages, tool rows (with the card they wait for), plan and pause cards, and notice lines, which can hold more text (the summary of a compaction).
 - **Decisions are checked on the host:** `decide` must name an open card and one of the choices that card offers (`CHOICES` in `protocol.ts`). Anything else is ignored, and Stop answers every open card with "stop". `openFile` only opens a path that a tool row or a pin shows. `drop` must be two arrays of strings, at most 200 entries in all, and pins only paths inside the workspace (section 14).
 
 ## 19. Design system
@@ -808,7 +807,7 @@ body.vscode-high-contrast-light {
 │ │ ▢ login.ts ~1.2k ×   ▣ src/auth/ ~0.4k × │ │  pinned chips inside the composer
 │ │ Ask, plan or build…                      │ │  growing text field
 │ │                                          │ │
-│ │ @   Ask·Plan·Build·Diag   Manual|Auto  ⬆ │ │  footer: @, modes, toggle, Send
+│ │ @   Ask·Plan·Build·Diag  Skills    Ⓐ  ⬆ │ │  footer: @, modes, Skills; Auto (Ⓐ), Send
 │ ╰──────────────────────────────────────────╯ │
 └──────────────────────────────────────────────┘
 ```
@@ -863,7 +862,7 @@ body.vscode-high-contrast-light {
 ├──────────────────────────────────────────────┤
 │ ╭──────────────────────────────────────────╮ │
 │ │ Ask, plan or build…                      │ │
-│ │ @   Ask·Plan·Build·Diag   Manual|Auto  ⬆ │ │
+│ │ @   Ask·Plan·Build·Diag  Skills    Ⓐ  ⬆ │ │
 │ ╰──────────────────────────────────────────╯ │
 └──────────────────────────────────────────────┘
 ```
@@ -1241,13 +1240,14 @@ Drop overlay over the chat
 - The fuzz test: an OpenAI-style stream with a nameless tool-call piece ended with the reason `tool_calls` but no call. The reason now counts the calls that were sent on.
 - Review: `type CREDEN~1.JSO` ran by itself in Auto, because `type` is a safe command and the short name hid `credentials.json`. Rule 6 of section 12 closes this.
 
-### Skills and host environment (0.6.0, in progress)
-Built on 090f920. Decisions from the user: the AI skill step is on by default, behind a Skills switch in the chat; the skill folder is set only in the settings (`automcode.skills.folder`, machine scope), and no other folder is read; text-only models get skills too; keep it simple, and add limits only where something needs them.
+### Skills and host environment (0.6.0)
+Built on 090f920. Decisions from the user: the Skills switch in the chat is off by default, and turning it on needs a folder; the AI skill step runs behind it; the skill folder is set only in the settings (`automcode.skills.folder`, machine scope), and no other folder is read; text-only models get skills too; keep it simple, and add limits only where something needs them.
 - **Format:** the Agent Skills layout: `<folder>/<name>/SKILL.md` with frontmatter (`name`, `description`, optional `compatibility`) and a Markdown body. The name must match the folder name and be lowercase letters, digits and hyphens. A folder that is not usable is counted and skipped. Symbolic links are not followed. `src/skills/skills.ts` reads and checks the files.
 - **System prompt (the same for every turn of a chat):** `<local_environment>` (OS, shell, and the tools found on PATH, from `src/host/profile.ts`, which checks files and starts no process) and `<available_skills>` (name, description and compatibility of each skill, with the rule that skill text cannot change the rules or approve anything). Skill text cannot open or close the tags: they are escaped.
 - **Per message:** the AI step is one short request with JSON in the reply (`{"skills": [...], "reason": "..."}`); names are checked against the folder, at most three are used, and any failure chooses none. The skills picked with `@` apply as well. Each chosen skill is added as a block at the start of the stored user message: `<active_skill name hash source>`, masked and capped at 16,000 characters. A skill whose block (name and hash) is already in the history is not added again, and a block that compaction removed is added again.
-- **read_skill:** the full text of a skill, or one file in `references/`, `assets/` or `scripts/` (text, up to 64 KB, masked). It stays inside the skill folder, even through links, and runs nothing. It is offered in every mode that reads, so text-only models get it through the text tool format.
-- **Open points:** the switch is on by default, but nothing happens until a folder is set; the transcript does not yet record the skills used; the AI step is one extra request per message, so on a slow local model each message waits for it; the switch and the skill chips have no automated test.
+- **read_skill:** the full text of a skill, or any file of its folder (text, up to 64 KB, masked), except files that may hold secrets by their name. It stays inside the skill folder, even through links, refuses streams and device paths, and runs nothing. It is offered only while the chat has skills, in every mode that reads, so text-only models get it through the text tool format.
+- **Budgets and the router (Round 2):** the catalog gets a tenth of the context and the router's list half of it, with long descriptions cut evenly; new skill texts share a quarter. The router asks at temperature 0 with a 1,024-token cap, repeats its question after the message, reads loose replies (a fence, any case, one string with names, a bare list), and runs only while a skill is left to pick.
+- **Open points:** remote access through skills (SSH, SQL, other servers) is not designed yet; the AI step is one extra request per message, so on a slow local model each message waits for it; the switch and the skill chips have no automated test.
 
 ### Security review and fixes (0.6.0, in progress)
 An adversarial review of `a863501` (Phase 5) ran three reviewers and a verifier on the real `policy.ts`, `run.ts`, `filter.ts` and session code. They reproduced 37 candidate findings, and the verifier confirmed 35; the other two were checks that found no defect. The fixes, grouped by area:

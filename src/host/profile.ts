@@ -25,5 +25,5 @@ export function findTools(
 export function hostBlock(shell: string, tools: readonly string[], platform: NodeJS.Platform = process.platform): string {
   const os = OS_NAMES[platform] ?? platform;
   const runShell = platform === 'win32' ? shell : 'sh';
-  return `<local_environment>\nOS: ${os} | Shell: ${runShell} (run_command runs one command in it) | Tools found: ${tools.length ? tools.join(', ') : 'none of the usual ones'}\n</local_environment>`;
+  return `<local_environment>\nOS: ${os} | Shell: ${runShell} | Tools found: ${tools.length ? tools.join(', ') : 'none of the usual ones'}\n</local_environment>`;
 }

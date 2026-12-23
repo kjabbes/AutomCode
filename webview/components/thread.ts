@@ -102,12 +102,13 @@ export class Thread {
     }
   }
 
+  /** Items come straight from a host message, so the thread may keep and change them. */
   add(item: ThreadItem): void {
-    const node = this.create(structuredClone(item));
+    const node = this.create(item);
     this.nodes.set(item.id, node);
+    // the announcer stays the last child: the stylesheet's Retry rule counts on it
     this.el.insertBefore(node.el, this.announcer);
     this.render(node);
-    this.refreshRetry();
     this.actions.onRendered();
   }
 
@@ -118,10 +119,9 @@ export class Thread {
       return;
     }
     const before = node.item;
-    node.item = structuredClone(item);
+    node.item = item;
     this.dirty.delete(item.id);
     this.render(node);
-    this.refreshRetry();
     this.announce(before, node.item);
     this.actions.onRendered();
   }
@@ -139,7 +139,6 @@ export class Thread {
     node.el.remove();
     this.nodes.delete(id);
     this.expanded.delete(id);
-    this.refreshRetry();
   }
 
   private announce(before: ThreadItem, after: ThreadItem): void {
@@ -445,23 +444,6 @@ export class Thread {
 
   private renderCard(node: Node, c: CardItem): void {
     node.el.className = `flow-card ${c.card} ${c.state}`;
-    if (c.card === 'gitignore') {
-      const file = c.text ?? '.gitignore';
-      if (c.state === 'open') {
-        node.el.replaceChildren(
-          h('p', { class: 'approval-title' }, 'Keep the transcripts out of git?'),
-          h('p', { class: 'approval-note' }, `AutomCode saves them in .automcode/, which ${file} doesn't ignore yet. Adding one line keeps them out of commits.`),
-          h('div', { class: 'actions' }, this.choice(c.id, `Add to ${file}`, 'add', true), this.choice(c.id, 'Not now', 'later')),
-        );
-      } else {
-        node.el.replaceChildren(
-          c.choice === 'add'
-            ? h('p', { class: 'card-done' }, icon('check'), `Added .automcode/ to ${file}.`)
-            : h('p', { class: 'card-done' }, icon('info'), `Not added. The transcripts are in .automcode/; you can add it to ${file} later.`),
-        );
-      }
-      return;
-    }
     if (c.card === 'plan') {
       if (c.state === 'open') {
         const build = this.choice(c.id, 'Build this plan', 'build', true);
@@ -482,16 +464,6 @@ export class Thread {
       );
     } else {
       node.el.replaceChildren(h('p', { class: 'card-done' }, icon('info'), `${c.text ?? 'Paused.'} ${c.choice === 'continue' ? 'Continued.' : 'Stopped here.'}`));
-    }
-  }
-
-  /** Only the last item, if it is a failed reply, can be retried. */
-  private refreshRetry(): void {
-    const ids = [...this.nodes.keys()];
-    const lastId = ids[ids.length - 1];
-    for (const [id, node] of this.nodes) {
-      const retry = node.foot?.querySelector('.retry');
-      if (retry) setHidden(retry, id !== lastId);
     }
   }
 

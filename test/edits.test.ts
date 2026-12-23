@@ -6,7 +6,8 @@ import { after, test } from 'node:test';
 import { CheckpointStore, pruneCheckpoints } from '../src/edits/checkpoints';
 import { diffLines, summarizeDiff } from '../src/edits/diff';
 import { applyEdits } from '../src/edits/matcher';
-import { countLines, decodeText, encodeText, findPlaceholders } from '../src/edits/text';
+import { countLines, decodeText, encodeText, findMaskedLines, findPlaceholders } from '../src/edits/text';
+import { MASK } from '../src/secrets/filter';
 
 const temps: string[] = [];
 after(async () => {
@@ -50,6 +51,12 @@ test('new placeholder lines are found; ones already in the file are not', () => 
   assert.deepEqual(findPlaceholders('const rest = items.slice(1); // the rest', ''), []);
 });
 
+test('a masked value copied into new text is found; a line already in the file is not', () => {
+  assert.deepEqual(findMaskedLines(`API_KEY=${MASK}\nDEBUG=true\n`, 'API_KEY=abcd1234efgh\nDEBUG=false\n'), [`API_KEY=${MASK}`]);
+  // code about masking can hold the marker itself
+  assert.deepEqual(findMaskedLines(`const MASK = '${MASK}';\nuse(MASK);\n`, `const MASK = '${MASK}';\n`), []);
+});
+
 // ---------- matcher ----------
 
 const FILE = ['function greet(name) {', '    return `Hello, ${name}`;', '}', '', 'function bye() {', '    return "Bye";', '}', ''].join('\n');
@@ -86,10 +93,41 @@ test('an ambiguous search text is refused with the line numbers', () => {
   assert.match(!r.ok ? r.error : '', /appears 3 times \(lines 2, 3, 7\)/, 'the ${name} on line 2 counts too');
 });
 
-test('a missing search text shows the closest region', () => {
+test('a missing search text shows the closest region, without line numbers to copy into the next search', () => {
   const r = applyEdits(FILE, [{ search: 'function bye() {\n    return "Ciao";\n}', replace: 'x' }]);
   assert.equal(r.ok, false);
-  assert.match(!r.ok ? r.error : '', /wasn't found[\s\S]*closest match is at lines 5-7[\s\S]*6\|     return "Bye";/);
+  const error = !r.ok ? r.error : '';
+  assert.match(error, /wasn't found\.\nThe closest match is at lines 5-7\. Lines 3-8 as they are in the file:\n\}\n\nfunction bye\(\) \{\n {4}return "Bye";\n\}\n$/);
+  assert.doesNotMatch(error, /\d\|/);
+});
+
+test('the closest region is masked, a private key body above it too, and masked lines are to be left out', () => {
+  const file = [
+    '-----BEGIN PRIVATE KEY-----',
+    'MIIEvQIBADANBgkqhkiG9w0BAQEFAASC',
+    'c2VjcmV0LWtleS1ib2R5LWxpbmUtMQ==',
+    'c2VjcmV0LWtleS1ib2R5LWxpbmUtMg==',
+    '-----END PRIVATE KEY-----',
+    'DB_PASSWORD=hunter2-secret',
+    'DB_PORT=5432',
+    '',
+  ].join('\n');
+  // the model copied the masked line it was shown, so the search misses; the region starts below the BEGIN line
+  const r = applyEdits(file, [{ search: `DB_PASSWORD=${MASK}\nDB_PORT=5432`, replace: `DB_PASSWORD=${MASK}\nDB_PORT=5433` }]);
+  assert.equal(r.ok, false);
+  const error = !r.ok ? r.error : '';
+  assert.match(error, /closest match is at lines 6-7\. Lines 4-8 as they are in the file:\n«masked»\n-----END PRIVATE KEY-----\nDB_PASSWORD=«masked»\nDB_PORT=5432\n/);
+  assert.match(error, /«masked» hides a secret value: leave its line out of the search text\.$/);
+  for (const raw of ['hunter2', 'c2VjcmV0', 'MIIEvQ']) assert.doesNotMatch(error, new RegExp(raw), raw);
+});
+
+test('a miss can leave the closest region out, for a file that may hold secrets', () => {
+  const file = 'DB_HOST=db.internal\nDEBUG=false\n';
+  const edits = [{ search: 'DB_HOST=db.internal\nDEBUG=true', replace: 'DEBUG=false' }];
+  const shown = applyEdits(file, edits);
+  assert.match(!shown.ok ? shown.error : '', /closest match is at lines 1-2/);
+  const r = applyEdits(file, edits, false);
+  assert.equal(!r.ok && r.error, "The search text wasn't found.");
 });
 
 test('several edits apply all or none', () => {

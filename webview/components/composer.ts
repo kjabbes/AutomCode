@@ -43,7 +43,7 @@ export function formatTokens(n: number): string {
   return n < 10_000 ? `${(n / 1000).toFixed(1)}k` : `${Math.round(n / 1000)}k`;
 }
 
-/** The raised input card: chips, text field, and the footer with @, modes, Manual/Auto and Send/Stop. */
+/** The raised input card: chips, text field, and the footer with @, modes and Skills on the left, Auto (Ⓐ) and Send/Stop on the right. */
 export class Composer {
   readonly el: HTMLElement;
   private readonly card: HTMLElement;
@@ -55,7 +55,7 @@ export class Composer {
   private readonly autoButton: HTMLButtonElement;
   private readonly skillsButton: HTMLButtonElement;
   private readonly skillChips: HTMLElement;
-  private skills = true;
+  private skills = false;
   /** the slash menu above the text field while it holds "/" and part of a command */
   private readonly menu: HTMLElement;
   private menuItems: { cmd: string; el: HTMLElement }[] = [];
@@ -88,7 +88,7 @@ export class Composer {
       modes.append(btn);
     }
 
-    this.autoButton = h('button', { class: 'auto-toggle', type: 'button', 'aria-pressed': 'false', onclick: () => this.actions.onAuto(!this.auto) }, 'Manual');
+    this.autoButton = h('button', { class: 'auto-toggle', type: 'button', 'aria-label': 'Auto', 'aria-pressed': 'false', onclick: () => this.actions.onAuto(!this.auto) }, icon('auto'));
     this.skillsButton = h('button', { class: 'skills-toggle', type: 'button', 'aria-pressed': 'true', onclick: () => this.actions.onSkills(!this.skills) }, 'Skills');
     this.skillChips = h('div', { class: 'chips', role: 'list', 'aria-label': 'Skills picked with @' });
 
@@ -103,7 +103,7 @@ export class Composer {
       this.chips,
       this.skillChips,
       this.input,
-      h('div', { class: 'composer-foot' }, h('div', { class: 'foot-left' }, pin, modes, this.skillsButton, this.autoButton), this.send),
+      h('div', { class: 'composer-foot' }, h('div', { class: 'foot-left' }, pin, modes, this.skillsButton), h('div', { class: 'foot-right' }, this.autoButton, this.send)),
     );
     this.card.addEventListener('click', (ev) => {
       if (ev.target === this.card) this.input.focus();
@@ -143,7 +143,7 @@ export class Composer {
     if (notify) this.actions.onMode(mode);
   }
 
-  /** The skills switch: on by default; turning it on asks the host for a skills folder when none is set. */
+  /** The skills switch: off by default; turning it on asks the host for a skills folder when none is set. */
   setSkills(on: boolean): void {
     this.skills = on;
     this.skillsButton.setAttribute('aria-pressed', String(on));
@@ -171,7 +171,6 @@ export class Composer {
   setAuto(auto: boolean): void {
     this.auto = auto;
     this.autoButton.setAttribute('aria-pressed', String(auto));
-    this.autoButton.textContent = auto ? 'Auto' : 'Manual';
     this.autoButton.title = auto ? AUTO_HINT : MANUAL_HINT;
     this.card.classList.toggle('auto', auto);
   }
@@ -319,14 +318,12 @@ export class Composer {
     this.actions.onDraft(this.input.value);
   }
 
+  /** Enter sends. Esc stops a reply through main.ts, which listens on the whole view. */
   private onKey(ev: KeyboardEvent): void {
     if (this.onSlashKey(ev)) return;
     if (ev.key === 'Enter' && !ev.shiftKey && !ev.isComposing) {
       ev.preventDefault();
       if (!this.busy) this.submit();
-    } else if (ev.key === 'Escape' && this.busy) {
-      ev.preventDefault();
-      this.actions.onStop();
     }
   }
 

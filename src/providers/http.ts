@@ -1,20 +1,12 @@
 import { NetFetch, NetworkBlockedError } from '../net/guard';
 import { readLines } from './stream';
-import { ProviderError, StreamEvent } from './types';
-
-/** Thrown when the caller's own AbortSignal fired (the user pressed Stop). */
-export class AbortedError extends Error {
-  constructor() {
-    super('Stopped.');
-    this.name = 'AbortedError';
-  }
-}
+import { objectOf, ProviderError, StreamEvent, textOf } from './types';
 
 export function joinUrl(baseUrl: string, path: string): string {
   return baseUrl.replace(/\/+$/, '') + path;
 }
 
-function hostOf(url: string): string {
+export function hostOf(url: string): string {
   try {
     return new URL(url).host;
   } catch {
@@ -29,7 +21,7 @@ function errorCode(e: unknown): string | undefined {
 
 /** Turns fetch failures into messages a person can act on. */
 export function toProviderError(e: unknown, url: string, timedOut: boolean, idleMs: number): Error {
-  if (e instanceof ProviderError || e instanceof AbortedError) return e;
+  if (e instanceof ProviderError) return e;
   if (e instanceof NetworkBlockedError) return new ProviderError(e.message, 'blocked');
   if (timedOut) {
     return new ProviderError(
@@ -68,14 +60,9 @@ export function toProviderError(e: unknown, url: string, timedOut: boolean, idle
 /** Extracts the error text from typical JSON error bodies. */
 function errorText(body: string): string {
   try {
-    const json = JSON.parse(body) as { error?: unknown; message?: unknown; detail?: unknown };
-    const err = json.error;
-    if (typeof err === 'string') return err;
-    if (err && typeof err === 'object' && typeof (err as { message?: unknown }).message === 'string') {
-      return (err as { message: string }).message;
-    }
-    if (typeof json.message === 'string') return json.message;
-    if (typeof json.detail === 'string') return json.detail;
+    const json = objectOf(JSON.parse(body));
+    const text = textOf(json?.error) ?? textOf(objectOf(json?.error)?.message) ?? textOf(json?.message) ?? textOf(json?.detail);
+    if (text !== undefined) return text;
   } catch {
     // not JSON
   }
@@ -133,19 +120,20 @@ export interface StreamRequest {
 }
 
 /**
- * POSTs JSON and yields the response line by line. Gives up when no line arrives
- * for `idleMs`. Throws AbortedError when `signal` fires, ProviderError otherwise.
+ * POSTs JSON and yields the response line by line. Gives up when no line arrives for `idleMs`, or for
+ * three times that before the first line: the server may still be loading the model and reading the
+ * prompt. Callers tell a Stop by their own `signal`.
  */
 export async function* streamLines(net: NetFetch, req: StreamRequest): AsyncGenerator<string> {
   const idle = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let wait = req.idleMs * 3;
   const bump = (): void => {
     clearTimeout(timer);
-    timer = setTimeout(() => idle.abort(), req.idleMs);
+    timer = setTimeout(() => idle.abort(), wait);
   };
   const signal = AbortSignal.any([req.signal, idle.signal]);
-  const fail = (e: unknown): Error =>
-    req.signal.aborted ? new AbortedError() : toProviderError(e, req.url, idle.signal.aborted, req.idleMs);
+  const fail = (e: unknown): Error => toProviderError(e, req.url, idle.signal.aborted, wait);
 
   bump();
   try {
@@ -164,13 +152,14 @@ export async function* streamLines(net: NetFetch, req: StreamRequest): AsyncGene
     if (!res.body) throw new ProviderError('The server sent an empty reply.', 'protocol');
     try {
       for await (const line of readLines(res.body)) {
+        wait = req.idleMs;
         bump();
         yield line;
       }
     } catch (e) {
       throw fail(e);
     }
-    if (req.signal.aborted) throw new AbortedError();
+    if (req.signal.aborted) throw new Error('Stopped.');
   } finally {
     clearTimeout(timer);
   }
@@ -185,7 +174,7 @@ export async function* finish(events: AsyncGenerator<StreamEvent>, signal: Abort
     }
     yield { type: 'done', reason: signal.aborted ? 'aborted' : 'stop' };
   } catch (e) {
-    if (signal.aborted || e instanceof AbortedError) {
+    if (signal.aborted) {
       yield { type: 'done', reason: 'aborted' };
       return;
     }

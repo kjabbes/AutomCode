@@ -1,5 +1,5 @@
 import ignore, { Ignore } from 'ignore';
-import { open, readdir, readFile } from 'node:fs/promises';
+import { readdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { isInside } from './paths';
 
@@ -31,7 +31,6 @@ export interface Entry {
   /** path relative to the walk root, with forward slashes */
   rel: string;
   dir: boolean;
-  depth: number;
 }
 
 export interface WalkOptions {
@@ -166,7 +165,7 @@ export async function walk(root: string, opts: WalkOptions): Promise<WalkResult>
           if (++more > (opts.maxMore ?? MAX_MORE)) return { entries, more, capped: true, cut };
           continue;
         }
-        entries.push({ rel, dir: isDir, depth });
+        entries.push({ rel, dir: isDir });
         if (isDir) {
           if (depth < opts.maxDepth) next.push(rel);
           else cut.add(rel);
@@ -217,17 +216,6 @@ export function renderTree(result: WalkResult, rootLabel?: string): string {
 }
 
 /** A file is binary when its first 8 KB contain a NUL byte. */
-export async function isBinaryFile(abs: string): Promise<boolean> {
-  const handle = await open(abs, 'r');
-  try {
-    const buf = Buffer.alloc(8192);
-    const { bytesRead } = await handle.read(buf, 0, buf.length, 0);
-    return buf.subarray(0, bytesRead).includes(0);
-  } finally {
-    await handle.close();
-  }
-}
-
 export function isBinaryBuffer(buf: Buffer): boolean {
   return buf.subarray(0, 8192).includes(0);
 }

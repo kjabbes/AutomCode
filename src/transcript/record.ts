@@ -1,9 +1,7 @@
 import { maskSecrets } from '../secrets/filter';
 import { visibleText } from '../shared/think';
-import type { AssistantItem, CardItem, Mode, ThreadItem, ToolItem, ToolName } from '../ui/protocol';
+import { type AssistantItem, type CardItem, type Mode, MODE_LABEL, type ThreadItem, type ToolItem, type ToolName } from '../ui/protocol';
 import { clock, day } from './slug';
-
-export const MODE_LABEL: Record<Mode, string> = { ask: 'Ask', plan: 'Plan', build: 'Build', diag: 'Diag' };
 
 /** What the transcript's header says about the session. */
 export interface RecordMeta {
@@ -149,10 +147,23 @@ export function firstLine(s: string): string {
   return line.length > 200 ? `${line.slice(0, 197)}…` : line;
 }
 
-/** A reply cut off inside a code block would swallow the rest of the file; close the block. */
+/**
+ * Text that ends inside a code block would swallow the rest of the file; close the block. As in
+ * Markdown, only a fence of the same kind, at least as long, closes it: ``` doesn't close ~~~.
+ */
 export function closeFences(text: string): string {
-  const fences = text.split('\n').filter((l) => /^\s*(```|~~~)/.test(l)).length;
-  return fences % 2 === 1 ? `${text}\n\`\`\`` : text;
+  let open: string | undefined;
+  for (const line of text.split('\n')) {
+    const m = /^\s*(`{3,}|~{3,})(.*)$/.exec(line);
+    if (!m) continue;
+    if (!open) {
+      // backticks in the info string make it plain text, not a fence
+      if (!(m[1][0] === '`' && m[2].includes('`'))) open = m[1];
+    } else if (m[1][0] === open[0] && m[1].length >= open.length && m[2].trim() === '') {
+      open = undefined;
+    }
+  }
+  return open ? `${text}\n${open}` : text;
 }
 
 const cell = (s: string): string => s.replace(/\|/g, '\\|').replace(/\r?\n/g, ' ');
@@ -165,10 +176,9 @@ export function changesTable(rows: readonly ChangeRow[]): string[] {
   ];
 }
 
-function cardLine(c: CardItem): string | undefined {
+function cardLine(c: CardItem): string {
   if (c.card === 'plan') return c.state === 'open' ? '- Plan card: waiting for a decision' : `- Plan card: ${c.choice === 'build' ? 'Build this plan' : 'Keep planning'}`;
-  if (c.card === 'pause') return `- Paused: ${c.text ?? ''}${c.state === 'closed' ? ` → ${c.choice === 'continue' ? 'Continue' : 'Stop'}` : ''}`;
-  return undefined;
+  return `- Paused: ${c.text ?? ''}${c.state === 'closed' ? ` → ${c.choice === 'continue' ? 'Continue' : 'Stop'}` : ''}`;
 }
 
 function assistantHeading(m: AssistantItem, at: Date): string {
@@ -203,7 +213,7 @@ export function renderTranscript(record: SessionRecord, items: readonly ThreadIt
     switch (it.kind) {
       case 'user':
         blank();
-        lines.push(`### ${clock(at)} · You · ${MODE_LABEL[it.mode]}`, '', it.text.trim(), '');
+        lines.push(`### ${clock(at)} · You · ${MODE_LABEL[it.mode]}`, '', closeFences(it.text.trim()), '');
         speaking = 'user';
         bullets = false;
         break;
@@ -228,11 +238,9 @@ export function renderTranscript(record: SessionRecord, items: readonly ThreadIt
         }
         bullet(`- ${record.toolLine(it)}`);
         break;
-      case 'card': {
-        const line = cardLine(it);
-        if (line) bullet(line);
+      case 'card':
+        bullet(cardLine(it));
         break;
-      }
       case 'notice':
         blank();
         lines.push(`> ${it.text}`);

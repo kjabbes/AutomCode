@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { checkUrl } from '../src/net/guard';
 import { allowedHostsFor, nameFor, parseServerUrl, planRoutes, readModeModels, readServers, resolveRef, ServerView } from '../src/providers/servers';
-import { looksLikeEmbeddingModel } from '../src/providers/types';
+import { looksLikeEmbeddingModel, sameModel } from '../src/providers/types';
 import type { ModelInfo } from '../src/providers/types';
 
 const config = (servers: unknown[], serverUrl = '') => ({ servers, serverUrl, apiStyle: 'auto' as const });
@@ -71,7 +71,6 @@ test('an entry keeps its model, API and options', () => {
   const [e] = readServers(config([{ url: 'https://llm.example.com/v1/chat/completions', model: ' org/model-30b ', contextWindow: 999_999_999, temperature: 5 }])).entries;
   assert.deepEqual(e, {
     name: 'llm',
-    url: 'https://llm.example.com/v1/chat/completions',
     baseUrl: 'https://llm.example.com',
     apiPrefix: '/v1',
     apiStyle: 'openai',
@@ -144,6 +143,15 @@ test('a server name or a model name finds a server and a model', () => {
   assert.deepEqual(resolveRef('off', servers), { ok: false, problem: "off isn't connected" });
   assert.deepEqual(resolveRef('nope', servers), { ok: false, problem: 'no connected server has nope' });
   assert.deepEqual(resolveRef('nope', [...servers, GATEWAY]), { ok: true, index: 3, model: 'nope' }, 'a server without a model list is trusted');
+});
+
+test('an Ollama model name without a tag means its :latest', () => {
+  assert.equal(sameModel('qwen2.5-coder:latest', 'qwen2.5-coder'), true);
+  assert.equal(sameModel('qwen2.5-coder', 'qwen2.5-coder:latest'), true);
+  assert.equal(sameModel('qwen2.5-coder:7b', 'qwen2.5-coder'), false, 'another tag is another model');
+  const ollama: ServerView = { name: 'local', connected: true, models: [m('qwen2.5-coder:latest'), cloud('kimi:latest')], listed: true };
+  assert.deepEqual(resolveRef('qwen2.5-coder', [ollama]), { ok: true, index: 0, model: 'qwen2.5-coder' });
+  assert.deepEqual(resolveRef('kimi', [ollama, GATEWAY]), { ok: false, problem: "kimi runs in the cloud, and AutomCode won't use it" }, 'not even on a server without a model list');
 });
 
 test('the default is automcode.model, else the first server with a model', () => {
