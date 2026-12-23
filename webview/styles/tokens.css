@@ -59,9 +59,9 @@ body[data-look="claude"] {
   --on-accent: #FFFFFF;
   --accent-text: #97492D;
   --accent-soft: rgba(176, 90, 59, 0.12);
-  --success: #526D4C;
-  --danger: #A4483B;
-  --warn: #7F5F1D;
+  --success: #4B6446;
+  --danger: #9C4236;
+  --warn: #765819;
   --diff-add-bg: rgba(82, 109, 76, 0.10);
   --diff-del-bg: rgba(164, 72, 59, 0.10);
   --shadow-raised: 0 1px 2px rgba(40, 35, 25, 0.06), 0 6px 20px rgba(40, 35, 25, 0.06);
@@ -97,7 +97,7 @@ body.vscode-dark[data-look="claude"] {
   --accent-text: #E39A78;
   --accent-soft: rgba(207, 122, 86, 0.16);
   --success: #8FA889;
-  --danger: #D57B6C;
+  --danger: #E6917F;
   --warn: #C9A15B;
   --diff-add-bg: rgba(143, 168, 137, 0.12);
   --diff-del-bg: rgba(213, 123, 108, 0.12);

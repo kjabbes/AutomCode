@@ -17,6 +17,10 @@ export interface PromptContext {
   memory?: string;
   /** why tools are off, told to the model so it doesn't pretend */
   toolsOff?: string;
+  /** the <local_environment> block: OS, shell and tools found; the same for every turn of a chat */
+  host?: string;
+  /** the <available_skills> catalog, when skills are on and a folder is set */
+  skills?: string;
 }
 
 /** Kept short on purpose: small local models follow short prompts better. */
@@ -80,6 +84,8 @@ export function systemPrompt(ctx: PromptContext): string {
     parts.push(MODE_LINES[ctx.mode].tools);
     if (ctx.format === 'text') parts.push(textToolPrompt(ctx.tools));
   }
+  if (ctx.host) parts.push(ctx.host);
+  if (ctx.skills) parts.push(ctx.skills);
   if (ctx.links) parts.push(ctx.links);
   if (ctx.focus) parts.push(ctx.focus);
   if (ctx.memory) parts.push(`Project notes (AUTOMCODE.md):\n${ctx.memory}`);

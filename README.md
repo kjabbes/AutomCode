@@ -2,7 +2,7 @@
 
 A coding agent for VS Code that runs against your own LLM server. It can read your code, plan changes, edit files and run commands. Every step waits for your approval unless you switch it to Auto.
 
-**Status: version 0.5.0, all five phases built.** The agent works: pinning (also by drag and drop), the 8 tools, diffs with Apply and Undo, Manual or Auto with a command policy, several LLM servers with a model per mode, and the Diag mode. Each chat is written to a Markdown transcript, a handoff document carries a session over to the next one, and a context line shows how full the model's context is. Phase 5 hardened it against a server that is off, broken server output, runaway searches, large folders and Windows path tricks, and packaged it as a `.vsix`. So far it has been tested against a mock server; tests with real models come next. There is no release to download yet: you build the `.vsix` yourself (see [Install](#install)).
+**Status: version 0.5.0, all five phases built.** The agent works: pinning (also by drag and drop), the 9 tools, diffs with Apply and Undo, Manual or Auto with a command policy, several LLM servers with a model per mode, and the Diag mode. Each chat is written to a Markdown transcript, a handoff document carries a session over to the next one, and a context line shows how full the model's context is. Phase 5 hardened it against a server that is off, broken server output, runaway searches, large folders and Windows path tricks, and packaged it as a `.vsix`. So far it has been tested against a mock server; tests with real models come next. There is no release to download yet: you build the `.vsix` yourself (see [Install](#install)).
 
 <img width="699" height="556" alt="image" src="https://github.com/user-attachments/assets/f9d67739-961e-44b7-b7f4-99f3a8cf24d9" />
 
@@ -25,7 +25,7 @@ Available now:
 - **Focus.** Drag files and folders onto the Focus view under the chat, or pin them with `@` or with **Add to Chat** in the Explorer or an editor tab. The model gets a tree of each pinned folder and works inside the focus. Anything outside it needs your OK.
 - **Tools.** The model reads, lists and searches files, asks you questions, edits, creates and deletes files, and runs commands. Each step shows as one quiet row you can open.
 - **Changes.** Every edit shows a diff preview with Apply and Reject, and can be opened in VS Code's diff editor. Each applied change can be undone, step by step.
-- **Manual or Auto.** Manual asks before every edit, delete and command. Auto applies edits inside the focus and runs safe commands such as `npm test` or `git status` by itself. `git push`, installs, changes outside the focus, network and system commands always ask.
+- **Manual or Auto.** Manual asks before every edit, delete and command. Auto applies edits inside the focus and runs safe commands such as `git status` by itself. Build and test commands such as `npm test` ask unless you list them in `automcode.auto.safeCommands`, because they run the project's own code. `git push`, installs, changes outside the focus, network and system commands always ask.
 - **Plans.** A plan written in Plan mode ends with a "Build this plan" card.
 - **Diag.** Finds problems in code, such as harmful security issues and overengineering, and helps find the cause of a fault in a running system. Diag only reads, and runs a fixed list of read-only commands. For a remote system it writes a script for you to run, and you paste the output back.
 - **Links.** Paste a link to a web page, a Markdown or text document, or an API description (an OpenAPI or Swagger JSON file) into the chat. AutomCode asks once for each new host, reads the link with one GET request, and then answers from it: a page in parts, by section or by search; an API's endpoints, parameters, bodies, responses and schemas. It never calls an API itself. What you read stays in the chat until New chat. YAML files, PDFs and images aren't read; for a PDF, copy the text you need into the chat. A page built with JavaScript shows little, because AutomCode doesn't run scripts.
@@ -76,7 +76,7 @@ You can also run **AutomCode: Add LLM Server**. It asks for the URL, checks the 
 Section 8 of [ARCHITECTURE.md](ARCHITECTURE.md#8-llm-providers-and-discovery) explains what AutomCode reads from the URL, how servers are named and how a model is chosen.
 
 ## Try it from source
-You need Node.js 20 or later and VS Code 1.106 or later.
+You need Node.js 22 or later and VS Code 1.106 or later.
 
 1. Clone the repository and run `npm install` in it.
 2. Open the folder in VS Code and press **F5** to start **Run AutomCode (mock server)**. It builds the extension, starts a small test server on `127.0.0.1:11434` and opens a second VS Code window. AutomCode sits in that window's Secondary Side Bar. If it is hidden, click the AutomCode icon in the Activity Bar or press **Ctrl+Alt+B**.
@@ -99,7 +99,7 @@ You need Node.js 20 or later and VS Code 1.106 or later.
    | `read src/app.ts` | Reads the file. |
    | `edit src/app.ts` | Reads the file, then adds a comment to its first line: try Apply, Open diff and Undo. |
    | `create notes.md`, `delete notes.md` | Creates a new file, or deletes one. |
-   | `run npm test` | Runs the command. In Auto it runs by itself; `run git push` still asks. |
+   | `run npm test` | Runs the command. In Auto it asks first, since it runs the project's own code; `run git push` asks too. |
    | `list`, `search <text>` | Lists the files, or searches the code. |
    | `ask` | Asks you a question with two options. |
    | `outside`, `secret` | Tries to read a file outside the focus, or `.env`. |

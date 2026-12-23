@@ -1,6 +1,6 @@
 import * as vscode from 'vscode';
 import { ChatSession, SessionEvents } from '../chat/session';
-import { readAppearance } from '../settings';
+import { readAppearance, readSettings } from '../settings';
 import type { DroppedItems } from '../shared/dropData';
 import { asDroppedItems } from './drops';
 import { renderHtml } from './html';
@@ -15,6 +15,8 @@ export interface ViewActions {
   openDiff(id: string): Promise<void>;
   openFile(path: string): Promise<void>;
   pickFiles(): Promise<void>;
+  /** asks for the skills folder; false when none was chosen */
+  chooseSkillFolder(): Promise<boolean>;
   showFocus(): Promise<void>;
   /** files and folders dropped on the chat, as the webview read them: not yet checked */
   drop(items: DroppedItems): Promise<void>;
@@ -90,6 +92,8 @@ export class ChatView implements vscode.WebviewViewProvider, SessionEvents {
           busy: this.session.busy,
           pins: this.session.pinList,
           auto: this.session.auto,
+          skills: this.session.skillsEnabled,
+          skillPins: this.session.skillPinNames,
           toolsNotes: this.session.toolsNotes(),
           context: this.session.context,
           records: this.session.records,
@@ -146,8 +150,17 @@ export class ChatView implements vscode.WebviewViewProvider, SessionEvents {
       case 'setAuto':
         this.session.setAuto(m.auto === true);
         break;
+      case 'setSkills':
+        void this.setSkills(m.on === true);
+        break;
+      case 'unpinSkill':
+        if (str(m.name)) {
+          this.session.pinSkill(m.name, false);
+          this.postSkills();
+        }
+        break;
       case 'pickFiles':
-        void this.actions.pickFiles();
+        void this.actions.pickFiles().then(() => this.postSkills());
         break;
       case 'unpin':
         if (str(m.path)) this.session.removePin(m.path);
@@ -200,6 +213,16 @@ export class ChatView implements vscode.WebviewViewProvider, SessionEvents {
   }
   auto(auto: boolean): void {
     this.post({ type: 'auto', auto });
+  }
+  /** The skills switch and the skills picked with @: the switch needs a folder, and asks for one when none is set. */
+  private async setSkills(on: boolean): Promise<void> {
+    const needsFolder = on && readSettings().skillsFolder === '';
+    const ok = !needsFolder || (await this.actions.chooseSkillFolder());
+    this.session.setSkills(on && ok);
+    this.postSkills();
+  }
+  private postSkills(): void {
+    this.post({ type: 'skills', on: this.session.skillsEnabled, pins: this.session.skillPinNames });
   }
   mode(mode: Mode): void {
     this.post({ type: 'mode', mode });

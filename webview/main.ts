@@ -63,6 +63,8 @@ const composer = new Composer({
     composer.setNote(toolsNotes[mode]);
   },
   onAuto: (auto) => post({ type: 'setAuto', auto }),
+  onSkills: (on) => post({ type: 'setSkills', on }),
+  onUnpinSkill: (name) => post({ type: 'unpinSkill', name }),
   onDraft: (draft) => {
     ui.draft = draft;
     persist();
@@ -161,6 +163,8 @@ window.addEventListener('message', (event: MessageEvent<HostToView>) => {
       applyBusy(m.busy);
       applyPins(m.pins);
       composer.setAuto(m.auto);
+      composer.setSkills(m.skills);
+      composer.setSkillPins(m.skillPins);
       applyToolsNotes(m.toolsNotes ?? {});
       contextLine.set(m.context);
       applyRecords(m.records ?? { transcript: false, last: false });
@@ -201,6 +205,10 @@ window.addEventListener('message', (event: MessageEvent<HostToView>) => {
       break;
     case 'auto':
       composer.setAuto(m.auto);
+      break;
+    case 'skills':
+      composer.setSkills(m.on);
+      composer.setSkillPins(m.pins);
       break;
     case 'mode':
       composer.setMode(m.mode, true);

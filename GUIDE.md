@@ -101,10 +101,13 @@ Choose the mode in the composer's footer before you send.
 The model works inside the **focus**: the files and folders you pin. Pin them with `@`, with **Add to Chat** in the Explorer or an editor tab, or by dropping them on the **Focus** view under the chat. The model gets a tree of each pinned folder. Anything outside the focus needs your OK in a card. Without a workspace folder, or in a workspace you haven't trusted, AutomCode only chats.
 
 ## 5. Working with the agent
+### Skills
+A skill is a folder with a `SKILL.md` file that holds instructions for a kind of task. The folder with your skills is set in the AutomCode settings (`automcode.skills.folder`); each skill is one folder inside it. The **Skills** switch in the chat is on by default. With it on, AutomCode adds the skills that fit each message, chosen by the model. To pick a skill for the whole chat, use **@** and choose it from the list; its chip can be removed with its x. Scripts in a skill are never run.
+
 ### Manual and Auto
 Every new chat starts in **Manual**: each edit, delete and command waits for you in a card.
 
-**Auto**, the toggle in the composer's footer, lets AutomCode apply edits inside the focus and run safe commands by itself, such as `npm test` or `git status` (see `automcode.auto.safeCommands`). These always ask, even in Auto:
+**Auto**, the toggle in the composer's footer, lets AutomCode apply edits inside the focus and run safe commands by itself, such as `git status` (see `automcode.auto.safeCommands`). Build and test commands such as `npm test` ask in Auto too, because they run the project's own code; add one to `automcode.auto.safeCommands` to let Auto run it. These always ask, even in Auto:
 - `git push`, `git reset`, installs, deletes, network and system commands (`automcode.auto.deniedCommands`)
 - commands that chain, redirect or use wildcards
 - changes outside the focus
@@ -162,7 +165,7 @@ All settings start with `automcode.`. The most used:
 | `timeoutSec` | `120` | Seconds to wait for the next piece of a reply. |
 | `network.allowedHosts` | `[]` | More hosts AutomCode may contact. |
 | `auto.scope` | `editsAndSafeCommands` | What Auto may do without asking. |
-| `auto.safeCommands` | `npm test`, `git status`, … | Commands Auto runs by itself. |
+| `auto.safeCommands` | `git status`, `git diff`, `dir`, … | Commands Auto runs by itself. Build and test commands are not on it; add them if Auto should run them. |
 | `auto.deniedCommands` | `git push`, `npm install`, … | Commands that always ask. |
 | `exec.shell` | `powershell` | The shell for commands on Windows. |
 | `agent.maxIterations` | `25` | Model calls per request before AutomCode asks whether to go on. |

@@ -8,6 +8,7 @@ import { ApiKeyStore } from './keys';
 import { createGuardedFetch } from './net/guard';
 import { allowedHostsFor } from './providers/servers';
 import { ChatLocation, readLocation, readSettings, readWorkspace } from './settings';
+import { scanSkills } from './skills/skills';
 import type { DroppedItems } from './shared/dropData';
 import type { HostHooks } from './tools/execute';
 import { DiffDocs } from './ui/diffDocs';
@@ -172,6 +173,7 @@ export function activate(context: vscode.ExtensionContext): void {
     openDiff,
     openFile,
     pickFiles: () => pickFiles(session),
+    chooseSkillFolder,
     showFocus: () => showFocus(session),
     drop: dropOnChat,
     decided: (id) => void diffs.close(id),
@@ -316,24 +318,32 @@ function editorHooks(): HostHooks {
   };
 }
 
-type PathItem = vscode.QuickPickItem & { file: string };
+type PathItem = vscode.QuickPickItem & { file?: string; skill?: string };
 
 /** The @ button: pick files and folders of the workspace to pin. */
 async function pickFiles(session: ChatSession): Promise<void> {
   const ws = readWorkspace();
-  if (ws.roots.length === 0) {
+  // the skills picked here are the skills of the folder in the settings, while the skills switch is on
+  const skills = session.skillsEnabled ? (await scanSkills(readSettings().skillsFolder)).skills : [];
+  if (ws.roots.length === 0 && skills.length === 0) {
     void vscode.window.showInformationMessage('Open a folder first, then pin files or folders from it.');
     return;
   }
   const qp = vscode.window.createQuickPick<PathItem>();
   qp.title = 'AutomCode: Pin to Chat';
-  qp.placeholder = 'Type to filter, pick files or folders, then press Enter';
+  qp.placeholder = 'Type to filter, pick files, folders or skills, then press Enter';
   qp.canSelectMany = true;
   qp.matchOnDescription = true;
   qp.busy = true;
   qp.show();
   const pinned = session.pinList;
-  const items: PathItem[] = [];
+  const pinnedSkills = session.skillPinNames;
+  const items: PathItem[] = skills.map((s) => ({
+    label: `skill: ${s.name}`,
+    description: pinnedSkills.includes(s.name) ? `pinned · ${s.description}` : s.description,
+    skill: s.name,
+    iconPath: new vscode.ThemeIcon('book'),
+  }));
   for (const root of ws.roots) {
     const prefix = ws.roots.length > 1 ? `${path.basename(root)}/` : '';
     if (ws.roots.length > 1) items.push({ label: `${path.basename(root)}/`, description: 'workspace folder', file: root, iconPath: vscode.ThemeIcon.Folder });
@@ -355,7 +365,24 @@ async function pickFiles(session: ChatSession): Promise<void> {
     qp.onDidHide(() => resolve([]));
   });
   qp.dispose();
-  if (chosen.length > 0) await session.addPins(chosen.map((i) => i.file));
+  for (const item of chosen) if (item.skill) session.pinSkill(item.skill, true);
+  const files = chosen.filter((i): i is PathItem & { file: string } => typeof i.file === 'string');
+  if (files.length > 0) await session.addPins(files.map((i) => i.file));
+}
+
+/** Asks for the folder with the skills and saves it in the settings (machine scope). False when none is picked. */
+async function chooseSkillFolder(): Promise<boolean> {
+  const picked = await vscode.window.showOpenDialog({
+    canSelectFiles: false,
+    canSelectFolders: true,
+    canSelectMany: false,
+    openLabel: 'Use this folder for skills',
+    title: 'AutomCode: the folder with your skills (one folder per skill, each with a SKILL.md)',
+  });
+  const folder = picked?.[0]?.fsPath;
+  if (!folder) return false;
+  await vscode.workspace.getConfiguration('automcode').update('skills.folder', folder, vscode.ConfigurationTarget.Global);
+  return true;
 }
 
 type FocusItem = vscode.QuickPickItem & { file?: string; action?: 'pick' | 'clear' };

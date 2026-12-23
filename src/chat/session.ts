@@ -21,6 +21,8 @@ import { createProvider, discoverLocal, probeServer } from '../providers/discove
 import { allowedHostsFor, ApiStyleSetting, MODES, planRoutes, readServers, resolveRef, RouteChoice, RoutePlan, ServerConfig, ServerEntry, ServerView } from '../providers/servers';
 import { ChatMessage, Endpoint, isNoToolsError, ModelInfo, Provider, ToolCall } from '../providers/types';
 import { isSensitiveFile, maskSecrets } from '../secrets/filter';
+import { findTools, hostBlock } from '../host/profile';
+import { activeBlock, catalogText, hasBlock, parseRoute, parseSkill, routerMessages, scanSkills, SkillMeta } from '../skills/skills';
 import { stripThinking, visibleText } from '../shared/think';
 import { Decision, executeTool, HostHooks, LinkAccess, ToolEnv, ToolOutcome, toolTitle } from '../tools/execute';
 import { conversationText, HANDOFF_SYSTEM, renderHandoff } from '../transcript/handoff';
@@ -64,6 +66,8 @@ export interface SessionSettings extends ServerConfig {
   textToolFallback: boolean;
   /** automcode.transcripts.folder: a fixed folder for transcripts and handoffs; empty for the default places */
   transcriptsFolder: string;
+  /** the folder of skills; empty when none is set */
+  skillsFolder: string;
   /** automcode.models.summary: the model or server that writes summaries; empty for the chat's model */
   summaryModel: string;
 }
@@ -215,6 +219,14 @@ export class ChatSession {
   private readonly pinListeners = new Set<(pins: Pin[]) => void>();
   private _auto = false;
   private pins: string[] = [];
+  /** the skills switch in the chat: on by default; on uses the AI router and the @ pins */
+  private skillsOn = true;
+  /** skills picked with @ in this chat */
+  private readonly pinnedSkills = new Set<string>();
+  /** the skills of the current turn, from the folder in the settings */
+  private catalog: SkillMeta[] = [];
+  /** the <local_environment> block, computed once per chat so the system prompt stays the same */
+  private hostText?: string;
   private readonly pinInfo = new Map<string, { kind: 'file' | 'folder'; tokens?: number }>();
   private readonly pending = new Map<string, { kind: PendingKind; finish(d: Decision): void }>();
   private readonly diffs = new Map<string, { file: string; before: string; after: string }>();
@@ -734,6 +746,11 @@ export class ChatSession {
   }
 
   async undo(id: string): Promise<void> {
+    // an undo writes a file: the trust given at the start of the chat doesn't outlast a later distrust
+    if (!this.deps.workspace().trusted) {
+      this.notice("This workspace isn't trusted, so AutomCode can't change files. Trust the workspace to undo.");
+      return;
+    }
     const item = this._items.find((i): i is ToolItem => i.id === id && i.kind === 'tool');
     const checkpoint = this.checkpointOf.get(id);
     if (!item || !checkpoint || item.undo !== 'available') return;
@@ -840,6 +857,8 @@ export class ChatSession {
 
   private async estimatePins(): Promise<void> {
     const ws = this.deps.workspace();
+    // the size of a pinned folder is read from its listing and ignore files: not in an untrusted workspace
+    if (!ws.trusted) return;
     for (const p of this.pins) {
       const info = this.pinInfo.get(p);
       if (!info || info.tokens !== undefined) continue;
@@ -913,8 +932,79 @@ export class ChatSession {
     return undefined;
   }
 
+  // ---------- skills ----------
+
+  /** The skills switch in the chat, for the UI. */
+  get skillsEnabled(): boolean {
+    return this.skillsOn;
+  }
+
+  /** The skills picked with @ in this chat, by name. */
+  get skillPinNames(): string[] {
+    return [...this.pinnedSkills];
+  }
+
+  /** Turns the skills switch on or off. On needs a folder; the extension asks for one when none is set. */
+  setSkills(on: boolean): void {
+    this.skillsOn = on;
+  }
+
+  /** Adds or removes a skill picked with @. */
+  pinSkill(name: string, on: boolean): void {
+    if (on) this.pinnedSkills.add(name);
+    else this.pinnedSkills.delete(name);
+  }
+
+  /** The skills in the folder for this turn; none while the switch is off or no folder is set. */
+  private async loadCatalog(): Promise<SkillMeta[]> {
+    if (!this.skillsOn) return [];
+    const folder = this.deps.settings().skillsFolder;
+    return folder ? (await scanSkills(folder)).skills : [];
+  }
+
+  /**
+   * Adds the skills for the latest message as blocks at its start: the ones picked with @, and the
+   * ones the AI router picks. A skill already in the conversation is not added again. The router is
+   * one short request; when it fails or answers badly, only the @ picks apply.
+   */
+  private async activateSkills(route: Route, signal: AbortSignal): Promise<void> {
+    if (this.catalog.length === 0) return;
+    const last = [...this.conversation].reverse().find((m) => m.role === 'user' && m.request);
+    if (!last || last.role !== 'user') return;
+    const names = new Set(this.catalog.map((s) => s.name));
+    let routed: string[] = [];
+    try {
+      const msgs = routerMessages(this.catalog, last.content);
+      routed = parseRoute(await this.complete(route, msgs.system, msgs.user, signal), names);
+    } catch {
+      routed = [];
+    }
+    if (signal.aborted) return;
+    const picks: { skill: SkillMeta; source: 'pinned' | 'routed' }[] = [];
+    for (const skill of this.catalog) if (this.pinnedSkills.has(skill.name)) picks.push({ skill, source: 'pinned' });
+    for (const name of routed) {
+      const skill = this.catalog.find((s) => s.name === name);
+      if (skill && !this.pinnedSkills.has(name)) picks.push({ skill, source: 'routed' });
+    }
+    if (picks.length === 0) return;
+    const rendered = this.history().map((m) => (typeof m.content === 'string' ? m.content : '')).join('\n');
+    const blocks: string[] = [];
+    for (const { skill, source } of picks) {
+      if (hasBlock(rendered, skill)) continue;
+      const parsed = parseSkill(await readFile(path.join(skill.dir, 'SKILL.md'), 'utf8'));
+      blocks.push(activeBlock(skill, 'body' in parsed ? parsed.body : '', source));
+    }
+    if (blocks.length === 0) return;
+    last.content = `${blocks.join('\n\n')}\n\n${last.content}`;
+    const used = picks.filter(({ skill }) => !rendered.includes(`<active_skill name="${skill.name}" hash="${skill.hash}"`)).map((p) => p.skill.name);
+    this.notice(`Skills for this message: ${used.join(', ')}`);
+  }
+
   private async buildSystemPrompt(mode: Mode, format: ToolFormat, route: Route): Promise<string> {
     const ctx: PromptContext = { mode, format, tools: toolsFor(mode) };
+    this.hostText ??= hostBlock(this.deps.settings().shell, findTools());
+    ctx.host = this.hostText;
+    ctx.skills = catalogText(this.catalog);
     if (format === 'none') {
       ctx.toolsOff = this.noteFor(route);
     } else {
@@ -994,6 +1084,7 @@ export class ChatSession {
     let route: Route | undefined;
     try {
       await this.reconnectIfNeeded(mode);
+      this.catalog = await this.loadCatalog();
       const picked = this.routeFor(mode);
       route = picked;
       await this.readLinks(mode, controller.signal);
@@ -1006,6 +1097,7 @@ export class ChatSession {
         this.shownNotes.add(picked.note);
         this.notice(picked.note);
       }
+      await this.activateSkills(picked, controller.signal);
       const s = this.deps.settings();
       const host: TurnHost = {
         mode,
@@ -1224,6 +1316,8 @@ export class ChatSession {
     const ws = this.deps.workspace();
     return {
       base: this.base(),
+      trusted: ws.trusted,
+      skillFolder: s.skillsFolder,
       workspaceRoots: ws.roots,
       focus: await Focus.create(this.focusRoots()),
       auto: this._auto,
@@ -1613,6 +1707,7 @@ export class ChatSession {
   /** After the first turn: offers to keep the transcripts' folder out of git, once per folder and window. */
   private async offerGitignore(): Promise<void> {
     const place = this.recordPlace;
+    if (!this.deps.workspace().trusted) return;
     if (!place || (place.place !== 'focus' && place.place !== 'workspace') || this.gitignoreAsked.has(place.dir)) return;
     this.gitignoreAsked.add(place.dir);
     const offer = await gitignoreOffer(place.dir).catch(() => undefined);
@@ -1631,6 +1726,10 @@ export class ChatSession {
           this.update(card);
         };
         if (d.choice !== 'add') return close();
+        if (!this.deps.workspace().trusted) {
+          this.notice("This workspace isn't trusted, so AutomCode won't change .gitignore.");
+          return close();
+        }
         appendLine(offer.file, offer.line, this.deps.workspace().newFileEol).then(close, (e: unknown) => {
           card.state = 'closed';
           card.choice = 'later';

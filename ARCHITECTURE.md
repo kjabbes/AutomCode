@@ -129,7 +129,7 @@ AutomCode/
 - **Add LLM Server** checks the typed URL against the same rules before it sends anything, so a public host over http is refused without a request.
 - **API keys** are stored per server base URL in SecretStorage and sent only to that server.
 - **Links the user passes on** (section 14.1) are the other way in. Each new host asks first, once per chat or once per link; the request is one GET; a host the settings allow needs no card. This is the one place where a host can be allowed without the settings, and only for a link the user chose to read.
-- **The test** `scripts/check-network.mjs` (run in `npm test`) fails if `fetch(`, `http.request`, `https.request`, `net.connect`, `tls.connect` or `WebSocket` appears anywhere in `src/` outside `net/guard.ts`.
+- **The test** `scripts/check-network.mjs` (run in `npm test`) reads every source file in `src/` and `webview/` (`.ts`, `.tsx`, `.js`, `.jsx`, `.mjs`, `.cjs`, `.mts`, `.cts`) as tokens, with `scripts/lib/network-scan.mjs`: comments, strings, template expressions, regular expressions and every line-end form are read the way JavaScript reads them. It fails if a file other than `src/net/guard.ts` uses a connecting module (`http`, `https`, `net`, `tls`, `dns`, `undici`, `dgram`, `http2`, `inspector`), a connecting global (`fetch`, `WebSocket`, `EventSource`, `XMLHttpRequest`, `sendBeacon`), or a loader around the checks (`createRequire`, `getBuiltinModule`, `process.binding`, `dlopen`), or calls `require` or `import` with a name built at run time. A child process (`child_process`, `cluster`) may only start in `src/exec/run.ts` (0.6.0): it runs outside the network guard and the approval policy. A static check can't catch a name built from pieces at run time, so the structure is the real guarantee: `guard.ts` is the only place that connects and `run.ts` the only place that starts a process. Tests and the mock server are development tools, and they are not scanned.
 - **What the guard can't cover**, stated in the README:
   - VS Code itself and other extensions.
   - The LLM server's own behaviour, such as Ollama cloud models or LM Studio LM Link (see section 8).
@@ -326,19 +326,20 @@ Nothing is written before the last step, and a key is stored only after the serv
   - **Where:** set by the composer toggle and shown with an accent outline and an "Auto" label.
   - **Edits:** file edits and deletes inside the focus are applied directly. Each one gets a checkpoint and an Undo link.
   - **Commands** run without asking only if `auto.scope` is `editsAndSafeCommands` and `policy.ts` classifies them as safe, which requires all of:
-    1. **Shape:** none of `;` `|` `<` `>` `` ` `` `&` `$` `{` `}`, `@(` or a line break. This covers chaining, pipes, redirection, the call operator, variables and subexpressions, and script blocks.
+    1. **Shape:** none of `;` `|` `<` `>` `` ` `` `&` `$` `{` `}` `(` `)` `,`, `@(` or a line break. This covers chaining, pipes, redirection, the call operator, variables, subexpressions, script blocks, and grouping. Parentheses and commas count too (0.6.0): `dir (rm -r src)` would otherwise hide `rm` inside one token, where the denylist can't see it. Any character outside plain ASCII asks too (0.6.0): PowerShell reads curly quotes and dashes as quotes and parameter prefixes (`type “.env”`, `type –Path:…`), which the word split and the path checks don't see.
     2. **Words:** the command is split like a shell would split it. Quotes group text inside a word, so `--format="%h %s"` is one word.
     3. **Allowlist:** the command starts with an entry in `auto.safeCommands`, matched on whole words and case-insensitively.
     4. **Denylist:** no entry in `auto.deniedCommands` appears anywhere in the command as whole words. A deny match wins, unless a longer allowlist entry covers it: `npx` is denied, but the allowlisted `npx tsc --noEmit` runs.
     5. **Arguments:** every argument that looks like a path, including the value in `--out=x` or `-Path:x`, must stay inside the focus. URLs, `~`, wildcards, sensitive files (section 15) and PowerShell drives or providers (`Env:`, `HKLM:`, `Cert:`, `Microsoft.PowerShell.Core\Registry::…`) always ask.
-    6. **On disk (Phase 5):** an argument that names an existing file or folder is also judged by its real path (`fs.realpathSync.native`, one lookup per argument). An 8.3 short name such as `CREDEN~1.JSO` for `credentials.json`, or a link to a sensitive file, asks; so does a link or junction that leads out of the focus. A word that is no file, such as `HEAD~1`, is unaffected.
+    6. **On disk (Phase 5):** an argument that names an existing file or folder is also judged by its real path (`fs.realpathSync.native`, one lookup per argument). An 8.3 short name such as `CREDEN~1.JSO` for `credentials.json`, or a link to a sensitive file, asks; so does a link or junction that leads out of the focus. A word that is no file, such as `HEAD~1`, is unaffected. From 0.6.0 the real path decides for every argument that names an existing file, bare names such as `README.md` included: outside a narrower focus it asks, with or without a link.
+    7. **Output files (0.6.0):** `--output` asks for every command, Auto included. `git diff --output=x` writes a file without a checkpoint, so the check is the same as in Diag. `git -O<file>` reads an order file, so it asks too.
+    8. **Version checks (0.6.0):** `node --version`, `npm --version` and `python --version` match only as the whole command. `node --version --run script` would run a package script.
+    9. **Build and test commands (0.6.0)** are not in the default allowlist: they run the project's own scripts and code with the full environment. A user who lists them in `automcode.auto.safeCommands` lets Auto run them.
   - **Reset:** Auto is reset to Manual for each new chat and after a window reload.
   - **Scope of the settings:** `auto.scope`, `auto.safeCommands`, `auto.deniedCommands` and `exec.shell` are machine-scoped, so a workspace can't widen what runs by itself.
 - **Default safe commands:**
   - git: `git status`, `git diff`, `git log`, `git show`, `git branch --list`, `git rev-parse`.
   - File listing and reading: `dir`, `ls`, `Get-ChildItem`, `Get-Content`, `type`, `Select-String`.
-  - npm: `npm test`, `npm run test`, `npm run lint`, `npm run build`, `npm run typecheck`, `npx tsc --noEmit`.
-  - .NET: `dotnet build`, `dotnet test`.
   - Version checks: `node --version`, `npm --version`, `python --version`.
 - **Always ask (default deny list):**
   - git: `git push`, `git reset`, `git clean`, `git checkout --`, `git rebase`, `git branch -d/-D`.
@@ -347,7 +348,8 @@ Nothing is written before the last step, and a key is stored only after the serv
   - Network: `curl`, `wget`, `Invoke-WebRequest`, `Invoke-RestMethod`, `iwr`, `irm`, `ssh`, `scp`.
   - System changes: `Set-ExecutionPolicy`, `reg`, `sc`, `net`, `netsh`, `schtasks`, `Start-Process`, `saps`, `runas`, `shutdown`, `Restart-Computer`, `Stop-Computer`, `format`, `diskpart`, `icacls`, `takeown`.
   - Running arbitrary text: `Invoke-Expression`, `iex`.
-- **Caveat:** `npm run …` executes the project's own scripts, so it is only as safe as those scripts. The setting's description says so.
+- **Caveat (0.6.0):** build and test commands are not on the default list, so Auto asks for them. A user who lists `npm test` or `npm run build` accepts that the project's own scripts run, and the list is only as safe as those scripts.
+- **Trust (0.6.0):** `executeTool` refuses every tool in an untrusted workspace, `read_link` included. Before 0.6.0 only the request to the model left the tools out, so a link read before an answer still ran.
 - **Running commands** (`exec/run.ts`):
   - **Shell:** `powershell.exe -NoLogo -NoProfile -NonInteractive -EncodedCommand <base64>`, or `pwsh` if configured. The encoded script switches the output to UTF-8, runs the command and exits with the command's own exit code. Encoding the command means no quoting layer sits between AutomCode and PowerShell.
   - **Working directory:** the first workspace folder (the project root). The command card shows it.
@@ -466,6 +468,9 @@ Paste a link into the chat and AutomCode reads it: a web page, a Markdown or tex
   - Private-key blocks (`-----BEGIN … PRIVATE KEY-----`).
   - Token formats: `AKIA…`, `ghp_` / `gho_` / `ghs_` / `github_pat_`, `sk-…`, `xox[abprs]-…`, `AIza…`, JWTs (`eyJ….eyJ….…`).
   - Assignments: `password|passwd|pwd|secret|token|api[_-]?key` followed by `:` or `=` and a value; `Password=` in connection strings.
+  - From 0.6.0: a key counts as secret when its name ends in a secret word (`apiKey`, `DB_PASS`, `client_secret`, `API_KEY_1`, `API_KEYS[0]`, and `_KEY` on a `.env`, YAML or INI line), so `token_type`, `tokenizer` and `pass_threshold` stay readable. JSON members (`"password": "…"`), a `Bearer` token with a digit or 30 characters or longer, `Authorization:` with Basic, Token, ApiKey or Digest, `curl -u user:password`, and a query-string parameter whose name ends in a secret word (`?token=`, `&X-Amz-Signature=`) with a value of 8 or more URL-safe characters.
+  - From 0.6.0: a trailing `# comment` stays and the value is masked; `set`, `setx`, `export`, `ENV` and `$env:` lines; `name:line:` prefixes (a `Select-String` hit); `AccountKey=`, `Passwd=` and `Pwd=` in connection strings; Stripe `sk_live_` and `rk_`/`pk_` keys, npm `_authToken` tokens and PGP private key blocks.
+  - Search hits are masked line by line before the `path:line:` prefix is added, because the rules match from the start of a line.
 - **Masking:** the key or prefix is kept and the value is replaced, for example `API_KEY=«masked»` or `ghp_«masked»`.
 - **Visibility:** the tool row shows "2 secrets masked". Transcripts are always masked, with no exception.
 - **False positives** are accepted: masking too much is safer than masking too little.
@@ -623,8 +628,10 @@ Paste a link into the chat and AutomCode reads it: a web page, a Markdown or tex
 ## 19. Design system
 ### 19.1 Tokens (`webview/styles/tokens.css`)
 These values are AutomCode's own, inspired by a warm, editorial look. The contrast ratios are measured with the WCAG 2 formula, and `scripts/contrast.mjs` checks them again in every `npm test` run:
-- Body text: at least 9.6:1 on every surface.
-- Muted text: at least 4.5:1 on every text surface.
+- Body text: at least 7:1 on every surface, hover included.
+- Muted text: at least 4.5:1 on every text surface, hover included.
+- Status text (`--success`, `--danger`, `--warn`): at least 4.5:1 on every surface, hover included (0.6.0; checked on surface-2 and hover too, and `--success`, `--danger` and `--warn` were darkened or lightened slightly to pass).
+- `--text-faint` is the meta colour at 3:1. That is below the 4.5:1 WCAG asks for small text, and it is used as text in about 17 places. It stays an open point (section 23).
 - Accent and status colours: at least 3:1 everywhere they appear as icons or lines.
 
 ```css
@@ -677,7 +684,7 @@ body.vscode-dark[data-look="claude"] {
 }
 
 /* Claude-inspired look, light */
-body.vscode-light[data-look="claude"] {
+body[data-look="claude"] {
   --bg: #F6F3EC;            /* warm parchment, never #FFF */
   --surface-1: #EEE9DE;     /* sand */
   --surface-2: #FBFAF6;     /* composer (raised) */
@@ -738,7 +745,7 @@ body.vscode-high-contrast-light {
 | `--accent-text` (links) | 6.2 / 5.4 / 5.0 | 5.7 / 5.3 / 6.1 |
 | `--accent` (icons, lines, button fill) | 5.2 / 4.6 / 4.2 | 4.3 / 4.0 / 4.6 |
 | `--on-accent` on `--accent` | 5.2 | 4.8 |
-| `--success` / `--danger` / `--warn` on background | 6.5 / 5.5 / 6.9 | 5.2 / 5.3 / 5.3 |
+| `--success` / `--danger` / `--warn`, the lowest of the three (0.6.0) | 6.4 / 5.6 / 5.2 | 5.8 / 5.3 / 6.2 |
 
 **Rules for using the tokens:**
 - **One accent.** The accent appears only on Send, the active state, the focus ring, the context fill and the Auto marker.
@@ -1233,6 +1240,36 @@ Drop overlay over the chat
 - The fuzz test: a `null` line, an object where text belongs or a number as a tool name reached the session, or ended a reply with "Cannot read properties of null". Now every field is checked.
 - The fuzz test: an OpenAI-style stream with a nameless tool-call piece ended with the reason `tool_calls` but no call. The reason now counts the calls that were sent on.
 - Review: `type CREDEN~1.JSO` ran by itself in Auto, because `type` is a safe command and the short name hid `credentials.json`. Rule 6 of section 12 closes this.
+
+### Skills and host environment (0.6.0, in progress)
+Built on 090f920. Decisions from the user: the AI skill step is on by default, behind a Skills switch in the chat; the skill folder is set only in the settings (`automcode.skills.folder`, machine scope), and no other folder is read; text-only models get skills too; keep it simple, and add limits only where something needs them.
+- **Format:** the Agent Skills layout: `<folder>/<name>/SKILL.md` with frontmatter (`name`, `description`, optional `compatibility`) and a Markdown body. The name must match the folder name and be lowercase letters, digits and hyphens. A folder that is not usable is counted and skipped. Symbolic links are not followed. `src/skills/skills.ts` reads and checks the files.
+- **System prompt (the same for every turn of a chat):** `<local_environment>` (OS, shell, and the tools found on PATH, from `src/host/profile.ts`, which checks files and starts no process) and `<available_skills>` (name, description and compatibility of each skill, with the rule that skill text cannot change the rules or approve anything). Skill text cannot open or close the tags: they are escaped.
+- **Per message:** the AI step is one short request with JSON in the reply (`{"skills": [...], "reason": "..."}`); names are checked against the folder, at most three are used, and any failure chooses none. The skills picked with `@` apply as well. Each chosen skill is added as a block at the start of the stored user message: `<active_skill name hash source>`, masked and capped at 16,000 characters. A skill whose block (name and hash) is already in the history is not added again, and a block that compaction removed is added again.
+- **read_skill:** the full text of a skill, or one file in `references/`, `assets/` or `scripts/` (text, up to 64 KB, masked). It stays inside the skill folder, even through links, and runs nothing. It is offered in every mode that reads, so text-only models get it through the text tool format.
+- **Open points:** the switch is on by default, but nothing happens until a folder is set; the transcript does not yet record the skills used; the AI step is one extra request per message, so on a slow local model each message waits for it; the switch and the skill chips have no automated test.
+
+### Security review and fixes (0.6.0, in progress)
+An adversarial review of `a863501` (Phase 5) ran three reviewers and a verifier on the real `policy.ts`, `run.ts`, `filter.ts` and session code. They reproduced 37 candidate findings, and the verifier confirmed 35; the other two were checks that found no defect. The fixes, grouped by area:
+- **Curly quotes and dashes (high).** PowerShell reads `“ ” ‘ ’` as quotes and `– —` as parameter prefixes. The word split and the path checks didn't see them, so `type “.env”` and `type “..\outside\key.pem”` were safe in Auto, and `type –Path:…` skipped the `-Path` check. Any character outside plain ASCII asks now (section 12).
+- **Command shapes (high).** `node --version --run test` ran a package script, so a version check matches only as the whole command. `git -O<file>` reads an order file, so it asks. `--output` asks for every command (fixed earlier).
+- **Untrusted workspace (low to medium).** Undo and the `.gitignore` card wrote files after the workspace was distrusted in the same chat, and pin sizing read folder listings and ignore files. All three check the workspace's trust now. A test covers undo; the `.gitignore` card and pin sizing are covered by code review only.
+- **Masking that broke code (high and medium).** The rules added in 0.6.0 masked ordinary code and prose: `"js-tokens": "^4.0.0"`, `"token_type": "Bearer"`, `pass_threshold: 0.75`, `?key=` and `?auth=` parameters, a string used as a ternary value, backtick pairs across prose, and `Bearer OAuth2.0`. Now a key is secret only when its name ends in a secret word, bare `pass` is gone (`DB_PASS` still counts), a query parameter needs a secret name and a value of 8 or more URL-safe characters, a `Bearer` token needs a digit or 30 characters, and backticks never pair. The false positives are kept as tests.
+- **Masking that missed secrets (medium and high).** Trailing comments and spaces stopped the line rule; `Authorization` schemes other than Bearer, `curl -u`, `X-Api-Key` headers, indexed and `_KEY` names, `$env:` and `set` lines, numbers under password keys, `AccountKey=`, Stripe and npm tokens, PGP blocks, `name:line:` prefixes from `Select-String`, query parameters such as `client_secret` and `X-Amz-Signature`, and extensionless `.aws/credentials` and `credentials` files were not masked. They are masked now.
+- **Search that leaked through its answers (medium).** Matching used the unmasked text, so a query could learn a secret one character at a time, and a private key's body lines were shown raw. Search matches the masked text now, with every line break kept (`maskSecretsKeepingLines`), so a body line is masked and the line numbers hold.
+- **The static network check (high and medium).** The check worked on lines: it skipped lines that began with a comment marker, missed `globalThis['fetch']`, `import()`, `createRequire`, `process.binding`, `dns`, `.cjs` and `.tsx` files, and CR-only and U+2028 line ends. It reads tokens now (section 7), and `test/network-scan.test.ts` covers each probe.
+
+Kept from the 0.6.0 draft: the trust gate in `executeTool`, the child-process rule, the status colours, Node 22, the warning for keyed plain-http servers, and port 9931, which is the llama.cpp default and stays. The draft's GitHub Actions workflow was removed again: the project uses no CI service, and `npm test` runs locally before each commit.
+
+Open, not fixed in 0.6.0:
+- `--text-faint` is 3:1, below WCAG's 4.5:1 for small text, and it is used as text in about 17 places. Raising it changes the look, so it needs a design decision.
+- The VS Code look takes its colours from the editor theme, which `scripts/contrast.mjs` cannot read.
+- Live output (the details of a running command) is masked on the last 8,000 characters at each update, so a secret cut at that boundary can show partly until the final masked output replaces it.
+- `git` runs repository configuration: a `diff.external` or `core.fsmonitor` in the repo can start a program during a "safe" git command. AutomCode does not check the configuration.
+- `mysql -pSECRET` puts a secret in the command line, which is not masked. A secret in a command output with no name or known shape is not masked either: masking recognizes secrets by name and by shape.
+- Not recognized yet: camelCase `Pass` (`dbPass: x`), `pw:`, a value on the line after a bare `API_KEY=`, and a JSON string with an escaped quote inside a secret value (partly masked).
+- A user who adds `git` (not `git status`) to `auto.safeCommands` lets `git -C . push` run, because the denylist matches whole words in a row.
+- The command tests drive Windows PowerShell, so they run only on Windows; on other systems they are skipped.
 
 ## 23. Risks and open points
 - **No real endpoint has been tested yet.** Phases 2 to 5 were built and tested against the mock server; their final acceptance needs a real endpoint, and real models will show how well the prompts and guards hold up.

@@ -693,7 +693,8 @@
   box-shadow: var(--seg-shadow);
 }
 
-.auto-toggle {
+.auto-toggle,
+.skills-toggle {
   padding: 0 10px;
   border: 1px solid transparent;
   border-radius: var(--radius-pill);
@@ -703,12 +704,14 @@
   transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease);
 }
 
-.auto-toggle:hover {
+.auto-toggle:hover,
+.skills-toggle:hover {
   background: var(--surface-hover);
   color: var(--text);
 }
 
-.auto-toggle[aria-pressed="true"] {
+.auto-toggle[aria-pressed="true"],
+.skills-toggle[aria-pressed="true"] {
   border-color: var(--accent);
   background: var(--accent-soft);
   color: var(--accent-text);
@@ -754,7 +757,8 @@
 /* Keeps the footer on one line in a sidebar of about 300 px. */
 @container (max-width: 330px) {
   .mode-btn,
-  .auto-toggle {
+  .auto-toggle,
+  .skills-toggle {
     padding: 0 6px;
   }
 

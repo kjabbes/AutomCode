@@ -7,6 +7,8 @@ export interface ComposerActions {
   onStop(): void;
   onMode(mode: Mode): void;
   onAuto(auto: boolean): void;
+  onSkills(on: boolean): void;
+  onUnpinSkill(name: string): void;
   onDraft(text: string): void;
   onPick(): void;
   onUnpin(path: string): void;
@@ -51,6 +53,9 @@ export class Composer {
   private readonly send: HTMLButtonElement;
   private readonly modeButtons = new Map<Mode, HTMLButtonElement>();
   private readonly autoButton: HTMLButtonElement;
+  private readonly skillsButton: HTMLButtonElement;
+  private readonly skillChips: HTMLElement;
+  private skills = true;
   /** the slash menu above the text field while it holds "/" and part of a command */
   private readonly menu: HTMLElement;
   private menuItems: { cmd: string; el: HTMLElement }[] = [];
@@ -84,6 +89,8 @@ export class Composer {
     }
 
     this.autoButton = h('button', { class: 'auto-toggle', type: 'button', 'aria-pressed': 'false', onclick: () => this.actions.onAuto(!this.auto) }, 'Manual');
+    this.skillsButton = h('button', { class: 'skills-toggle', type: 'button', 'aria-pressed': 'true', onclick: () => this.actions.onSkills(!this.skills) }, 'Skills');
+    this.skillChips = h('div', { class: 'chips', role: 'list', 'aria-label': 'Skills picked with @' });
 
     this.send = h('button', { class: 'send', type: 'button', onclick: () => this.onSendClick() });
     this.chips = h('div', { class: 'chips', role: 'list', 'aria-label': 'Pinned files and folders' });
@@ -94,8 +101,9 @@ export class Composer {
       { class: 'composer' },
       this.menu,
       this.chips,
+      this.skillChips,
       this.input,
-      h('div', { class: 'composer-foot' }, h('div', { class: 'foot-left' }, pin, modes, this.autoButton), this.send),
+      h('div', { class: 'composer-foot' }, h('div', { class: 'foot-left' }, pin, modes, this.skillsButton, this.autoButton), this.send),
     );
     this.card.addEventListener('click', (ev) => {
       if (ev.target === this.card) this.input.focus();
@@ -133,6 +141,30 @@ export class Composer {
     for (const [id, btn] of this.modeButtons) btn.setAttribute('aria-pressed', String(id === mode));
     this.input.placeholder = MODES.find((m) => m.id === mode)?.placeholder ?? '';
     if (notify) this.actions.onMode(mode);
+  }
+
+  /** The skills switch: on by default; turning it on asks the host for a skills folder when none is set. */
+  setSkills(on: boolean): void {
+    this.skills = on;
+    this.skillsButton.setAttribute('aria-pressed', String(on));
+    this.skillsButton.title = on ? 'Skills are on: the AI adds the skills that fit each message. Click to turn them off.' : 'Skills are off. Click to turn them on.';
+    this.skillsButton.classList.toggle('on', on);
+  }
+
+  /** The skills picked with @: one chip each, with an x to unpin. */
+  setSkillPins(names: string[]): void {
+    this.skillChips.replaceChildren();
+    for (const name of names) {
+      this.skillChips.append(
+        h(
+          'span',
+          { class: 'chip', role: 'listitem', title: `Skill ${name}` },
+          h('span', { class: 'chip-open' }, icon('list'), h('span', { class: 'chip-label' }, name)),
+          h('button', { class: 'chip-x', type: 'button', title: `Unpin skill ${name}`, 'aria-label': `Unpin skill ${name}`, onclick: () => this.actions.onUnpinSkill(name) }, icon('close')),
+        ),
+      );
+    }
+    setHidden(this.skillChips, names.length === 0);
   }
 
   /** Auto lives in the host (it resets for every new chat); this only shows it. */

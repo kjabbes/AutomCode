@@ -16,11 +16,11 @@ test('Ask and Plan only get tools that change nothing', () => {
     assert.deepEqual(toolsFor(mode).filter((t) => CHANGING_TOOLS.has(t)), [], mode);
   }
   assert.deepEqual([...toolsFor('build')].sort(), Object.keys(TOOL_SPECS).sort());
-  assert.equal(Object.keys(TOOL_SPECS).length, 9);
+  assert.equal(Object.keys(TOOL_SPECS).length, 10);
 });
 
 test('Diag reads, and runs commands only through the read-only list; it never gets a write tool', () => {
-  assert.deepEqual([...toolsFor('diag')].sort(), ['ask_user', 'list_files', 'read_file', 'read_link', 'run_command', 'search_code']);
+  assert.deepEqual([...toolsFor('diag')].sort(), ['ask_user', 'list_files', 'read_file', 'read_link', 'read_skill', 'run_command', 'search_code']);
 });
 
 test('read_link is offered in every mode, and it changes nothing', () => {

@@ -12,6 +12,7 @@ export type ToolName =
   | 'search_code'
   | 'ask_user'
   | 'read_link'
+  | 'read_skill'
   | 'replace_in_file'
   | 'write_file'
   | 'delete_file'
@@ -207,6 +208,9 @@ export interface ViewState {
   busy: boolean;
   pins: Pin[];
   auto: boolean;
+  /** the skills switch, and the skills picked with @ */
+  skills: boolean;
+  skillPins: string[];
   /** per mode: why tools are off or limited, if they are */
   toolsNotes: Partial<Record<Mode, string>>;
   /** missing until the chat's first reply */
@@ -226,6 +230,7 @@ export type HostToView =
   | { type: 'cleared' }
   | { type: 'pins'; pins: Pin[] }
   | { type: 'auto'; auto: boolean }
+  | { type: 'skills'; on: boolean; pins: string[] }
   | { type: 'mode'; mode: Mode }
   | { type: 'toolsNotes'; notes: Partial<Record<Mode, string>> }
   | { type: 'context'; context?: ContextInfo }
@@ -249,6 +254,8 @@ export type ViewToHost =
   | { type: 'openDiff'; id: string }
   | { type: 'openFile'; path: string }
   | { type: 'setAuto'; auto: boolean }
+  | { type: 'setSkills'; on: boolean }
+  | { type: 'unpinSkill'; name: string }
   | { type: 'pickFiles' }
   | { type: 'unpin'; path: string }
   | { type: 'showFocus' }
