@@ -1,10 +1,8 @@
 import * as vscode from 'vscode';
 import { SessionSettings, WorkspaceInfo } from './chat/session';
 import { DEFAULT_DENIED_COMMANDS, DEFAULT_SAFE_COMMANDS } from './exec/policy';
-import { ApiStyle } from './providers/types';
+import { API_STYLES, ApiStyleSetting, readModeModels } from './providers/servers';
 import { Appearance } from './ui/protocol';
-
-const API_STYLES = ['auto', 'ollama', 'openai', 'anthropic'] as const;
 
 function clamp(value: unknown, min: number, max: number, fallback: number): number {
   const n = typeof value === 'number' && Number.isFinite(value) ? value : fallback;
@@ -18,14 +16,19 @@ function stringList(value: unknown, fallback: readonly string[]): string[] {
 /**
  * The server, network, Auto and shell settings are machine-scoped in package.json, so a
  * workspace's .vscode/settings.json can't redirect AutomCode or widen what Auto may do.
+ * automcode.model and automcode.models may differ per workspace: they only choose among the
+ * configured servers.
  */
 export function readSettings(): SessionSettings {
   const c = vscode.workspace.getConfiguration('automcode');
   const style = c.get<string>('server.apiStyle', 'auto');
+  const servers = c.get<unknown>('servers');
   return {
+    servers: Array.isArray(servers) ? servers : [],
     serverUrl: (c.get<string>('server.url', '') ?? '').trim(),
-    apiStyle: (API_STYLES as readonly string[]).includes(style) ? (style as ApiStyle | 'auto') : 'auto',
+    apiStyle: (API_STYLES as readonly string[]).includes(style) ? (style as ApiStyleSetting) : 'auto',
     model: (c.get<string>('model', '') ?? '').trim(),
+    models: readModeModels(c.get<unknown>('models')),
     contextWindow: Math.round(clamp(c.get('contextWindow'), 2048, 1_048_576, 32768)),
     temperature: clamp(c.get('temperature'), 0, 2, 0.2),
     timeoutSec: clamp(c.get('timeoutSec'), 10, 3600, 120),

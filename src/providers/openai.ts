@@ -1,7 +1,7 @@
 import { NetFetch } from '../net/guard';
-import { finish, joinUrl, requestJson, streamLines } from './http';
+import { finish, requestJson, streamLines } from './http';
 import { readSse } from './stream';
-import { ChatMessage, ChatRequest, Endpoint, ModelInfo, parseArgs, Provider, ProviderError, StreamEvent } from './types';
+import { apiUrl, ChatMessage, ChatRequest, Endpoint, isCloudModelName, ModelInfo, parseArgs, Provider, ProviderError, StreamEvent } from './types';
 
 interface OpenAiToolDelta {
   index?: number;
@@ -85,11 +85,12 @@ export class OpenAiProvider implements Provider {
   }
 
   async listModels(signal?: AbortSignal): Promise<ModelInfo[]> {
-    const data = await requestJson<{ data?: { id?: string }[] }>(this.net, joinUrl(this.endpoint.baseUrl, '/v1/models'), {
+    const data = await requestJson<{ data?: { id?: string }[] }>(this.net, apiUrl(this.endpoint, '/models'), {
       headers: this.headers(),
       signal,
     });
-    return (data.data ?? []).filter((m) => m.id).map((m) => ({ id: m.id as string, remote: false }));
+    // Ollama's OpenAI API lists its cloud models too
+    return (data.data ?? []).filter((m) => m.id).map((m) => ({ id: m.id as string, remote: isCloudModelName(m.id as string) }));
   }
 
   /** LM Studio and llama.cpp give every model a tool format; others can't say. */
@@ -103,7 +104,7 @@ export class OpenAiProvider implements Provider {
 
   private async *stream(req: ChatRequest, signal: AbortSignal): AsyncGenerator<StreamEvent> {
     const lines = streamLines(this.net, {
-      url: joinUrl(this.endpoint.baseUrl, '/v1/chat/completions'),
+      url: apiUrl(this.endpoint, '/chat/completions'),
       headers: this.headers(),
       signal,
       idleMs: req.idleMs,

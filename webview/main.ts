@@ -21,6 +21,8 @@ const ui: UiState = {
 };
 let status: ServerStatus = { state: 'searching' };
 let busy = false;
+/** why tools are off or limited, per mode */
+let toolsNotes: Partial<Record<Mode, string>> = {};
 
 const post = (message: ViewToHost): void => vscode.postMessage(message);
 const persist = (): void => vscode.setState(ui);
@@ -49,6 +51,9 @@ const composer = new Composer({
   onMode: (mode) => {
     ui.mode = mode;
     persist();
+    // each mode can have its own model, so the header and the tools note follow the mode
+    header.update(status, mode);
+    composer.setNote(toolsNotes[mode]);
   },
   onAuto: (auto) => post({ type: 'setAuto', auto }),
   onDraft: (draft) => {
@@ -75,6 +80,8 @@ const welcome = createWelcome({
   onQuick: (mode, prefill) => composer.prefill(mode, prefill),
   onPick: () => post({ type: 'pickFiles' }),
   onFindServer: () => post({ type: 'findServer' }),
+  onAddServer: () => post({ type: 'addServer' }),
+  onSetApiKey: () => post({ type: 'setApiKey' }),
   onOpenSettings: () => post({ type: 'openSettings' }),
   onSelectModel: () => post({ type: 'selectModel' }),
 });
@@ -92,9 +99,14 @@ function showWelcomeIfEmpty(): void {
 
 function applyStatus(next: ServerStatus): void {
   status = next;
-  header.update(next);
+  header.update(next, ui.mode);
   welcome.update(next);
   composer.setReady(next.state === 'connected' && Boolean(next.model));
+}
+
+function applyToolsNotes(notes: Partial<Record<Mode, string>>): void {
+  toolsNotes = notes;
+  composer.setNote(notes[ui.mode]);
 }
 
 function applyAppearance(a: Appearance): void {
@@ -124,7 +136,7 @@ window.addEventListener('message', (event: MessageEvent<HostToView>) => {
       applyBusy(m.busy);
       applyPins(m.pins);
       composer.setAuto(m.auto);
-      composer.setNote(m.toolsNote);
+      applyToolsNotes(m.toolsNotes ?? {});
       stickToBottom = true;
       keepBottom();
       break;
@@ -166,8 +178,8 @@ window.addEventListener('message', (event: MessageEvent<HostToView>) => {
     case 'mode':
       composer.setMode(m.mode, true);
       break;
-    case 'toolsNote':
-      composer.setNote(m.note);
+    case 'toolsNotes':
+      applyToolsNotes(m.notes);
       break;
   }
 });

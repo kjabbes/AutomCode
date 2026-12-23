@@ -10,6 +10,14 @@
       "preLaunchTask": "watch + mock-llm"
     },
     {
+      "name": "Run AutomCode (two mock servers)",
+      "type": "extensionHost",
+      "request": "launch",
+      "args": ["--extensionDevelopmentPath=${workspaceFolder}", "--disable-extensions"],
+      "outFiles": ["${workspaceFolder}/dist/**/*.js"],
+      "preLaunchTask": "watch + two mock servers"
+    },
+    {
       "name": "Run AutomCode",
       "type": "extensionHost",
       "request": "launch",

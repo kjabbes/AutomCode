@@ -39,8 +39,29 @@
       }
     },
     {
+      "label": "mock-llm (second server)",
+      "type": "shell",
+      "command": "node scripts/mock-llm.mjs --port 1234 --apis openai --models big-coder:30b,mock-planner:14b",
+      "isBackground": true,
+      "presentation": { "reveal": "silent", "group": "dev" },
+      "problemMatcher": {
+        "owner": "mock-llm",
+        "pattern": { "regexp": "^__never__$" },
+        "background": {
+          "activatesByDefault": true,
+          "beginsPattern": "^mock-llm starting",
+          "endsPattern": "^mock-llm (listening|already running)"
+        }
+      }
+    },
+    {
       "label": "watch + mock-llm",
       "dependsOn": ["watch", "mock-llm"],
+      "problemMatcher": []
+    },
+    {
+      "label": "watch + two mock servers",
+      "dependsOn": ["watch", "mock-llm", "mock-llm (second server)"],
       "problemMatcher": []
     }
   ]

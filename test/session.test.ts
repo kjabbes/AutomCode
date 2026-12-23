@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { access, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { after, before, test } from 'node:test';
@@ -7,6 +8,7 @@ import { startMockServer } from '../scripts/mock-llm.mjs';
 import { ChatSession, SessionSettings, WorkspaceInfo } from '../src/chat/session';
 import { DEFAULT_DENIED_COMMANDS, DEFAULT_SAFE_COMMANDS } from '../src/exec/policy';
 import { createGuardedFetch } from '../src/net/guard';
+import { allowedHostsFor } from '../src/providers/servers';
 import type { HostHooks } from '../src/tools/execute';
 import type { AssistantItem, CardItem, Mode, ServerStatus, ToolItem } from '../src/ui/protocol';
 
@@ -15,15 +17,32 @@ process.env.npm_config_update_notifier = 'false';
 
 type Mock = Awaited<ReturnType<typeof startMockServer>>;
 let mock: Mock;
+/** a second server with other models, for the tests with several servers */
+let mockB: Mock;
 const temps: string[] = [];
 
 before(async () => {
   mock = await startMockServer({ port: 0, quiet: true, tokenDelayMs: 1, slowDelayMs: 40 });
+  mockB = await startMockServer({ port: 0, quiet: true, tokenDelayMs: 1, models: ['big-coder:30b', 'mock-planner:14b'] });
 });
 after(async () => {
   await mock.close();
+  await mockB.close();
   await Promise.all(temps.map((d) => rm(d, { recursive: true, force: true })));
 });
+
+/** A loopback port that nothing listens on. */
+function freePort(): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const s = createServer();
+    s.once('error', reject);
+    s.listen(0, '127.0.0.1', () => {
+      const addr = s.address();
+      const port = typeof addr === 'object' && addr ? addr.port : 0;
+      s.close(() => resolve(port));
+    });
+  });
+}
 
 async function tempDir(prefix: string): Promise<string> {
   const dir = await mkdtemp(path.join(tmpdir(), `automcode-${prefix}-`));
@@ -56,15 +75,21 @@ interface Options {
   root?: string;
   trusted?: boolean;
   hooks?: HostHooks;
+  /** stored API keys by base URL */
+  keys?: Record<string, string>;
+  /** loopback ports to search when no server is configured */
+  ports?: number[];
   /** answers cards as they appear; undefined leaves a card open */
   decide?(item: Waiting, session: ChatSession): Answer;
 }
 
 function defaults(): SessionSettings {
   return {
+    servers: [],
     serverUrl: mock.url,
     apiStyle: 'auto',
     model: '',
+    models: {},
     contextWindow: 8192,
     temperature: 0.2,
     timeoutSec: 30,
@@ -86,13 +111,15 @@ async function makeSession(opts: Options = {}) {
   const asked: Waiting[] = [];
   const modes: Mode[] = [];
   const session = new ChatSession({
-    net: createGuardedFetch(() => settings.allowedHosts),
+    // as in extension.ts: configured servers count as allowed
+    net: createGuardedFetch(() => allowedHostsFor(settings)),
     settings: () => settings,
-    apiKeys: async () => ({}),
+    apiKeys: async () => ({ ...opts.keys }),
     log: () => undefined,
     workspace: () => workspace,
     storageDir: await tempDir('storage'),
     hooks: opts.hooks,
+    ports: opts.ports,
   });
   const answer = (item: Waiting): void => {
     asked.push(structuredClone(item));
@@ -205,10 +232,10 @@ test('offline when nothing answers', async () => {
   assert.ok(session.status.problem);
 });
 
-test('a LAN server must be allowlisted', async () => {
-  const { session } = await makeSession({ settings: { serverUrl: 'http://192.168.77.77:11434' } });
+test('a public server needs https, even when it is configured', async () => {
+  const { session } = await makeSession({ settings: { serverUrl: 'http://203.0.113.5:11434' } });
   assert.equal(session.status.state, 'offline');
-  assert.match(session.status.problem ?? '', /allowedHosts/);
+  assert.match(session.status.problem ?? '', /public hosts need https/);
 });
 
 // ---------- edits, Undo and the Manual/Auto toggle ----------
@@ -610,10 +637,10 @@ for (const style of ['ollama', 'openai', 'anthropic'] as const) {
 
 test('without a folder or trust, the tools are off', async () => {
   const none = await makeSession();
-  assert.match(none.session.toolsNote() ?? '', /No folder is open/);
+  assert.match(none.session.toolsNote('ask') ?? '', /No folder is open/);
   const root = await project({ 'package.json': PACKAGE });
   const { session } = await makeSession({ root, trusted: false });
-  assert.match(session.toolsNote() ?? '', /isn't trusted/);
+  assert.match(session.toolsNote('ask') ?? '', /isn't trusted/);
   await session.send('read package.json', 'ask');
   assert.equal(toolRows(session).length, 0);
   assert.equal(lastBody().tools, undefined);
@@ -623,16 +650,24 @@ test('without a folder or trust, the tools are off', async () => {
 test('a model without tool support only chats', async () => {
   const root = await project({ 'package.json': PACKAGE });
   const { session } = await makeSession({ root, settings: { model: 'mock-notools:1b' } });
-  assert.match(session.toolsNote() ?? '', /can't use tools/);
+  assert.match(session.toolsNote('ask') ?? '', /can't use tools/);
   await session.send('read package.json', 'ask');
   assert.equal(toolRows(session).length, 0);
   assert.equal(lastBody().tools, undefined);
 });
 
+test('a mode whose model has no tools gets its own note', async () => {
+  const root = await project({ 'package.json': PACKAGE });
+  const { session } = await makeSession({ root, settings: { models: { ask: 'mock-notools:1b' } } });
+  assert.match(session.toolsNote('ask') ?? '', /mock-notools:1b can't use tools/);
+  assert.equal(session.toolsNote('build'), undefined);
+  assert.deepEqual(Object.keys(session.toolsNotes()), ['ask']);
+});
+
 test('the text fallback runs tools for a model without tool support', async () => {
   const root = await project({ 'package.json': PACKAGE });
   const { session } = await makeSession({ root, settings: { model: 'mock-notools:1b', textToolFallback: true } });
-  assert.match(session.toolsNote() ?? '', /text form/);
+  assert.match(session.toolsNote('ask') ?? '', /text form/);
   await session.send('read package.json', 'ask');
   assert.equal(toolRows(session)[0]?.state, 'done');
   assert.match(lastReply(session), /^Done\./);
@@ -642,11 +677,133 @@ test('the text fallback runs tools for a model without tool support', async () =
 test('"does not support tools" from the server switches to chat', async () => {
   const root = await project({ 'package.json': PACKAGE });
   const { session } = await makeSession({ root, settings: { apiStyle: 'openai', serverUrl: `${mock.url}/v1`, model: 'mock-notools:1b' } });
-  assert.equal(session.toolsNote(), undefined, 'an OpenAI-style server cannot say beforehand');
+  assert.equal(session.toolsNote('ask'), undefined, 'an OpenAI-style server cannot say beforehand');
   await session.send('read package.json', 'ask');
   assert.deepEqual(
     replies(session).map((r) => r.status),
     ['done'],
   );
-  assert.match(session.toolsNote() ?? '', /can't use tools/);
+  assert.match(session.toolsNote('ask') ?? '', /can't use tools/);
+});
+
+// ---------- several servers, and a model per mode (Phase 3b) ----------
+
+test('Plan can use its own server and model; Build keeps the default', async () => {
+  const root = await project({ 'README.md': '# Demo\n' });
+  const { session } = await makeSession({
+    root,
+    settings: { servers: [{ url: mock.url }, { url: mockB.url, name: 'gpu', model: 'mock-planner:14b' }], models: { plan: 'gpu' } },
+  });
+  const st = session.status;
+  assert.deepEqual(st.servers, { connected: 2, total: 2 });
+  assert.deepEqual([st.server, st.model], ['local', 'mock-coder:7b']);
+  assert.deepEqual([st.routes?.plan?.server, st.routes?.plan?.model, st.routes?.plan?.routed], ['gpu', 'mock-planner:14b', true]);
+  assert.deepEqual([st.routes?.build?.server, st.routes?.build?.model, st.routes?.build?.routed], ['local', 'mock-coder:7b', undefined]);
+  assert.equal(st.modelCount, 5);
+
+  const a = mock.stats.chatRequests;
+  const b = mockB.stats.chatRequests;
+  await session.send('Plan the session expiry handling', 'plan');
+  assert.deepEqual([mock.stats.chatRequests - a, mockB.stats.chatRequests - b], [0, 1]);
+  assert.equal(mockB.stats.bodies.at(-1)?.model, 'mock-planner:14b');
+  const plan = replies(session).at(-1);
+  assert.deepEqual([plan?.model, plan?.server, plan?.routed], ['mock-planner:14b', 'gpu', true]);
+
+  const card = session.items.find((i): i is CardItem => i.kind === 'card' && i.card === 'plan');
+  assert.equal(session.decide(card?.id ?? '', 'build'), true);
+  await waitFor(() => !session.busy && replies(session).length === 2);
+  assert.deepEqual([mock.stats.chatRequests - a, mockB.stats.chatRequests - b], [1, 1]);
+  const build = replies(session).at(-1);
+  assert.deepEqual([build?.model, build?.server, build?.routed], ['mock-coder:7b', 'local', undefined]);
+});
+
+test('a mode whose server is down uses the default and says so once', async () => {
+  const dead = `http://127.0.0.1:${await freePort()}`;
+  const { session } = await makeSession({ settings: { servers: [{ url: mock.url }, { url: dead, name: 'gpu' }], models: { plan: 'gpu' } } });
+  const st = session.status;
+  assert.equal(st.state, 'connected');
+  assert.deepEqual(st.servers, { connected: 1, total: 2 });
+  assert.match(st.warnings?.join('\n') ?? '', /^gpu: Couldn't connect/m);
+  assert.match(st.routes?.plan?.note ?? '', /^Plan mode is set to "gpu", which isn't available: gpu isn't connected\. It uses mock-coder:7b on local instead\.$/);
+  await session.send('hello', 'plan');
+  await session.send('hello again', 'plan');
+  assert.equal(session.items.filter((i) => i.kind === 'notice').length, 1);
+  assert.equal(replies(session).at(-1)?.model, 'mock-coder:7b');
+});
+
+test('one entry with the endpoint URL from the docs and a model is all it takes', async () => {
+  const gw = await startMockServer({ port: 0, quiet: true, tokenDelayMs: 1, apis: ['openai'], models: ['org/coder-32b'] });
+  try {
+    const { session } = await makeSession({ settings: { servers: [{ url: `${gw.url}/v1/chat/completions`, model: 'org/coder-32b' }] } });
+    assert.deepEqual([session.status.state, session.status.flavor, session.currentModel], ['connected', 'openai', 'org/coder-32b']);
+    await session.send('What does readConfig do?', 'ask');
+    assert.match(lastReply(session), /mock reply/);
+    assert.equal(gw.stats.bodies.at(-1)?.model, 'org/coder-32b');
+  } finally {
+    await gw.close();
+  }
+});
+
+test('a server that needs an API key says so, and works once the key is stored', async () => {
+  const gw = await startMockServer({ port: 0, quiet: true, tokenDelayMs: 1, apis: ['openai'], apiKey: 'test-key-123' });
+  try {
+    const settings = { servers: [{ url: `${gw.url}/v1/chat/completions`, name: 'gw' }] };
+    const first = await makeSession({ settings });
+    assert.deepEqual([first.session.status.state, first.session.status.needsKey], ['offline', 'gw']);
+    assert.match(first.session.status.problem ?? '', /needs an API key/);
+    assert.equal(first.session.serverList[0]?.needsKey, true);
+    const second = await makeSession({ settings, keys: { [gw.url]: 'test-key-123' } });
+    assert.equal(second.session.status.state, 'connected');
+    await second.session.send('hello', 'ask');
+    assert.match(lastReply(second.session), /mock reply/);
+  } finally {
+    await gw.close();
+  }
+});
+
+test('a gateway without a model list uses the model its entry names', async () => {
+  const gw = await startMockServer({ port: 0, quiet: true, tokenDelayMs: 1, apis: ['openai'], listModels: false, models: ['m1'] });
+  try {
+    const url = `${gw.url}/v1/chat/completions`;
+    const unnamed = await makeSession({ settings: { servers: [{ url }] } });
+    assert.deepEqual([unnamed.session.status.state, unnamed.session.status.model], ['connected', undefined]);
+    assert.match(unnamed.session.status.problem ?? '', /Name the model in automcode\.model, or as "model"/);
+    const named = await makeSession({ settings: { servers: [{ url, model: 'm1' }] } });
+    assert.equal(named.session.currentModel, 'm1');
+    await named.session.send('hello', 'ask');
+    assert.match(lastReply(named.session), /mock reply/);
+  } finally {
+    await gw.close();
+  }
+});
+
+test('with nothing configured, every loopback server is found', async () => {
+  const { session } = await makeSession({ settings: { serverUrl: '' }, ports: [mock.port, await freePort(), mockB.port] });
+  assert.deepEqual(
+    session.serverList.map((s) => [s.name, s.discovered]),
+    [
+      ['ollama', true],
+      [`ollama-${mockB.port}`, true],
+    ],
+  );
+  assert.equal(session.serverSource, 'discover');
+  assert.equal(session.currentModel, 'mock-coder:7b');
+});
+
+test('automcode.model can name a server or a model, and a change reroutes', async () => {
+  const { session, settings } = await makeSession({ settings: { servers: [{ url: mock.url }, { url: mockB.url, name: 'gpu' }] } });
+  assert.deepEqual([session.status.server, session.currentModel], ['local', 'mock-coder:7b']);
+  settings.model = 'gpu';
+  await session.reroute();
+  assert.deepEqual([session.status.server, session.currentModel], ['gpu', 'big-coder:30b']);
+  settings.model = 'mock-planner:14b';
+  await session.reroute();
+  assert.deepEqual([session.status.server, session.currentModel], ['gpu', 'mock-planner:14b']);
+});
+
+test('a server entry can set its own context size and temperature', async () => {
+  const { session } = await makeSession({ settings: { servers: [{ url: mock.url, contextWindow: 4096, temperature: 0.7 }] } });
+  await session.send('hello', 'ask');
+  assert.equal(mock.stats.lastNumCtx, 4096);
+  assert.equal((lastBody().options as { temperature?: number }).temperature, 0.7);
 });

@@ -14,15 +14,6 @@ export function joinUrl(baseUrl: string, path: string): string {
   return baseUrl.replace(/\/+$/, '') + path;
 }
 
-/** Accepts "host:port", "http://host:port/", ".../v1" and returns "http://host:port". */
-export function normalizeBaseUrl(url: string): string {
-  let u = url.trim();
-  if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(u)) u = `http://${u}`;
-  u = u.replace(/\/+$/, '');
-  if (u.toLowerCase().endsWith('/v1')) u = u.slice(0, -3);
-  return u.replace(/\/+$/, '');
-}
-
 function hostOf(url: string): string {
   try {
     return new URL(url).host;

@@ -10,10 +10,10 @@ import { displayPath, Focus, isInside } from '../context/paths';
 import { isBinaryBuffer, renderTree, walk } from '../context/tree';
 import { CheckpointStore } from '../edits/checkpoints';
 import { toLf } from '../edits/text';
-import { checkUrl, NetFetch } from '../net/guard';
-import { createProvider, discover } from '../providers/discovery';
-import { OllamaProvider } from '../providers/ollama';
-import { ApiStyle, ChatMessage, Endpoint, isNoToolsError, ModelInfo, Provider, ToolCall } from '../providers/types';
+import { classifyHost, NetFetch } from '../net/guard';
+import { createProvider, discoverLocal, probeServer } from '../providers/discovery';
+import { ApiStyleSetting, MODES, planRoutes, readServers, RouteChoice, RoutePlan, ServerConfig, ServerEntry, ServerView } from '../providers/servers';
+import { ChatMessage, Endpoint, isNoToolsError, ModelInfo, Provider, ToolCall } from '../providers/types';
 import { isSensitiveFile, maskSecrets } from '../secrets/filter';
 import { stripThinking, visibleText } from '../shared/think';
 import { Decision, executeTool, HostHooks, ToolEnv, ToolOutcome, toolTitle } from '../tools/execute';
@@ -22,7 +22,9 @@ import {
   AssistantItem,
   CardItem,
   CHOICES,
+  EndpointKind,
   Mode,
+  ModelRoute,
   NoticeItem,
   Pin,
   ServerStatus,
@@ -30,10 +32,12 @@ import {
   ToolItem,
 } from '../ui/protocol';
 
-export interface SessionSettings {
-  serverUrl: string;
-  apiStyle: ApiStyle | 'auto';
+/** The server settings come from ServerConfig: automcode.servers, or the older single server.url. */
+export interface SessionSettings extends ServerConfig {
+  /** the default model: a model name or a server name; empty means the first server's */
   model: string;
+  /** automcode.models: a model or server name per mode */
+  models: Partial<Record<Mode, string>>;
   contextWindow: number;
   temperature: number;
   timeoutSec: number;
@@ -67,7 +71,7 @@ export interface SessionEvents {
   pins(pins: Pin[]): void;
   auto(auto: boolean): void;
   mode(mode: Mode): void;
-  toolsNote(note: string | undefined): void;
+  toolsNotes(notes: Partial<Record<Mode, string>>): void;
 }
 
 export interface SessionDeps {
@@ -80,20 +84,73 @@ export interface SessionDeps {
   /** where checkpoints go (VS Code's global storage); never inside the workspace */
   storageDir: string;
   hooks?: HostHooks;
+  /** loopback ports to search when no server is configured; tests set their own */
+  ports?: readonly number[];
+}
+
+/** A server as the model picker and the key commands see it. */
+export interface ServerSummary {
+  name: string;
+  /** as configured; for a server found by discovery, its base URL */
+  url: string;
+  baseUrl: string;
+  host: string;
+  kind: EndpointKind;
+  flavor?: string;
+  connected: boolean;
+  problem?: string;
+  needsKey: boolean;
+  models: ModelInfo[];
+  /** the model its entry names */
+  model?: string;
+  listed: boolean;
+  /** set in the entry; 'auto' when AutomCode detects it */
+  apiStyle: ApiStyleSetting;
+  /** found on a loopback port, not configured */
+  discovered: boolean;
+}
+
+interface Connection {
+  provider?: Provider;
+  models: ModelInfo[];
+  /** false when the server couldn't list its models */
+  listed: boolean;
+  /** why it isn't connected, or why its model list is missing */
+  problem?: string;
+  needsKey: boolean;
+}
+
+interface ServerState extends Connection {
+  entry: ServerEntry;
+  discovered: boolean;
+}
+
+/** The server and model of one turn: chosen when the turn starts, so a Build loop never switches. */
+interface Route {
+  server: ServerState;
+  provider: Provider;
+  model: string;
+  routed: boolean;
+  note?: string;
+}
+
+const viewOf = (x: ServerState): ServerView => ({ name: x.entry.name, connected: Boolean(x.provider), model: x.entry.model, models: x.models, listed: x.listed });
+
+/** Servers found on loopback ports are named by what they are: ollama, lmstudio, ollama-11435. */
+function discoveredEntries(found: Endpoint[]): ServerEntry[] {
+  const taken = new Set<string>();
+  return found.map((endpoint) => {
+    let name: string = endpoint.flavor;
+    if (taken.has(name)) name = `${name}-${new URL(endpoint.baseUrl).port}`;
+    taken.add(name);
+    return { name, url: endpoint.baseUrl, baseUrl: endpoint.baseUrl, apiPrefix: endpoint.apiPrefix ?? '/v1', apiStyle: 'auto', styleFixed: false };
+  });
 }
 
 type PendingKind = keyof typeof CHOICES;
 
 function messageOf(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
-}
-
-function hostOf(url: string): string {
-  try {
-    return new URL(url).host;
-  } catch {
-    return url;
-  }
 }
 
 const samePath = (a: string, b: string): boolean => isInside(a, b) && isInside(b, a);
@@ -106,11 +163,15 @@ const clone = <T>(v: T): T => structuredClone(v);
  */
 export class ChatSession {
   private _status: ServerStatus = { state: 'searching' };
-  private _models: ModelInfo[] = [];
   private _items: ThreadItem[] = [];
   private conversation: ConvMessage[] = [];
-  private provider?: Provider;
-  private model?: string;
+  private servers: ServerState[] = [];
+  private plan: RoutePlan = { modes: {} };
+  private source: 'servers' | 'url' | 'discover' = 'discover';
+  private probed: string[] = [];
+  private configProblems: string[] = [];
+  /** route notes already shown in this chat; cleared when the routes change */
+  private readonly shownNotes = new Set<string>();
   private controller?: AbortController;
   private discoverySeq = 0;
   private checkedContext = new Set<string>();
@@ -142,14 +203,31 @@ export class ChatSession {
   get items(): ThreadItem[] {
     return clone(this._items);
   }
-  get models(): ModelInfo[] {
-    return [...this._models];
-  }
+  /** the default model */
   get currentModel(): string | undefined {
-    return this.model;
+    return this.plan.default?.model;
   }
-  get endpoint(): Endpoint | undefined {
-    return this.provider?.endpoint;
+  /** where the servers came from: automcode.servers, automcode.server.url, or loopback discovery */
+  get serverSource(): 'servers' | 'url' | 'discover' {
+    return this.source;
+  }
+  get serverList(): ServerSummary[] {
+    return this.servers.map((x) => ({
+      name: x.entry.name,
+      url: x.entry.url,
+      baseUrl: x.entry.baseUrl,
+      host: this.where(x).host,
+      kind: this.where(x).kind,
+      flavor: x.provider?.endpoint.flavor,
+      connected: Boolean(x.provider),
+      problem: x.problem,
+      needsKey: x.needsKey,
+      models: [...x.models],
+      model: x.entry.model,
+      listed: x.listed,
+      apiStyle: x.entry.styleFixed ? x.entry.apiStyle : 'auto',
+      discovered: x.discovered,
+    }));
   }
   get busy(): boolean {
     return this.controller !== undefined;
@@ -165,89 +243,188 @@ export class ChatSession {
     this.events?.status?.({ ...status });
   }
 
-  /** Probes for a server (configured URL or default loopback ports) and picks a model. */
+  /**
+   * Connects to the configured servers, or with none configured to every server on the usual
+   * loopback ports, and chooses the model of each mode.
+   */
   async findServer(): Promise<void> {
     const seq = ++this.discoverySeq;
     this.setStatus({ state: 'searching' });
     const s = this.deps.settings();
     const keys = await this.deps.apiKeys();
-    const outcome = await discover(this.deps.net, { url: s.serverUrl, apiStyle: s.apiStyle, keyFor: (b) => keys[b] });
+    const list = readServers(s);
+    let states: ServerState[];
+    let probed: string[];
+    if (list.source === 'discover') {
+      const local = await discoverLocal(this.deps.net, { ports: this.deps.ports, keyFor: (b) => keys[b] });
+      const entries = discoveredEntries(local.found);
+      probed = local.probed;
+      states = await Promise.all(
+        local.found.map(async (endpoint, i) => ({ entry: entries[i], discovered: true, ...(await this.listModels(endpoint, keys[endpoint.baseUrl])) })),
+      );
+    } else {
+      probed = list.entries.map((e) => e.baseUrl);
+      states = await this.connectAll(list.entries, keys);
+    }
     if (seq !== this.discoverySeq) return;
 
-    if (!outcome.endpoint) {
-      this.provider = undefined;
-      this._models = [];
-      this.model = undefined;
-      this.deps.log(`No LLM server found. Probed ${outcome.probed.join(', ')}${outcome.error ? `: ${outcome.error}` : ''}`);
-      this.setStatus({ state: 'offline', probed: outcome.probed, problem: outcome.error });
-      return;
+    this.servers = states;
+    this.source = list.source;
+    this.probed = probed;
+    this.configProblems = list.problems;
+    for (const p of list.problems) this.deps.log(p);
+    for (const x of states) {
+      this.deps.log(
+        x.provider
+          ? `Connected to ${x.entry.name} (${x.entry.baseUrl}, ${x.provider.endpoint.flavor} API: ${x.provider.endpoint.style}); ${x.listed ? `${x.models.length} model(s)` : 'no model list'}.`
+          : `${x.entry.name} (${x.entry.baseUrl}): ${x.problem ?? "didn't answer."}`,
+      );
     }
+    if (states.length === 0 && list.source === 'discover') this.deps.log(`No LLM server found. Probed ${probed.join(', ')}.`);
+    await this.applyRoutes(seq);
+  }
 
-    const endpoint = outcome.endpoint;
-    this.provider = createProvider(endpoint, this.deps.net, keys[endpoint.baseUrl]);
-    let problem: string | undefined;
+  /** Called when automcode.model or automcode.models changes: chooses the models again. */
+  async reroute(): Promise<void> {
+    if (this._status.state !== 'connected') return;
+    await this.applyRoutes(this.discoverySeq);
+  }
+
+  /** Entries that share an address and API are probed once and share the model list. */
+  private async connectAll(entries: ServerEntry[], keys: Record<string, string>): Promise<ServerState[]> {
+    const shared = new Map<string, Promise<Connection>>();
+    return Promise.all(
+      entries.map(async (entry) => {
+        const id = `${entry.baseUrl}|${entry.apiPrefix}|${entry.apiStyle}|${entry.styleFixed}`;
+        let connection = shared.get(id);
+        if (!connection) {
+          connection = this.connect(entry, keys[entry.baseUrl]);
+          shared.set(id, connection);
+        }
+        return { entry, discovered: false, ...(await connection) };
+      }),
+    );
+  }
+
+  private async connect(entry: ServerEntry, key: string | undefined): Promise<Connection> {
+    const probe = await probeServer(this.deps.net, entry, { key });
+    if (!probe.endpoint) return { models: [], listed: false, problem: probe.problem, needsKey: probe.needsKey === true };
+    return this.listModels(probe.endpoint, key);
+  }
+
+  private async listModels(endpoint: Endpoint, key: string | undefined): Promise<Connection> {
+    const provider = createProvider(endpoint, this.deps.net, key);
     try {
-      this._models = await this.provider.listModels(AbortSignal.timeout(5000));
+      return { provider, models: await provider.listModels(AbortSignal.timeout(5000)), listed: true, needsKey: false };
     } catch (e) {
-      this._models = [];
-      problem = `Couldn't list the server's models: ${messageOf(e)}`;
+      return { provider, models: [], listed: false, needsKey: false, problem: `Couldn't get the model list: ${messageOf(e)}` };
+    }
+  }
+
+  private async applyRoutes(seq: number): Promise<void> {
+    const s = this.deps.settings();
+    const plan = planRoutes(this.servers.map(viewOf), s.model, s.models);
+    const choices = [plan.default, ...Object.values(plan.modes)].filter((c): c is RouteChoice => c !== undefined);
+    for (const c of choices) {
+      const provider = this.servers[c.index]?.provider;
+      if (provider) await this.detectTools(provider, c.model);
     }
     if (seq !== this.discoverySeq) return;
-    this.deps.log(`Connected to ${endpoint.baseUrl} (${endpoint.flavor}); ${this._models.length} model(s).`);
-    await this.applyModel(s.model, problem);
+    this.plan = plan;
+    this.shownNotes.clear();
+    for (const note of new Set(choices.flatMap((c) => (c.note ? [c.note] : [])))) this.deps.log(note);
+    this.setStatus(this.composeStatus());
+    this.refreshToolsNotes();
   }
 
-  /** Called when the model setting changes. */
-  async setModel(preferred: string): Promise<void> {
-    if (this._status.state !== 'connected' || !this.provider) return;
-    await this.applyModel(preferred);
+  private where(x: ServerState): { server: string; host: string; kind: EndpointKind; flavor: string } {
+    const url = new URL(x.entry.baseUrl);
+    return { server: x.entry.name, host: url.host, kind: classifyHost(url.hostname), flavor: x.provider?.endpoint.flavor ?? '' };
   }
 
-  private async applyModel(preferred: string, problem?: string): Promise<void> {
-    const endpoint = this.provider?.endpoint;
-    if (!endpoint) return;
-    const local = this._models.filter((m) => !m.remote);
-    const blockedCount = this._models.length - local.length;
-    let model: string | undefined;
+  private routeInfo(c: RouteChoice): ModelRoute {
+    const route: ModelRoute = { ...this.where(this.servers[c.index]), model: c.model };
+    if (c.routed) route.routed = true;
+    if (c.note) route.note = c.note;
+    return route;
+  }
 
-    if (preferred) {
-      const found = this._models.find((m) => m.id === preferred);
-      if (found?.remote) this.deps.log(`${preferred} is a cloud model; AutomCode won't use it.`);
-      else if (found || this._models.length === 0) model = preferred; // a server that can't list models: trust the setting
-      else this.deps.log(`The server has no model called ${preferred}; using another one.`);
+  private composeStatus(): ServerStatus {
+    const several = this.servers.length > 1;
+    const failed = this.servers.filter((x) => !x.provider);
+    const warnings = [...this.configProblems, ...failed.map((x) => (several ? `${x.entry.name}: ` : '') + (x.problem ?? "didn't answer."))];
+    const needsKey = this.servers.find((x) => x.needsKey)?.entry.name;
+    const connected = this.servers.filter((x) => x.provider);
+    if (connected.length === 0) {
+      const offline: ServerStatus = { state: 'offline', probed: this.probed };
+      if (warnings.length) offline.problem = warnings.join('\n');
+      if (needsKey) offline.needsKey = needsKey;
+      return offline;
     }
-    model ??= local[0]?.id;
-    if (!model && !problem) {
-      problem =
-        blockedCount > 0
-          ? "This server only offers cloud models, and AutomCode won't send your code to the cloud."
-          : 'The server has no models yet. Load or pull one, then try again.';
+    const def = this.plan.default;
+    const main = def ? this.servers[def.index] : connected[0];
+    let modelCount = 0;
+    let blockedCount = 0;
+    const counted = new Set<ModelInfo[]>(); // entries that share a server share its list
+    for (const x of connected) {
+      if (counted.has(x.models)) continue;
+      counted.add(x.models);
+      modelCount += x.models.filter((m) => !m.remote).length;
+      blockedCount += x.models.filter((m) => m.remote).length;
     }
-    this.model = model;
-    if (model) await this.detectTools(model);
-    this.setStatus({
+    const routes: Partial<Record<Mode, ModelRoute>> = {};
+    for (const mode of MODES) {
+      const c = this.plan.modes[mode];
+      if (c) routes[mode] = this.routeInfo(c);
+    }
+    const status: ServerStatus = {
       state: 'connected',
-      kind: checkUrl(endpoint.baseUrl, this.deps.settings().allowedHosts).kind,
-      host: hostOf(endpoint.baseUrl),
-      flavor: endpoint.flavor,
-      model,
-      modelCount: local.length,
+      ...this.where(main),
+      model: def?.model,
+      modelCount,
       blockedCount,
-      problem: model ? undefined : problem,
-    });
-    this.refreshToolsNote();
+      problem: def ? undefined : this.noModelProblem(connected),
+      routes,
+      servers: { connected: connected.length, total: this.servers.length },
+    };
+    if (warnings.length) status.warnings = warnings;
+    if (needsKey) status.needsKey = needsKey;
+    return status;
   }
 
-  private toolKey(model: string): string {
-    return `${this.provider?.endpoint.baseUrl ?? ''}|${model}`;
+  private noModelProblem(connected: ServerState[]): string {
+    const unlisted = connected.find((x) => !x.listed);
+    if (unlisted) {
+      const why = (unlisted.problem ?? `${this.where(unlisted).host} didn't send a model list`).replace(/[.!?]?$/, '.');
+      return `${why} Name the model in automcode.model, or as "model" in the server's automcode.servers entry.`;
+    }
+    const several = connected.length > 1;
+    if (connected.some((x) => x.models.length > 0)) {
+      return several
+        ? "These servers only offer cloud models, and AutomCode won't send your code to the cloud."
+        : "This server only offers cloud models, and AutomCode won't send your code to the cloud.";
+    }
+    return several ? 'The servers have no models yet. Load or pull one, then try again.' : 'The server has no models yet. Load or pull one, then try again.';
+  }
+
+  private routeFor(mode: Mode): Route | undefined {
+    const c = this.plan.modes[mode];
+    const server = c ? this.servers[c.index] : undefined;
+    if (!c || !server?.provider) return undefined;
+    return { server, provider: server.provider, model: c.model, routed: c.routed === true, note: c.note };
+  }
+
+  private toolKey(provider: Provider, model: string): string {
+    const ep = provider.endpoint;
+    return `${ep.baseUrl}${ep.apiPrefix ?? ''}|${ep.style}|${model}`;
   }
 
   /** Asks the server whether the model takes tool definitions (Ollama knows; others can't say). */
-  private async detectTools(model: string): Promise<void> {
-    const key = this.toolKey(model);
-    if (!this.provider || this.toolSupport.has(key)) return;
+  private async detectTools(provider: Provider, model: string): Promise<void> {
+    const key = this.toolKey(provider, model);
+    if (this.toolSupport.has(key)) return;
     try {
-      const supported = await this.provider.supportsTools(model, AbortSignal.timeout(3000));
+      const supported = await provider.supportsTools(model, AbortSignal.timeout(3000));
       if (supported !== undefined) this.toolSupport.set(key, supported);
     } catch {
       // unknown: try native tools and switch if the server refuses them
@@ -263,18 +440,18 @@ export class ChatSession {
     return undefined;
   }
 
-  private toolFormat(): ToolFormat {
+  private toolFormat(route: Route | undefined): ToolFormat {
     if (this.toolsOffReason()) return 'none';
-    if (this.model && this.toolSupport.get(this.toolKey(this.model)) === false) return this.deps.settings().textToolFallback ? 'text' : 'none';
+    if (route && this.toolSupport.get(this.toolKey(route.provider, route.model)) === false) return this.deps.settings().textToolFallback ? 'text' : 'none';
     return 'native';
   }
 
-  /** Why the tools are off or limited, for the UI and the model. */
-  toolsNote(): string | undefined {
+  /** Why the tools are off or limited for this route, for the UI and the model. */
+  private noteFor(route: Route | undefined): string | undefined {
     const off = this.toolsOffReason();
     if (off) return off;
-    const m = this.model;
-    if (m && this.toolSupport.get(this.toolKey(m)) === false) {
+    if (route && this.toolSupport.get(this.toolKey(route.provider, route.model)) === false) {
+      const m = route.model;
       return this.deps.settings().textToolFallback
         ? `${m} has no native tool support, so it calls the tools in text form.`
         : `${m} can't use tools, so AutomCode only chats with it. Turn on automcode.agent.textToolFallback or pick another model.`;
@@ -282,8 +459,22 @@ export class ChatSession {
     return undefined;
   }
 
-  refreshToolsNote(): void {
-    this.events?.toolsNote?.(this.toolsNote());
+  /** Why the tools are off or limited in a mode. */
+  toolsNote(mode: Mode): string | undefined {
+    return this.noteFor(this.routeFor(mode));
+  }
+
+  toolsNotes(): Partial<Record<Mode, string>> {
+    const notes: Partial<Record<Mode, string>> = {};
+    for (const mode of MODES) {
+      const note = this.toolsNote(mode);
+      if (note) notes[mode] = note;
+    }
+    return notes;
+  }
+
+  refreshToolsNotes(): void {
+    this.events?.toolsNotes?.(this.toolsNotes());
   }
 
   // ---------- thread ----------
@@ -596,10 +787,10 @@ export class ChatSession {
     return undefined;
   }
 
-  private async buildSystemPrompt(mode: Mode, format: ToolFormat): Promise<string> {
+  private async buildSystemPrompt(mode: Mode, format: ToolFormat, route: Route): Promise<string> {
     const ctx: PromptContext = { mode, format, tools: toolsFor(mode) };
     if (format === 'none') {
-      ctx.toolsOff = this.toolsNote();
+      ctx.toolsOff = this.noteFor(route);
     } else {
       this.turnCache ??= { focus: await this.focusSummary(), memory: await this.projectMemory() };
       ctx.focus = this.turnCache.focus;
@@ -616,27 +807,32 @@ export class ChatSession {
     this.turnCache = undefined;
     this.events?.busy?.(true);
     let lastDone = false;
+    const route = this.routeFor(mode);
     try {
-      if (!this.provider || !this.model) {
+      if (!route) {
         const item: AssistantItem = {
           kind: 'assistant',
           id: randomUUID(),
           text: '',
           status: 'error',
           mode,
-          error: !this.provider ? 'No LLM server is connected.' : (this._status.problem ?? 'No model is selected.'),
+          error: this.servers.some((x) => x.provider) ? (this._status.problem ?? 'No model is selected.') : 'No LLM server is connected.',
         };
         this.add(item);
         return;
+      }
+      if (route.note && !this.shownNotes.has(route.note)) {
+        this.shownNotes.add(route.note);
+        this.notice(route.note);
       }
       const s = this.deps.settings();
       const host: TurnHost = {
         mode,
         signal: controller.signal,
         maxIterations: s.maxIterations,
-        toolsOn: () => this.toolFormat() !== 'none',
+        toolsOn: () => this.toolFormat(route) !== 'none',
         callModel: async () => {
-          const reply = await this.callModel(mode, controller.signal);
+          const reply = await this.callModel(mode, route, controller.signal);
           lastDone = reply.status === 'done';
           return reply;
         },
@@ -653,10 +849,11 @@ export class ChatSession {
       if (this.controller === controller) this.controller = undefined;
       this.events?.busy?.(false);
     }
-    const s = this.deps.settings();
-    if (lastDone && this.model && this.provider instanceof OllamaProvider) {
-      void this.checkOllamaContext(this.provider, this.model, s.contextWindow);
-    }
+    if (lastDone && route) void this.checkContext(route);
+  }
+
+  private contextWindowOf(route: Route): number {
+    return route.server.entry.contextWindow ?? this.deps.settings().contextWindow;
   }
 
   private uniqueCallId(id: string): string {
@@ -667,15 +864,15 @@ export class ChatSession {
   }
 
   /** Streams one reply into a new assistant item and records it in the conversation. */
-  private async callModel(mode: Mode, signal: AbortSignal, mayRetry = true): Promise<ModelReply> {
-    const provider = this.provider as Provider;
-    const model = this.model as string;
+  private async callModel(mode: Mode, route: Route, signal: AbortSignal, mayRetry = true): Promise<ModelReply> {
+    const { provider, model } = route;
     const s = this.deps.settings();
-    const format = this.toolFormat();
+    const format = this.toolFormat(route);
     const names = toolsFor(mode);
-    const system = await this.buildSystemPrompt(mode, format);
+    const system = await this.buildSystemPrompt(mode, format, route);
     const history = this.history();
-    const item: AssistantItem = { kind: 'assistant', id: randomUUID(), text: '', status: 'streaming', mode };
+    const item: AssistantItem = { kind: 'assistant', id: randomUUID(), text: '', status: 'streaming', mode, model, server: route.server.entry.name };
+    if (route.routed) item.routed = true;
     this.add(item);
 
     let raw = '';
@@ -691,8 +888,8 @@ export class ChatSession {
           model,
           system,
           messages: format === 'text' ? toTextConversation(history) : history,
-          temperature: s.temperature,
-          contextWindow: s.contextWindow,
+          temperature: route.server.entry.temperature ?? s.temperature,
+          contextWindow: this.contextWindowOf(route),
           idleMs: s.timeoutSec * 1000,
           tools: format === 'native' ? names.map((n) => TOOL_SPECS[n]) : undefined,
         },
@@ -724,11 +921,11 @@ export class ChatSession {
 
     // the model can't take tool definitions: remember that and ask again without them
     if (status === 'error' && format === 'native' && mayRetry && isNoToolsError(error)) {
-      this.toolSupport.set(this.toolKey(model), false);
+      this.toolSupport.set(this.toolKey(provider, model), false);
       this.deps.log(`${model} doesn't support native tools; ${s.textToolFallback ? 'using the text tool format' : 'continuing without tools'}.`);
       this.remove(item.id);
-      this.refreshToolsNote();
-      return this.callModel(mode, signal, false);
+      this.refreshToolsNotes();
+      return this.callModel(mode, route, signal, false);
     }
 
     let clean = visibleText(raw).text.trim();
@@ -878,9 +1075,12 @@ export class ChatSession {
   }
 
   /** After a reply: does the loaded model really have the requested context, and does it fit the GPU? */
-  private async checkOllamaContext(provider: OllamaProvider, model: string, requested: number): Promise<void> {
-    if (this.checkedContext.has(model)) return;
-    this.checkedContext.add(model);
+  private async checkContext(route: Route): Promise<void> {
+    const { provider, model } = route;
+    const key = this.toolKey(provider, model);
+    if (!provider.loadedInfo || this.checkedContext.has(key)) return;
+    this.checkedContext.add(key);
+    const requested = this.contextWindowOf(route);
     try {
       const info = await provider.loadedInfo(model, AbortSignal.timeout(3000));
       if (!info) return;

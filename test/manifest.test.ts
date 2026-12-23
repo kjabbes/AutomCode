@@ -20,9 +20,16 @@ test('the default command lists in package.json match the code', () => {
 });
 
 test('settings that could widen access are machine-scoped, so a workspace cannot set them', () => {
-  for (const key of ['server.url', 'server.apiStyle', 'network.allowedHosts', 'auto.scope', 'auto.safeCommands', 'auto.deniedCommands', 'exec.shell']) {
+  for (const key of ['servers', 'server.url', 'server.apiStyle', 'network.allowedHosts', 'auto.scope', 'auto.safeCommands', 'auto.deniedCommands', 'exec.shell']) {
     assert.equal(props[`automcode.${key}`]?.scope, 'machine', key);
   }
+});
+
+test('the server entry schema lists every field the code reads', () => {
+  const items = (props['automcode.servers'] as { items?: { properties?: Record<string, unknown> } }).items;
+  assert.deepEqual(Object.keys(items?.properties ?? {}).sort(), ['apiStyle', 'contextWindow', 'model', 'name', 'temperature', 'url']);
+  const src = readFileSync('src/providers/servers.ts', 'utf8');
+  for (const field of Object.keys(items?.properties ?? {})) assert.match(src, new RegExp(`o\\.${field}\\b`), field);
 });
 
 test('every contributed command is registered, and every menu entry is a command', () => {

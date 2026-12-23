@@ -6,6 +6,18 @@ export interface Endpoint {
   baseUrl: string;
   style: ApiStyle;
   flavor: Flavor;
+  /** path in front of /chat/completions, /models and /messages; '/v1' when left out */
+  apiPrefix?: string;
+}
+
+/** Where an OpenAI or Anthropic style endpoint lives, e.g. apiUrl(ep, '/chat/completions'). */
+export function apiUrl(endpoint: Endpoint, path: string): string {
+  return `${endpoint.baseUrl.replace(/\/+$/, '')}${endpoint.apiPrefix ?? '/v1'}${path}`;
+}
+
+/** A model name that marks an Ollama cloud model: it runs on ollama.com, not on the server. */
+export function isCloudModelName(name: string): boolean {
+  return /(^|[-:])cloud$/i.test(name);
 }
 
 export interface ModelInfo {
@@ -64,6 +76,8 @@ export interface Provider {
   supportsTools(model: string, signal?: AbortSignal): Promise<boolean | undefined>;
   /** Never throws: errors end the stream with { type: 'done', reason: 'error' }. */
   chat(req: ChatRequest, signal: AbortSignal): AsyncGenerator<StreamEvent>;
+  /** Context size and GPU fit of a loaded model, where the server reports them (Ollama). */
+  loadedInfo?(model: string, signal?: AbortSignal): Promise<{ contextLength?: number; partialOffload: boolean } | undefined>;
 }
 
 export type ProviderErrorCode = 'unreachable' | 'http' | 'timeout' | 'blocked' | 'protocol' | 'refused-model';
@@ -79,9 +93,14 @@ export class ProviderError extends Error {
   }
 }
 
-/** Servers answer this way when a model can't take tool definitions (e.g. Ollama: "… does not support tools"). */
+/**
+ * Servers answer this way when a model can't take tool definitions: Ollama says "… does not support
+ * tools", and vLLM started without tool parsing says '"auto" tool choice requires --enable-auto-tool-choice …'.
+ */
 export function isNoToolsError(message: string | undefined): boolean {
-  return /does not support tools|tools? (?:are|is) not supported|tool use is not supported|doesn't support tool/i.test(message ?? '');
+  return /does not support tools|tools? (?:are|is) not supported|tool use is not supported|doesn't support tool|tool choice requires|enable-auto-tool-choice/i.test(
+    message ?? '',
+  );
 }
 
 /** Tool arguments as an object, for APIs that want one (Ollama, Anthropic). */

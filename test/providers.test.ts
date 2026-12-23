@@ -3,9 +3,10 @@ import { createServer } from 'node:net';
 import { after, before, test } from 'node:test';
 import { startMockServer } from '../scripts/mock-llm.mjs';
 import { createGuardedFetch } from '../src/net/guard';
-import { createProvider, discover } from '../src/providers/discovery';
+import { createProvider, discoverLocal, probeServer, ProbeTarget } from '../src/providers/discovery';
+import { ApiStyleSetting, parseServerUrl } from '../src/providers/servers';
 import { TOOL_SPECS } from '../src/agent/tools';
-import { ApiStyle, ChatMessage, ChatRequest, isNoToolsError, StreamEvent, ToolCall } from '../src/providers/types';
+import { ApiStyle, ChatMessage, ChatRequest, Endpoint, isNoToolsError, StreamEvent, ToolCall } from '../src/providers/types';
 
 type Mock = Awaited<ReturnType<typeof startMockServer>>;
 let mock: Mock;
@@ -64,33 +65,127 @@ async function waitFor(check: () => boolean, ms = 2000): Promise<void> {
   }
 }
 
-test('discovery detects the Ollama API', async () => {
-  const out = await discover(net, { url: mock.url, apiStyle: 'auto' });
+/** What the session probes for a configured URL. */
+function target(url: string, apiStyle: ApiStyleSetting = 'auto'): ProbeTarget {
+  const location = parseServerUrl(url);
+  if ('error' in location) throw new Error(location.error);
+  const fixed = apiStyle !== 'auto';
+  return { baseUrl: location.baseUrl, apiPrefix: location.apiPrefix, apiStyle: fixed ? apiStyle : (location.style ?? 'auto'), styleFixed: fixed };
+}
+
+/** A mock with other options, closed after the test. */
+async function withMock<T>(options: Parameters<typeof startMockServer>[0], run: (m: Mock) => Promise<T>): Promise<T> {
+  const m = await startMockServer({ port: 0, quiet: true, tokenDelayMs: 1, ...options });
+  try {
+    return await run(m);
+  } finally {
+    await m.close();
+  }
+}
+
+async function chatText(endpoint: Endpoint, model: string, key?: string): Promise<string> {
+  let text = '';
+  for await (const ev of createProvider(endpoint, net, key).chat(request('What does readConfig do?', { model }), new AbortController().signal)) {
+    if (ev.type === 'text') text += ev.delta;
+    if (ev.type === 'done' && ev.reason === 'error') throw new Error(ev.message);
+  }
+  return text;
+}
+
+test('probing detects the Ollama API', async () => {
+  const out = await probeServer(net, target(mock.url));
   assert.equal(out.endpoint?.style, 'ollama');
 });
 
-test('discovery uses the API style that is set', async () => {
-  const out = await discover(net, { url: `${mock.url}/v1`, apiStyle: 'openai' });
-  assert.deepEqual(out.endpoint, { baseUrl: mock.url, style: 'openai', flavor: 'openai' });
+test('probing uses the API style that is set', async () => {
+  const out = await probeServer(net, target(`${mock.url}/v1`, 'openai'));
+  assert.deepEqual(out.endpoint, { baseUrl: mock.url, style: 'openai', flavor: 'openai', apiPrefix: '/v1' });
 });
 
-test('discovery refuses a host that is not allowlisted, without connecting', async () => {
-  const out = await discover(net, { url: 'http://203.0.113.5:11434', apiStyle: 'auto' });
+test('an Ollama server keeps its own API, even behind a /v1/chat/completions URL', async () => {
+  const out = await probeServer(net, target(`${mock.url}/v1/chat/completions`));
+  assert.equal(out.endpoint?.style, 'ollama');
+});
+
+test('a full endpoint URL from the docs is enough', async () => {
+  await withMock({ apis: ['openai'], models: ['org/coder-32b'] }, async (gw) => {
+    const out = await probeServer(net, target(`${gw.url}/v1/chat/completions`));
+    assert.deepEqual(out.endpoint, { baseUrl: gw.url, style: 'openai', flavor: 'openai', apiPrefix: '/v1' });
+    assert.match(await chatText(out.endpoint as Endpoint, 'org/coder-32b'), /mock reply/);
+  });
+});
+
+test('an API under another path than /v1 works', async () => {
+  await withMock({ apis: ['openai', 'anthropic'], prefixes: ['/api'] }, async (gw) => {
+    const out = await probeServer(net, target(`${gw.url}/api/chat/completions`));
+    assert.deepEqual(out.endpoint, { baseUrl: `${gw.url}/api`, style: 'openai', flavor: 'openai', apiPrefix: '' });
+    const endpoint = out.endpoint as Endpoint;
+    assert.ok((await createProvider(endpoint, net).listModels()).some((m) => m.id === 'mock-coder:7b'));
+    assert.match(await chatText(endpoint, 'mock-coder:7b'), /mock reply/);
+    const messages = await probeServer(net, target(`${gw.url}/api/messages`));
+    assert.match(await chatText(messages.endpoint as Endpoint, 'mock-coder:7b'), /mock reply/);
+  });
+});
+
+test('a server that wants an API key says so, and takes the right one', async () => {
+  await withMock({ apis: ['openai'], apiKey: 'test-key-123' }, async (gw) => {
+    const t = target(`${gw.url}/v1/chat/completions`);
+    const none = await probeServer(net, t);
+    assert.deepEqual([none.endpoint, none.needsKey], [undefined, true]);
+    assert.match(none.problem ?? '', /needs an API key/);
+    assert.match((await probeServer(net, t, { key: 'wrong' })).problem ?? '', /refused the API key/);
+    const ok = await probeServer(net, t, { key: 'test-key-123' });
+    assert.match(await chatText(ok.endpoint as Endpoint, 'mock-coder:7b', 'test-key-123'), /mock reply/);
+  });
+});
+
+test('a server without a model list connects when its URL names the API', async () => {
+  await withMock({ apis: ['openai'], listModels: false }, async (gw) => {
+    const named = await probeServer(net, target(`${gw.url}/v1/chat/completions`));
+    assert.equal(named.endpoint?.style, 'openai');
+    await assert.rejects(createProvider(named.endpoint as Endpoint, net).listModels(), /404/);
+    const guessed = await probeServer(net, target(gw.url));
+    assert.match(guessed.problem ?? '', /answered \(404\), but not with an API AutomCode knows/);
+  });
+});
+
+test('probing refuses a host that is not configured or allowlisted, without connecting', async () => {
+  const out = await probeServer(net, target('http://203.0.113.5:11434'));
   assert.equal(out.endpoint, undefined);
-  assert.match(out.error ?? '', /allowedHosts/);
+  assert.match(out.problem ?? '', /isn't a configured server or in automcode\.network\.allowedHosts/);
 });
 
-test('discovery explains an unreachable server', async () => {
+test('probing explains an unreachable server', async () => {
   const port = await freePort();
-  const out = await discover(net, { url: `http://127.0.0.1:${port}`, apiStyle: 'auto', timeoutMs: 3000 });
+  const out = await probeServer(net, target(`http://127.0.0.1:${port}`), { timeoutMs: 3000 });
   assert.equal(out.endpoint, undefined);
-  assert.match(out.error ?? '', /Couldn't connect|didn't answer/);
+  assert.match(out.problem ?? '', /Couldn't connect|didn't answer/);
 });
 
-test('discovery explains a reserved port', async () => {
-  const out = await discover(net, { url: 'http://127.0.0.1:6000', apiStyle: 'auto' });
+test('probing explains a reserved port', async () => {
+  const out = await probeServer(net, target('http://127.0.0.1:6000'));
   assert.equal(out.endpoint, undefined);
-  assert.match(out.error ?? '', /reserved port/);
+  assert.match(out.problem ?? '', /reserved port/);
+});
+
+test('with nothing configured, every server on the usual ports is found', async () => {
+  await withMock({ apis: ['openai'] }, async (second) => {
+    const out = await discoverLocal(net, { ports: [mock.port, await freePort(), second.port] });
+    assert.deepEqual(
+      out.found.map((e) => [e.baseUrl, e.style]),
+      [
+        [mock.url, 'ollama'],
+        [second.url, 'openai'],
+      ],
+    );
+    assert.equal(out.probed.length, 3);
+  });
+});
+
+test('the OpenAI model list marks cloud models too', async () => {
+  const models = await createProvider({ baseUrl: mock.url, style: 'openai', flavor: 'openai' }, net).listModels();
+  assert.equal(models.find((m) => m.id === 'gpt-oss:120b-cloud')?.remote, true);
+  assert.equal(models.find((m) => m.id === 'mock-coder:7b')?.remote, false);
 });
 
 test('the Ollama model list marks cloud models', async () => {
@@ -184,6 +279,19 @@ for (const style of ['ollama', 'openai', 'anthropic'] as const) {
     assert.ok(isNoToolsError(last.type === 'done' ? last.message : ''), last.type === 'done' ? last.message : '');
   });
 }
+
+test('"no tools" answers are recognized in the wording of each server', () => {
+  for (const message of [
+    'registry.ollama.ai/library/gemma:2b does not support tools',
+    'HTTP 400: "auto" tool choice requires --enable-auto-tool-choice and --tool-call-parser to be set',
+    'Tools are not supported for this model.',
+  ]) {
+    assert.ok(isNoToolsError(message), message);
+  }
+  for (const message of ["The model 'm1' does not exist.", "This model's maximum context length is 32768 tokens.", 'Invalid API key', undefined]) {
+    assert.ok(!isNoToolsError(message), String(message));
+  }
+});
 
 for (const style of ['openai', 'anthropic'] as const) {
   test(`${style}: broken argument JSON stays raw for the validator`, async () => {

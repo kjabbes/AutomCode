@@ -2,21 +2,22 @@
 
 A coding agent for VS Code that runs against your own LLM server. It can read your code, plan changes, edit files and run commands. Every step waits for your approval unless you switch it to Auto.
 
-**Status: Phase 3 of 5.** The agent works: pinning, the 8 tools, diffs with Apply and Undo, and Manual or Auto with a command policy. So far it has been tested against a mock server; tests with real models come next. Transcripts and the context line follow in Phase 4 (see [ARCHITECTURE.md](ARCHITECTURE.md#22-phases-and-acceptance)). There is no packaged release yet.
+**Status: Phase 3b of 5.** The agent works: pinning, the 8 tools, diffs with Apply and Undo, Manual or Auto with a command policy, and several LLM servers with a model per mode. So far it has been tested against a mock server; tests with real models come next. Transcripts and the context line follow in Phase 4 (see [ARCHITECTURE.md](ARCHITECTURE.md#22-phases-and-acceptance)). There is no packaged release yet.
 
 ## Privacy
 - **No telemetry.** AutomCode contains no analytics, crash reporting, update checks or cloud fallback. There is no telemetry code at all, so there is nothing to switch off.
 - **Network guard.** Every request goes through one guarded function.
   - localhost is always allowed.
-  - LAN hosts are allowed only after you add them to an allowlist.
-  - Public hosts are allowed only when allowlisted and over HTTPS. While one is in use, the header shows a permanent "Remote" marker.
+  - LAN hosts are allowed only when you set them up as a server or add them to an allowlist.
+  - Public hosts are allowed the same way, and only over HTTPS. While one is in use, the header shows a permanent "Remote" marker.
   - Everything else is blocked.
 - **Isolated chat view.** The webview has no network access at all: no CDNs, no web fonts, no remote scripts.
 - **Secrets stay out.** `.env` files, keys and certificates reach the model only after you say yes. Values that look like keys or passwords are masked in everything the model sees: file contents, search hits and command output. The session transcript (Phase 4) is masked the same way.
 
 ## Features
 Available now:
-- **Servers.** Ollama, LM Studio, llama.cpp and other OpenAI-compatible or Anthropic-Messages-compatible servers, found automatically on startup. Models that would run in a provider's cloud are hidden and refused.
+- **Servers.** Ollama, LM Studio, llama.cpp, vLLM and other OpenAI-compatible or Anthropic-Messages-compatible servers. Servers on this PC are found automatically, and any other server takes one settings entry. Models that would run in a provider's cloud are hidden and refused.
+- **A model per mode.** Several servers can be connected at once, and each mode can use its own model, for example a large model for plans and a fast one for building. The header always shows which server and model answer.
 - **Chat.** A calm sidebar chat in light and dark with three modes: Ask, Plan and Build. Replies stream in and can be stopped at any time.
 - **Focus.** Pin files and folders with `@`, or with **Add to Chat** in the Explorer or an editor tab. The model gets a tree of each pinned folder and works inside the focus. Anything outside it needs your OK.
 - **Tools.** The model reads, lists and searches files, asks you questions, edits, creates and deletes files, and runs commands. Each step shows as one quiet row you can open.
@@ -25,8 +26,27 @@ Available now:
 - **Plans.** A plan written in Plan mode ends with a "Build this plan" card.
 
 Planned:
-- **Several servers (Phase 3b).** A model per job, for example a large model for plans and a fast one for building.
 - **Records (Phase 4).** Each session is written to a Markdown transcript, and a handoff document can be generated for the next session.
+
+## Use your own server
+Servers on this PC are found automatically: Ollama (11434), LM Studio (1234) and llama.cpp (9931, 8080).
+
+For any other server, add one entry to your user settings: the URL from the server's docs, and the model.
+
+```jsonc
+"automcode.servers": [
+  { "url": "https://llm.example.com/v1/chat/completions", "model": "my-model" }
+]
+```
+
+You can also run **AutomCode: Add LLM Server**. It asks for the URL, checks the server, offers its models and writes the entry for you.
+- **API key:** if the server needs one, AutomCode asks for it. The key is kept in VS Code's secret storage, never in the settings.
+- **Nothing else to set:** a configured server needs no other setting.
+- **Only listed servers:** once the list has an entry, AutomCode stops searching this PC and uses only the listed servers. Add LLM Server copies the servers it found into the list first.
+- **Safety:** `automcode.servers` is a user setting, so a workspace can't add servers, and public hosts must use https.
+- **More servers** go into the same list. `automcode.models` chooses a model per mode, for example `{ "plan": "gpu" }` to plan with the server named `gpu`.
+
+Section 8 of [ARCHITECTURE.md](ARCHITECTURE.md#8-llm-providers-and-discovery) explains what AutomCode reads from the URL, how servers are named and how a model is chosen.
 
 ## Try it from source
 You need Node.js 20 or later and VS Code 1.95 or later.
@@ -60,7 +80,9 @@ You need Node.js 20 or later and VS Code 1.95 or later.
 
    Edits, deletes and commands need Build mode. The model `mock-notools:1b` has no tool support, so you can see how AutomCode chats with such a model.
 
-To use a real server, choose **Run AutomCode** instead. AutomCode probes Ollama (11434), LM Studio (1234) and llama.cpp (9931, 8080) on this PC. For a server elsewhere, set `automcode.server.url` and add the host to `automcode.network.allowedHosts`. Both are user settings: a workspace can't change them. If the server needs a key, run **AutomCode: Set API Key**. The key is kept in VS Code's secret storage.
+6. To try several servers, start **Run AutomCode (two mock servers)** instead. A second test server starts on port 1234 with the models `big-coder:30b` and `mock-planner:14b`, and AutomCode finds both. Set `"automcode.models": { "plan": "mock-planner:14b" }` in the test window's workspace settings: Plan replies then come from the second server, and the header shows it.
+
+To use a real server, choose **Run AutomCode** and set it up as described in [Use your own server](#use-your-own-server).
 
 If Ollama is already running on port 11434, the test server doesn't start and AutomCode talks to Ollama.
 

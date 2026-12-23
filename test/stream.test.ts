@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { normalizeBaseUrl } from '../src/providers/http';
 import { readLines, readNdjson, readSse } from '../src/providers/stream';
 import { stripThinking } from '../src/shared/think';
 
@@ -44,12 +43,6 @@ test('readSse handles events, comments and multi-line data', async () => {
     { event: undefined, data: 'line1\nline2' },
     { event: undefined, data: '[DONE]' },
   ]);
-});
-
-test('normalizeBaseUrl', () => {
-  assert.equal(normalizeBaseUrl('localhost:1234'), 'http://localhost:1234');
-  assert.equal(normalizeBaseUrl(' http://box:8000/v1/ '), 'http://box:8000');
-  assert.equal(normalizeBaseUrl('https://llm.example.com/'), 'https://llm.example.com');
 });
 
 test('stripThinking hides complete and unfinished think blocks', () => {

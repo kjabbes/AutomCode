@@ -6,6 +6,8 @@ import { HostToView, Mode, Pin, ServerStatus, ThreadItem, ViewToHost } from './p
 
 export interface ViewActions {
   selectModel(): Promise<void>;
+  addServer(): Promise<void>;
+  setApiKey(): Promise<void>;
   openSettings(): Promise<void>;
   openLink(url: string): Promise<void>;
   openDiff(id: string): Promise<void>;
@@ -68,7 +70,7 @@ export class ChatView implements vscode.WebviewViewProvider, SessionEvents {
           busy: this.session.busy,
           pins: this.session.pinList,
           auto: this.session.auto,
-          toolsNote: this.session.toolsNote(),
+          toolsNotes: this.session.toolsNotes(),
         });
         break;
       case 'send':
@@ -88,6 +90,12 @@ export class ChatView implements vscode.WebviewViewProvider, SessionEvents {
         break;
       case 'findServer':
         void this.session.findServer();
+        break;
+      case 'addServer':
+        void this.actions.addServer();
+        break;
+      case 'setApiKey':
+        void this.actions.setApiKey();
         break;
       case 'openSettings':
         void this.actions.openSettings();
@@ -160,7 +168,7 @@ export class ChatView implements vscode.WebviewViewProvider, SessionEvents {
   mode(mode: Mode): void {
     this.post({ type: 'mode', mode });
   }
-  toolsNote(note: string | undefined): void {
-    this.post({ type: 'toolsNote', note });
+  toolsNotes(notes: Partial<Record<Mode, string>>): void {
+    this.post({ type: 'toolsNotes', notes });
   }
 }

@@ -1,7 +1,19 @@
 import { NetFetch } from '../net/guard';
-import { finish, joinUrl, requestJson, streamLines } from './http';
+import { finish, requestJson, streamLines } from './http';
 import { readSse } from './stream';
-import { argsObject, ChatMessage, ChatRequest, Endpoint, ModelInfo, parseArgs, Provider, ProviderError, StreamEvent } from './types';
+import {
+  apiUrl,
+  argsObject,
+  ChatMessage,
+  ChatRequest,
+  Endpoint,
+  isCloudModelName,
+  ModelInfo,
+  parseArgs,
+  Provider,
+  ProviderError,
+  StreamEvent,
+} from './types';
 
 const API_VERSION = '2023-06-01';
 const MAX_TOKENS = 4096;
@@ -57,11 +69,11 @@ export class AnthropicProvider implements Provider {
   }
 
   async listModels(signal?: AbortSignal): Promise<ModelInfo[]> {
-    const data = await requestJson<{ data?: { id?: string }[] }>(this.net, joinUrl(this.endpoint.baseUrl, '/v1/models'), {
+    const data = await requestJson<{ data?: { id?: string }[] }>(this.net, apiUrl(this.endpoint, '/models'), {
       headers: this.headers(),
       signal,
     });
-    return (data.data ?? []).filter((m) => m.id).map((m) => ({ id: m.id as string, remote: false }));
+    return (data.data ?? []).filter((m) => m.id).map((m) => ({ id: m.id as string, remote: isCloudModelName(m.id as string) }));
   }
 
   async supportsTools(): Promise<boolean | undefined> {
@@ -74,7 +86,7 @@ export class AnthropicProvider implements Provider {
 
   private async *stream(req: ChatRequest, signal: AbortSignal): AsyncGenerator<StreamEvent> {
     const lines = streamLines(this.net, {
-      url: joinUrl(this.endpoint.baseUrl, '/v1/messages'),
+      url: apiUrl(this.endpoint, '/messages'),
       headers: this.headers(),
       signal,
       idleMs: req.idleMs,

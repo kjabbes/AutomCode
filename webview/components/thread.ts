@@ -240,6 +240,8 @@ export class Thread {
       if (thinking && !text.trim()) foot.append(h('span', { class: 'meta' }, 'Thinking…'));
       return;
     }
+    // a mode with its own model names it, so a plan from another model is easy to tell apart
+    if (m.routed && m.model) foot.append(h('span', { class: 'meta', title: `Written by ${m.model}${m.server ? ` on ${m.server}` : ''}` }, m.server ? `${m.model} · ${m.server}` : m.model));
     if (m.status === 'stopped') foot.append(h('span', { class: 'meta' }, 'Stopped'));
     if (m.status === 'done' && !text.trim()) foot.append(h('span', { class: 'meta' }, 'The model sent an empty reply.'));
     if (m.note) foot.append(h('span', { class: 'meta' }, m.note));

@@ -6,10 +6,11 @@ import { walk } from './context/tree';
 import { pruneCheckpoints } from './edits/checkpoints';
 import { ApiKeyStore } from './keys';
 import { createGuardedFetch } from './net/guard';
-import { normalizeBaseUrl } from './providers/http';
+import { allowedHostsFor } from './providers/servers';
 import { readSettings, readWorkspace } from './settings';
 import type { HostHooks } from './tools/execute';
 import { DiffDocs } from './ui/diffDocs';
+import { addServer, clearApiKey, selectModel, ServerCommandDeps, setApiKey } from './ui/serverCommands';
 import { ChatView } from './ui/view';
 
 const samePath = (a: string, b: string): boolean => isInside(a, b) && isInside(b, a);
@@ -17,7 +18,8 @@ const samePath = (a: string, b: string): boolean => isInside(a, b) && isInside(b
 export function activate(context: vscode.ExtensionContext): void {
   const log = vscode.window.createOutputChannel('AutomCode', { log: true });
   const keys = new ApiKeyStore(context.secrets);
-  const net = createGuardedFetch(() => readSettings().allowedHosts);
+  // configured servers count as allowed: they are machine-scoped user settings, like the allowlist
+  const net = createGuardedFetch(() => allowedHostsFor(readSettings()));
   const storageDir = context.globalStorageUri.fsPath;
   const session = new ChatSession({
     net,
@@ -33,6 +35,7 @@ export function activate(context: vscode.ExtensionContext): void {
   const openSettings = async (): Promise<void> => {
     await vscode.commands.executeCommand('workbench.action.openSettings', '@ext:kjabbes.automcode');
   };
+  const servers: ServerCommandDeps = { session, keys, openSettings };
   const focusView = async (): Promise<void> => {
     await vscode.commands.executeCommand(`${ChatView.viewId}.focus`);
   };
@@ -71,7 +74,9 @@ export function activate(context: vscode.ExtensionContext): void {
   };
 
   const view = new ChatView(context.extensionUri, session, {
-    selectModel: () => selectModel(session, openSettings),
+    selectModel: () => selectModel(servers),
+    addServer: () => addServer(servers),
+    setApiKey: () => setApiKey(servers),
     openSettings,
     openLink,
     openDiff,
@@ -90,10 +95,11 @@ export function activate(context: vscode.ExtensionContext): void {
       session.newChat();
       await focusView();
     }),
-    vscode.commands.registerCommand('automcode.selectModel', () => selectModel(session, openSettings)),
+    vscode.commands.registerCommand('automcode.selectModel', () => selectModel(servers)),
     vscode.commands.registerCommand('automcode.findServer', () => session.findServer()),
-    vscode.commands.registerCommand('automcode.setApiKey', () => setApiKey(session, keys)),
-    vscode.commands.registerCommand('automcode.clearApiKey', () => clearApiKey(session, keys)),
+    vscode.commands.registerCommand('automcode.addServer', () => addServer(servers)),
+    vscode.commands.registerCommand('automcode.setApiKey', () => setApiKey(servers)),
+    vscode.commands.registerCommand('automcode.clearApiKey', () => clearApiKey(servers)),
     vscode.commands.registerCommand('automcode.addToChat', async (uri?: vscode.Uri, uris?: vscode.Uri[]) => {
       const picked = uris?.length ? uris : uri ? [uri] : vscode.window.activeTextEditor ? [vscode.window.activeTextEditor.document.uri] : [];
       const files = picked.filter((u) => u.scheme === 'file').map((u) => u.fsPath);
@@ -108,16 +114,16 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand('automcode.applyEdit', decideFromEditor('apply')),
     vscode.commands.registerCommand('automcode.rejectEdit', decideFromEditor('reject')),
     vscode.workspace.onDidChangeConfiguration((e) => {
-      if (e.affectsConfiguration('automcode.server') || e.affectsConfiguration('automcode.network')) {
+      if (['automcode.servers', 'automcode.server', 'automcode.network'].some((k) => e.affectsConfiguration(k))) {
         void session.findServer();
-      } else if (e.affectsConfiguration('automcode.model')) {
-        void session.setModel(readSettings().model);
+      } else if (e.affectsConfiguration('automcode.model') || e.affectsConfiguration('automcode.models')) {
+        void session.reroute();
       }
-      if (e.affectsConfiguration('automcode.agent.textToolFallback')) session.refreshToolsNote();
+      if (e.affectsConfiguration('automcode.agent.textToolFallback')) session.refreshToolsNotes();
       if (e.affectsConfiguration('automcode.appearance')) view.postAppearance();
     }),
-    vscode.workspace.onDidChangeWorkspaceFolders(() => session.refreshToolsNote()),
-    vscode.workspace.onDidGrantWorkspaceTrust(() => session.refreshToolsNote()),
+    vscode.workspace.onDidChangeWorkspaceFolders(() => session.refreshToolsNotes()),
+    vscode.workspace.onDidGrantWorkspaceTrust(() => session.refreshToolsNotes()),
   );
 
   void pruneCheckpoints(storageDir).catch((e: unknown) => log.warn(`Couldn't clean up old checkpoints: ${String(e)}`));
@@ -244,68 +250,6 @@ async function showFocus(session: ChatSession): Promise<void> {
     if (st && st.type & vscode.FileType.Directory) await vscode.commands.executeCommand('revealInExplorer', uri);
     else if (st) await vscode.window.showTextDocument(uri, { preview: true });
   }
-}
-
-type ModelItem = vscode.QuickPickItem & { modelId?: string; cloud?: boolean; action?: 'find' | 'settings' };
-
-async function selectModel(session: ChatSession, openSettings: () => Promise<void>): Promise<void> {
-  const status = session.status;
-  const items: ModelItem[] = session.models.map((m) => ({
-    label: m.remote ? `$(cloud) ${m.id}` : m.id,
-    description: m.id === session.currentModel ? 'in use' : m.detail,
-    detail: m.remote ? "Runs in the cloud, so AutomCode won't use it." : undefined,
-    modelId: m.id,
-    cloud: m.remote,
-  }));
-  if (items.length > 0) items.push({ label: '', kind: vscode.QuickPickItemKind.Separator });
-  items.push(
-    { label: '$(refresh) Find LLM server again', action: 'find' },
-    { label: '$(gear) Open AutomCode settings', action: 'settings' },
-  );
-  const pick = await vscode.window.showQuickPick(items, {
-    title: 'AutomCode: Select Model',
-    placeHolder: status.host ? `Models on ${status.host}` : 'No LLM server connected',
-  });
-  if (!pick) return;
-  if (pick.action === 'find') return session.findServer();
-  if (pick.action === 'settings') return openSettings();
-  if (pick.cloud) {
-    void vscode.window.showWarningMessage(`${pick.modelId} runs in the cloud. AutomCode only uses models that run on your server.`);
-    return;
-  }
-  if (pick.modelId) {
-    await vscode.workspace.getConfiguration('automcode').update('model', pick.modelId, vscode.ConfigurationTarget.Global);
-  }
-}
-
-async function setApiKey(session: ChatSession, keys: ApiKeyStore): Promise<void> {
-  const configured = readSettings().serverUrl;
-  const base = session.endpoint?.baseUrl ?? (configured ? normalizeBaseUrl(configured) : undefined);
-  if (!base) {
-    void vscode.window.showErrorMessage('Set automcode.server.url first, or connect to a server, then set its key.');
-    return;
-  }
-  const key = await vscode.window.showInputBox({
-    title: `AutomCode: API key for ${base}`,
-    prompt: "Kept in VS Code's secret storage and sent only to this server.",
-    password: true,
-    ignoreFocusOut: true,
-  });
-  if (!key?.trim()) return;
-  await keys.set(base, key.trim());
-  await session.findServer();
-}
-
-async function clearApiKey(session: ChatSession, keys: ApiKeyStore): Promise<void> {
-  const stored = Object.keys(await keys.all());
-  if (stored.length === 0) {
-    void vscode.window.showInformationMessage('No API keys are stored.');
-    return;
-  }
-  const base = await vscode.window.showQuickPick(stored, { title: 'AutomCode: Clear API Key' });
-  if (!base) return;
-  await keys.delete(base);
-  await session.findServer();
 }
 
 async function openLink(url: string): Promise<void> {

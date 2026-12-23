@@ -127,7 +127,7 @@ export function checkUrl(input: string | URL, allowedHosts: readonly string[]): 
       ok: false,
       kind,
       host,
-      reason: `${host} isn't in automcode.network.allowedHosts, so AutomCode won't contact it.`,
+      reason: `${host} isn't a configured server or in automcode.network.allowedHosts, so AutomCode won't contact it.`,
     };
   }
   if (kind === 'remote' && url.protocol !== 'https:') {

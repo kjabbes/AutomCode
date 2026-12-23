@@ -1,6 +1,14 @@
-import type { Pin, ServerStatus } from '../../src/ui/protocol';
+import type { Mode, ModelRoute, Pin, ServerStatus } from '../../src/ui/protocol';
 import { h, setHidden } from '../dom';
 import { icon } from '../icons';
+
+const MODE_LABEL: Record<Mode, string> = { ask: 'Ask', plan: 'Plan', build: 'Build' };
+
+/** The route of the mode; a status without routes (no model) still names its server. */
+function routeOf(s: ServerStatus, mode: Mode): (Partial<ModelRoute> & { model?: string }) | undefined {
+  if (s.state !== 'connected') return undefined;
+  return s.routes?.[mode] ?? { server: s.server, host: s.host, kind: s.kind, flavor: s.flavor, model: s.model };
+}
 
 export interface HeaderActions {
   onStatus(): void;
@@ -32,29 +40,41 @@ export function createHeader(actions: HeaderActions) {
   );
   const el = h('header', { class: 'hdr' }, status, h('div', { class: 'hdr-actions' }, focus, newChat));
 
-  function update(s: ServerStatus): void {
-    const remote = s.state === 'connected' && s.kind === 'remote';
+  /** Shows the server and model of the current mode; the Remote marker stays while a public host is in use. */
+  function update(s: ServerStatus, mode: Mode): void {
+    const r = routeOf(s, mode);
+    const remote = r?.kind === 'remote';
     status.classList.toggle('remote', remote);
+    dot.className = 'dot';
     setHidden(globe, !remote);
     setHidden(dot, remote);
-    dot.className = 'dot';
     model.textContent = '';
 
     if (s.state === 'searching') {
       dot.classList.add('pulse');
       label.textContent = 'Looking for a server…';
       status.title = 'Searching for an LLM server';
-    } else if (s.state === 'offline') {
+    } else if (s.state === 'offline' || !r) {
       label.textContent = 'No server';
       status.title = 'No LLM server found. Click to search again or open the settings.';
-    } else if (remote) {
-      label.textContent = `Remote · ${s.host ?? ''}`;
-      status.title = `${s.model ?? 'No model'} on ${s.host}. This server is outside your network.`;
     } else {
-      dot.classList.add(s.model ? 'ok' : 'warn');
-      label.textContent = s.kind === 'lan' ? 'LAN · ' : 'Local · ';
-      model.textContent = s.model ?? 'no model';
-      status.title = `${s.model ?? 'No model'} on ${s.host} (${s.flavor}). Click to change the model.`;
+      const kind = r.kind === 'lan' ? 'LAN' : 'Local';
+      // with several servers the name tells them apart, unless it only repeats the kind ("local")
+      const several = (s.servers?.total ?? 1) > 1;
+      const name = several && r.server && r.server.toLowerCase() !== kind.toLowerCase() ? `${r.server} · ` : '';
+      dot.classList.add(r.model && !r.note ? 'ok' : 'warn');
+      label.textContent = remote ? `Remote · ${r.host ?? ''} · ` : `${kind} · ${name}`;
+      model.textContent = r.model ?? 'no model';
+      const where = [r.server && r.server !== r.host ? r.server : '', r.host, r.flavor].filter(Boolean).join(', ');
+      status.title = [
+        `${MODE_LABEL[mode]}: ${r.model ?? 'no model'} on ${where}.`,
+        r.routed ? `${MODE_LABEL[mode]} mode has its own model (automcode.models).` : '',
+        r.note ?? '',
+        remote ? 'This server is outside your network.' : '',
+        'Click to change the model.',
+      ]
+        .filter(Boolean)
+        .join(' ');
     }
     status.setAttribute('aria-label', `${label.textContent}${model.textContent}. Choose a model.`);
   }

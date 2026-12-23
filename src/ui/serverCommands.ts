@@ -1,0 +1,307 @@
+import * as vscode from 'vscode';
+import type { ChatSession, ServerSummary } from '../chat/session';
+import type { ApiKeyStore } from '../keys';
+import { checkUrl, createGuardedFetch } from '../net/guard';
+import { createProvider, probeServer, ProbeOutcome, ProbeTarget } from '../providers/discovery';
+import { allowedHostsFor, MODES, parseServerUrl, readServers, resolveRef, ServerView } from '../providers/servers';
+import type { ModelInfo } from '../providers/types';
+import { readSettings } from '../settings';
+import type { Mode } from './protocol';
+
+export interface ServerCommandDeps {
+  session: ChatSession;
+  keys: ApiKeyStore;
+  openSettings(): Promise<void>;
+}
+
+const MODE_LABEL: Record<Mode, string> = { ask: 'Ask', plan: 'Plan', build: 'Build' };
+
+const config = (): vscode.WorkspaceConfiguration => vscode.workspace.getConfiguration('automcode');
+
+function viewsOf(list: ServerSummary[]): ServerView[] {
+  return list.map((s) => ({ name: s.name, connected: s.connected, model: s.model, models: s.models, listed: s.listed }));
+}
+
+type ModelItem = vscode.QuickPickItem & {
+  server?: ServerSummary;
+  modelId?: string;
+  cloud?: boolean;
+  action?: 'find' | 'settings' | 'add' | 'key';
+};
+
+/** The header's picker: the models of every server, grouped by server. Picking one sets the default. */
+export async function selectModel(d: ServerCommandDeps): Promise<void> {
+  const status = d.session.status;
+  const list = d.session.serverList;
+  const several = list.length > 1;
+  const routes = status.routes ?? {};
+  const tags = (server: string, model: string): string[] => {
+    const out = status.server === server && status.model === model ? ['default'] : [];
+    for (const mode of MODES) {
+      const r = routes[mode];
+      if (r?.routed && r.server === server && r.model === model) out.push(MODE_LABEL[mode]);
+    }
+    return out;
+  };
+
+  const items: ModelItem[] = [];
+  for (const s of list) {
+    if (several) items.push({ label: `${s.name} · ${s.kind === 'remote' ? `Remote · ${s.host}` : s.host}`, kind: vscode.QuickPickItemKind.Separator });
+    if (!s.connected) {
+      items.push(
+        s.needsKey
+          ? { label: `$(key) Set the API key for ${s.name}`, detail: s.problem, action: 'key', server: s }
+          : { label: `$(warning) ${s.name} isn't connected`, detail: s.problem, action: 'find', server: s },
+      );
+      continue;
+    }
+    const models: ModelInfo[] = [...s.models];
+    if (s.model && !models.some((m) => m.id === s.model)) models.unshift({ id: s.model, remote: false, detail: 'set in automcode.servers' });
+    if (models.length === 0) {
+      items.push({ label: '$(info) No model list', detail: `Name the model as "model" in the automcode.servers entry of ${s.name}.`, action: 'settings' });
+    }
+    for (const m of models) {
+      const t = tags(s.name, m.id);
+      items.push({
+        label: m.remote ? `$(cloud) ${m.id}` : m.id,
+        description: t.length ? t.join(' · ') : m.detail,
+        detail: m.remote ? "Runs in the cloud, so AutomCode won't use it." : undefined,
+        server: s,
+        modelId: m.id,
+        cloud: m.remote,
+      });
+    }
+  }
+  if (items.length > 0) items.push({ label: '', kind: vscode.QuickPickItemKind.Separator });
+  items.push(
+    { label: '$(add) Add LLM server…', action: 'add' },
+    { label: '$(refresh) Find LLM servers again', action: 'find' },
+    { label: '$(gear) Open AutomCode settings', action: 'settings' },
+  );
+  const routed = MODES.some((m) => routes[m]?.routed);
+  const pick = await vscode.window.showQuickPick(items, {
+    title: 'AutomCode: Select Model',
+    placeHolder: list.length === 0 ? 'No LLM server connected' : `The default model for every mode${routed ? ' without its own in automcode.models' : ''}`,
+    matchOnDescription: true,
+  });
+  if (!pick) return;
+  if (pick.action === 'add') return addServer(d);
+  if (pick.action === 'key') return setApiKey(d, pick.server);
+  if (pick.action === 'find') return d.session.findServer();
+  if (pick.action === 'settings') return d.openSettings();
+  if (pick.cloud) {
+    void vscode.window.showWarningMessage(`${pick.modelId} runs in the cloud. AutomCode only uses models that run on your server.`);
+    return;
+  }
+  if (pick.server && pick.modelId) await setDefault(list, pick.server, pick.modelId);
+}
+
+/**
+ * Writes automcode.model: the model name when that finds this server, else the server's name
+ * when this is its model. A model name always means the first server that has it.
+ */
+async function setDefault(list: ServerSummary[], server: ServerSummary, model: string): Promise<void> {
+  const views = viewsOf(list);
+  const index = list.indexOf(server);
+  const byModel = resolveRef(model, views);
+  const byName = resolveRef(server.name, views);
+  let value = model;
+  if (!(byModel.ok && byModel.index === index) && byName.ok && byName.index === index && byName.model === model) value = server.name;
+  else if (!(byModel.ok && byModel.index === index)) {
+    const first = byModel.ok ? list[byModel.index].name : 'another server';
+    void vscode.window.showInformationMessage(
+      `${model} is also on ${first}, which comes first in automcode.servers, so AutomCode uses that copy. To use the one on ${server.name}, set "model": "${model}" in its entry, then choose ${server.name} again.`,
+    );
+  }
+  const c = config();
+  const target = c.inspect<string>('model')?.workspaceValue !== undefined ? vscode.ConfigurationTarget.Workspace : vscode.ConfigurationTarget.Global;
+  await c.update('model', value, target);
+}
+
+async function askKey(name: string, host: string): Promise<string | undefined> {
+  const key = await vscode.window.showInputBox({
+    title: `AutomCode: API key for ${name === host ? host : `${name} (${host})`}`,
+    prompt: "Kept in VS Code's secret storage and sent only to this server.",
+    password: true,
+    ignoreFocusOut: true,
+  });
+  return key?.trim() || undefined;
+}
+
+/** Stores a key for a server: the one that asked for it, the only one, or the one you pick. */
+export async function setApiKey(d: ServerCommandDeps, preferred?: ServerSummary): Promise<void> {
+  const list = d.session.serverList;
+  let target = preferred;
+  if (!target) {
+    const needing = list.filter((s) => s.needsKey);
+    if (needing.length === 1) target = needing[0];
+    else if (list.length === 1) target = list[0];
+    else if (list.length === 0) {
+      const choice = await vscode.window.showInformationMessage('No LLM server is set up yet. Add one; AutomCode asks for its key if it needs one.', 'Add LLM Server');
+      if (choice) await addServer(d);
+      return;
+    } else {
+      const pick = await vscode.window.showQuickPick(
+        list.map((s) => ({ label: s.name, description: s.host, detail: s.needsKey ? 'Needs an API key' : undefined, server: s })),
+        { title: 'AutomCode: Set API Key', placeHolder: 'Which server is the key for?' },
+      );
+      if (!pick) return;
+      target = pick.server;
+    }
+  }
+  const key = await askKey(target.name, target.host);
+  if (!key) return;
+  await d.keys.set(target.baseUrl, key);
+  await d.session.findServer();
+}
+
+export async function clearApiKey(d: ServerCommandDeps): Promise<void> {
+  const stored = Object.keys(await d.keys.all());
+  if (stored.length === 0) {
+    void vscode.window.showInformationMessage('No API keys are stored.');
+    return;
+  }
+  const base = await vscode.window.showQuickPick(stored, { title: 'AutomCode: Clear API Key' });
+  if (!base) return;
+  await d.keys.delete(base);
+  await d.session.findServer();
+}
+
+function connecting<T>(host: string, task: () => Promise<T>): Thenable<T> {
+  return vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: `AutomCode: connecting to ${host}…` }, task);
+}
+
+type UseItem = vscode.QuickPickItem & { use: 'default' | Mode | 'none' };
+
+/**
+ * Asks for a URL (as the server's docs give it), the API key if the server wants one, and the model,
+ * then adds the server to automcode.servers. Nothing is written before the last step.
+ */
+export async function addServer(d: ServerCommandDeps): Promise<void> {
+  const title = 'AutomCode: Add LLM Server';
+  const raw = await vscode.window.showInputBox({
+    title,
+    prompt: "The server's URL as its docs give it. AutomCode works out the API from it.",
+    placeHolder: 'http://127.0.0.1:11434 or https://llm.example.com/v1/chat/completions',
+    ignoreFocusOut: true,
+    validateInput: (v) => {
+      if (!v.trim()) return undefined;
+      const r = parseServerUrl(v);
+      return 'error' in r ? r.error : undefined;
+    },
+  });
+  const url = raw?.trim();
+  if (!url) return;
+  const location = parseServerUrl(url);
+  if ('error' in location) return;
+  const host = new URL(location.baseUrl).host;
+
+  const s = readSettings();
+  // the URL was typed in for this, so the guard lets its host through; https for public hosts still applies
+  const allowed = [...allowedHostsFor(s), location.baseUrl];
+  const blocked = checkUrl(location.baseUrl, allowed);
+  if (!blocked.ok) {
+    void vscode.window.showErrorMessage(blocked.reason ?? `AutomCode won't contact ${host}.`);
+    return;
+  }
+  const net = createGuardedFetch(() => allowed);
+  const target: ProbeTarget = { baseUrl: location.baseUrl, apiPrefix: location.apiPrefix, apiStyle: location.style ?? 'auto', styleFixed: false };
+  let key: string | undefined = (await d.keys.all())[location.baseUrl];
+  let probe: ProbeOutcome = await connecting(host, () => probeServer(net, target, { key }));
+  let newKey = false;
+  if (probe.needsKey) {
+    const entered = await askKey(host, host);
+    if (!entered) return;
+    key = entered;
+    probe = await connecting(host, () => probeServer(net, target, { key }));
+    if (probe.endpoint) {
+      await d.keys.set(location.baseUrl, entered);
+      newKey = true;
+    }
+  }
+
+  let models: ModelInfo[] = [];
+  if (probe.endpoint) {
+    const endpoint = probe.endpoint;
+    models = await createProvider(endpoint, net, key)
+      .listModels(AbortSignal.timeout(5000))
+      .catch(() => []);
+  } else if (probe.needsKey) {
+    void vscode.window.showErrorMessage(`${probe.problem ?? `${host} refused the key.`} Nothing was added.`);
+    return;
+  } else {
+    const choice = await vscode.window.showWarningMessage(`${probe.problem ?? `${host} didn't answer.`} Add it anyway?`, { modal: true }, 'Add Anyway');
+    if (choice !== 'Add Anyway') return;
+  }
+
+  const local = models.filter((m) => !m.remote);
+  let model: string | undefined;
+  if (local.length > 0) {
+    const pick = await vscode.window.showQuickPick([...local.map((m) => ({ label: m.id, description: m.detail, id: m.id })), { label: 'Decide later', description: 'use the first model the server lists', id: '' }], {
+      title,
+      placeHolder: `Which model should AutomCode use on ${host}?`,
+      ignoreFocusOut: true,
+    });
+    if (!pick) return;
+    model = pick.id || undefined;
+  } else {
+    const typed = await vscode.window.showInputBox({
+      title,
+      prompt: `${probe.endpoint ? `${host} didn't list its models.` : `${host} isn't answering now.`} Enter the model name as the server's docs give it.`,
+      placeHolder: 'Model name',
+      ignoreFocusOut: true,
+    });
+    if (typed === undefined) return;
+    model = typed.trim() || undefined;
+  }
+
+  // what is there so far; with nothing configured, keep the servers that work now
+  const c = config();
+  const stored = c.inspect<unknown[]>('servers')?.globalValue;
+  let entries: unknown[] = Array.isArray(stored) ? [...stored] : [];
+  let fromServerUrl = false;
+  if (entries.length === 0 && d.session.serverSource === 'discover') {
+    entries = d.session.serverList.filter((x) => x.connected).map((x) => ({ url: x.baseUrl, name: x.name }));
+  } else if (entries.length === 0 && d.session.serverSource === 'url' && s.serverUrl) {
+    entries = [{ url: s.serverUrl, ...(s.apiStyle !== 'auto' ? { apiStyle: s.apiStyle } : {}) }];
+    fromServerUrl = true;
+  }
+  const before = readServers({ servers: entries, serverUrl: '', apiStyle: 'auto' }).entries;
+  const same = before.find((e) => e.baseUrl === location.baseUrl && e.apiPrefix === location.apiPrefix && e.model === model);
+  if (same) {
+    // adding it again is how some people fix a refused key, so the new key counts
+    if (newKey) await d.session.findServer();
+    void vscode.window.showInformationMessage(`This server is already in automcode.servers as ${same.name}.${newKey ? ' Its new API key is stored.' : ''}`);
+    return;
+  }
+  const added = readServers({ servers: [...entries, { url, model }], serverUrl: '', apiStyle: 'auto' }).entries.at(-1);
+  const name = added?.name ?? host;
+
+  let use: UseItem['use'] = 'default';
+  if (before.length > 0) {
+    const options: UseItem[] = [
+      { label: 'Every mode', description: 'make it the default', use: 'default' },
+      ...MODES.map((m): UseItem => ({ label: `${MODE_LABEL[m]} mode`, description: 'the other modes keep their model', use: m })),
+      { label: 'Only add it', description: 'choose it later in the model picker', use: 'none' },
+    ];
+    const pick = await vscode.window.showQuickPick(options, { title, placeHolder: `Which modes should use ${model ?? name}?`, ignoreFocusOut: true });
+    if (!pick) return;
+    use = pick.use;
+  }
+
+  const entry: Record<string, string> = { url };
+  if (model) entry.model = model;
+  entry.name = name;
+  await c.update('servers', [...entries, entry], vscode.ConfigurationTarget.Global);
+  if (fromServerUrl) {
+    await c.update('server.url', undefined, vscode.ConfigurationTarget.Global);
+    await c.update('server.apiStyle', undefined, vscode.ConfigurationTarget.Global);
+  }
+  if (use === 'default' && before.length > 0) {
+    await c.update('model', name, vscode.ConfigurationTarget.Global);
+  } else if (use !== 'default' && use !== 'none') {
+    const current = c.inspect<Record<string, unknown>>('models')?.globalValue;
+    await c.update('models', { ...(current ?? {}), [use]: name }, vscode.ConfigurationTarget.Global);
+  }
+  void vscode.window.showInformationMessage(`Added ${name}${model ? ` with ${model}` : ''} to automcode.servers.`);
+}

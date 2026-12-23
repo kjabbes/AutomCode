@@ -16,22 +16,48 @@ export type ToolName =
   | 'delete_file'
   | 'run_command';
 
+/** Which server and model answer in a mode. */
+export interface ModelRoute {
+  /** the server's name, e.g. "local" or "gpu" */
+  server: string;
+  /** host[:port] of the server */
+  host: string;
+  kind: EndpointKind;
+  /** ollama | lmstudio | llamacpp | openai | anthropic */
+  flavor: string;
+  model: string;
+  /** the mode has its own model (automcode.models), different from the default */
+  routed?: boolean;
+  /** why this isn't the model the settings ask for */
+  note?: string;
+}
+
+/** The top-level fields describe the default model and its server. */
 export interface ServerStatus {
   state: 'searching' | 'connected' | 'offline';
   kind?: EndpointKind;
   /** host[:port] of the server */
   host?: string;
+  /** the server's name */
+  server?: string;
   /** ollama | lmstudio | llamacpp | openai | anthropic */
   flavor?: string;
   model?: string;
-  /** number of usable (local) models */
+  /** number of usable (local) models on all connected servers */
   modelCount?: number;
-  /** cloud models the server offers that AutomCode refuses */
+  /** cloud models the servers offer that AutomCode refuses */
   blockedCount?: number;
   /** base URLs that were probed (offline state) */
   probed?: string[];
-  /** a problem to show, e.g. why discovery failed or why no model is usable */
+  /** a problem to show, e.g. why no server answered or why no model is usable */
   problem?: string;
+  /** the model of each mode */
+  routes?: Partial<Record<Mode, ModelRoute>>;
+  servers?: { connected: number; total: number };
+  /** servers or entries that couldn't be used while others work */
+  warnings?: string[];
+  /** a server that answered "unauthorized", by name: the view offers to set its key */
+  needsKey?: string;
 }
 
 export type MessageStatus = 'streaming' | 'done' | 'stopped' | 'error';
@@ -51,6 +77,11 @@ export interface AssistantItem {
   mode: Mode;
   error?: string;
   note?: string;
+  /** the model that wrote it and its server */
+  model?: string;
+  server?: string;
+  /** written by a mode's own model rather than the default: the reply names it */
+  routed?: boolean;
 }
 
 export interface DiffLine {
@@ -144,8 +175,8 @@ export interface ViewState {
   busy: boolean;
   pins: Pin[];
   auto: boolean;
-  /** why tools are off or limited, if they are */
-  toolsNote?: string;
+  /** per mode: why tools are off or limited, if they are */
+  toolsNotes: Partial<Record<Mode, string>>;
 }
 
 export type HostToView =
@@ -161,7 +192,7 @@ export type HostToView =
   | { type: 'pins'; pins: Pin[] }
   | { type: 'auto'; auto: boolean }
   | { type: 'mode'; mode: Mode }
-  | { type: 'toolsNote'; note?: string };
+  | { type: 'toolsNotes'; notes: Partial<Record<Mode, string>> };
 
 export type ViewToHost =
   | { type: 'ready' }
@@ -171,6 +202,8 @@ export type ViewToHost =
   | { type: 'newChat' }
   | { type: 'selectModel' }
   | { type: 'findServer' }
+  | { type: 'addServer' }
+  | { type: 'setApiKey' }
   | { type: 'openSettings' }
   | { type: 'copy'; text: string }
   | { type: 'openLink'; url: string }

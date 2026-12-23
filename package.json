@@ -2,7 +2,7 @@
   "name": "automcode",
   "displayName": "AutomCode",
   "description": "Local-first coding agent for VS Code. Runs against your own LLM server, no telemetry.",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "publisher": "kjabbes",
   "license": "MIT",
   "repository": {
@@ -65,6 +65,11 @@
       {
         "command": "automcode.findServer",
         "title": "Find LLM Server",
+        "category": "AutomCode"
+      },
+      {
+        "command": "automcode.addServer",
+        "title": "Add LLM Server",
         "category": "AutomCode"
       },
       {
@@ -151,11 +156,80 @@
     "configuration": {
       "title": "AutomCode",
       "properties": {
+        "automcode.servers": {
+          "type": "array",
+          "default": [],
+          "scope": "machine",
+          "items": {
+            "type": "object",
+            "required": [
+              "url"
+            ],
+            "properties": {
+              "url": {
+                "type": "string",
+                "markdownDescription": "The server's address as its docs give it: `http://127.0.0.1:11434`, or a full endpoint such as `https://llm.example.com/v1/chat/completions`. AutomCode works out the API from the path."
+              },
+              "model": {
+                "type": "string",
+                "description": "Model to use on this server. Leave it out to use the first model the server lists."
+              },
+              "name": {
+                "type": "string",
+                "markdownDescription": "Short name for the header, the model picker and `#automcode.models#`. Defaults to a name from the host, such as `local` or `llm`."
+              },
+              "apiStyle": {
+                "type": "string",
+                "enum": [
+                  "auto",
+                  "ollama",
+                  "openai",
+                  "anthropic"
+                ],
+                "default": "auto",
+                "description": "Which API the server speaks, for a URL that doesn't show it."
+              },
+              "contextWindow": {
+                "type": "number",
+                "minimum": 2048,
+                "markdownDescription": "Context size for this server, instead of `#automcode.contextWindow#`."
+              },
+              "temperature": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 2,
+                "markdownDescription": "Temperature for this server, instead of `#automcode.temperature#`."
+              }
+            },
+            "additionalProperties": false
+          },
+          "markdownDescription": "LLM servers to use, in order: the first one's model is the default. One entry is enough, for example `{ \"url\": \"https://llm.example.com/v1/chat/completions\", \"model\": \"my-model\" }`. **AutomCode: Add LLM Server** writes the entry for you.\n\nServers listed here may be contacted without `#automcode.network.allowedHosts#`. Public hosts still need https and show a **Remote** marker. API keys stay in VS Code's secret storage: when a server asks for one, AutomCode offers to store it. While this list is empty, `#automcode.server.url#` is used, or AutomCode searches localhost."
+        },
+        "automcode.models": {
+          "type": "object",
+          "default": {},
+          "properties": {
+            "ask": {
+              "type": "string",
+              "description": "Server name or model name for Ask mode."
+            },
+            "plan": {
+              "type": "string",
+              "description": "Server name or model name for Plan mode."
+            },
+            "build": {
+              "type": "string",
+              "description": "Server name or model name for Build mode."
+            }
+          },
+          "additionalProperties": false,
+          "markdownDescription": "A model for a mode, instead of the default `#automcode.model#`. Each value is the name of a server in `#automcode.servers#` (its model), or a model name. `{ \"plan\": \"gpu\" }` plans with the server named gpu. A mode whose server isn't connected uses the default and says so."
+        },
         "automcode.server.url": {
           "type": "string",
           "default": "",
           "scope": "machine",
-          "markdownDescription": "Base URL of your LLM server, e.g. `http://127.0.0.1:11434`. Leave empty to search localhost ports 11434, 1234, 9931 and 8080. A host that isn't localhost must also be listed in `#automcode.network.allowedHosts#`."
+          "markdownDescription": "One LLM server, e.g. `http://127.0.0.1:11434`. Used only while `#automcode.servers#` is empty; that list can hold several. Leave both empty to search localhost ports 11434, 1234, 9931 and 8080."
         },
         "automcode.server.apiStyle": {
           "type": "string",
@@ -173,25 +247,25 @@
           ],
           "default": "auto",
           "scope": "machine",
-          "description": "Which API the server speaks."
+          "markdownDescription": "Which API the server in `#automcode.server.url#` speaks."
         },
         "automcode.model": {
           "type": "string",
           "default": "",
-          "description": "Model to use. Leave empty to use the first model the server lists."
+          "markdownDescription": "Default model for every mode: a model name, or the name of a server in `#automcode.servers#`. Leave empty to use the first server's model. The model picker sets this; `#automcode.models#` can choose another per mode."
         },
         "automcode.contextWindow": {
           "type": "number",
           "default": 32768,
           "minimum": 2048,
-          "markdownDescription": "Context size to request, in tokens. Sent as `num_ctx` to Ollama; other servers set it when they load the model."
+          "markdownDescription": "Context size to request, in tokens. Sent as `num_ctx` to Ollama; other servers set it when they load the model. A server in `#automcode.servers#` can set its own."
         },
         "automcode.temperature": {
           "type": "number",
           "default": 0.2,
           "minimum": 0,
           "maximum": 2,
-          "description": "Sampling temperature. Lower is more focused."
+          "markdownDescription": "Sampling temperature. Lower is more focused. A server in `#automcode.servers#` can set its own."
         },
         "automcode.timeoutSec": {
           "type": "number",
@@ -206,7 +280,7 @@
           },
           "default": [],
           "scope": "machine",
-          "markdownDescription": "Hosts other than localhost that AutomCode may contact, e.g. `192.168.1.20:11434` or `llm.example.com`. LAN hosts may use http. Public hosts need https and show a **Remote** marker. Only your user settings can change this list, never a workspace."
+          "markdownDescription": "More hosts AutomCode may contact, e.g. `192.168.1.20:11434` or `llm.example.com`, such as a host a server redirects to. Servers in `#automcode.servers#` and `#automcode.server.url#` need no entry here. LAN hosts may use http. Public hosts need https and show a **Remote** marker. Only your user settings can change this list, never a workspace."
         },
         "automcode.appearance.theme": {
           "type": "string",

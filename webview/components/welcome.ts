@@ -6,6 +6,8 @@ export interface WelcomeActions {
   onQuick(mode: Mode, prefill: string): void;
   onPick(): void;
   onFindServer(): void;
+  onAddServer(): void;
+  onSetApiKey(): void;
   onOpenSettings(): void;
   onSelectModel(): void;
 }
@@ -33,9 +35,14 @@ export function createWelcome(actions: WelcomeActions) {
   const body = h('div', { class: 'welcome-body' });
   const el = h('div', { class: 'welcome' }, title, h('p', { class: 'sub' }, 'What are we working on?'), body);
 
+  /** A problem can name several servers, one per line. */
   function card(heading: string, text: string, buttons: HTMLElement[], hint?: Node): HTMLElement {
-    return h('div', { class: 'card' }, h('h2', null, heading), h('p', null, text), h('div', { class: 'actions' }, ...buttons), hint ?? null);
+    const lines = text.split('\n').map((line) => h('p', null, line));
+    return h('div', { class: 'card' }, h('h2', null, heading), ...lines, h('div', { class: 'actions' }, ...buttons), hint ?? null);
   }
+
+  const button = (primary: boolean, ico: IconName, label: string, onclick: () => void): HTMLElement =>
+    h('button', { class: primary ? 'btn-primary' : 'btn-ghost', type: 'button', onclick }, icon(ico), label);
 
   function update(s: ServerStatus): void {
     title.textContent = greeting();
@@ -47,7 +54,7 @@ export function createWelcome(actions: WelcomeActions) {
     }
 
     if (s.state === 'offline') {
-      const text = s.problem ?? `Nothing answered on ${hostList(s.probed)}. Start Ollama, LM Studio or llama.cpp, or set the server address.`;
+      const text = s.problem ?? `Nothing answered on ${hostList(s.probed)}. Start Ollama, LM Studio or llama.cpp, or add your server.`;
       const hint = h(
         'p',
         { class: 'hint' },
@@ -55,25 +62,26 @@ export function createWelcome(actions: WelcomeActions) {
         h('code', null, 'OLLAMA_NO_CLOUD=1'),
         ' so no model can run in its cloud.',
       );
-      body.append(
-        card(
-          'No LLM server found',
-          text,
-          [
-            h('button', { class: 'btn-primary', type: 'button', onclick: () => actions.onFindServer() }, icon('refresh'), 'Search again'),
-            h('button', { class: 'btn-ghost', type: 'button', onclick: () => actions.onOpenSettings() }, icon('settings'), 'Settings'),
-          ],
-          hint,
-        ),
-      );
+      const buttons = s.needsKey
+        ? [
+            button(true, 'key', 'Set API key', () => actions.onSetApiKey()),
+            button(false, 'refresh', 'Search again', () => actions.onFindServer()),
+            button(false, 'settings', 'Settings', () => actions.onOpenSettings()),
+          ]
+        : [
+            button(true, 'refresh', 'Search again', () => actions.onFindServer()),
+            button(false, 'plus', 'Add server', () => actions.onAddServer()),
+            button(false, 'settings', 'Settings', () => actions.onOpenSettings()),
+          ];
+      body.append(card(s.needsKey ? 'The server needs an API key' : 'No LLM server found', text, buttons, s.needsKey ? undefined : hint));
       return;
     }
 
     if (!s.model) {
       body.append(
         card('No model to use', s.problem ?? 'The server has no usable model.', [
-          h('button', { class: 'btn-primary', type: 'button', onclick: () => actions.onSelectModel() }, icon('model'), 'Choose model'),
-          h('button', { class: 'btn-ghost', type: 'button', onclick: () => actions.onFindServer() }, icon('refresh'), 'Search again'),
+          button(true, 'model', 'Choose model', () => actions.onSelectModel()),
+          button(false, 'refresh', 'Search again', () => actions.onFindServer()),
         ]),
       );
       return;
@@ -89,6 +97,11 @@ export function createWelcome(actions: WelcomeActions) {
     body.append(list);
     if (s.blockedCount) {
       body.append(h('p', { class: 'hint' }, `${s.blockedCount} cloud model${s.blockedCount > 1 ? 's are' : ' is'} hidden: AutomCode only uses models that run on your server.`));
+    }
+    // other servers that don't work right now
+    for (const w of s.warnings ?? []) body.append(h('p', { class: 'hint warn-hint' }, icon('alert'), h('span', null, w)));
+    if (s.needsKey) {
+      body.append(h('p', { class: 'hint' }, h('button', { class: 'text-btn', type: 'button', onclick: () => actions.onSetApiKey() }, `Set the API key for ${s.needsKey}`)));
     }
   }
 

@@ -241,6 +241,27 @@
   color: var(--text-muted);
 }
 
+/* a problem with one line per server */
+.card p:has(+ p:not(.hint)) {
+  margin-bottom: var(--space-1);
+}
+
+.hint + .hint {
+  margin-top: var(--space-1);
+}
+
+.warn-hint {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+}
+
+.warn-hint .svg-icon {
+  --icon-size: 14px;
+  margin-top: 1px;
+  color: var(--warn);
+}
+
 .card .actions {
   display: flex;
   flex-wrap: wrap;

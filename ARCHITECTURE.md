@@ -21,7 +21,8 @@ AutomCode is a VS Code coding agent that talks only to an LLM server you control
 |---|---|---|
 | Language | English only: UI, model replies, docs. No translation layer. | One string set to test; the project is public. |
 | LLM server | Any server, reached over HTTP. The API style is detected: Ollama native, OpenAI-compatible or Anthropic Messages. An optional API key is kept in VS Code SecretStorage. | The target server isn't fixed. Each of the three styles covers several servers. |
-| Several LLMs | From Phase 3b: several servers in `automcode.servers`, and a model per job (Ask, Plan, Build, summaries) with `model` as the default. One model answers at a time. | Jobs differ: a large model can plan while a fast one summarises, and local and LAN servers can be mixed. |
+| Several LLMs | From Phase 3b: several servers in `automcode.servers`, and a model per mode (Ask, Plan, Build) with `model` as the default. One model answers at a time. A model for summaries follows with compaction in Phase 4. | Modes differ: a large model can plan while a fast one builds, and local, LAN and remote servers can be mixed. |
+| Adding a server | One entry: the URL as the server's docs give it, plus the model. The API, the path prefix and a short name are worked out from the URL, and a configured server needs no separate allowlist entry. | Setting up a server should take one change. The server list is machine-scoped like the allowlist, so naming a server there is the explicit step. |
 | Network | localhost always. LAN hosts only when allowlisted. Public hosts only when allowlisted, over HTTPS, and with a permanent "Remote" marker. | Local by default, while still allowing your own server elsewhere, but never silently. |
 | Look | Claude-inspired look with Sans, light or dark following VS Code. Serif replies and "Follow VS Code theme" are settings. High-contrast themes always use VS Code colours. | Sans reads best in a narrow panel full of code; high-contrast users need their theme. |
 | Auto scope | Auto applies file edits inside the focus and runs allowlisted safe commands. Deletes outside the focus, `git push`, installs, network and system commands always ask. Auto resets to Manual for each new chat. | Fast loops for builds and tests, with a hard floor of safety. |
@@ -55,10 +56,11 @@ Dev dependencies are `typescript`, `esbuild`, `@types/vscode` and `@types/node`,
 ```
 AutomCode/
 ├─ src/
-│  ├─ extension.ts            activation, commands, pickers, editor hooks (diagnostics, unsaved files)
+│  ├─ extension.ts            activation, commands, the pin picker, editor hooks (diagnostics, unsaved files)
 │  ├─ settings.ts, keys.ts    settings with clamping; API keys in SecretStorage
 │  ├─ net/guard.ts            the only network door
-│  ├─ providers/              types.ts, discovery.ts, http.ts, stream.ts (NDJSON/SSE), ollama.ts, openai.ts, anthropic.ts
+│  ├─ providers/              types.ts, servers.ts (server list, names, model per mode), discovery.ts, http.ts,
+│  │                          stream.ts (NDJSON/SSE), ollama.ts, openai.ts, anthropic.ts
 │  ├─ chat/session.ts         the conversation: history, pins, Auto, approvals, checkpoints and Undo
 │  ├─ agent/                  loop.ts, prompts.ts, tools.ts, validate.ts, toolText.ts
 │  ├─ tools/execute.ts        the 8 tools: path checks, approvals, results for the model
@@ -68,7 +70,8 @@ AutomCode/
 │  ├─ secrets/filter.ts
 │  ├─ shared/think.ts         <think> handling, used by both sides
 │  ├─ transcript/             Phase 4: writer.ts, handoff.ts, location.ts, slug.ts
-│  └─ ui/                     view.ts (WebviewViewProvider), protocol.ts, diffDocs.ts, html.ts
+│  └─ ui/                     view.ts (WebviewViewProvider), protocol.ts, diffDocs.ts, html.ts,
+│                             serverCommands.ts (model picker, Add LLM Server, API keys)
 ├─ webview/
 │  ├─ main.ts                 entry, message router, state
 │  ├─ components/             header.ts, thread.ts (messages, tool rows, cards), composer.ts (chips, modes, Auto), welcome.ts
@@ -105,13 +108,15 @@ AutomCode/
 | Target | Rule |
 |---|---|
 | `localhost`, `127.0.0.0/8`, `::1` | Always allowed, http or https |
-| LAN: `10/8`, `172.16/12`, `192.168/16`, `169.254/16`, `fc00::/7`, `fe80::/10`, `*.local`, single-label names | Allowed only if listed in `automcode.network.allowedHosts`; http is fine |
-| Anything else | Allowed only if listed **and** https. The header shows "▲ Remote · host" in the warn colour while it is in use, and the transcript header records it. |
+| LAN: `10/8`, `172.16/12`, `192.168/16`, `169.254/16`, `fc00::/7`, `fe80::/10`, `*.local`, single-label names | Allowed only for a configured server or a host listed in `automcode.network.allowedHosts`; http is fine |
+| Anything else | Allowed only when configured or listed, **and** over https. The header shows "Remote · host" with a globe in the warn colour while it is in use, and the transcript header records it. |
 
-- **Redirects** are not followed automatically (`redirect: 'manual'`). The target of a redirect is checked again.
+- **Configured servers count as allowed.** The servers in `automcode.servers` (or `server.url` while that list is empty) are added to the allowlist, each with its exact host and port. Both settings are machine-scoped like the allowlist, so naming a server there is the explicit step, and a workspace can add none. The https rule for public hosts still applies.
+- **Redirects** are not followed automatically (`redirect: 'manual'`). The target of a redirect is checked again, so a server that redirects to another host needs that host in `network.allowedHosts`.
 - **Discovery** probes loopback only. It never scans the LAN.
-- **Refused requests** show a clear message naming the host and the setting that would allow it.
-- **API keys** are stored per host in SecretStorage and sent only to that host.
+- **Refused requests** show a clear message naming the host and the settings that would allow it: "`<host>` isn't a configured server or in automcode.network.allowedHosts, so AutomCode won't contact it."
+- **Add LLM Server** checks the typed URL against the same rules before it sends anything, so a public host over http is refused without a request.
+- **API keys** are stored per server base URL in SecretStorage and sent only to that server.
 - **The test** `scripts/check-network.mjs` (run in `npm test`) fails if `fetch(`, `http.request`, `https.request`, `net.connect`, `tls.connect` or `WebSocket` appears anywhere in `src/` outside `net/guard.ts`.
 - **What the guard can't cover**, stated in the README:
   - VS Code itself and other extensions.
@@ -121,84 +126,119 @@ AutomCode/
 ## 8. LLM providers and discovery
 ```ts
 interface Provider {
-  style: 'ollama' | 'openai' | 'anthropic';
-  listModels(): Promise<ModelInfo[]>;            // id, contextMax, supportsTools, isRemote
-  loadedContext(model: string): Promise<number | undefined>;
-  chat(req: ChatRequest, signal: AbortSignal): AsyncIterable<StreamEvent>;
+  readonly endpoint: Endpoint;                   // baseUrl, style, flavor, apiPrefix
+  listModels(signal?): Promise<ModelInfo[]>;     // id, remote (cloud), detail
+  supportsTools(model, signal?): Promise<boolean | undefined>;
+  chat(req: ChatRequest, signal: AbortSignal): AsyncGenerator<StreamEvent>;
+  loadedInfo?(model, signal?): Promise<{ contextLength?: number; partialOffload: boolean } | undefined>; // Ollama only
 }
 type StreamEvent =
   | { type: 'text'; delta: string }
-  | { type: 'tool_call'; id: string; name: string; args: unknown }
+  | { type: 'tool_call'; call: ToolCall }        // id, name, args
   | { type: 'usage'; input?: number; output?: number }
   | { type: 'done'; reason: 'stop' | 'length' | 'tool_calls' | 'aborted' | 'error'; message?: string };
 ```
 ### Discovery
 - **When it runs:** at startup, when a server or network setting changes, after an API key is set or cleared, and when the user clicks the status while no server is found. With a server connected, the status opens the model picker instead.
-- **Configured URL:** if `server.url` is set, only that URL is probed.
-- **Otherwise:** loopback ports 11434, 1234, 9931 and 8080 are probed in parallel, with a 1.5 s timeout each.
-- **Style detection, in this order:**
-  1. `GET /api/tags` → Ollama.
-  2. `GET /api/v1/models` → LM Studio (served through the OpenAI style).
-  3. `GET /props` → llama.cpp (OpenAI style).
-  4. `GET /v1/models` → generic OpenAI-compatible.
-- **Anthropic Messages** has no reliable probe, so it is used only when `server.apiStyle` is set to it.
+- **Configured servers:** if `automcode.servers` is set (or, while it is empty, `server.url`), only those servers are probed, in parallel: 1.5 s each on loopback, 5 s elsewhere.
+- **Otherwise:** loopback ports 11434, 1234, 9931 and 8080 are probed in parallel, with a 1.5 s timeout each, and every server that answers is kept.
+- **Style detection, in this order** (`<prefix>` is `/v1` unless the URL says otherwise, see below):
+  1. `GET /api/tags` → Ollama. Skipped when the entry sets another `apiStyle`.
+  2. `GET /api/v1/models` → LM Studio (served through the OpenAI style). Only when the URL names no API.
+  3. `GET /props` → llama.cpp (OpenAI style). Only when the URL names no API.
+  4. `GET <prefix>/models` → generic OpenAI-compatible. When the URL or the entry names the OpenAI API (`…/chat/completions`, `apiStyle: openai`), a server without a model list is accepted too.
+- **401 or 403** from the model list (or from `/api/tags` for an entry with `apiStyle: ollama`) means the server needs an API key, or refused the stored one. The UI then offers to set the key.
+- **Anthropic Messages** has no reliable probe, so it is used only when an entry sets `apiStyle` to it or its URL ends in `/messages`.
 
 ### Per style
 - **Ollama:**
   - **Request:** native `/api/chat` with `options.num_ctx` = `contextWindow` on every request.
   - **Context check:** after the first reply, `/api/ps` gives the real `context_length`. The UI warns if it is smaller than requested, or if `size_vram < size` (partial GPU offload, which is slow).
-  - **Cloud models are refused:** any model with `remote_host` or `remote_model`, or a name ending in `-cloud` / `:cloud`, is hidden from the model list and refused. The onboarding note recommends `OLLAMA_NO_CLOUD=1`.
+  - **Cloud models are refused:** any model with `remote_host` or `remote_model`, or a name ending in `-cloud` / `:cloud`, is hidden from the model list and refused. The onboarding note recommends `OLLAMA_NO_CLOUD=1`. The name rule applies to the model lists of the other two styles as well.
 - **OpenAI-compatible (LM Studio, llama.cpp, vLLM, …):**
-  - **Request:** `/v1/chat/completions` with SSE; tool-call deltas are assembled by index.
+  - **Request:** `<prefix>/chat/completions` with SSE; tool-call deltas are assembled by index.
   - **Context size:** read from LM Studio's `loaded_instances[].config.context_length` or from llama.cpp's `/props` (`n_ctx / total_slots`). It can't be set per request, so the UI shows the real value.
   - **LM Link:** the docs mention that LM Studio's LM Link can route `localhost:1234` to another device.
-- **Anthropic Messages:** `/v1/messages` with SSE, plus `x-api-key` when a key is set.
+- **Anthropic Messages:** `<prefix>/messages` with SSE, plus `x-api-key` when a key is set.
 - **Tool support:** detected through Ollama `/api/show` `capabilities` containing `tools`, or LM Studio `trained_for_tool_use`. Without it, Build mode is disabled unless `agent.textToolFallback` is on.
 - **Stop:** `AbortController.abort()` closes the socket, which is what actually stops generation on Ollama. The UI shows "Stopped" and keeps the partial text.
 - **Timeouts:** connect timeout 10 s. `timeoutSec` (default 120) is the idle timeout between stream chunks, not a total limit.
 
-### Several servers and model roles (Phase 3b)
-Phases 2 and 3 connect one server and one model. Phase 3b adds a layer above the providers, so several servers can be connected at once and each job can use its own model. The `Provider` interface, the adapters and the neutral message history stay as they are. One model answers at a time: this is not a step towards parallel agents (section 1).
+### Several servers and a model per mode (Phase 3b)
+Phase 3b connects several servers at once and lets each mode use its own model. It sits above the providers: the `Provider` interface, the adapters and the neutral message history are unchanged. One model answers at a time; this is not a step towards parallel agents (section 1).
 
+**One server is one entry.** The URL is the one the server's docs show, so a hosted endpoint takes one change in the user settings:
 ```jsonc
 "automcode.servers": [
-  { "id": "local", "url": "http://127.0.0.1:11434" },
-  { "id": "gpu", "url": "http://192.168.1.20:4000", "apiStyle": "openai",
-    "models": { "vllm/Qwen/Qwen3-Coder-30B-A3B-Instruct": { "contextWindow": 65536 } } }
-],
-"automcode.model": "qwen3.5:9b",
-"automcode.models": {
-  "plan": { "server": "gpu", "model": "vllm/Qwen/Qwen3-Coder-30B-A3B-Instruct" }
-}
+  { "url": "https://llm.example.com/v1/chat/completions", "model": "my-model" }
+]
 ```
-- **Servers** (`automcode.servers`, machine-scoped like `server.url`): each entry has an `id` and a `url`, and optionally `apiStyle`, `apiPrefix` and `models`.
-  - **`id`:** lower-case letters, digits and `-`. It names the server in the header, the model picker and the role settings.
-  - **`apiPrefix`:** the path in front of `/chat/completions`, `/models` and `/messages`; the default is `/v1`. Some servers use another one; Open WebUI, for example, serves `/api/chat/completions`.
-  - **`models`:** `contextWindow` and `temperature` per model, overriding the global settings.
-  - **Network:** the guard checks every server on its own. A server that isn't on loopback still needs its host in `network.allowedHosts`.
-- **Compatibility:** without `servers`, everything works as in Phase 3. A set `server.url` becomes one server with the id `default`. Loopback discovery keeps every server it finds instead of only the first. Their ids are the flavor (`ollama`, `lmstudio`, `llamacpp`, `openai`), plus the port when two share a flavor.
-- **Roles:** `automcode.model` stays the default model. `automcode.models` can name another model for `ask`, `plan`, `build` and `summary` (compaction and the handoff paragraph, both Phase 4).
-  - **A role is** a model name, which resolves to the first connected server that lists it. When several servers offer the name, or a server can't list its models, the role is `{ "server", "model" }`. Model IDs can contain `/` and `:`, so the server is never encoded in the name.
-  - **Scope:** roles may be set per workspace, but they can only name servers from the machine-scoped list.
-- **Registry** (`providers/registry.ts`): probes all servers in parallel, at the same moments discovery runs today. It holds one `Provider` and one model list per server, and resolves a role to `{ provider, model, options }`.
-- **Session:**
-  - `callModel` asks the registry instead of reading the single `provider` and `model`.
+If the server wants an API key, the sidebar says so and offers **Set API key**. The command **AutomCode: Add LLM Server** writes the same entry:
+1. It asks for the URL and probes the server.
+2. It asks for the key when the server answers 401 or 403.
+3. It offers the server's models.
+4. When other servers exist, it asks which modes should use the new one.
+
+Nothing is written before the last step, and a key is stored only after the server has accepted it.
+
+**Two servers, Plan on the larger one:**
+```jsonc
+"automcode.servers": [
+  { "url": "http://127.0.0.1:11434", "model": "small-coder:7b" },
+  { "url": "http://192.168.1.20:8000/v1", "name": "gpu", "model": "big-coder:30b", "contextWindow": 65536 }
+],
+"automcode.models": { "plan": "gpu" }
+```
+
+- **Entries** (`automcode.servers`, machine-scoped): `url` is required; `model`, `name`, `apiStyle`, `contextWindow` and `temperature` are optional. The first entry's model is the default. A broken entry is skipped and named in the sidebar, and the others still work.
+- **What the URL tells AutomCode** (`parseServerUrl` in `providers/servers.ts`):
+
+  | The URL's path ends in | API | Requests go to |
+  |---|---|---|
+  | `/v1/chat/completions` | OpenAI-compatible | `…/v1/chat/completions`, `…/v1/models` |
+  | `/chat/completions` without `/v1`, e.g. `/api/chat/completions` | OpenAI-compatible | the same path, without `/v1` |
+  | `/v1/messages` | Anthropic Messages | `…/v1/messages` |
+  | `/api/chat`, `/api/tags` or another Ollama path | Ollama | `…/api/chat` |
+  | `/v1`, `/v1/models`, or no API path | detected by the probe | `…/v1/…` |
+
+  - **Base URL:** everything in front of the matched part stays in it, so a gateway under a path keeps that path (`https://example.org/llm/v1/chat/completions`).
+  - **Dropped or refused:** a query string is dropped. A user name or password in the URL is refused, because keys belong in SecretStorage.
+  - **No `apiPrefix` setting:** the URL carries the prefix.
+- **Names:**
+  - An entry's `name` comes first. Otherwise the name comes from the host: `local` for this computer, the address for an IP, else the first DNS label (`llm` for `llm.example.com`).
+  - A second server with the same name gets its port (`local-1234`), or `-2`, `-3`.
+  - A name set in the settings is never taken by a derived one. When two entries set the same name, the second is renamed and the sidebar says so.
+  - Names appear in the header, the model picker and `automcode.models`.
+- **Network:** a configured server needs no `network.allowedHosts` entry (section 7). Public hosts still need https.
+- **Compatibility:**
+  - While `servers` is empty, `server.url` and `server.apiStyle` work as before, as one server.
+  - With neither set, discovery keeps every loopback server it finds. They are named by flavor (`ollama`, `lmstudio`, `llamacpp`, `openai`), plus the port when two share one.
+  - **Add LLM Server** first copies that setup into the list (the old `server.url`, or the servers discovery found), so adding a second server loses nothing.
+- **Which model answers:**
+  - `automcode.model` is the default: a model name, or a server name, which means that server's model. Empty means the first connected server's model: its entry's `model`, else the first local model it lists.
+  - `automcode.models` can set another for `ask`, `plan` and `build`, in the same way. It is window-scoped, so a project can plan with another model, but it can only choose among the servers in the machine-scoped list.
+  - A model name means the first connected server whose entry names it, then the first that lists it, then a server that couldn't list its models (a gateway without `/models`). Model IDs can contain `/` and `:`, so the server is never encoded in the name. When two servers offer the same model, the server's name chooses one.
   - The model is resolved once per user turn, so a Build loop never switches models.
-  - Tool support is already cached per server and model. The tool format (native, text or none) is chosen for the resolved model, and the history is rendered for that format, as `toTextConversation` does today.
-  - The context budget and trimming use the resolved model's context size.
-  - Each reply stores its server and model, for its meta line and for the Phase 4 transcript.
+- **Fallback:** a mode whose model or server isn't available uses the default.
+  - The status dot turns to the warn colour, and its tooltip says why.
+  - The next reply in that mode starts with a notice row, once until the routes change.
+  - Without any usable model, the "No model to use" or "No LLM server found" card appears (section 20.2).
+- **Per server:** `contextWindow` and `temperature` override the global settings. Tool support is detected and cached per server and model. The tool format (native, text or none) and the "no tools" note follow the mode's model.
+- **API keys:** stored per base URL in SecretStorage, so renaming a server keeps its key. **Set API Key** asks which server when there are several.
 - **Interface changes:**
-  - `Endpoint` gains `id` and `apiPrefix`.
-  - `Provider` gains an optional `loadedInfo?(model)`, which only Ollama implements (`/api/ps`). It replaces the `instanceof OllamaProvider` check in the session.
-  - `chat()` stays unchanged.
-- **Fallback:** if a role's server is down or its model is gone, the turn uses the default model and a notice row says so. If the default is unavailable too, the "no server" card appears (section 20.2).
-- **UI:**
-  - The header shows the server and model of the current mode, including the Remote marker, and changes with the mode.
-  - The model picker groups the models by server and sets the default. A model with a role carries the role's name.
-  - A reply from a model other than the default names that model in its meta line.
-  - "Set API Key" asks which server when several are configured. Keys stay stored per base URL, so renaming an `id` keeps them.
+  - `Endpoint` gained `apiPrefix`.
+  - `Provider` gained the optional `loadedInfo?(model)`, which only Ollama implements (`/api/ps`). It replaced the `instanceof OllamaProvider` check in the session.
+  - `chat()` is unchanged.
+- **UI** (section 20):
+  - The header shows the current mode's server and model.
+  - The model picker groups models by server and tags the default and each mode's model.
+  - A reply from a mode's own model names the model and server in its meta line.
 - **Cloud models** are refused on every server. A gateway that forwards requests to a cloud API is the server's own behaviour, which the guard can't see (section 7).
-- **Not in Phase 3b:** several models answering in parallel, automatic routing by task, and load balancing or failover between servers for one role.
+- **Not in Phase 3b:**
+  - A summary model, which comes with compaction in Phase 4.
+  - Several models answering in parallel.
+  - Routing by task.
+  - Failover between servers for one mode.
 
 ## 9. Agent loop (`agent/loop.ts`)
 - **Iterations:** at most `agent.maxIterations` (default 25) model calls per user turn. At the limit, a pause card offers "Continue" or "Stop".
@@ -212,7 +252,7 @@ Phases 2 and 3 connect one server and one model. Phase 3b adds a layer above the
 - **Rejections end the turn:** when you reject an edit, a delete or a command, the model isn't called again. The other calls of the same reply are answered with "Not run: …", so the history stays valid. Denying access outside the focus or to a sensitive file only fails that call, and the loop goes on.
 - **Thinking:** `<think>` blocks are stripped from the visible answer and from the history. The server's think option is used where it exists.
 - **System message:** exactly one, always first. Project memory and the focus summary are part of it.
-- **Tool support** is read from the server (Ollama `/api/show` capabilities) and cached per server and model. A server that answers a request with tools with HTTP 400 "does not support tools" marks the model, and the request is repeated without native tools.
+- **Tool support** is read from the server (Ollama `/api/show` capabilities) and cached per server and model. A server that answers a request with tools with HTTP 400 "does not support tools" marks the model, and the request is repeated without native tools. vLLM's answer when it runs without tool parsing ("auto" tool choice requires `--enable-auto-tool-choice` …) counts the same way.
 - **Without native tools** AutomCode only chats, and the composer says why. With `agent.textToolFallback` on, it uses the text format below instead.
 - **Text tool fallback** (`toolText.ts`), off by default:
   - **Prompt:** the tools are described in the system prompt.
@@ -422,15 +462,15 @@ Phases 2 and 3 connect one server and one model. Phase 3b adds a layer above the
 ## 17. Settings (`automcode.*`)
 | Setting | Default | Meaning |
 |---|---|---|
-| `server.url` | `""` | Empty = auto-discover on loopback |
-| `server.apiStyle` | `auto` | `auto`, `ollama`, `openai` or `anthropic` |
-| `servers` | `[]` | Phase 3b: several servers, each `{id, url, apiStyle?, apiPrefix?, models?}` (section 8) |
-| `model` | `""` | Empty = first model with tool support. From Phase 3b, the default for every role |
-| `models` | `{}` | Phase 3b: a model per role: `ask`, `plan`, `build`, `summary` (section 8) |
-| `contextWindow` | `32768` | Requested context (sent as `num_ctx` to Ollama) |
-| `temperature` | `0.2` | |
+| `servers` | `[]` | The servers to use, in order: `{url, model?, name?, apiStyle?, contextWindow?, temperature?}` (section 8). Empty = `server.url`, else discovery on loopback |
+| `server.url` | `""` | One server, used only while `servers` is empty |
+| `server.apiStyle` | `auto` | `auto`, `ollama`, `openai` or `anthropic`, for `server.url` |
+| `model` | `""` | The default for every mode: a model name or a server name. Empty = the first server's model (its entry's `model`, else the first local model it lists) |
+| `models` | `{}` | A model name or server name per mode: `ask`, `plan`, `build` (section 8) |
+| `contextWindow` | `32768` | Requested context (sent as `num_ctx` to Ollama). A server entry can set its own |
+| `temperature` | `0.2` | A server entry can set its own |
 | `timeoutSec` | `120` | Idle timeout between stream chunks |
-| `network.allowedHosts` | `[]` | LAN or remote hosts, e.g. `192.168.1.20:11434`, `llm.example.com` |
+| `network.allowedHosts` | `[]` | More LAN or remote hosts, e.g. `192.168.1.20:11434`, `llm.example.com`. Configured servers need no entry |
 | `appearance.theme` | `claude` | `claude` or `vscode` |
 | `appearance.font` | `sans` | `sans` or `serif` (assistant prose only) |
 | `auto.scope` | `editsAndSafeCommands` | or `edits` |
@@ -441,7 +481,7 @@ Phases 2 and 3 connect one server and one model. Phase 3b adds a layer above the
 | `agent.maxIterations` | `25` | Model calls per user turn |
 | `agent.textToolFallback` | `false` | Text tool format for models without native tools |
 
-**Machine scope:** `server.url`, `server.apiStyle`, `network.allowedHosts`, `auto.scope`, `auto.safeCommands`, `auto.deniedCommands` and `exec.shell` are declared with `"scope": "machine"`, so only user settings count. A workspace's `.vscode/settings.json` can't point AutomCode at another server, widen the allowlist or make more commands run by themselves.
+**Machine scope:** `servers`, `server.url`, `server.apiStyle`, `network.allowedHosts`, `auto.scope`, `auto.safeCommands`, `auto.deniedCommands` and `exec.shell` are declared with `"scope": "machine"`, so only user settings count. A workspace's `.vscode/settings.json` can't point AutomCode at another server, widen the allowlist or make more commands run by themselves. `model` and `models` may differ per workspace, but they can only choose among the servers in the user settings.
 
 **Untrusted workspaces:** AutomCode chats, but the tools stay off until you trust the workspace. The same applies when no folder is open.
 
@@ -452,6 +492,7 @@ Phases 2 and 3 connect one server and one model. Phase 3b adds a layer above the
 - AutomCode: Apply Change / Reject Change (title bar of a pending diff)
 - AutomCode: Select Model
 - AutomCode: Find LLM Server
+- AutomCode: Add LLM Server
 - AutomCode: Set API Key / Clear API Key
 - Phase 4: Open Transcript, Create Handoff, Compact Context
 
@@ -470,8 +511,8 @@ Phases 2 and 3 connect one server and one model. Phase 3b adds a layer above the
   - Every code block has a Copy button; copying goes through the host's clipboard API.
   - Links render as text buttons. Opening one goes through the host, and external URLs need confirmation.
 - **Messages** are typed in `src/ui/protocol.ts`, which both sides import:
-  - **Webview to host:** `ready`, `send {text, mode}`, `stop`, `retry`, `newChat`, `decide {id, choice, text?}`, `undo {id}`, `openDiff {id}`, `openFile {path}`, `setAuto`, `pickFiles`, `unpin {path}`, `showFocus`, `selectModel`, `findServer`, `openSettings`, `copy {text}`, `openLink {url}`.
-  - **Host to webview:** `snapshot`, `status`, `appearance`, `itemAdd`, `itemUpdate`, `itemDelta`, `itemRemove`, `busy`, `cleared`, `pins`, `auto`, `mode`, `toolsNote`.
+  - **Webview to host:** `ready`, `send {text, mode}`, `stop`, `retry`, `newChat`, `decide {id, choice, text?}`, `undo {id}`, `openDiff {id}`, `openFile {path}`, `setAuto`, `pickFiles`, `unpin {path}`, `showFocus`, `selectModel`, `findServer`, `addServer`, `setApiKey`, `openSettings`, `copy {text}`, `openLink {url}`.
+  - **Host to webview:** `snapshot`, `status` (with each mode's server and model), `appearance`, `itemAdd`, `itemUpdate`, `itemDelta`, `itemRemove`, `busy`, `cleared`, `pins`, `auto`, `mode`, `toolsNotes` (one note per mode).
   - **Thread items:** user and assistant messages, tool rows (with the card they wait for), plan and pause cards, and notice lines.
 - **Decisions are checked on the host:** `decide` must name an open card and one of the choices that card offers (`CHOICES` in `protocol.ts`). Anything else is ignored, and Stop answers every open card with "stop". `openFile` only opens a path that a tool row or a pin shows.
 
@@ -653,8 +694,19 @@ body.vscode-high-contrast-light {
 ```
 - **Header:**
   - About 36 px high.
-  - Status dot: success when local, warn with "▲ Remote · host" when remote, faint when disconnected.
-  - Clicking the status opens the model picker. The actions are icon buttons with tooltips and aria-labels.
+  - **Status:** the server and model of the current mode, so it changes with the mode.
+    - The label is `Local · model` or `LAN · model`.
+    - With several servers it adds the server's name (`LAN · gpu · big-coder:30b`), unless the name only repeats the kind (`local`).
+    - A public host shows a globe instead of the dot, and `Remote · host · model` in the warn colour.
+  - **Status dot:** success when the mode's model is ready. Warn when the mode fell back to the default or no model is usable. Faint when disconnected.
+  - **Tooltip:** names the mode, model, server and flavor, and says why a fallback happened.
+  - **Model picker:** clicking the status opens it.
+    - The models are grouped by server, under `name · host` or `name · Remote · host`, and tagged `default`, `Plan`, and so on.
+    - Picking one sets `automcode.model`. That is the model name, or the server's name when another server comes first with the same model.
+    - A server that isn't connected shows why, or offers to set its API key.
+    - The last rows are Add LLM server…, Find LLM servers again and Open AutomCode settings.
+  - The actions are icon buttons with tooltips and aria-labels.
+- **Reply meta:** a reply from a mode's own model (`automcode.models`) names the model and server in its meta line, e.g. `big-coder:30b · gpu`.
 - **Tool rows:** a chevron (only when there are details), the tool's icon, the title and a quiet meta, with row actions on the right (Open file, Open diff, Undo).
   - Running: the icon pulses in the accent colour; a running command also says "running…".
   - Waiting for you: an accent icon, "waiting for you" in accent text, and the card below the row.
@@ -688,7 +740,13 @@ body.vscode-high-contrast-light {
 │ ╰──────────────────────────────────────────╯ │
 └──────────────────────────────────────────────┘
 ```
-**When no server is found,** the quick actions are replaced by a short card. It lists the addresses that were probed and offers a "Search again" button, a "Settings" button for `server.url`, and a one-line hint about `OLLAMA_NO_CLOUD=1`.
+**When no server is found,** the quick actions are replaced by a short card.
+- **Text:** one line per configured server with its problem, or the loopback addresses that were probed.
+- **Buttons:** "Search again", "Add server" (the Add LLM Server command) and "Settings".
+- **Hint:** one line about `OLLAMA_NO_CLOUD=1`.
+- **When a server asked for an API key,** the card is headed "The server needs an API key" and "Set API key" comes first.
+
+**When some servers work and others don't,** the quick actions stay. Below them, a warning line names each failed server or broken entry, with a "Set the API key for …" link when one asked for a key.
 
 **When the server has no usable model,** a "No model to use" card offers "Choose model" and "Search again". If the server offers cloud models, a quiet line under the quick actions says how many were hidden.
 
@@ -726,20 +784,36 @@ Plan card                                    Applied change (in place of the dif
   - Paths, Windows cases: case, junctions, UNC, ADS, `..`, reserved names.
   - Parsing: NDJSON and SSE with split chunks, tool calls in each API style, and tool-call repair and validation.
   - Context: the walker with ignore rules, tree rendering, and history trimming (the token budget follows in Phase 4).
-  - Manifest: settings defaults equal the code's defaults, security settings are machine-scoped, and every command is registered with the right `when` clauses.
+  - Manifest: settings defaults equal the code's defaults, security settings are machine-scoped, every command is registered with the right `when` clauses, and the server entry schema lists every field the code reads.
   - Naming (Phase 4): slug and file collisions.
-  - Servers and roles (Phase 3b): parsing `servers` and the id rules, resolving roles and the fallback, the `server.url` compatibility and `apiPrefix`.
-- **Session tests** drive the real session, agent loop and tools against the mock LLM in a temporary project. They cover the Phase 3 acceptance flows: an edit waits for Apply, keeps CRLF and is undone; a rejected edit leaves the file untouched; Auto runs `npm test` but asks for `git push`. They also cover outside access, sensitive files, unsaved editors, questions, the plan card, the guards and every tool format.
+  - Servers (Phase 3b):
+    - Reading the URL: full endpoint URLs, prefixes, refused URLs.
+    - Names and duplicates, broken entries and the `server.url` compatibility.
+    - The implicit allowlist, with https for public hosts.
+    - Resolving the default and each mode's model, with the fallback notes.
+  - Providers (Phase 3b): probes of full endpoint URLs, a `/api` prefix, a server that needs a key and one without a model list, and loopback discovery with several servers.
+- **Session tests** drive the real session, agent loop and tools against the mock LLM in a temporary project. They cover the Phase 3 acceptance flows: an edit waits for Apply, keeps CRLF and is undone; a rejected edit leaves the file untouched; Auto runs `npm test` but asks for `git push`. They also cover outside access, sensitive files, unsaved editors, questions, the plan card, the guards and every tool format. The Phase 3b flows run against several mock servers:
+  - Plan on its own server while Build keeps the default.
+  - A mode whose server is down falls back and says so once.
+  - One entry with an endpoint URL and a model.
+  - A server that needs a key.
+  - A gateway without a model list.
+  - Discovery of several loopback servers.
+  - `model` naming a server.
+  - Context size and temperature per server.
 - **Mock LLM** (`scripts/mock-llm.mjs`):
   - Speaks Ollama native, OpenAI SSE and Anthropic Messages SSE on loopback (`npm run mock`, port 11434).
   - A word in the last user message picks the scenario. Phase 2 has: `slow` (for the Stop test), `stall` (idle timeout), `fail` (connection dropped), `error` (HTTP 500), `flaky` (fails once, then works on Retry) and `think` (a `<think>` block). The model list includes a cloud model, which must be refused.
   - **Phase 3 agent script:** each line of the last user message is one directive, and the mock answers with the matching tool call in the style of the request (native in each of the three API styles, or a ```` ```tool ```` block in the text format): `read`, `edit`, `create`, `delete`, `run <command>`, `list`, `search`, `ask`, `outside`, `secret`, `badjson`, `loop`, `announce` and `sneaky`. The table is in the file's header comment.
   - **A model without tools:** `mock-notools:1b` has no `tools` capability, and a request with tools for it gets HTTP 400 "does not support tools", as real servers answer.
-  - Phase 3b runs two instances on different ports (`--port`), so one test can use two servers.
+  - **Several servers (Phase 3b):** options and flags set the models (`--models`), the APIs (`--apis`), the path prefix (`--prefix`), a required API key (`--key`) and a missing model list (`--no-model-list`). Tests can then run differently shaped servers side by side on their own ports (`--port`).
   - Development and tests run against it until a real endpoint is available.
 - **Contrast:** `scripts/contrast.mjs` checks every token pair against the targets in section 19.1.
 - **Network scan:** `scripts/check-network.mjs` fails if any file in `src/` or `webview/` other than `net/guard.ts` opens a connection.
-- **F5:** `.vscode/launch.json` has "Run AutomCode (mock server)", which starts the esbuild watch and the mock LLM first, and "Run AutomCode" for a real server. Both disable other extensions in the test window.
+- **F5:** `.vscode/launch.json` has three configurations, and all of them disable other extensions in the test window:
+  - "Run AutomCode (mock server)" starts the esbuild watch and the mock LLM first.
+  - "Run AutomCode (two mock servers)" also starts a second mock on port 1234 (OpenAI style, models `big-coder:30b` and `mock-planner:14b`), so discovery finds two servers.
+  - "Run AutomCode" is for a real server.
 - **Manual acceptance:** a checklist per phase, run in the F5 window, in light and dark, on a small test project.
 
 ## 22. Phases and acceptance
@@ -748,7 +822,7 @@ Plan card                                    Applied change (in place of the dif
 | 1 | Research, design, architecture (this document) | Docs reviewed, open questions answered |
 | 2 | Extension skeleton, CSP, network guard and its test, the full design system (light/dark, welcome, composer), discovery, streaming chat, Stop, the 3 modes, mock LLM | Live chat in the F5 window against a real endpoint; the look matches section 20 in light and dark |
 | 3 | Pinning and chips, tree-first context, the 8 tools, tool rows, diff view, checkpoints and Undo, Manual ↔ Auto with the command policy, question and plan cards | A safe change in a test project: diff, apply, undo; Auto runs `npm test` but asks for `git push` |
-| 3b | Several servers (`automcode.servers`), a model per role, the server registry, context size and temperature per model, `apiPrefix`, the model picker grouped by server (section 8) | With two servers (two mock instances), Plan replies come from one and Build replies from the other, and the header and reply meta say which; an existing `server.url` setup works unchanged; all tests green |
+| 3b | Several servers (`automcode.servers`, one entry each, set up from the URL in the server's docs), a model per mode, context size and temperature per server, Add LLM Server, the model picker grouped by server (section 8) | With two servers (two mock instances), Plan replies come from one and Build replies from the other, and the header and reply meta say which; an existing `server.url` setup works unchanged; a hosted endpoint works with one settings entry; all tests green |
 | 4 | Transcript writer with the secret filter, the fixed-folder setting, the Transcript and Handoff actions, the context line and `/compact` | A complete transcript and a condensed handoff in the right place, with secrets masked |
 | 5 | Hardening: server off, bad tool JSON, large folders, Windows paths, contrast check, `.vsix` packaging, install and usage guide | All tests green; the `.vsix` installs into a clean VS Code profile |
 
@@ -788,10 +862,40 @@ Plan card                                    Applied change (in place of the dif
 
 **Moved to later phases:** slash commands, the context line and the token budget (Phase 4), the PNG icon for the `.vsix` (Phase 5). Drag and drop from the Explorer isn't planned (section 23).
 
+### Phase 3b status
+**Built:**
+- `automcode.servers`, one entry per server. The URL as the server's docs give it is enough; the API, the path prefix and a short name are worked out from it.
+- A model per mode (`automcode.models`), with `automcode.model` as the default. Both take a model name or a server name.
+- AutomCode: Add LLM Server, the model picker grouped by server, Set API Key per server, and the API key prompt when a server answers 401 or 403.
+- Context size and temperature per server; tool support per server and model.
+- The header, the welcome view and the reply meta for several servers.
+
+**Acceptance:**
+- **Session tests:** the flows run against several mock servers:
+  - Plan on its own server while Build keeps the default.
+  - The fallback when a server is down.
+  - One entry with an endpoint URL.
+  - A server that needs a key.
+  - A gateway without a model list.
+- **Commands:** Add LLM Server, the model picker and Set API Key were driven against mock servers through a scripted VS Code stub.
+- **Still open:** the run in the F5 window against a real endpoint.
+
+**Decisions made while building:**
+- An entry's server counts as allowed by the guard (section 7). Adding a server then takes one setting, and the list is as protected as the allowlist.
+- With `automcode.servers` set, only those servers are probed. Discovery runs only while nothing is configured.
+- `name` replaced the planned `id`. It is optional and derived from the host, so the shortest entry is `url` plus `model`.
+- A mode's model is a model name or a server name, not a `{server, model}` pair. The server name covers two servers with the same model.
+- `apiPrefix` is not a setting: the URL carries it.
+- Keys stay in SecretStorage, never in settings. Add LLM Server stores a key only after the server has accepted it.
+- The summary model moved to Phase 4, where compaction needs it.
+
+**Fixed along the way:** the Remote header showed the status dot next to the globe. It now shows only the globe.
+
 ## 23. Risks and open points
-- **The endpoint and model aren't chosen yet.** Phases 2 and 3 were built and tested against the mock server; their final acceptance needs a real endpoint, and real models will show how well the prompts and guards hold up.
+- **No real endpoint has been tested yet.** Phases 2 to 3b were built and tested against the mock server; their final acceptance needs a real endpoint, and real models will show how well the prompts and guards hold up.
+- **Default model:** with `automcode.model` empty, AutomCode uses the first local model a server lists. On Ollama that can be an embedding model. Phase 5 should skip models without chat support (Ollama's `completion` capability).
 - **Small models** may still struggle with tool calling. The mitigations are in section 9; the text fallback is the escape hatch.
-- **Switching models** (Phase 3b) throws away the server's prompt cache. On a single GPU the server may also unload one model to load the other, which takes a while for large models. Roles therefore change only with the mode, never inside a Build loop, and two roles on one GPU work best with models that fit into memory together.
+- **Switching models** (Phase 3b) throws away the server's prompt cache. On a single GPU the server may also unload one model to load the other, which takes a while for large models. The model therefore changes only with the mode, never inside a Build loop, and two modes on one GPU work best with models that fit into memory together.
 - **Explorer drag and drop** into webviews is unreliable in current VS Code, so it isn't built. `@` and the context menus are the ways to pin.
 - **PowerShell syntax from small models:** commands are passed with `-EncodedCommand`, so there is no quoting layer in between, but a model may still write Unix syntax (`&&`, `export`, `rm -rf`). Such commands fail or ask; they never run by themselves, because the shape rule and the deny list catch them.
 - **`npm run …` as a safe command** is only as safe as the project's scripts.

@@ -1,7 +1,7 @@
 import { NetFetch } from '../net/guard';
 import { finish, joinUrl, requestJson, streamLines } from './http';
 import { readNdjson } from './stream';
-import { argsObject, ChatMessage, ChatRequest, Endpoint, ModelInfo, Provider, ProviderError, StreamEvent } from './types';
+import { argsObject, ChatMessage, ChatRequest, Endpoint, isCloudModelName, ModelInfo, Provider, ProviderError, StreamEvent } from './types';
 
 interface OllamaTagModel {
   name?: string;
@@ -39,8 +39,7 @@ interface OllamaPsModel {
  * names end in -cloud or :cloud.
  */
 export function isRemoteOllamaModel(m: OllamaTagModel): boolean {
-  const name = m.name ?? m.model ?? '';
-  return Boolean(m.remote_model || m.remote_host) || /(^|[-:])cloud$/i.test(name);
+  return Boolean(m.remote_model || m.remote_host) || isCloudModelName(m.name ?? m.model ?? '');
 }
 
 function toOllamaMessages(messages: ChatMessage[]): unknown[] {

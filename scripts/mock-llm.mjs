@@ -2,7 +2,14 @@
 // Mock LLM server for development and tests. Listens on loopback only and speaks three APIs:
 // Ollama native (/api/*), OpenAI-compatible (/v1/chat/completions) and Anthropic Messages (/v1/messages).
 //
-//   node scripts/mock-llm.mjs [--port 11434]
+//   node scripts/mock-llm.mjs [--port 11434] [--models a:7b,b:3b] [--apis openai,anthropic]
+//                             [--prefix /api] [--key secret] [--no-model-list]
+//
+//   --models         offer these models instead of the default ones (a name with "notools" has no tool support)
+//   --apis           serve only these APIs (ollama, openai, anthropic)
+//   --prefix         serve the OpenAI and Anthropic routes under this path instead of /v1
+//   --key            answer 401 unless a request carries this key (Bearer or x-api-key)
+//   --no-model-list  answer 404 on /v1/models, as some gateways do
 //
 // Words in the last user message pick a scenario:
 //   slow   streams slowly (try the Stop button)    fail   drops the connection mid-reply
@@ -35,7 +42,16 @@ export const MOCK_MODELS = [
   },
 ];
 
-const NO_TOOLS_MODELS = new Set(['mock-notools:1b']);
+const hasNoTools = (name) => /notools/.test(String(name));
+
+/** Model entries for names given with the models option. */
+function customModels(names) {
+  return names.map((name) =>
+    /(^|[-:])cloud$/i.test(name)
+      ? { name, model: name, remote_model: name.replace(/[-:]cloud$/i, ''), remote_host: 'https://ollama.com:443', details: {} }
+      : { name, model: name, size: 3_000_000_000, details: { parameter_size: '?B', quantization_level: 'Q4_K_M' } },
+  );
+}
 
 const FENCE = '```';
 
@@ -331,12 +347,32 @@ function sendJson(res, status, body) {
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-export async function startMockServer({ port = 11434, host = '127.0.0.1', tokenDelayMs = 15, slowDelayMs = 140, quiet = false } = {}) {
+/**
+ * @param {{ port?: number, host?: string, tokenDelayMs?: number, slowDelayMs?: number, quiet?: boolean,
+ *   models?: string[], apis?: ('ollama' | 'openai' | 'anthropic')[], prefixes?: string[], apiKey?: string, listModels?: boolean }} [options]
+ *   models: names to offer instead of MOCK_MODELS; apis: which APIs to serve; prefixes: paths of the
+ *   OpenAI and Anthropic routes (default /v1); apiKey: required on every request; listModels: false
+ *   answers 404 on the model list.
+ */
+export async function startMockServer({
+  port = 11434,
+  host = '127.0.0.1',
+  tokenDelayMs = 15,
+  slowDelayMs = 140,
+  quiet = false,
+  models,
+  apis = ['ollama', 'openai', 'anthropic'],
+  prefixes = ['/v1'],
+  apiKey,
+  listModels = true,
+} = {}) {
   const log = quiet ? () => {} : (msg) => console.log(`mock-llm: ${msg}`);
   /** every request body, so tests can check what the model was sent */
   const bodies = /** @type {Record<string, any>[]} */ ([]);
-  const stats = { chatRequests: 0, closedEarly: 0, lastNumCtx: undefined, lastModel: undefined, flaky: 0, bodies, toolCalls: 0 };
-  const localIds = new Set(MOCK_MODELS.filter((m) => !m.remote_host).map((m) => m.name));
+  const stats = { chatRequests: 0, closedEarly: 0, lastNumCtx: undefined, lastModel: undefined, flaky: 0, bodies, toolCalls: 0, requests: 0, refused: 0 };
+  const offered = models ? customModels(models) : MOCK_MODELS;
+  const localIds = new Set(offered.filter((m) => !m.remote_host).map((m) => m.name));
+  const serves = (api) => apis.includes(api);
   let callSeq = 0;
 
   /** Streams text word by word through `write`; stops when the client goes away. */
@@ -398,7 +434,7 @@ export async function startMockServer({ port = 11434, host = '127.0.0.1', tokenD
     stats.chatRequests++;
     stats.bodies.push(body);
     if (rejectModel(res, body.model, style)) return undefined;
-    if (NO_TOOLS_MODELS.has(body.model) && Array.isArray(body.tools) && body.tools.length) {
+    if (hasNoTools(body.model) && Array.isArray(body.tools) && body.tools.length) {
       sendJson(res, 400, errorBody(style, `registry.ollama.ai/library/${body.model} does not support tools`));
       return undefined;
     }
@@ -426,26 +462,33 @@ export async function startMockServer({ port = 11434, host = '127.0.0.1', tokenD
   const server = http.createServer(async (req, res) => {
     const url = new URL(req.url ?? '/', 'http://localhost');
     const path = url.pathname;
+    /** an OpenAI or Anthropic route under one of the prefixes */
+    const api = (suffix) => prefixes.some((p) => path === `${p}${suffix}`);
+    stats.requests++;
 
     if (req.method === 'GET' && path === '/') return void res.end('Ollama is running (mock)');
-    if (req.method === 'GET' && path === '/api/tags') return sendJson(res, 200, { models: MOCK_MODELS });
-    if (req.method === 'GET' && path === '/api/ps') {
-      const models = stats.lastModel
+    if (apiKey && req.headers.authorization !== `Bearer ${apiKey}` && req.headers['x-api-key'] !== apiKey) {
+      stats.refused++;
+      return sendJson(res, 401, { error: { message: 'mock: this server needs a valid API key' } });
+    }
+    if (serves('ollama') && req.method === 'GET' && path === '/api/tags') return sendJson(res, 200, { models: offered });
+    if (serves('ollama') && req.method === 'GET' && path === '/api/ps') {
+      const loaded = stats.lastModel
         ? [{ name: stats.lastModel, model: stats.lastModel, size: 4_700_000_000, size_vram: 4_700_000_000, context_length: stats.lastNumCtx ?? 4096 }]
         : [];
-      return sendJson(res, 200, { models });
+      return sendJson(res, 200, { models: loaded });
     }
-    if (req.method === 'POST' && path === '/api/show') {
+    if (serves('ollama') && req.method === 'POST' && path === '/api/show') {
       const body = await readBody(req);
       const name = body.model ?? body.name;
-      const capabilities = NO_TOOLS_MODELS.has(name) ? ['completion'] : ['completion', 'tools'];
+      const capabilities = hasNoTools(name) ? ['completion'] : ['completion', 'tools'];
       return sendJson(res, 200, { capabilities, model_info: { 'llama.context_length': 32768 } });
     }
-    if (req.method === 'GET' && path === '/v1/models') {
-      return sendJson(res, 200, { object: 'list', data: [...localIds].map((id) => ({ id, object: 'model' })) });
+    if ((serves('openai') || serves('anthropic')) && listModels && req.method === 'GET' && api('/models')) {
+      return sendJson(res, 200, { object: 'list', data: [...offered].map((m) => ({ id: m.name, object: 'model' })) });
     }
 
-    if (req.method === 'POST' && path === '/api/chat') {
+    if (serves('ollama') && req.method === 'POST' && path === '/api/chat') {
       const body = await readBody(req);
       const messages = body.messages ?? [];
       const system = messages.find((m) => m.role === 'system')?.content ?? '';
@@ -469,7 +512,7 @@ export async function startMockServer({ port = 11434, host = '127.0.0.1', tokenD
       return;
     }
 
-    if (req.method === 'POST' && path === '/v1/chat/completions') {
+    if (serves('openai') && req.method === 'POST' && api('/chat/completions')) {
       const body = await readBody(req);
       const messages = body.messages ?? [];
       const system = messages.find((m) => m.role === 'system')?.content ?? '';
@@ -494,7 +537,7 @@ export async function startMockServer({ port = 11434, host = '127.0.0.1', tokenD
       return;
     }
 
-    if (req.method === 'POST' && path === '/v1/messages') {
+    if (serves('anthropic') && req.method === 'POST' && api('/messages')) {
       const body = await readBody(req);
       const system = typeof body.system === 'string' ? body.system : blockText(body.system);
       const reply = plan(res, body, 'anthropic', system, body.messages ?? []);
@@ -542,11 +585,24 @@ export async function startMockServer({ port = 11434, host = '127.0.0.1', tokenD
 }
 
 if (process.argv[1]?.replace(/\\/g, '/').endsWith('scripts/mock-llm.mjs')) {
-  const i = process.argv.indexOf('--port');
-  const port = i > 0 ? Number(process.argv[i + 1]) : 11434;
+  const arg = (name) => {
+    const i = process.argv.indexOf(name);
+    return i > 0 ? process.argv[i + 1] : undefined;
+  };
+  const list = (value) => value?.split(',').map((s) => s.trim()).filter(Boolean);
+  const port = Number(arg('--port') ?? 11434);
+  const apis = list(arg('--apis')) ?? ['ollama', 'openai', 'anthropic'];
+  const prefix = arg('--prefix');
   console.log('mock-llm starting');
-  startMockServer({ port })
-    .then((m) => console.log(`mock-llm listening on ${m.url} (Ollama, OpenAI and Anthropic APIs). Stop with Ctrl+C.`))
+  startMockServer({
+    port,
+    models: list(arg('--models')),
+    apis,
+    prefixes: prefix ? [prefix.replace(/\/+$/, '')] : undefined,
+    apiKey: arg('--key'),
+    listModels: !process.argv.includes('--no-model-list'),
+  })
+    .then((m) => console.log(`mock-llm listening on ${m.url} (${apis.join(', ')}). Stop with Ctrl+C.`))
     .catch((e) => {
       if (e.code === 'EADDRINUSE') {
         console.log(`mock-llm already running? Port ${port} is in use (by another mock or a real Ollama).`);
