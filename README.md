@@ -4,6 +4,8 @@ A coding agent for VS Code that runs against your own LLM server. It can read yo
 
 **Status: Phase 3b of 5.** The agent works: pinning, the 8 tools, diffs with Apply and Undo, Manual or Auto with a command policy, and several LLM servers with a model per mode. So far it has been tested against a mock server; tests with real models come next. Transcripts and the context line follow in Phase 4 (see [ARCHITECTURE.md](ARCHITECTURE.md#22-phases-and-acceptance)). There is no packaged release yet.
 
+<img width="699" height="556" alt="image" src="https://github.com/user-attachments/assets/f9d67739-961e-44b7-b7f4-99f3a8cf24d9" />
+
 ## Privacy
 - **No telemetry.** AutomCode contains no analytics, crash reporting, update checks or cloud fallback. There is no telemetry code at all, so there is nothing to switch off.
 - **Network guard.** Every request goes through one guarded function.
