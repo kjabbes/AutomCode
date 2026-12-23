@@ -9,8 +9,8 @@ import type { ApiStyle, ModelInfo } from './types';
 export const API_STYLES = ['auto', 'ollama', 'openai', 'anthropic'] as const;
 export type ApiStyleSetting = (typeof API_STYLES)[number];
 
-export const MODES: readonly Mode[] = ['ask', 'plan', 'build'];
-const MODE_LABEL: Record<Mode, string> = { ask: 'Ask', plan: 'Plan', build: 'Build' };
+export const MODES: readonly Mode[] = ['ask', 'plan', 'build', 'diag'];
+const MODE_LABEL: Record<Mode, string> = { ask: 'Ask', plan: 'Plan', build: 'Build', diag: 'Diag' };
 
 /** The server settings: automcode.servers, and the single server of earlier versions. */
 export interface ServerConfig {
@@ -223,6 +223,12 @@ export function readModeModels(raw: unknown): Partial<Record<Mode, string>> {
     if (v) out[mode] = v;
   }
   return out;
+}
+
+/** automcode.models.summary: the model or server name that writes summaries; empty for the chat's model. */
+export function readSummaryModel(raw: unknown): string {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return '';
+  return text((raw as Record<string, unknown>).summary) ?? '';
 }
 
 // ---------- which model answers ----------

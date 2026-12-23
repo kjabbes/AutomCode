@@ -8,6 +8,10 @@ export type ConvMessage = ChatMessage & {
   summary?: string;
   /** the thread item an assistant message belongs to */
   itemId?: string;
+  /** a request the user typed, as opposed to a nudge or a note: compaction keeps the latest two */
+  request?: boolean;
+  /** the summary that replaced older turns (context/compact.ts) */
+  compacted?: boolean;
 };
 
 export interface ModelReply {

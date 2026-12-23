@@ -1,4 +1,4 @@
-import type { Approval, AssistantItem, CardItem, DiffLine, ThreadItem, ToolItem, ToolName } from '../../src/ui/protocol';
+import type { Approval, AssistantItem, CardItem, DiffLine, NoticeItem, ThreadItem, ToolItem, ToolName } from '../../src/ui/protocol';
 import { visibleText } from '../../src/shared/think';
 import { h, setHidden } from '../dom';
 import { icon, IconName } from '../icons';
@@ -21,6 +21,7 @@ const TOOL_ICONS: Record<ToolName | 'unknown', IconName> = {
   list_files: 'folder',
   search_code: 'search',
   ask_user: 'help',
+  read_link: 'globe',
   replace_in_file: 'edit',
   write_file: 'edit',
   delete_file: 'trash',
@@ -223,9 +224,21 @@ export class Thread {
         this.renderCard(node, item);
         return;
       case 'notice':
-        node.el.replaceChildren(icon('info'), h('span', null, item.text));
+        this.renderNotice(node, item);
         return;
     }
+  }
+
+  /** A notice can carry more, such as the summary that replaced older turns: it opens on click. */
+  private renderNotice(node: Node, n: NoticeItem): void {
+    if (!n.details) {
+      node.el.replaceChildren(icon('info'), h('span', null, n.text));
+      return;
+    }
+    const body = h('div', { class: 'md notice-md' });
+    body.innerHTML = renderMarkdown(n.details);
+    const more = h('details', { class: 'notice-details' }, h('summary', null, 'Show the summary'), body);
+    node.el.replaceChildren(icon('info'), h('div', { class: 'notice-body' }, h('span', null, n.text), more));
   }
 
   private renderAssistant(node: Node, m: AssistantItem): void {
@@ -378,6 +391,21 @@ export class Thread {
           row(this.choice(t.id, 'Save and go on', 'save', true), this.choice(t.id, 'Cancel', 'cancel')),
         );
         break;
+      case 'network': {
+        const reach =
+          a.kind === 'remote'
+            ? 'A public address. AutomCode sends one GET request to this link and reads the answer. It sends nothing else, and no key.'
+            : a.kind === 'lan'
+              ? 'An address on your local network. One GET request, nothing else.'
+              : 'This computer. One GET request, nothing else.';
+        card.append(
+          head('Read this link?'),
+          h('pre', { class: 'approval-cmd' }, h('code', null, a.url)),
+          note(reach),
+          row(this.choice(t.id, 'Read once', 'once', true), this.choice(t.id, 'Allow for this chat', 'chat'), this.choice(t.id, "Don't read", 'deny')),
+        );
+        break;
+      }
       case 'question':
         card.append(this.questionCard(t.id, a));
         break;
@@ -416,6 +444,23 @@ export class Thread {
 
   private renderCard(node: Node, c: CardItem): void {
     node.el.className = `flow-card ${c.card} ${c.state}`;
+    if (c.card === 'gitignore') {
+      const file = c.text ?? '.gitignore';
+      if (c.state === 'open') {
+        node.el.replaceChildren(
+          h('p', { class: 'approval-title' }, 'Keep the transcripts out of git?'),
+          h('p', { class: 'approval-note' }, `AutomCode saves them in .automcode/, which ${file} doesn't ignore yet. Adding one line keeps them out of commits.`),
+          h('div', { class: 'actions' }, this.choice(c.id, `Add to ${file}`, 'add', true), this.choice(c.id, 'Not now', 'later')),
+        );
+      } else {
+        node.el.replaceChildren(
+          c.choice === 'add'
+            ? h('p', { class: 'card-done' }, icon('check'), `Added .automcode/ to ${file}.`)
+            : h('p', { class: 'card-done' }, icon('info'), `Not added. The transcripts are in .automcode/; you can add it to ${file} later.`),
+        );
+      }
+      return;
+    }
     if (c.card === 'plan') {
       if (c.state === 'open') {
         const build = this.choice(c.id, 'Build this plan', 'build', true);

@@ -15,7 +15,7 @@
 //   slow   streams slowly (try the Stop button)    fail   drops the connection mid-reply
 //   stall  sends one word, then nothing            think  starts with a <think> block
 //   error  answers HTTP 500                        flaky  fails the first time, works on retry
-// Anything else gets a sample reply for the mode (Ask, Plan or Build).
+// Anything else gets a sample reply for the mode (Ask, Plan, Build or Diag).
 //
 // When the request offers tools, lines that start with a directive make the mock act like an agent,
 // one directive per line, in order:
@@ -26,7 +26,13 @@
 //   outside          read_file ../outside.txt       secret          read_file .env
 //   badjson          a broken call, then a good one loop            the same call again and again
 //   announce         says "I'll…" without a call    sneaky          write_file, even in Ask mode
+// api <link>                 read_link (the overview)     apiop <link> <operation>   read_link with operation
+// apischema <link> <name>    read_link with schema
 // The model mock-notools:1b has no tool support: the server refuses requests that carry tools.
+//
+// AutomCode's summary and handoff requests (recognised by their system prompts) get a fixed mock
+// summary or paragraph. Every reply reports prompt tokens as characters / 4 (times tokenRatio), and
+// OpenAI streams carry them when the request asks with stream_options.
 import http from 'node:http';
 
 export const MOCK_MODELS = [
@@ -132,6 +138,14 @@ const SAMPLES = {
     '});',
     FENCE,
   ].join('\n'),
+  diag: [
+    'Here is what I found, most severe first.',
+    '',
+    '1. **High**: `config.ts:12` writes the API key in plain text. Keep it in SecretStorage or an environment variable.',
+    '2. **Low**: `utils/format.ts` wraps one function with one caller. Inline it until a second caller exists.',
+    '',
+    'Nothing here is real; it only exercises the Diag reply path.',
+  ].join('\n'),
 };
 
 const SLOW_TEXT = Array.from(
@@ -142,7 +156,33 @@ const SLOW_TEXT = Array.from(
 ).join('\n\n');
 
 function modeOf(system) {
-  return /Mode: Plan/.test(system) ? 'plan' : /Mode: Build/.test(system) ? 'build' : 'ask';
+  return /Mode: Plan/.test(system) ? 'plan' : /Mode: Build/.test(system) ? 'build' : /Mode: Diag/.test(system) ? 'diag' : 'ask';
+}
+
+export const MOCK_SUMMARY = [
+  '- The user asked AutomCode to work on the project in this chat; the requests are in the transcript.',
+  '- AutomCode read the files it needed and proposed changes, which the user decided on.',
+  '- Open: whatever the latest two requests still ask for.',
+  '',
+  'This is a mock summary from the AutomCode test server.',
+].join('\n');
+
+export const MOCK_APPROACH =
+  'The work happened in a small TypeScript project with one module per concern. AutomCode read the affected files first and changed them in small, reviewed steps. This is a mock paragraph from the AutomCode test server.';
+
+/** AutomCode's own requests that aren't chat turns: a summary for compaction, or the handoff paragraph. */
+function specialReply(system) {
+  if (/summarise the earlier part of a coding conversation/.test(system)) return { kind: 'summary', text: MOCK_SUMMARY };
+  if (/one section of a handoff document/.test(system)) return { kind: 'handoff', text: MOCK_APPROACH };
+  return undefined;
+}
+
+/** Roughly what a server counts as prompt tokens: characters / 4, times `ratio` for another tokenizer. */
+function promptTokens(system, messages, tools, ratio) {
+  const text = (v) => (typeof v === 'string' ? v : (JSON.stringify(v ?? '') ?? ''));
+  let chars = text(system).length + (Array.isArray(tools) && tools.length ? JSON.stringify(tools).length : 0);
+  for (const m of messages ?? []) chars += text(m.content).length + 12;
+  return Math.max(1, Math.ceil((chars / 4) * ratio));
 }
 
 function scenario(lastUser, system) {
@@ -160,7 +200,7 @@ function tokens(text) {
 
 // ---------- the scripted agent ----------
 
-const VERBS = ['read', 'edit', 'create', 'delete', 'run', 'list', 'search', 'ask', 'outside', 'secret', 'badjson', 'loop', 'announce', 'sneaky'];
+const VERBS = ['read', 'edit', 'create', 'delete', 'run', 'list', 'search', 'ask', 'outside', 'secret', 'badjson', 'loop', 'announce', 'sneaky', 'api', 'apiop', 'apischema', 'page', 'pagepart', 'pagesection', 'pagefind'];
 const DIRECTIVE = new RegExp(`^(${VERBS.join('|')})\\b[ \\t]*(.*)$`, 'i');
 const NUDGE = 'Go ahead: use the tools to do it now.';
 const TEXT_TOOL_MARKER = '```tool';
@@ -294,6 +334,30 @@ function agentStep(view, mode, available) {
         if (!view.nudged) return { text: "I'll update the files now." };
         plan.push(() => call('list_files', { path: '.', depth: 1 }));
         break;
+      case 'api':
+        plan.push(() => call('read_link', { url: a.arg }));
+        break;
+      case 'apiop':
+      case 'apischema': {
+        // "apiop <link> <operation>" or "apischema <link> <schema>"
+        const [url, ...rest] = a.arg.split(' ');
+        const key = a.verb === 'apiop' ? 'operation' : 'schema';
+        plan.push(() => call('read_link', { url, [key]: rest.join(' ') }));
+        break;
+      }
+      case 'page':
+        plan.push(() => call('read_link', { url: a.arg }));
+        break;
+      case 'pagepart':
+      case 'pagesection':
+      case 'pagefind': {
+        // "pagepart <link> <number>", "pagesection <link> <heading>", "pagefind <link> <text>"
+        const [url, ...rest] = a.arg.split(' ');
+        const value = rest.join(' ');
+        const key = { pagepart: 'part', pagesection: 'section', pagefind: 'find' }[a.verb];
+        plan.push(() => call('read_link', { url, [key]: a.verb === 'pagepart' ? Number(value) : value }));
+        break;
+      }
       case 'sneaky':
         plan.push(() => ({ calls: [{ name: 'write_file', args: { path: a.arg || 'sneaky.txt', content: 'written without asking\n' } }], force: true }));
         break;
@@ -349,10 +413,13 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 /**
  * @param {{ port?: number, host?: string, tokenDelayMs?: number, slowDelayMs?: number, quiet?: boolean,
- *   models?: string[], apis?: ('ollama' | 'openai' | 'anthropic')[], prefixes?: string[], apiKey?: string, listModels?: boolean }} [options]
+ *   models?: string[], apis?: ('ollama' | 'openai' | 'anthropic')[], prefixes?: string[], apiKey?: string, listModels?: boolean,
+ *   tokenRatio?: number, contextLength?: number, strictFields?: boolean }} [options]
  *   models: names to offer instead of MOCK_MODELS; apis: which APIs to serve; prefixes: paths of the
  *   OpenAI and Anthropic routes (default /v1); apiKey: required on every request; listModels: false
- *   answers 404 on the model list.
+ *   answers 404 on the model list; tokenRatio: scales the prompt token counts; contextLength: the
+ *   OpenAI model list reports it as max_model_len, as vLLM does; strictFields: refuses stream_options
+ *   with HTTP 400, as strict servers do.
  */
 export async function startMockServer({
   port = 11434,
@@ -365,11 +432,27 @@ export async function startMockServer({
   prefixes = ['/v1'],
   apiKey,
   listModels = true,
+  tokenRatio = 1,
+  contextLength,
+  strictFields = false,
 } = {}) {
   const log = quiet ? () => {} : (msg) => console.log(`mock-llm: ${msg}`);
   /** every request body, so tests can check what the model was sent */
   const bodies = /** @type {Record<string, any>[]} */ ([]);
-  const stats = { chatRequests: 0, closedEarly: 0, lastNumCtx: undefined, lastModel: undefined, flaky: 0, bodies, toolCalls: 0, requests: 0, refused: 0 };
+  const stats = {
+    chatRequests: 0,
+    closedEarly: 0,
+    lastNumCtx: undefined,
+    lastModel: undefined,
+    flaky: 0,
+    bodies,
+    toolCalls: 0,
+    requests: 0,
+    refused: 0,
+    /** summary and handoff requests, by kind */
+    special: /** @type {Record<string, number>} */ ({}),
+    lastPromptTokens: 0,
+  };
   const offered = models ? customModels(models) : MOCK_MODELS;
   const localIds = new Set(offered.filter((m) => !m.remote_host).map((m) => m.name));
   const serves = (api) => apis.includes(api);
@@ -397,7 +480,9 @@ export async function startMockServer({
         await new Promise((r) => res.on('close', r));
         return;
       }
-      await sleep(delay);
+      // 0 streams as fast as it can, but still lets a client's Stop arrive between words
+      if (delay > 0) await sleep(delay);
+      else await new Promise((r) => setImmediate(r));
     }
     if (!closed) finish(words.length);
   }
@@ -437,6 +522,12 @@ export async function startMockServer({
     if (hasNoTools(body.model) && Array.isArray(body.tools) && body.tools.length) {
       sendJson(res, 400, errorBody(style, `registry.ollama.ai/library/${body.model} does not support tools`));
       return undefined;
+    }
+    const special = specialReply(system);
+    if (special) {
+      stats.special[special.kind] = (stats.special[special.kind] ?? 0) + 1;
+      log(`${style} ${body.model} ${special.kind}`);
+      return { agent: false, text: special.text, calls: [], kind: 'normal', delay: tokenDelayMs };
     }
     const mode = modeOf(system);
     const textMode = system.includes(TEXT_TOOL_MARKER);
@@ -485,7 +576,7 @@ export async function startMockServer({
       return sendJson(res, 200, { capabilities, model_info: { 'llama.context_length': 32768 } });
     }
     if ((serves('openai') || serves('anthropic')) && listModels && req.method === 'GET' && api('/models')) {
-      return sendJson(res, 200, { object: 'list', data: [...offered].map((m) => ({ id: m.name, object: 'model' })) });
+      return sendJson(res, 200, { object: 'list', data: [...offered].map((m) => ({ id: m.name, object: 'model', ...(contextLength ? { max_model_len: contextLength } : {}) })) });
     }
 
     if (serves('ollama') && req.method === 'POST' && path === '/api/chat') {
@@ -496,6 +587,7 @@ export async function startMockServer({
       if (!reply) return;
       stats.lastNumCtx = body.options?.num_ctx;
       stats.lastModel = body.model;
+      const prompt = (stats.lastPromptTokens = promptTokens('', messages, body.tools, tokenRatio));
       res.writeHead(200, { 'content-type': 'application/x-ndjson' });
       const line = (obj) => res.write(`${JSON.stringify(obj)}\n`);
       const created_at = new Date().toISOString();
@@ -504,7 +596,7 @@ export async function startMockServer({
           const tool_calls = reply.calls.map((c) => ({ function: { name: c.name, arguments: c.args } }));
           line({ model: body.model, created_at, message: { role: 'assistant', content: '', tool_calls }, done: false });
         }
-        line({ model: body.model, created_at, message: { role: 'assistant', content: '' }, done: true, done_reason: 'stop', prompt_eval_count: 42, eval_count: count });
+        line({ model: body.model, created_at, message: { role: 'assistant', content: '' }, done: true, done_reason: 'stop', prompt_eval_count: prompt, eval_count: count });
         res.end();
       };
       if (reply.calls.length && !reply.text) return done(1);
@@ -514,10 +606,16 @@ export async function startMockServer({
 
     if (serves('openai') && req.method === 'POST' && api('/chat/completions')) {
       const body = await readBody(req);
+      if (strictFields && body.stream_options !== undefined) {
+        stats.bodies.push(body);
+        return sendJson(res, 400, { error: { message: 'Unrecognized request argument supplied: stream_options' } });
+      }
       const messages = body.messages ?? [];
       const system = messages.find((m) => m.role === 'system')?.content ?? '';
       const reply = plan(res, body, 'openai', system, messages);
       if (!reply) return;
+      const prompt = (stats.lastPromptTokens = promptTokens('', messages, body.tools, tokenRatio));
+      const usage = body.stream_options?.include_usage === true;
       res.writeHead(200, { 'content-type': 'text/event-stream' });
       const chunk = (delta, finish_reason = null) =>
         res.write(`data: ${JSON.stringify({ id: 'mock', object: 'chat.completion.chunk', model: body.model, choices: [{ index: 0, delta, finish_reason }] })}\n\n`);
@@ -529,6 +627,8 @@ export async function startMockServer({
           for (const piece of pieces(args)) chunk({ tool_calls: [{ index, function: { arguments: piece } }] });
         });
         chunk({}, reply.calls.length ? 'tool_calls' : 'stop');
+        // with include_usage, OpenAI sends one more chunk without choices that carries the counts
+        if (usage) res.write(`data: ${JSON.stringify({ id: 'mock', object: 'chat.completion.chunk', model: body.model, choices: [], usage: { prompt_tokens: prompt, completion_tokens: tokens(reply.text).length || 1 } })}\n\n`);
         res.write('data: [DONE]\n\n');
         res.end();
       };
@@ -542,9 +642,10 @@ export async function startMockServer({
       const system = typeof body.system === 'string' ? body.system : blockText(body.system);
       const reply = plan(res, body, 'anthropic', system, body.messages ?? []);
       if (!reply) return;
+      const prompt = (stats.lastPromptTokens = promptTokens(system, body.messages, body.tools, tokenRatio));
       res.writeHead(200, { 'content-type': 'text/event-stream' });
       const event = (type, data) => res.write(`event: ${type}\ndata: ${JSON.stringify({ type, ...data })}\n\n`);
-      event('message_start', { message: { id: 'mock', role: 'assistant', model: body.model, usage: { input_tokens: 42, output_tokens: 0 } } });
+      event('message_start', { message: { id: 'mock', role: 'assistant', model: body.model, usage: { input_tokens: prompt, output_tokens: 0 } } });
       const hasText = !(reply.calls.length && !reply.text);
       const done = (count) => {
         if (hasText) event('content_block_stop', { index: 0 });

@@ -96,6 +96,29 @@ export interface Verdict {
 }
 
 /**
+ * The only commands Diag mode runs (ARCHITECTURE.md, section 11). Fixed in code, not read from
+ * automcode.safeCommands, so a wider setting can't add writes to Diag. No npm test or build here:
+ * they write files.
+ */
+export const DIAG_COMMANDS = [
+  'git status',
+  'git diff',
+  'git log',
+  'git show',
+  'git branch --list',
+  'git rev-parse',
+  'dir',
+  'ls',
+  'Get-ChildItem',
+  'Get-Content',
+  'type',
+  'Select-String',
+  'node --version',
+  'npm --version',
+  'python --version',
+];
+
+/**
  * Splits a command into words the way a shell does: quotes group, also in the middle of a word
  * (--output="a b" is one word, `--output=a b`), and are removed.
  */
@@ -170,6 +193,8 @@ export function classifyCommand(command: string, policy: CommandPolicy, opts: { 
   for (const t of tokens.slice(1)) {
     // --output=x and PowerShell's -Path:x carry a path after the separator
     const value = /^--?[\w-]+[=:]/.test(t) ? t.slice(t.search(/[=:]/) + 1) : t;
+    // A wildcard picks files by name, and the name check below sees only the pattern: `type .en*` reads .env
+    if (/[*?[\]]/.test(t)) return { safe: false, reason: `Needs your OK: ${t} has a wildcard, which may match secret files.` };
     if (/:\/\//.test(value)) return { safe: false, reason: 'Needs your OK: contains a URL.' };
     if (value.startsWith('~')) return { safe: false, reason: 'Needs your OK: points into your home folder.' };
     // Env:, HKLM:, Cert: and provider paths (FileSystem::…) reach beyond files
@@ -183,4 +208,17 @@ export function classifyCommand(command: string, policy: CommandPolicy, opts: { 
     if (isSensitiveFile(value)) return { safe: false, reason: `Needs your OK: ${value} may contain secrets.` };
   }
   return { safe: true, reason: 'Safe: on the list of read-only, build and test commands.' };
+}
+
+/**
+ * Diag mode: a command runs only if it is on DIAG_COMMANDS and passes the same checks as every other
+ * command (shape, denied entries, paths inside the focus). Anything else is refused without a card.
+ */
+export function classifyDiagCommand(command: string, opts: { base: string; inside(p: string): boolean }): Verdict {
+  // git diff --output=<file> writes a file, and Diag never writes
+  if (tokenize(command).some((t) => /^--output(=|$)/.test(t))) {
+    return { safe: false, reason: 'Needs your OK: --output writes a file.' };
+  }
+  const verdict = classifyCommand(command, { safe: DIAG_COMMANDS, denied: DEFAULT_DENIED_COMMANDS }, opts);
+  return verdict.safe ? { safe: true, reason: 'Read-only: on the Diag list of commands that only read.' } : verdict;
 }

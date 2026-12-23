@@ -120,6 +120,8 @@
   height: 36px;
   padding: 0 var(--space-2) 0 var(--space-2);
   border-bottom: 1px solid var(--border);
+  /* for the narrow layout below */
+  container-type: inline-size;
 }
 
 .status {
@@ -167,6 +169,22 @@
   flex: none;
   align-items: center;
   gap: 2px;
+}
+
+/* In a sidebar of about 300 px the model name keeps its room: the focus badge shows only its pin,
+   whose tooltip names the pins, and the buttons get narrower. */
+@container (max-width: 340px) {
+  .hdr-actions .focus-text {
+    display: none;
+  }
+
+  .hdr-actions .focus-badge {
+    padding: 0 6px;
+  }
+
+  .hdr-actions .icon-btn {
+    width: 24px;
+  }
 }
 
 /* ---------- welcome ---------- */
@@ -1348,4 +1366,146 @@
 .drop-hint {
   font-size: var(--text-small);
   color: var(--text-muted);
+}
+
+/* ---------- context line: how full the model's context is ---------- */
+
+.ctx-line {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-2);
+  height: 18px;
+  padding: 0 var(--space-4);
+  font-size: var(--text-small);
+  color: var(--text-muted);
+}
+
+.ctx-bar {
+  flex: 1;
+  height: 2px;
+  overflow: hidden;
+  border-radius: var(--radius-pill);
+  background: var(--border-strong);
+}
+
+.ctx-fill {
+  display: block;
+  width: 0;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--accent);
+  transition: width var(--dur) var(--ease);
+}
+
+.ctx-line.warn .ctx-fill {
+  background: var(--warn);
+}
+
+.ctx-line.warn .ctx-pct {
+  color: var(--warn);
+}
+
+.ctx-pct {
+  flex: none;
+  min-width: 4ch;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.ctx-compact {
+  flex: none;
+  line-height: 16px;
+}
+
+/* ---------- slash menu above the composer ---------- */
+
+.composer {
+  position: relative;
+}
+
+.slash-menu {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + var(--space-1));
+  left: 0;
+  z-index: 10;
+  padding: var(--space-1);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  background: var(--surface-2);
+  box-shadow: var(--shadow-raised);
+  cursor: default;
+}
+
+.slash-item {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  padding: 4px var(--space-2);
+  border-radius: var(--radius-sm);
+  color: var(--text);
+}
+
+.slash-item[aria-selected="true"] {
+  background: var(--surface-hover);
+}
+
+.slash-item .svg-icon {
+  --icon-size: 14px;
+  flex: none;
+  color: var(--text-muted);
+}
+
+.slash-cmd {
+  flex: none;
+  font-family: var(--font-mono);
+  font-size: var(--text-code);
+}
+
+.slash-hint {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: var(--text-small);
+  color: var(--text-muted);
+}
+
+/* ---------- transcripts: the welcome row, the compaction summary ---------- */
+
+.quick-after {
+  margin-top: var(--space-4);
+}
+
+.notice-body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.notice-details summary {
+  width: fit-content;
+  border-radius: var(--radius-sm);
+  font-weight: 500;
+  color: var(--accent-text);
+  cursor: pointer;
+}
+
+.notice-md {
+  margin-top: var(--space-1);
+  padding: var(--space-1) var(--space-3);
+  border-left: 2px solid var(--border-strong);
+  font-size: var(--text-small);
+  color: var(--text-muted);
+}
+
+.notice-md > :first-child {
+  margin-top: 0;
+}
+
+.notice-md > :last-child {
+  margin-bottom: 0;
 }

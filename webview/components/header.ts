@@ -2,7 +2,7 @@ import type { Mode, ModelRoute, Pin, ServerStatus } from '../../src/ui/protocol'
 import { h, setHidden } from '../dom';
 import { icon } from '../icons';
 
-const MODE_LABEL: Record<Mode, string> = { ask: 'Ask', plan: 'Plan', build: 'Build' };
+const MODE_LABEL: Record<Mode, string> = { ask: 'Ask', plan: 'Plan', build: 'Build', diag: 'Diag' };
 
 /** The route of the mode; a status without routes (no model) still names its server. */
 function routeOf(s: ServerStatus, mode: Mode): (Partial<ModelRoute> & { model?: string }) | undefined {
@@ -14,9 +14,20 @@ export interface HeaderActions {
   onStatus(): void;
   onNewChat(): void;
   onFocus(): void;
+  onTranscript(): void;
+  onHandoff(): void;
 }
 
-/** Slim header: connection status (opens the model picker), the focus badge and New chat. */
+/** What the Transcript and Handoff buttons depend on. */
+export interface ChatState {
+  /** nothing in the thread yet: the buttons hide, the welcome view offers the last transcript */
+  empty: boolean;
+  busy: boolean;
+  /** the chat's transcript file exists */
+  transcript: boolean;
+}
+
+/** Slim header: connection status (opens the model picker), the focus badge, Transcript, Handoff and New chat. */
 export function createHeader(actions: HeaderActions) {
   const dot = h('span', { class: 'dot' });
   const globe = icon('globe', 'globe');
@@ -38,7 +49,28 @@ export function createHeader(actions: HeaderActions) {
     { class: 'icon-btn', type: 'button', title: 'New chat', 'aria-label': 'New chat', onclick: () => actions.onNewChat() },
     icon('plus'),
   );
-  const el = h('header', { class: 'hdr' }, status, h('div', { class: 'hdr-actions' }, focus, newChat));
+  const transcript = h(
+    'button',
+    { class: 'icon-btn', type: 'button', title: 'Open the transcript of this chat', 'aria-label': 'Open the transcript', onclick: () => actions.onTranscript() },
+    icon('transcript'),
+  );
+  const handoff = h(
+    'button',
+    { class: 'icon-btn', type: 'button', 'aria-label': 'Create a handoff document', onclick: () => actions.onHandoff() },
+    icon('handoff'),
+  );
+  const el = h('header', { class: 'hdr' }, status, h('div', { class: 'hdr-actions' }, focus, transcript, handoff, newChat));
+
+  /** Transcript and Handoff need a chat; a handoff waits for the reply to finish. */
+  function setChat(c: ChatState): void {
+    setHidden(transcript, c.empty);
+    setHidden(handoff, c.empty);
+    transcript.disabled = !c.transcript;
+    handoff.disabled = c.busy || !c.transcript;
+    handoff.title = c.busy
+      ? 'Create a handoff once the reply is finished'
+      : 'Create a handoff document: goal, approach, what was done, decisions and open points, for the next session';
+  }
 
   /** Shows the server and model of the current mode; the Remote marker stays while a public host is in use. */
   function update(s: ServerStatus, mode: Mode): void {
@@ -90,5 +122,6 @@ export function createHeader(actions: HeaderActions) {
   }
 
   setPins([]);
-  return { el, update, setPins };
+  setChat({ empty: true, busy: false, transcript: false });
+  return { el, update, setPins, setChat };
 }

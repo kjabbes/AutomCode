@@ -2,7 +2,7 @@
 
 A coding agent for VS Code that runs against your own LLM server. It can read your code, plan changes, edit files and run commands. Every step waits for your approval unless you switch it to Auto.
 
-**Status: Phase 3b of 5.** The agent works: pinning (also by drag and drop), the 8 tools, diffs with Apply and Undo, Manual or Auto with a command policy, and several LLM servers with a model per mode. The chat sits in the Secondary Side Bar or the Primary Side Bar, as you choose. So far it has been tested against a mock server; tests with real models come next. Transcripts and the context line follow in Phase 4 (see [ARCHITECTURE.md](ARCHITECTURE.md#22-phases-and-acceptance)). There is no packaged release yet.
+**Status: Phase 4 of 5.** The agent works: pinning (also by drag and drop), the 8 tools, diffs with Apply and Undo, Manual or Auto with a command policy, several LLM servers with a model per mode, and the Diag mode. Each chat is written to a Markdown transcript, a handoff document carries a session over to the next one, and a context line shows how full the model's context is. The chat sits in the Secondary Side Bar or the Primary Side Bar, as you choose. So far it has been tested against a mock server; tests with real models come next. Phase 5 adds hardening, a packaged `.vsix` and an install guide (see [ARCHITECTURE.md](ARCHITECTURE.md#22-phases-and-acceptance)). There is no packaged release yet.
 
 <img width="699" height="556" alt="image" src="https://github.com/user-attachments/assets/f9d67739-961e-44b7-b7f4-99f3a8cf24d9" />
 
@@ -12,23 +12,29 @@ A coding agent for VS Code that runs against your own LLM server. It can read yo
   - localhost is always allowed.
   - LAN hosts are allowed only when you set them up as a server or add them to an allowlist.
   - Public hosts are allowed the same way, and only over HTTPS. While one is in use, the header shows a permanent "Remote" marker.
+  - The one exception is a link you pass on in the chat (a web page, a text document or an API description): AutomCode asks for each new host with a card that shows the full link, and then makes one GET request to it. Redirects must stay on that host.
   - Everything else is blocked.
 - **Isolated chat view.** The webview has no network access at all: no CDNs, no web fonts, no remote scripts.
-- **Secrets stay out.** `.env` files, keys and certificates reach the model only after you say yes. Values that look like keys or passwords are masked in everything the model sees: file contents, search hits and command output. The session transcript (Phase 4) is masked the same way.
+- **Secrets stay out.** `.env` files, keys and certificates reach the model only after you say yes. Values that look like keys or passwords are masked in everything the model sees: file contents, search hits and command output. Transcripts and handoff documents are masked the same way.
 
 ## Features
 Available now:
 - **Servers.** Ollama, LM Studio, llama.cpp, vLLM and other OpenAI-compatible or Anthropic-Messages-compatible servers. Servers on this PC are found automatically, and any other server takes one settings entry. Models that would run in a provider's cloud are hidden and refused.
 - **A model per mode.** Several servers can be connected at once, and each mode can use its own model, for example a large model for plans and a fast one for building. The header always shows which server and model answer.
-- **Chat.** A calm chat in light and dark with three modes: Ask, Plan and Build. Replies stream in and can be stopped at any time. It sits on the right, in the Secondary Side Bar, or on the left (see [The chat on the right or the left](#the-chat-on-the-right-or-the-left)).
+- **Chat.** A calm chat in light and dark with four modes: Ask, Plan, Build and Diag. Replies stream in and can be stopped at any time. It sits on the right, in the Secondary Side Bar, or on the left (see [The chat on the right or the left](#the-chat-on-the-right-or-the-left)).
 - **Focus.** Drag files and folders onto the Focus view under the chat, or pin them with `@` or with **Add to Chat** in the Explorer or an editor tab. The model gets a tree of each pinned folder and works inside the focus. Anything outside it needs your OK.
 - **Tools.** The model reads, lists and searches files, asks you questions, edits, creates and deletes files, and runs commands. Each step shows as one quiet row you can open.
 - **Changes.** Every edit shows a diff preview with Apply and Reject, and can be opened in VS Code's diff editor. Each applied change can be undone, step by step.
 - **Manual or Auto.** Manual asks before every edit, delete and command. Auto applies edits inside the focus and runs safe commands such as `npm test` or `git status` by itself. `git push`, installs, changes outside the focus, network and system commands always ask.
 - **Plans.** A plan written in Plan mode ends with a "Build this plan" card.
+- **Diag.** Finds problems in code, such as harmful security issues and overengineering, and helps find the cause of a fault in a running system. Diag only reads, and runs a fixed list of read-only commands. For a remote system it writes a script for you to run, and you paste the output back.
+- **Links.** Paste a link to a web page, a Markdown or text document, or an API description (an OpenAPI or Swagger JSON file) into the chat. AutomCode asks once for each new host, reads the link with one GET request, and then answers from it: a page in parts, by section or by search; an API's endpoints, parameters, bodies, responses and schemas. It never calls an API itself. What you read stays in the chat until New chat. YAML files, PDFs and images aren't read; for a PDF, copy the text you need into the chat. A page built with JavaScript shows little, because AutomCode doesn't run scripts.
+- **Transcripts.** Each chat is written to a Markdown file as it goes: the conversation, every tool step, your decisions, a table of the changes with their checkpoints, and the errors. They go to `.automcode/transcripts/` in the workspace folder, or to a folder you choose with `automcode.transcripts.folder`. In a git repository AutomCode offers once to add `.automcode/` to `.gitignore`.
+- **Handoff.** The Handoff button or `/handoff` writes a document for the next session: the goal, the approved plan, what was done, the decisions, the open points and suggested next steps. Only the short "Architecture and approach" paragraph comes from the model. **Use as Context** in the document's title bar starts a new chat with it pinned.
+- **Context line.** A thin line above the composer shows how full the model's context is, counted with the server's own numbers once it reports them. From 70 % a **Compact** link appears; `/compact` does the same. Compacting replaces the older turns with a summary for the model, and the chat and the transcript keep everything. From 85 % AutomCode compacts by itself.
 
 Planned:
-- **Records (Phase 4).** Each session is written to a Markdown transcript, and a handoff document can be generated for the next session.
+- **Phase 5.** Hardening, a packaged `.vsix` and an install guide.
 
 ## The chat on the right or the left
 The chat opens in the **Secondary Side Bar** on the right, so the Explorer keeps its place on the left. The AutomCode icon in the Activity Bar opens it there. The side bar on the left then shows a short note with **Open Chat** and **Move Chat Here**. **Ctrl+Alt+B** (**Cmd+Alt+B** on macOS) shows and hides the Secondary Side Bar, and **AutomCode: Open Chat** brings the chat up from anywhere.
@@ -90,9 +96,11 @@ You need Node.js 20 or later and VS Code 1.106 or later.
    | `outside`, `secret` | Tries to read a file outside the focus, or `.env`. |
    | `badjson`, `loop`, `announce` | Sends a broken call, repeats a call, or only promises work, to try the guards. |
 
-   Edits, deletes and commands need Build mode. The model `mock-notools:1b` has no tool support, so you can see how AutomCode chats with such a model.
+   Edits and deletes need Build mode. Commands run in Build, or in Diag when they are on Diag's read-only list (for example `run node --version`). The model `mock-notools:1b` has no tool support, so you can see how AutomCode chats with such a model.
 
-6. To try several servers, start **Run AutomCode (two mock servers)** instead. A second test server starts on port 1234 with the models `big-coder:30b` and `mock-planner:14b`, and AutomCode finds both. Set `"automcode.models": { "plan": "mock-planner:14b" }` in the test window's workspace settings: Plan replies then come from the second server, and the header shows it.
+6. To try the records, look at `.automcode/transcripts/` in the project after the first message, or click the transcript button in the header. After three messages, `/compact` summarises the first one (the test server sends a fixed summary), and `/handoff` writes and opens a handoff document. Type `/` in the composer for the list of commands.
+
+7. To try several servers, start **Run AutomCode (two mock servers)** instead. A second test server starts on port 1234 with the models `big-coder:30b` and `mock-planner:14b`, and AutomCode finds both. Set `"automcode.models": { "plan": "mock-planner:14b" }` in the test window's workspace settings: Plan replies then come from the second server, and the header shows it.
 
 To use a real server, choose **Run AutomCode** and set it up as described in [Use your own server](#use-your-own-server).
 

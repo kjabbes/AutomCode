@@ -11,6 +11,8 @@ export interface PromptContext {
   base?: string;
   /** trees of the pinned folders, contents of pinned files, or the project tree */
   focus?: string;
+  /** the links read in this chat (API outlines and pages), already masked */
+  links?: string;
   /** AUTOMCODE.md, first 200 lines */
   memory?: string;
   /** why tools are off, told to the model so it doesn't pretend */
@@ -36,6 +38,15 @@ const CHANGE_RULES = [
   'run_command runs one Windows PowerShell command in the project root. Run one command per call.',
 ];
 
+/** Diag: what to look for, what to ask first, and how remote systems are handled. Short, as above. */
+const DIAG_RULES = [
+  'Diag is read-only: never edit, create or delete a file, and never run a command that changes anything.',
+  'If the issue, the symptoms or the systems are unclear, ask the user first. Find out the symptoms, when they started, what changed, which servers or services are involved, and how to reach them (local, PowerShell remoting, SSH or another way).',
+  "AutomCode can't connect to remote systems. For anything you can't read from here, write one read-only diagnostic script in a fenced code block: comment each part with what it measures, and ask the user to run it and paste the output back. Don't save the script to a file.",
+  'For code, look first for harmful security issues (secrets in code, unchecked input, injection, unsafe file or network access, weak cryptography, over-broad permissions), then for overengineering (layers, abstractions or settings nothing needs). Name the best practice behind each point.',
+  "Report the findings as a list, most severe first: severity (high, medium or low), where (file and line, or system), evidence, why it matters, and the fix as text. Don't apply fixes.",
+];
+
 const MODE_LINES: Record<Mode, { tools: string; none: string }> = {
   ask: {
     tools: "Mode: Ask. Answer questions about the code. You can read and search files; you can't change them in this mode.",
@@ -50,19 +61,26 @@ const MODE_LINES: Record<Mode, { tools: string; none: string }> = {
     tools: 'Mode: Build. Make the change with the tools. When you are done, say in two or three sentences what you changed.',
     none: "Mode: Build. Implement what is asked. Show each changed file as a complete fenced code block, preceded by its path. You can't edit files yourself; the user applies your changes.",
   },
+  diag: {
+    tools: 'Mode: Diag. Find problems in code or in a running system, and explain their cause. You can read, search and run read-only commands; you never change anything in this mode.',
+    none: 'Mode: Diag. Find problems in the code or the system the user describes or pastes, and explain their cause. You never change anything in this mode.',
+  },
 };
 
 export function systemPrompt(ctx: PromptContext): string {
   const parts = [BASE];
   if (ctx.format === 'none') {
     if (ctx.toolsOff) parts.push(ctx.toolsOff);
+    if (ctx.mode === 'diag') parts.push(DIAG_RULES.join('\n'));
     parts.push(MODE_LINES[ctx.mode].none);
   } else {
     parts.push(WITH_TOOLS.join('\n'));
     if (ctx.mode === 'build') parts.push(CHANGE_RULES.join('\n'));
+    if (ctx.mode === 'diag') parts.push(DIAG_RULES.join('\n'));
     parts.push(MODE_LINES[ctx.mode].tools);
     if (ctx.format === 'text') parts.push(textToolPrompt(ctx.tools));
   }
+  if (ctx.links) parts.push(ctx.links);
   if (ctx.focus) parts.push(ctx.focus);
   if (ctx.memory) parts.push(`Project notes (AUTOMCODE.md):\n${ctx.memory}`);
   return parts.join('\n\n');

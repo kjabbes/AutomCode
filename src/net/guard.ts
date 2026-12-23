@@ -136,13 +136,24 @@ export function checkUrl(input: string | URL, allowedHosts: readonly string[]): 
   return { ok: true, kind, host };
 }
 
+export interface GuardOptions {
+  /**
+   * Redirects may only lead to the host and port of the first address. Used for API links
+   * the user passed on, and for every LLM server call: those carry the API key in their headers
+   * and the prompt in their body, and each redirect hop would receive both. A redirect to
+   * another host, even a loopback one, is refused.
+   */
+  sameHostRedirects?: boolean;
+}
+
 /**
  * Creates the guarded fetch used by every provider. Redirects are followed by hand
  * so each hop is checked against the same rules.
  */
-export function createGuardedFetch(allowedHosts: () => readonly string[]): NetFetch {
+export function createGuardedFetch(allowedHosts: () => readonly string[], options: GuardOptions = {}): NetFetch {
   return async (input, init = {}) => {
-    let current = new URL(input);
+    const first = new URL(input);
+    let current = first;
     let method = (init.method ?? 'GET').toUpperCase();
     let body = init.body;
     for (let hop = 0; ; hop++) {
@@ -154,6 +165,9 @@ export function createGuardedFetch(allowedHosts: () => readonly string[]): NetFe
       await res.body?.cancel().catch(() => undefined);
       if (hop >= MAX_REDIRECTS) throw new Error(`Too many redirects from ${input}.`);
       current = new URL(location, current);
+      if (options.sameHostRedirects && current.host !== first.host) {
+        throw new NetworkBlockedError(`The link redirects to ${current.host}. AutomCode reads only the address you gave; give that address instead.`, current.href);
+      }
       if (res.status === 303 || ((res.status === 301 || res.status === 302) && method === 'POST')) {
         method = 'GET';
         body = undefined;

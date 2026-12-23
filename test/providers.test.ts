@@ -305,3 +305,48 @@ test('Ollama says which models take tools', async () => {
   assert.equal(await provider.supportsTools('mock-coder:7b', AbortSignal.timeout(3000)), true);
   assert.equal(await provider.supportsTools('mock-notools:1b', AbortSignal.timeout(3000)), false);
 });
+
+// ---------- token counts and context size (Phase 4) ----------
+
+for (const style of ['ollama', 'openai', 'anthropic'] as const) {
+  test(`${style}: the reply reports how many prompt tokens the server counted`, async () => {
+    const { events } = await run(style, request('hello'));
+    const usage = events.find((e) => e.type === 'usage');
+    assert.ok(usage && usage.type === 'usage' && (usage.input ?? 0) > 0, JSON.stringify(usage));
+  });
+}
+
+test('OpenAI streams ask for the token counts', async () => {
+  await run('openai', request('hello'));
+  assert.deepEqual(mock.stats.bodies.at(-1)?.stream_options, { include_usage: true });
+});
+
+test('a server that refuses stream_options gets the request again without it, and from then on', async () => {
+  await withMock({ apis: ['openai'], strictFields: true }, async (gw) => {
+    const provider = createProvider({ baseUrl: gw.url, style: 'openai', flavor: 'openai' }, net);
+    const chat = async (): Promise<string> => {
+      let text = '';
+      for await (const ev of provider.chat(request('What does readConfig do?'), new AbortController().signal)) {
+        if (ev.type === 'text') text += ev.delta;
+        if (ev.type === 'done' && ev.reason === 'error') throw new Error(ev.message);
+      }
+      return text;
+    };
+    assert.match(await chat(), /mock reply/);
+    assert.match(await chat(), /mock reply/);
+    assert.deepEqual(
+      gw.stats.bodies.map((b) => b.stream_options !== undefined),
+      [true, false, false],
+    );
+  });
+});
+
+test("vLLM's max_model_len becomes the model's context size", async () => {
+  await withMock({ apis: ['openai'], contextLength: 65536 }, async (gw) => {
+    const models = await createProvider({ baseUrl: gw.url, style: 'openai', flavor: 'openai' }, net).listModels();
+    assert.ok(models.length > 0);
+    assert.ok(models.every((m) => m.contextLength === 65536));
+  });
+  const plain = await createProvider({ baseUrl: mock.url, style: 'openai', flavor: 'openai' }, net).listModels();
+  assert.ok(plain.every((m) => m.contextLength === undefined));
+});

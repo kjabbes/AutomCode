@@ -1,4 +1,4 @@
-import type { Mode, ServerStatus } from '../../src/ui/protocol';
+import type { Mode, RecordsInfo, ServerStatus } from '../../src/ui/protocol';
 import { h } from '../dom';
 import { icon, IconName } from '../icons';
 
@@ -10,12 +10,14 @@ export interface WelcomeActions {
   onSetApiKey(): void;
   onOpenSettings(): void;
   onSelectModel(): void;
+  onOpenTranscript(): void;
 }
 
 const QUICK: { icon: IconName; label: string; mode: Mode; prefill: string }[] = [
   { icon: 'help', label: 'Explain code', mode: 'ask', prefill: 'Explain this code:\n\n' },
   { icon: 'list', label: 'Plan a feature', mode: 'plan', prefill: 'Plan a feature: ' },
   { icon: 'code', label: 'Write code', mode: 'build', prefill: 'Write ' },
+  { icon: 'search', label: 'Find problems', mode: 'diag', prefill: 'Find problems: ' },
 ];
 
 function greeting(): string {
@@ -34,6 +36,8 @@ export function createWelcome(actions: WelcomeActions) {
   const title = h('h1', { class: 'greet' });
   const body = h('div', { class: 'welcome-body' });
   const el = h('div', { class: 'welcome' }, title, h('p', { class: 'sub' }, 'What are we working on?'), body);
+  let status: ServerStatus = { state: 'searching' };
+  let records: RecordsInfo = { transcript: false, last: false };
 
   /** A problem can name several servers, one per line. */
   function card(heading: string, text: string, buttons: HTMLElement[], hint?: Node): HTMLElement {
@@ -44,10 +48,36 @@ export function createWelcome(actions: WelcomeActions) {
   const button = (primary: boolean, ico: IconName, label: string, onclick: () => void): HTMLElement =>
     h('button', { class: primary ? 'btn-primary' : 'btn-ghost', type: 'button', onclick }, icon(ico), label);
 
+  /** "Open last transcript" works without a server, so it is offered in every state. */
+  function lastTranscriptRow(): HTMLElement | null {
+    if (!records.last) return null;
+    return h(
+      'div',
+      { class: 'quick quick-after' },
+      h('button', { class: 'quick-row', type: 'button', onclick: () => actions.onOpenTranscript() }, icon('transcript'), h('span', null, 'Open last transcript')),
+    );
+  }
+
   function update(s: ServerStatus): void {
+    status = s;
     title.textContent = greeting();
     body.replaceChildren();
+    render(s);
+    const last = lastTranscriptRow();
+    if (last) {
+      // with the quick actions it joins their list; under a card it gets its own
+      const quick = body.querySelector('.quick:not(.quick-after)');
+      if (quick) quick.append(...last.children);
+      else body.append(last);
+    }
+  }
 
+  function setRecords(next: RecordsInfo): void {
+    records = next;
+    update(status);
+  }
+
+  function render(s: ServerStatus): void {
     if (s.state === 'searching') {
       body.append(h('div', { class: 'searching' }, h('span', { class: 'dot pulse' }), 'Looking for an LLM server…'));
       return;
@@ -105,5 +135,5 @@ export function createWelcome(actions: WelcomeActions) {
     }
   }
 
-  return { el, update };
+  return { el, update, setRecords };
 }

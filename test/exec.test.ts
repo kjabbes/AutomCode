@@ -4,12 +4,39 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
 import { isInside } from '../src/context/paths';
-import { classifyCommand, DEFAULT_DENIED_COMMANDS, DEFAULT_SAFE_COMMANDS, tokenize } from '../src/exec/policy';
+import { classifyCommand, classifyDiagCommand, DEFAULT_DENIED_COMMANDS, DEFAULT_SAFE_COMMANDS, tokenize } from '../src/exec/policy';
 import { runCommand } from '../src/exec/run';
 
 const base = path.resolve('/work/project');
 const policy = { safe: DEFAULT_SAFE_COMMANDS, denied: DEFAULT_DENIED_COMMANDS };
 const verdict = (command: string) => classifyCommand(command, policy, { base, inside: (p) => isInside(p, base) });
+const diag = (command: string) => classifyDiagCommand(command, { base, inside: (p) => isInside(p, base) });
+
+test('Diag runs only read-only commands from its own list', () => {
+  for (const c of ['git status', 'git diff', 'git log --oneline -5', 'Get-Content src/app.ts', 'Select-String -Path src -Pattern TODO', 'node --version']) {
+    assert.equal(diag(c).safe, true, c);
+  }
+  // build and test commands write files, so Diag leaves them out, though Auto allows them
+  for (const c of ['npm test', 'npm run build', 'dotnet build', 'npx tsc --noEmit', 'Remove-Item x', 'git reset --hard']) {
+    assert.equal(diag(c).safe, false, c);
+  }
+});
+
+test('Diag refuses a command that writes a file, leaves the focus, chains or reaches a provider', () => {
+  assert.match(diag('git diff --output=changes.patch').reason, /writes a file/);
+  assert.equal(diag('Get-Content ../outside.txt').safe, false);
+  assert.equal(diag('git status; rm x').safe, false);
+  assert.equal(diag('Get-ChildItem Env:').safe, false);
+  assert.equal(diag('ssh box Get-Process').safe, false);
+});
+
+test('a wildcard may match a secret file by name, so it always asks, in Auto and in Diag', () => {
+  for (const c of ['type .en*', 'Get-Content .\\id_r*', 'Get-Content .\\*env*', 'Select-String -Path src/*.ts -Pattern TODO']) {
+    assert.equal(verdict(c).safe, false, c);
+    assert.match(verdict(c).reason, /wildcard/, c);
+    assert.equal(diag(c).safe, false, c);
+  }
+});
 
 test('tokenize keeps quoted parts together', () => {
   assert.deepEqual(tokenize('git log --format="%h %s" -n 3'), ['git', 'log', '--format=%h %s', '-n', '3']);

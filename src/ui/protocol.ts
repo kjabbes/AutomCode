@@ -3,7 +3,7 @@
  * so this file must not import anything.
  */
 
-export type Mode = 'ask' | 'plan' | 'build';
+export type Mode = 'ask' | 'plan' | 'build' | 'diag';
 export type EndpointKind = 'loopback' | 'lan' | 'remote';
 
 export type ToolName =
@@ -11,6 +11,7 @@ export type ToolName =
   | 'list_files'
   | 'search_code'
   | 'ask_user'
+  | 'read_link'
   | 'replace_in_file'
   | 'write_file'
   | 'delete_file'
@@ -97,7 +98,9 @@ export type Approval =
   | { type: 'outside'; path: string; outsideWorkspace: boolean }
   | { type: 'sensitive'; path: string }
   | { type: 'unsaved'; path: string }
-  | { type: 'question'; question: string; options: string[]; recommended?: string };
+  | { type: 'question'; question: string; options: string[]; recommended?: string }
+  /** a link the user passed on, before AutomCode contacts its host */
+  | { type: 'network'; url: string; host: string; kind: EndpointKind };
 
 /** The choices each card offers; the host accepts nothing else. */
 export const CHOICES = {
@@ -107,9 +110,11 @@ export const CHOICES = {
   outside: ['once', 'add', 'deny'],
   sensitive: ['send', 'skip'],
   unsaved: ['save', 'cancel'],
+  network: ['once', 'chat', 'deny'],
   question: ['answer'],
   plan: ['build', 'keep'],
   pause: ['continue', 'stop'],
+  gitignore: ['add', 'later'],
 } as const;
 
 export type ToolState = 'running' | 'waiting' | 'done' | 'error' | 'rejected' | 'stopped' | 'undone';
@@ -140,7 +145,8 @@ export interface ToolItem {
 export interface CardItem {
   kind: 'card';
   id: string;
-  card: 'plan' | 'pause';
+  /** gitignore: the transcripts' folder isn't ignored by git yet; `text` names the .gitignore */
+  card: 'plan' | 'pause' | 'gitignore';
   text?: string;
   state: 'open' | 'closed';
   choice?: string;
@@ -151,6 +157,8 @@ export interface NoticeItem {
   kind: 'notice';
   id: string;
   text: string;
+  /** more text the line can show, e.g. the summary that replaced older turns */
+  details?: string;
 }
 
 export type ThreadItem = UserItem | AssistantItem | ToolItem | CardItem | NoticeItem;
@@ -168,6 +176,30 @@ export interface Appearance {
   font: 'sans' | 'serif';
 }
 
+/** How full the model's context is, for the context line above the composer. */
+export interface ContextInfo {
+  /** tokens the next request would take */
+  used: number;
+  /** the model's context size in tokens */
+  size: number;
+  /** true until the server's own count corrected the estimate */
+  estimated: boolean;
+  /** AUTOMCODE.md is part of the system prompt */
+  memory: boolean;
+  /** what the server reported about the loaded model, e.g. a smaller context than requested */
+  notes: string[];
+  /** there are older turns that compaction can summarise */
+  canCompact: boolean;
+}
+
+/** The transcript files the header and the welcome view can open. */
+export interface RecordsInfo {
+  /** this chat has a transcript (from its first message on) */
+  transcript: boolean;
+  /** an earlier transcript exists */
+  last: boolean;
+}
+
 export interface ViewState {
   status: ServerStatus;
   items: ThreadItem[];
@@ -177,6 +209,9 @@ export interface ViewState {
   auto: boolean;
   /** per mode: why tools are off or limited, if they are */
   toolsNotes: Partial<Record<Mode, string>>;
+  /** missing until the chat's first reply */
+  context?: ContextInfo;
+  records: RecordsInfo;
 }
 
 export type HostToView =
@@ -192,7 +227,9 @@ export type HostToView =
   | { type: 'pins'; pins: Pin[] }
   | { type: 'auto'; auto: boolean }
   | { type: 'mode'; mode: Mode }
-  | { type: 'toolsNotes'; notes: Partial<Record<Mode, string>> };
+  | { type: 'toolsNotes'; notes: Partial<Record<Mode, string>> }
+  | { type: 'context'; context?: ContextInfo }
+  | { type: 'records'; records: RecordsInfo };
 
 export type ViewToHost =
   | { type: 'ready' }
@@ -216,4 +253,8 @@ export type ViewToHost =
   | { type: 'unpin'; path: string }
   | { type: 'showFocus' }
   /** files and folders dropped on the chat; the host pins those inside the workspace */
-  | { type: 'drop'; uris: string[]; paths: string[] };
+  | { type: 'drop'; uris: string[]; paths: string[] }
+  /** this chat's transcript, or the last one while the chat is empty */
+  | { type: 'openTranscript' }
+  | { type: 'createHandoff' }
+  | { type: 'compact' };

@@ -1,6 +1,6 @@
 import type { Mode, Pin } from '../../src/ui/protocol';
 import { h, setHidden } from '../dom';
-import { icon } from '../icons';
+import { icon, IconName } from '../icons';
 
 export interface ComposerActions {
   onSend(text: string): void;
@@ -17,7 +17,19 @@ const MODES: { id: Mode; label: string; hint: string; placeholder: string }[] = 
   { id: 'ask', label: 'Ask', hint: 'Ask: questions and explanations. AutomCode reads, but changes nothing.', placeholder: 'Ask about your code…' },
   { id: 'plan', label: 'Plan', hint: 'Plan: a step-by-step plan before any code', placeholder: 'Describe what you want to plan…' },
   { id: 'build', label: 'Build', hint: 'Build: change files and run commands', placeholder: 'Describe what to build…' },
+  { id: 'diag', label: 'Diag', hint: 'Diag: find problems in code or in a system. Reads and runs read-only commands; changes nothing.', placeholder: 'Describe the problem, or what to check…' },
 ];
+
+/** The slash commands; the host runs them (chat/session.ts, slashCommand). */
+const SLASH: { cmd: string; hint: string; icon: IconName }[] = [
+  { cmd: '/compact', hint: 'Summarise older turns to free context', icon: 'compact' },
+  { cmd: '/handoff', hint: 'Write a handoff document', icon: 'handoff' },
+  { cmd: '/new', hint: 'Start a new chat', icon: 'plus' },
+  { cmd: '/undo', hint: 'Undo the last change', icon: 'undo' },
+];
+
+/** A slash command runs without a model, so it works while no server answers. */
+const isSlash = (text: string): boolean => SLASH.some((s) => s.cmd === text.trim().toLowerCase());
 
 const MANUAL_HINT = 'Manual: every file change and command waits for your OK. Click for Auto.';
 const AUTO_HINT = 'Auto: changes inside the focus and safe commands run without asking. Click for Manual.';
@@ -39,6 +51,10 @@ export class Composer {
   private readonly send: HTMLButtonElement;
   private readonly modeButtons = new Map<Mode, HTMLButtonElement>();
   private readonly autoButton: HTMLButtonElement;
+  /** the slash menu above the text field while it holds "/" and part of a command */
+  private readonly menu: HTMLElement;
+  private menuItems: { cmd: string; el: HTMLElement }[] = [];
+  private menuIndex = -1;
   private mode: Mode = 'ask';
   private auto = false;
   private busy = false;
@@ -48,9 +64,11 @@ export class Composer {
   private pendingAt = -1;
 
   constructor(private readonly actions: ComposerActions) {
-    this.input = h('textarea', { rows: 1, 'aria-label': 'Message', spellcheck: 'true' });
+    this.input = h('textarea', { rows: 1, 'aria-label': 'Message', spellcheck: 'true', 'aria-autocomplete': 'list', 'aria-controls': 'slash-menu', 'aria-expanded': 'false' });
     this.input.addEventListener('input', (ev) => this.onInput(ev as InputEvent));
     this.input.addEventListener('keydown', (ev) => this.onKey(ev));
+    this.input.addEventListener('blur', () => this.closeSlash());
+    this.menu = h('div', { class: 'slash-menu hidden', id: 'slash-menu', role: 'listbox', 'aria-label': 'Commands' });
 
     const pin = h(
       'button',
@@ -74,6 +92,7 @@ export class Composer {
     this.card = h(
       'div',
       { class: 'composer' },
+      this.menu,
       this.chips,
       this.input,
       h('div', { class: 'composer-foot' }, h('div', { class: 'foot-left' }, pin, modes, this.autoButton), this.send),
@@ -95,6 +114,7 @@ export class Composer {
 
   setDraft(text: string): void {
     this.input.value = text;
+    this.closeSlash();
     this.autosize();
     this.refreshSend();
   }
@@ -164,8 +184,95 @@ export class Composer {
     this.pendingAt = typedAt ? at : -1;
     this.autosize();
     this.refreshSend();
+    this.updateSlash();
     this.actions.onDraft(this.input.value);
     if (typedAt) this.actions.onPick();
+  }
+
+  // ---------- slash menu ----------
+
+  private get slashOpen(): boolean {
+    return this.menuItems.length > 0;
+  }
+
+  /** Shows the commands that start with what was typed, while the field holds only "/" and a word. */
+  private updateSlash(): void {
+    const typed = /^\/(\w*)$/.exec(this.input.value)?.[1];
+    const matches = typed === undefined ? [] : SLASH.filter((s) => s.cmd.startsWith(`/${typed.toLowerCase()}`));
+    if (matches.length === 0) {
+      this.closeSlash();
+      return;
+    }
+    const keep = this.menuItems[this.menuIndex]?.cmd;
+    this.menu.replaceChildren();
+    this.menuItems = matches.map((s, i) => {
+      const el = h('div', { class: 'slash-item', role: 'option', id: `slash-${i}`, 'aria-selected': 'false' }, icon(s.icon), h('span', { class: 'slash-cmd' }, s.cmd), h('span', { class: 'slash-hint' }, s.hint));
+      // keep the focus in the text field, so the menu doesn't close before the click
+      el.addEventListener('mousedown', (ev) => ev.preventDefault());
+      el.addEventListener('click', () => this.pickSlash(i));
+      el.addEventListener('mousemove', () => this.selectSlash(i));
+      this.menu.append(el);
+      return { cmd: s.cmd, el };
+    });
+    const again = this.menuItems.findIndex((x) => x.cmd === keep);
+    this.selectSlash(again >= 0 ? again : 0);
+    setHidden(this.menu, false);
+    this.input.setAttribute('aria-expanded', 'true');
+  }
+
+  private selectSlash(i: number): void {
+    if (i === this.menuIndex && this.menuItems[i]?.el.getAttribute('aria-selected') === 'true') return;
+    this.menuIndex = i;
+    this.menuItems.forEach((x, j) => x.el.setAttribute('aria-selected', String(j === i)));
+    this.input.setAttribute('aria-activedescendant', `slash-${i}`);
+  }
+
+  private closeSlash(): void {
+    if (!this.slashOpen) return;
+    this.menuItems = [];
+    this.menuIndex = -1;
+    this.menu.replaceChildren();
+    setHidden(this.menu, true);
+    this.input.setAttribute('aria-expanded', 'false');
+    this.input.removeAttribute('aria-activedescendant');
+  }
+
+  /** Puts the command into the field; `run` sends it right away. */
+  private pickSlash(i: number, run = true): void {
+    const item = this.menuItems[i];
+    if (!item) return;
+    this.input.value = item.cmd;
+    this.closeSlash();
+    this.refreshSend();
+    this.actions.onDraft(item.cmd);
+    if (run && !this.busy) this.submit();
+  }
+
+  /** Arrow keys move, Enter runs, Tab completes and Esc closes. True when the key was the menu's. */
+  private onSlashKey(ev: KeyboardEvent): boolean {
+    if (!this.slashOpen || ev.isComposing) return false;
+    const n = this.menuItems.length;
+    switch (ev.key) {
+      case 'ArrowDown':
+      case 'ArrowUp':
+        this.selectSlash((this.menuIndex + (ev.key === 'ArrowDown' ? 1 : n - 1)) % n);
+        break;
+      case 'Enter':
+        if (ev.shiftKey) return false;
+        this.pickSlash(this.menuIndex);
+        break;
+      case 'Tab':
+        this.pickSlash(this.menuIndex, false);
+        break;
+      case 'Escape':
+        ev.stopPropagation(); // Esc closes the menu here; it doesn't stop a reply
+        this.closeSlash();
+        break;
+      default:
+        return false;
+    }
+    ev.preventDefault();
+    return true;
   }
 
   /** The "@" that opened the picker has done its job once a pin arrives. */
@@ -181,6 +288,7 @@ export class Composer {
   }
 
   private onKey(ev: KeyboardEvent): void {
+    if (this.onSlashKey(ev)) return;
     if (ev.key === 'Enter' && !ev.shiftKey && !ev.isComposing) {
       ev.preventDefault();
       if (!this.busy) this.submit();
@@ -197,7 +305,7 @@ export class Composer {
 
   private submit(): void {
     const text = this.input.value.trim();
-    if (!text || !this.ready) return;
+    if (!text || (!this.ready && !isSlash(text))) return;
     this.actions.onSend(text);
     this.pendingAt = -1;
     this.setDraft('');
@@ -209,8 +317,9 @@ export class Composer {
     this.send.classList.toggle('stop', this.busy);
     const label = this.busy ? 'Stop' : 'Send';
     this.send.setAttribute('aria-label', label);
-    this.send.title = this.busy ? 'Stop (Esc)' : this.ready ? 'Send (Enter)' : 'No model available';
-    this.send.disabled = !this.busy && (!this.ready || this.input.value.trim() === '');
+    const slash = isSlash(this.input.value);
+    this.send.title = this.busy ? 'Stop (Esc)' : this.ready || slash ? 'Send (Enter)' : 'No model available';
+    this.send.disabled = !this.busy && (this.input.value.trim() === '' || (!this.ready && !slash));
   }
 
   private autosize(): void {

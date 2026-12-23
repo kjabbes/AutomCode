@@ -14,7 +14,7 @@ export interface ServerCommandDeps {
   openSettings(): Promise<void>;
 }
 
-const MODE_LABEL: Record<Mode, string> = { ask: 'Ask', plan: 'Plan', build: 'Build' };
+const MODE_LABEL: Record<Mode, string> = { ask: 'Ask', plan: 'Plan', build: 'Build', diag: 'Diag' };
 
 const config = (): vscode.WorkspaceConfiguration => vscode.workspace.getConfiguration('automcode');
 
@@ -204,7 +204,7 @@ export async function addServer(d: ServerCommandDeps): Promise<void> {
     void vscode.window.showErrorMessage(blocked.reason ?? `AutomCode won't contact ${host}.`);
     return;
   }
-  const net = createGuardedFetch(() => allowed);
+  const net = createGuardedFetch(() => allowed, { sameHostRedirects: true });
   const target: ProbeTarget = { baseUrl: location.baseUrl, apiPrefix: location.apiPrefix, apiStyle: location.style ?? 'auto', styleFixed: false };
   let key: string | undefined = (await d.keys.all())[location.baseUrl];
   let probe: ProbeOutcome = await connecting(host, () => probeServer(net, target, { key }));

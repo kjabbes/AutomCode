@@ -26,6 +26,8 @@ export interface ModelInfo {
   remote: boolean;
   /** short description, e.g. "7B · Q4_K_M" */
   detail?: string;
+  /** the context size the server runs the model with, where it says so (vLLM's max_model_len) */
+  contextLength?: number;
 }
 
 export interface ToolCall {

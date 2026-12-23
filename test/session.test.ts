@@ -1,16 +1,17 @@
 import assert from 'node:assert/strict';
-import { access, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { createServer as createHttpServer } from 'node:http';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { after, before, test } from 'node:test';
-import { startMockServer } from '../scripts/mock-llm.mjs';
-import { ChatSession, SessionSettings, WorkspaceInfo } from '../src/chat/session';
+import { MOCK_APPROACH, MOCK_SUMMARY, startMockServer } from '../scripts/mock-llm.mjs';
+import { ChatSession, SessionHooks, SessionSettings, WorkspaceInfo } from '../src/chat/session';
+import { SUMMARY_MARK } from '../src/context/compact';
 import { DEFAULT_DENIED_COMMANDS, DEFAULT_SAFE_COMMANDS } from '../src/exec/policy';
 import { createGuardedFetch } from '../src/net/guard';
 import { allowedHostsFor } from '../src/providers/servers';
-import type { HostHooks } from '../src/tools/execute';
-import type { AssistantItem, CardItem, Mode, Pin, ServerStatus, ToolItem } from '../src/ui/protocol';
+import type { AssistantItem, CardItem, Mode, NoticeItem, Pin, ServerStatus, ToolItem } from '../src/ui/protocol';
 
 // npm must not look for its own updates while the tests run commands
 process.env.npm_config_update_notifier = 'false';
@@ -21,9 +22,10 @@ let mock: Mock;
 let mockB: Mock;
 const temps: string[] = [];
 
+// replies stream without pauses: a pause per word costs a timer tick on Windows (Stop tests use "slow")
 before(async () => {
-  mock = await startMockServer({ port: 0, quiet: true, tokenDelayMs: 1, slowDelayMs: 40 });
-  mockB = await startMockServer({ port: 0, quiet: true, tokenDelayMs: 1, models: ['big-coder:30b', 'mock-planner:14b'] });
+  mock = await startMockServer({ port: 0, quiet: true, tokenDelayMs: 0, slowDelayMs: 40 });
+  mockB = await startMockServer({ port: 0, quiet: true, tokenDelayMs: 0, models: ['big-coder:30b', 'mock-planner:14b'] });
 });
 after(async () => {
   await mock.close();
@@ -74,7 +76,7 @@ interface Options {
   settings?: Partial<SessionSettings>;
   root?: string;
   trusted?: boolean;
-  hooks?: HostHooks;
+  hooks?: SessionHooks;
   /** stored API keys by base URL */
   keys?: Record<string, string>;
   /** loopback ports to search when no server is configured */
@@ -100,6 +102,8 @@ function defaults(): SessionSettings {
     shell: 'powershell',
     maxIterations: 25,
     textToolFallback: false,
+    transcriptsFolder: '',
+    summaryModel: '',
   };
 }
 
@@ -605,8 +609,385 @@ test('Ask mode cannot write, even when the model tries', async () => {
   assert.equal(await exists(path.join(root, 'sneaky.txt')), false);
   assert.deepEqual(
     (lastBody().tools as { function: { name: string } }[]).map((t) => t.function.name).sort(),
-    ['ask_user', 'list_files', 'read_file', 'search_code'],
+    ['ask_user', 'list_files', 'read_file', 'read_link', 'search_code'],
   );
+});
+
+// ---------- Diag (Phase 4): reads and reports, changes nothing ----------
+
+test('Diag cannot write, even when the model tries', async () => {
+  const root = await project();
+  const { session } = await makeSession({ root });
+  await session.send('sneaky', 'diag');
+  const row = toolRows(session)[0];
+  assert.equal(row.state, 'error');
+  assert.match(row.details ?? '', /isn't available in this mode/);
+  assert.equal(await exists(path.join(root, 'sneaky.txt')), false);
+  assert.deepEqual(
+    (lastBody().tools as { function: { name: string } }[]).map((t) => t.function.name).sort(),
+    ['ask_user', 'list_files', 'read_file', 'read_link', 'run_command', 'search_code'],
+  );
+});
+
+test('Diag asks before a read-only command, and refuses a build or test command without a card', async () => {
+  const root = await project();
+  const { session, asked } = await makeSession({ root, decide: choose('command', 'run') });
+  await session.send('run node --version', 'diag');
+  assert.equal(cardOf(asked[0])?.type, 'command');
+  assert.match(toolRows(session)[0].details ?? '', /^v\d+\./m);
+
+  const cards = asked.length;
+  await session.send('run npm test', 'diag');
+  assert.equal(asked.length, cards, 'a refused command shows no card');
+  const refused = toolRows(session).at(-1);
+  assert.equal(refused?.state, 'error');
+  assert.match(refused?.details ?? '', /only runs read-only commands/);
+});
+
+test('Diag in Auto runs a read-only command by itself, and still refuses one that writes', async () => {
+  const root = await project();
+  const { session, asked } = await makeSession({ root });
+  session.setAuto(true);
+  await session.send('run node --version', 'diag');
+  assert.equal(asked.length, 0, 'a read-only command runs without a card in Auto');
+  assert.match(toolRows(session)[0].details ?? '', /^v\d+\./m);
+
+  await session.send('run git diff --output=changes.patch', 'diag');
+  assert.equal(asked.length, 0);
+  assert.equal(toolRows(session).at(-1)?.state, 'error');
+  assert.equal(await exists(path.join(root, 'changes.patch')), false);
+});
+
+// ---------- API links: asked once per host, the overview in the chat, details from the copy ----------
+
+/** An API description, as a small service would serve it. */
+const API_DOC = JSON.stringify({
+  openapi: '3.0.3',
+  info: { title: 'Pet API', version: '1.0' },
+  paths: {
+    '/pets': {
+      get: {
+        operationId: 'listPets',
+        summary: 'List pets',
+        tags: ['pet'],
+        responses: { '200': { description: 'Pets', content: { 'application/json': { schema: { type: 'array', items: { $ref: '#/components/schemas/Owner' } } } } } },
+      },
+    },
+    '/pets/{id}': {
+      get: {
+        operationId: 'getPetById',
+        summary: 'Find a pet',
+        tags: ['pet'],
+        parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'integer' } }],
+        responses: {
+          '200': { description: 'One pet', content: { 'application/json': { schema: { $ref: '#/components/schemas/Owner' } } } },
+          '404': { description: 'Not found' },
+        },
+      },
+    },
+  },
+  components: {
+    schemas: {
+      Owner: {
+        type: 'object',
+        required: ['name'],
+        properties: { name: { type: 'string' }, key: { type: 'string', example: 'sk-test-abcdefghijklmnop1234' } },
+      },
+    },
+  },
+});
+const SWAGGER_DOC = JSON.stringify({ swagger: '2.0', info: { title: 'Store', version: '2' }, host: 'store.example.com', paths: {} });
+
+const sites: Array<{ closeAllConnections(): void; close(): void }> = [];
+after(() => {
+  for (const s of sites) {
+    s.closeAllConnections();
+    s.close();
+  }
+});
+
+/** A documentation page: navigation and a footer around the article, a code block, a list and a table. */
+const GUIDE_HTML = `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Getting started – Example Docs</title>
+<meta name="description" content="Set up the example SDK in five minutes.">
+<style>body { font: 14px sans-serif; }</style>
+<script>window.dataLayer = []; track('view');</script>
+</head>
+<body>
+<nav><a href="/">Home</a> <a href="/pricing">Pricing</a></nav>
+<main>
+<article>
+<h1>Getting started</h1>
+<p>Install the <code>example</code> package with <a href="https://pkg.example.com/install">the package manager</a>. It needs Python 3.11 or newer.</p>
+<h2>Install</h2>
+<pre><code class="language-bash">pip install example
+example --version</code></pre>
+<h2>Configure</h2>
+<ul>
+<li>Set <code>EXAMPLE_TOKEN</code> in your environment.</li>
+<li>Pick a region &amp; a plan.</li>
+</ul>
+<table><tr><th>Name</th><th>Default</th></tr><tr><td>region</td><td>eu</td></tr></table>
+</article>
+</main>
+<footer>© Example Inc. <a href="/legal">Legal</a></footer>
+<script>track('end');</script>
+</body>
+</html>`;
+/** A long page: thirty paragraphs, about three parts. */
+const LONG_HTML = `<!doctype html><html><head><title>Long read</title></head><body><main><h1>Long read</h1>${Array.from({ length: 30 }, (_, i) => `<p>Paragraph ${i + 1}: ${'lorem ipsum dolor sit amet '.repeat(15).trim()}.</p>`).join('\n')}</main></body></html>`;
+/** A page that only runs its script: there is no text to read. */
+const APP_HTML = '<!doctype html><html><head><title>App</title></head><body><div id="root"></div><script>render();</script></body></html>';
+const NOTES_MD = '# Notes\n\nFirst line.\n\n## Setup\n\nRun it.\n';
+
+/** A local server for links: API descriptions, pages, a text document, a PDF and a redirect to another host. `hits` counts its requests. */
+async function apiSite(): Promise<{ base: string; port: number; hits: () => number }> {
+  let hits = 0;
+  let port = 0;
+  const server = createHttpServer((req, res) => {
+    hits++;
+    const send = (status: number, type: string, body: string): void => {
+      res.writeHead(status, { 'content-type': type, 'content-length': Buffer.byteLength(body) });
+      res.end(body);
+    };
+    const path = req.url ?? '';
+    if (path === '/openapi.json') send(200, 'application/json', API_DOC);
+    else if (path === '/swagger.json') send(200, 'application/json', SWAGGER_DOC);
+    else if (path.startsWith('/d/')) send(200, 'application/json', API_DOC);
+    else if (path === '/guide') send(200, 'text/html; charset=utf-8', GUIDE_HTML);
+    else if (path === '/long') send(200, 'text/html', LONG_HTML);
+    else if (path === '/app') send(200, 'text/html', APP_HTML);
+    else if (path === '/notes.md') send(200, 'text/markdown; charset=utf-8', NOTES_MD);
+    else if (path === '/doc.pdf') send(200, 'application/pdf', '%PDF-1.4\n%test\n');
+    else if (path === '/moved') {
+      res.writeHead(302, { location: `http://localhost:${port}/openapi.json` });
+      res.end();
+    } else send(404, 'text/plain', 'not here');
+  });
+  sites.push(server);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const addr = server.address();
+  port = typeof addr === 'object' && addr ? addr.port : 0;
+  return { base: `http://127.0.0.1:${port}`, port, hits: () => hits };
+}
+
+const networkCards = (asked: Waiting[]): number => asked.filter((i) => cardOf(i)?.type === 'network').length;
+
+test('a link in a message asks first, and its overview goes into the context of the answer', async () => {
+  const site = await apiSite();
+  const link = `${site.base}/openapi.json`;
+  const { session, asked } = await makeSession({ root: await project(), decide: choose('network', 'once') });
+  await session.send(`Please read ${link} and tell me what the API can do.`, 'ask');
+  const card = cardOf(asked[0]);
+  assert.equal(card?.type, 'network');
+  assert.deepEqual(card?.type === 'network' ? [card.host, card.kind] : [], [`127.0.0.1:${site.port}`, 'loopback']);
+  const row = toolRows(session)[0];
+  assert.equal(row.state, 'done');
+  assert.equal(row.meta, 'OpenAPI 3.0.3 · 2 operations');
+  assert.match(row.details ?? '', /^Pet API 1\.0 \(OpenAPI 3\.0\.3,/m);
+  assert.match(row.details ?? '', /listPets/);
+  assert.match(JSON.stringify(lastBody()), /Links read in this chat/);
+  assert.match(JSON.stringify(lastBody()), /getPetById/);
+});
+
+test('"Don\'t read" fetches nothing, and the answer goes on without the overview', async () => {
+  const site = await apiSite();
+  const { session } = await makeSession({ root: await project(), decide: choose('network', 'deny') });
+  await session.send(`Please read ${site.base}/openapi.json`, 'ask');
+  assert.equal(site.hits(), 0);
+  assert.equal(toolRows(session)[0].state, 'rejected');
+  assert.doesNotMatch(JSON.stringify(lastBody()), /Links read in this chat/);
+  assert.equal(replies(session).at(-1)?.status, 'done');
+});
+
+test('the model asks for one operation from the copy in the chat, with no new card and no request', async () => {
+  const site = await apiSite();
+  const link = `${site.base}/openapi.json`;
+  const { session, asked } = await makeSession({ root: await project(), decide: choose('network', 'once') });
+  await session.send(`Please read ${link}`, 'ask');
+  const cards = networkCards(asked);
+  const hits = site.hits();
+  await session.send(`apiop ${link} getPetById`, 'ask');
+  assert.equal(networkCards(asked), cards);
+  assert.equal(site.hits(), hits);
+  const row = toolRows(session).at(-1);
+  assert.equal(row?.state, 'done');
+  assert.match(row?.details ?? '', /^GET \/pets\/\{id\}  \(getPetById\)$/m);
+  assert.match(row?.details ?? '', /^Responses:$/m);
+});
+
+test('"Allow for this chat" lets the next link on the same host through without a card', async () => {
+  const site = await apiSite();
+  const { session, asked } = await makeSession({ root: await project(), decide: choose('network', 'chat') });
+  await session.send(`Please read ${site.base}/openapi.json`, 'ask');
+  await session.send(`Please read ${site.base}/swagger.json`, 'ask');
+  assert.equal(networkCards(asked), 1);
+  assert.deepEqual(toolRows(session).map((r) => r.state), ['done', 'done']);
+});
+
+test('New chat forgets the APIs read and the hosts allowed for the chat', async () => {
+  const site = await apiSite();
+  const link = `${site.base}/openapi.json`;
+  const { session, asked } = await makeSession({ root: await project(), decide: choose('network', 'chat') });
+  await session.send(`Please read ${link}`, 'ask');
+  session.newChat();
+  await session.send(`Please read ${link}`, 'ask');
+  assert.equal(networkCards(asked), 2);
+});
+
+test('a host the settings already allow needs no card', async () => {
+  const site = await apiSite();
+  const { session, asked } = await makeSession({ root: await project(), settings: { allowedHosts: [`127.0.0.1:${site.port}`] } });
+  await session.send(`Please read ${site.base}/openapi.json`, 'ask');
+  assert.equal(networkCards(asked), 0);
+  assert.equal(toolRows(session)[0].state, 'done');
+});
+
+test('a link that redirects to another host is refused', async () => {
+  const site = await apiSite();
+  const { session } = await makeSession({ root: await project(), decide: choose('network', 'once') });
+  await session.send(`Please read ${site.base}/moved`, 'ask');
+  const row = toolRows(session)[0];
+  assert.equal(row.state, 'error');
+  assert.match(row.details ?? '', new RegExp(`redirects to localhost:${site.port}\\.`));
+  assert.match(row.details ?? '', /give that address instead/);
+});
+
+test('a public link over plain http is refused before any question', async () => {
+  const { session, asked } = await makeSession({ root: await project(), decide: choose('network', 'once') });
+  await session.send('Please read http://example.com/openapi.json', 'ask');
+  assert.equal(networkCards(asked), 0);
+  const row = toolRows(session)[0];
+  assert.equal(row.state, 'error');
+  assert.match(row.details ?? '', /public addresses need https/);
+});
+
+test('a chat keeps at most eight descriptions; the ninth is refused until New chat', async () => {
+  const site = await apiSite();
+  const { session } = await makeSession({ root: await project(), decide: choose('network', 'chat') });
+  for (let i = 1; i <= 9; i++) await session.send(`Please read ${site.base}/d/${i}.json`, 'ask');
+  const rows = toolRows(session);
+  assert.deepEqual(rows.slice(0, 8).map((r) => r.state), Array(8).fill('done'));
+  assert.equal(rows[8].state, 'error');
+  assert.match(rows[8].details ?? '', /already has 8 links read/);
+});
+
+test('a web page is read: its title and contents are in the row, and its text is in the context of the answer', async () => {
+  const site = await apiSite();
+  const { session, asked } = await makeSession({ root: await project(), decide: choose('network', 'once') });
+  await session.send(`Please read ${site.base}/guide and help me build a small tool.`, 'ask');
+  assert.equal(networkCards(asked), 1);
+  const row = toolRows(session)[0];
+  assert.equal(row.state, 'done');
+  assert.equal(row.title, 'Read page Getting started – Example Docs');
+  assert.match(row.meta ?? '', /^1 part · \d+ characters$/);
+  assert.match(row.details ?? '', /^Getting started – Example Docs$/m);
+  assert.match(row.details ?? '', /^Set up the example SDK in five minutes\.$/m);
+  assert.match(row.details ?? '', /^Contents:$/m);
+  assert.match(row.details ?? '', /^  Install$/m);
+  assert.match(row.details ?? '', /\[the package manager\]\(https:\/\/pkg\.example\.com\/install\)/);
+  assert.match(row.details ?? '', /```bash\npip install example\nexample --version\n```/);
+  assert.match(row.details ?? '', /^- Set `EXAMPLE_TOKEN` in your environment\.$/m);
+  assert.match(row.details ?? '', /^Name \| Default$/m);
+  assert.doesNotMatch(row.details ?? '', /track\(|Pricing|Legal/);
+  assert.match(JSON.stringify(lastBody()), /Links read in this chat/);
+  assert.match(JSON.stringify(lastBody()), /Getting started – Example Docs/);
+});
+
+test('read_link with a section or a word answers from the copy, with no card and no request', async () => {
+  const site = await apiSite();
+  const link = `${site.base}/guide`;
+  const { session, asked } = await makeSession({ root: await project(), decide: choose('network', 'once') });
+  await session.send(`Please read ${link}`, 'ask');
+  const cards = networkCards(asked);
+  const hits = site.hits();
+  await session.send(`pagesection ${link} Install`, 'ask');
+  let row = toolRows(session).at(-1);
+  assert.equal(row?.state, 'done');
+  assert.match(row?.details ?? '', /^Section: Install$/m);
+  assert.match(row?.details ?? '', /pip install example/);
+  await session.send(`pagefind ${link} token`, 'ask');
+  row = toolRows(session).at(-1);
+  assert.match(row?.details ?? '', /^1 match for "token":$/m);
+  assert.match(row?.details ?? '', /^Part 1: /m);
+  assert.equal(networkCards(asked), cards);
+  assert.equal(site.hits(), hits);
+});
+
+test('a long page is read part by part', async () => {
+  const site = await apiSite();
+  const link = `${site.base}/long`;
+  const { session, asked } = await makeSession({ root: await project(), decide: choose('network', 'once') });
+  await session.send(`Please read ${link}`, 'ask');
+  const parts = Number(/(\d+) parts?/.exec(toolRows(session)[0].meta ?? '')?.[1]);
+  assert.ok(parts >= 2, `more than one part, got ${parts}`);
+  await session.send(`pagepart ${link} 2`, 'ask');
+  const row = toolRows(session).at(-1);
+  assert.match(row?.details ?? '', new RegExp(`^Part 2 of ${parts} \\(characters \\d+–\\d+ of \\d+\\):`, 'm'));
+  await session.send(`pagepart ${link} ${parts + 1}`, 'ask');
+  assert.equal(toolRows(session).at(-1)?.state, 'error');
+  assert.equal(networkCards(asked), 1);
+});
+
+test('a text document is read by its headings', async () => {
+  const site = await apiSite();
+  const link = `${site.base}/notes.md`;
+  const { session } = await makeSession({ root: await project(), decide: choose('network', 'once') });
+  await session.send(`Please read ${link}`, 'ask');
+  const row = toolRows(session)[0];
+  assert.equal(row.state, 'done');
+  assert.equal(row.title, 'Read page Notes');
+  assert.match(row.details ?? '', /^  Setup$/m);
+  await session.send(`pagesection ${link} Setup`, 'ask');
+  assert.match(toolRows(session).at(-1)?.details ?? '', /^Section: Setup\n## Setup\n\nRun it\.$/m);
+});
+
+test('a PDF is refused with a hint, and nothing is read', async () => {
+  const site = await apiSite();
+  const { session } = await makeSession({ root: await project(), decide: choose('network', 'once') });
+  await session.send(`Please read ${site.base}/doc.pdf`, 'ask');
+  const row = toolRows(session)[0];
+  assert.equal(row.state, 'error');
+  assert.match(row.details ?? '', /^This link is a PDF\. AutomCode reads web pages, text documents and JSON\./);
+});
+
+test('a page that only runs its script says that it has little text', async () => {
+  const site = await apiSite();
+  const { session } = await makeSession({ root: await project(), decide: choose('network', 'once') });
+  await session.send(`Please read ${site.base}/app`, 'ask');
+  const row = toolRows(session)[0];
+  assert.equal(row.state, 'done');
+  assert.match(row.details ?? '', /^This page has little text\./m);
+});
+
+test('secrets in a description are masked in the row and in what the model gets back', async () => {
+  const site = await apiSite();
+  const link = `${site.base}/openapi.json`;
+  const { session } = await makeSession({ root: await project(), decide: choose('network', 'once') });
+  await session.send(`Please read ${link}`, 'ask');
+  await session.send(`apischema ${link} Owner`, 'ask');
+  const row = toolRows(session).at(-1);
+  assert.match(row?.details ?? '', /key: string e\.g\. "sk-«masked»"/);
+  assert.ok((row?.masked ?? 0) >= 1);
+  assert.doesNotMatch(JSON.stringify(lastBody()), /abcdefghijklmnop1234/);
+});
+
+test('Stop on the card ends the read, and nothing is sent to the host', async () => {
+  const site = await apiSite();
+  const { session, asked } = await makeSession({
+    root: await project(),
+    decide: (_item, s) => {
+      setTimeout(() => s.stop(), 0);
+      return undefined;
+    },
+  });
+  await session.send(`Please read ${site.base}/openapi.json`, 'ask');
+  assert.equal(networkCards(asked), 1);
+  assert.equal(toolRows(session)[0].state, 'stopped');
+  assert.equal(site.hits(), 0);
 });
 
 test('a Build reply that only announces work gets one nudge', async () => {
@@ -755,7 +1136,7 @@ test('a mode whose server is down uses the default and says so once', async () =
 });
 
 test('one entry with the endpoint URL from the docs and a model is all it takes', async () => {
-  const gw = await startMockServer({ port: 0, quiet: true, tokenDelayMs: 1, apis: ['openai'], models: ['org/coder-32b'] });
+  const gw = await startMockServer({ port: 0, quiet: true, tokenDelayMs: 0, apis: ['openai'], models: ['org/coder-32b'] });
   try {
     const { session } = await makeSession({ settings: { servers: [{ url: `${gw.url}/v1/chat/completions`, model: 'org/coder-32b' }] } });
     assert.deepEqual([session.status.state, session.status.flavor, session.currentModel], ['connected', 'openai', 'org/coder-32b']);
@@ -768,7 +1149,7 @@ test('one entry with the endpoint URL from the docs and a model is all it takes'
 });
 
 test('a server that needs an API key says so, and works once the key is stored', async () => {
-  const gw = await startMockServer({ port: 0, quiet: true, tokenDelayMs: 1, apis: ['openai'], apiKey: 'test-key-123' });
+  const gw = await startMockServer({ port: 0, quiet: true, tokenDelayMs: 0, apis: ['openai'], apiKey: 'test-key-123' });
   try {
     const settings = { servers: [{ url: `${gw.url}/v1/chat/completions`, name: 'gw' }] };
     const first = await makeSession({ settings });
@@ -785,7 +1166,7 @@ test('a server that needs an API key says so, and works once the key is stored',
 });
 
 test('a gateway without a model list uses the model its entry names', async () => {
-  const gw = await startMockServer({ port: 0, quiet: true, tokenDelayMs: 1, apis: ['openai'], listModels: false, models: ['m1'] });
+  const gw = await startMockServer({ port: 0, quiet: true, tokenDelayMs: 0, apis: ['openai'], listModels: false, models: ['m1'] });
   try {
     const url = `${gw.url}/v1/chat/completions`;
     const unnamed = await makeSession({ settings: { servers: [{ url }] } });
@@ -829,4 +1210,299 @@ test('a server entry can set its own context size and temperature', async () => 
   await session.send('hello', 'ask');
   assert.equal(mock.stats.lastNumCtx, 4096);
   assert.equal((lastBody().options as { temperature?: number }).temperature, 0.7);
+});
+
+// ---------- transcripts, handoff, context line and compaction (Phase 4) ----------
+
+const SECRET = 'ghp_1234567890abcdefghijABCDEFGHIJ1234';
+const lastNotice = (s: ChatSession): string => s.items.filter((i): i is NoticeItem => i.kind === 'notice').at(-1)?.text ?? '';
+const gitignoreCard = (s: ChatSession): CardItem | undefined => s.items.find((i): i is CardItem => i.kind === 'card' && i.card === 'gitignore');
+const summaries = (m: Mock): number => m.stats.special.summary ?? 0;
+const sentMessages = () => lastBody().messages as { role: string; content: string }[];
+
+async function transcriptText(session: ChatSession): Promise<string> {
+  const file = await session.transcriptFile();
+  assert.ok(file, 'the chat has a transcript');
+  return readFile(file, 'utf8');
+}
+
+test('the first message starts a transcript in .automcode, with secrets masked', async () => {
+  const root = await project({ 'README.md': '# Demo\n' });
+  const { session } = await makeSession({ root });
+  assert.equal(await session.transcriptFile(), undefined);
+  await session.send(`Explain the config with key ${SECRET}`, 'ask');
+  const file = (await session.transcriptFile()) ?? '';
+  assert.equal(path.dirname(file), path.join(root, '.automcode', 'transcripts'));
+  assert.match(path.basename(file), /^\d{4}-\d{2}-\d{2}_\d{4}_explain-the-config-with-key\.md$/);
+  const md = await readFile(file, 'utf8');
+  assert.match(md, /^# AutomCode session · \d{4}-\d{2}-\d{2} \d{2}:\d{2} · explain-the-config-with-key\n/);
+  assert.match(md, /\nFocus: the whole workspace · Model: mock-coder:7b · Endpoint: Local \(127\.0\.0\.1:\d+\) · Started in: Ask\n/);
+  assert.match(md, /### \d{2}:\d{2} · You · Ask\n\nExplain the config with key ghp_«masked»\n/);
+  assert.match(md, /mock reply from the AutomCode test server/);
+  assert.doesNotMatch(md, /1234567890abcdefghij/);
+  await session.refreshRecords();
+  assert.deepEqual(session.records, { transcript: true, last: false });
+});
+
+test('a new chat makes the transcript the last one', async () => {
+  const root = await project();
+  const { session } = await makeSession({ root });
+  await session.send('first chat', 'ask');
+  const first = await session.transcriptFile();
+  session.newChat();
+  await session.refreshRecords();
+  assert.deepEqual(session.records, { transcript: false, last: true });
+  assert.equal(await session.transcriptFile(), first, 'an empty chat opens the last transcript');
+  await session.send('second chat', 'ask');
+  const second = await session.transcriptFile();
+  assert.notEqual(second, first);
+  await session.refreshRecords();
+  assert.deepEqual(session.records, { transcript: true, last: true });
+  assert.equal((await readdir(path.join(root, '.automcode', 'transcripts'))).length, 2);
+  assert.match(await readFile(first ?? '', 'utf8'), /first chat/);
+});
+
+test('transcripts stay out of an untrusted workspace, and the setting moves them', async () => {
+  const root = await project();
+  const untrusted = await makeSession({ root, trusted: false });
+  await untrusted.session.send('hello there', 'ask');
+  const file = (await untrusted.session.transcriptFile()) ?? '';
+  assert.ok(file && !file.startsWith(root), file);
+
+  const fixed = await tempDir('fixed');
+  const moved = await makeSession({ root, settings: { transcriptsFolder: fixed } });
+  await moved.session.send('hello there', 'ask');
+  assert.equal(path.dirname((await moved.session.transcriptFile()) ?? ''), path.join(fixed, 'transcripts'));
+  assert.equal(await exists(path.join(root, '.automcode')), false);
+});
+
+test('the transcript goes to the workspace folder of the first pin', async () => {
+  const a = await project();
+  const b = await project({ 'src/app.js': ORIGINAL });
+  const { session, workspace } = await makeSession({ root: a });
+  workspace.roots.push(b);
+  await session.addPins([path.join(b, 'src')]);
+  await session.send('hello', 'ask');
+  assert.equal(path.dirname((await session.transcriptFile()) ?? ''), path.join(b, '.automcode', 'transcripts'));
+  assert.equal(await exists(path.join(a, '.automcode')), false);
+});
+
+test('the transcript lists each change with its decision and checkpoint', async () => {
+  const root = await project({ 'src/app.js': ORIGINAL });
+  const { session } = await makeSession({ root, decide: choose('edit', 'apply') });
+  await session.send('edit src/app.js', 'build');
+  session.setAuto(true);
+  await session.send('create src/new.js', 'build');
+  await session.undoLast();
+  const md = await transcriptText(session);
+  assert.match(md, /\n- Edit src\/app\.js · \+1 −1 · Applied \(checkpoint 1\)\n/);
+  assert.match(md, /\n- Create src\/new\.js · new · 1 line · Undone \(checkpoint 2\)\n/);
+  assert.match(md, /\n- \d{2}:\d{2} Change src\/app\.js \(\+1 −1\) → Apply\n/);
+  assert.match(md, /\n- \d{2}:\d{2} Undo: Create src\/new\.js \(checkpoint 2\)\n/);
+  assert.match(md, /\n\| src\/app\.js \| \+1 −1 \| Applied \| 1 \|\n\| src\/new\.js \| new · 1 line \| Undone \| 2 \|\n/);
+});
+
+test('/compact summarises everything before the latest two requests', async () => {
+  const root = await project();
+  const { session } = await makeSession({ root });
+  for (const q of ['first question', 'second question', 'third question']) await session.send(q, 'ask');
+  assert.equal(session.context?.canCompact, true);
+  const before = summaries(mock);
+  const requests = mock.stats.bodies.length;
+  await session.send('/compact', 'ask');
+  assert.equal(summaries(mock) - before, 1);
+  const body = mock.stats.bodies[requests];
+  assert.equal(body.tools, undefined, 'the summary request has no tools');
+  assert.match(bodiesSince(requests), /User: first question/);
+
+  const notice = session.items.filter((i): i is NoticeItem => i.kind === 'notice').at(-1);
+  assert.match(notice?.text ?? '', /^Compacted the context: everything before the latest two requests is now a summary/);
+  assert.equal(notice?.details, MOCK_SUMMARY);
+  const history = session.history();
+  assert.ok(history[0].content.startsWith(SUMMARY_MARK));
+  assert.match(history[0].content, /second question$/);
+  assert.doesNotMatch(JSON.stringify(history), /first question/);
+  assert.equal(session.items.filter((i) => i.kind === 'user').length, 3, 'the thread keeps everything');
+  assert.equal(session.context?.canCompact, false);
+
+  const md = await transcriptText(session);
+  assert.match(md, /\n> Compacted the context: everything before the latest two requests/);
+  assert.match(md, /\n> - The user asked AutomCode to work on the project/);
+  assert.match(md, /first question/);
+
+  await session.send('/compact', 'ask');
+  assert.match(lastNotice(session), /^Nothing to compact yet/);
+  assert.equal(summaries(mock) - before, 1);
+  await session.send('fourth question', 'ask');
+  assert.ok(sentMessages()[1].content.startsWith(SUMMARY_MARK), 'the model gets the summary first');
+});
+
+test('/compact with nothing older says so and asks no model', async () => {
+  const { session } = await makeSession();
+  await session.send('only question', 'ask');
+  const before = mock.stats.chatRequests;
+  await session.send('/compact', 'ask');
+  assert.equal(mock.stats.chatRequests, before);
+  assert.match(lastNotice(session), /^Nothing to compact yet/);
+  assert.equal(session.items.filter((i) => i.kind === 'user').length, 1, '/compact is no chat message');
+});
+
+test('a nearly full context is compacted before the next request', async () => {
+  const root = await project();
+  const { session, settings } = await makeSession({ root, settings: { contextWindow: 100_000 } });
+  await session.send(`first ${'a'.repeat(2000)}`, 'ask');
+  await session.send(`second ${'b'.repeat(2000)}`, 'ask');
+  const used = session.context?.used ?? 0;
+  assert.ok(used > 0);
+  // the next request alone fills 90 % of the context
+  settings.contextWindow = Math.floor(used / 0.9);
+  const before = summaries(mock);
+  await session.send('third question', 'ask');
+  assert.equal(summaries(mock) - before, 1);
+  assert.match(lastNotice(session), /^The context was \d+ % full, so AutomCode compacted it/);
+  assert.match(lastReply(session), /mock reply/);
+  const sent = sentMessages();
+  assert.ok(sent[1].content.startsWith(SUMMARY_MARK));
+  assert.doesNotMatch(JSON.stringify(sent), /aaaaaaaaaa/);
+  assert.match(JSON.stringify(sent), /bbbbbbbbbb/);
+});
+
+test('automcode.models.summary picks the model that writes summaries', async () => {
+  const root = await project();
+  const { session } = await makeSession({ root, settings: { servers: [{ url: mock.url }, { url: mockB.url, name: 'gpu' }], summaryModel: 'gpu' } });
+  for (const q of ['one', 'two', 'three']) await session.send(q, 'ask');
+  const a = summaries(mock);
+  const b = summaries(mockB);
+  await session.send('/compact', 'ask');
+  assert.deepEqual([summaries(mock) - a, summaries(mockB) - b], [0, 1]);
+  assert.equal(mockB.stats.bodies.at(-1)?.model, 'big-coder:30b');
+});
+
+test('the context line counts with what the server reports', async () => {
+  const root = await project();
+  const { session } = await makeSession({ root });
+  // a function, so TypeScript doesn't narrow the getter after the first check
+  const contextOf = (s: ChatSession) => s.context;
+  assert.equal(contextOf(session), undefined);
+  await session.send('hello', 'ask');
+  const ctx = contextOf(session);
+  assert.ok(ctx && ctx.used > 0);
+  assert.deepEqual([ctx?.size, ctx?.estimated, ctx?.canCompact], [8192, false, false]);
+  session.newChat();
+  assert.equal(contextOf(session), undefined);
+});
+
+test('an OpenAI-style server reports its token counts in the stream', async () => {
+  const root = await project();
+  const { session } = await makeSession({ root, settings: { apiStyle: 'openai', serverUrl: `${mock.url}/v1` } });
+  await session.send('hello', 'ask');
+  assert.deepEqual(lastBody().stream_options, { include_usage: true });
+  assert.equal(session.context?.estimated, false);
+});
+
+test("a server's own context size counts, unless the entry sets one", async () => {
+  const gw = await startMockServer({ port: 0, quiet: true, tokenDelayMs: 0, apis: ['openai'], contextLength: 16384 });
+  try {
+    const url = `${gw.url}/v1/chat/completions`;
+    const reported = await makeSession({ settings: { servers: [{ url }] } });
+    await reported.session.send('hello', 'ask');
+    assert.equal(reported.session.context?.size, 16384);
+    const fixed = await makeSession({ settings: { servers: [{ url, contextWindow: 4096 }] } });
+    await fixed.session.send('hello', 'ask');
+    assert.equal(fixed.session.context?.size, 4096);
+  } finally {
+    await gw.close();
+  }
+});
+
+test("a handoff is written next to the transcript, with the model's paragraph", async () => {
+  const root = await project();
+  const opened: [string, string][] = [];
+  const { session } = await makeSession({
+    root,
+    hooks: {
+      openRecord: async (file, kind) => {
+        opened.push([file, kind]);
+      },
+    },
+  });
+  await session.send('Plan the session expiry handling', 'plan');
+  const before = mock.stats.special.handoff ?? 0;
+  await session.send('/handoff', 'ask');
+  assert.equal((mock.stats.special.handoff ?? 0) - before, 1);
+  assert.equal(opened.length, 1);
+  const [file, kind] = opened[0];
+  assert.equal(kind, 'handoff');
+  assert.equal(path.dirname(file), path.join(root, '.automcode', 'handoff'));
+  assert.match(path.basename(file), /^\d{4}-\d{2}-\d{2}_\d{4}_plan-the-session-expiry-handling-handoff\.md$/);
+  const md = await readFile(file, 'utf8');
+  const transcript = path.basename((await session.transcriptFile()) ?? '');
+  assert.ok(md.includes(`Transcript: [${transcript}](../transcripts/${transcript})`));
+  assert.ok(md.includes(`## Architecture and approach\n\n${MOCK_APPROACH}\n`));
+  assert.match(md, /The last plan wasn't built yet\. Its steps:\n {3}1\. Detect the expired session/);
+  assert.equal(session.items.filter((i) => i.kind === 'user').length, 1, '/handoff is no chat message');
+});
+
+test('without an answer from the model, the handoff marks the missing paragraph', async () => {
+  const gw = await startMockServer({ port: 0, quiet: true, tokenDelayMs: 0 });
+  const { session } = await makeSession({ settings: { serverUrl: gw.url } });
+  await session.send('Explain the cache', 'ask');
+  await gw.close();
+  const result = await session.createHandoff();
+  assert.equal(result.problem, undefined);
+  const md = await readFile(result.file ?? '', 'utf8');
+  assert.match(md, /_Not written: the model didn't answer \(.+\)\. Write it yourself, or create the handoff again once the model answers\._/);
+  assert.match(md, /## Goal\n\n> Explain the cache\n/);
+});
+
+test('an empty chat has nothing to hand off', async () => {
+  const { session } = await makeSession();
+  assert.deepEqual(await session.createHandoff(), { problem: 'There is nothing to hand off yet: the chat is empty.' });
+  await session.send('/handoff', 'ask');
+  assert.match(lastNotice(session), /^There is nothing to hand off yet/);
+});
+
+test('in a git repo the first turn offers to keep .automcode/ out of git, once', async () => {
+  const root = await project({ '.gitignore': 'node_modules/' });
+  await mkdir(path.join(root, '.git'));
+  const { session } = await makeSession({ root });
+  await session.send('hello', 'ask');
+  const card = gitignoreCard(session);
+  assert.deepEqual([card?.state, card?.text], ['open', '.gitignore']);
+  assert.equal(session.decide(card?.id ?? '', 'add'), true);
+  await waitFor(() => gitignoreCard(session)?.state === 'closed');
+  assert.equal(gitignoreCard(session)?.choice, 'add');
+  assert.equal(await readFile(path.join(root, '.gitignore'), 'utf8'), 'node_modules/\n.automcode/\n');
+  await session.send('hello again', 'ask');
+  assert.equal(session.items.filter((i) => i.kind === 'card' && i.card === 'gitignore').length, 1, 'asked once');
+  assert.match(await transcriptText(session), /\n- \d{2}:\d{2} Add \.automcode\/ to \.gitignore → Add\n/);
+});
+
+test('"Not now" leaves .gitignore alone, and an ignored folder gets no card', async () => {
+  const root = await project();
+  await mkdir(path.join(root, '.git'));
+  const { session } = await makeSession({ root });
+  await session.send('hello', 'ask');
+  assert.equal(session.decide(gitignoreCard(session)?.id ?? '', 'later'), true);
+  assert.equal(gitignoreCard(session)?.choice, 'later');
+  assert.equal(await exists(path.join(root, '.gitignore')), false);
+
+  const ignored = await project({ '.gitignore': '.automcode/\n' });
+  await mkdir(path.join(ignored, '.git'));
+  const other = await makeSession({ root: ignored });
+  await other.session.send('hello', 'ask');
+  assert.equal(gitignoreCard(other.session), undefined);
+});
+
+test('Use as Context pins the workspace first, then the document', async () => {
+  const root = await project({ 'notes.md': '# Notes\n', 'src/app.js': ORIGINAL });
+  const { session } = await makeSession({ root });
+  await session.useAsContext(path.join(root, 'notes.md'));
+  assert.deepEqual(
+    session.pinList.map((p) => [p.label, p.kind]),
+    [
+      ['project/', 'folder'],
+      ['notes.md', 'file'],
+    ],
+  );
 });

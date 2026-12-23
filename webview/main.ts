@@ -1,5 +1,6 @@
-import type { Appearance, HostToView, Mode, Pin, ServerStatus, ViewToHost } from '../src/ui/protocol';
+import type { Appearance, HostToView, Mode, Pin, RecordsInfo, ServerStatus, ViewToHost } from '../src/ui/protocol';
 import { Composer } from './components/composer';
+import { createContextLine } from './components/contextLine';
 import { createDropZone } from './components/dropZone';
 import { createHeader } from './components/header';
 import { Thread } from './components/thread';
@@ -12,7 +13,7 @@ interface UiState {
   draft: string;
 }
 
-const MODES: readonly Mode[] = ['ask', 'plan', 'build'];
+const MODES: readonly Mode[] = ['ask', 'plan', 'build', 'diag'];
 
 const vscode = acquireVsCodeApi<UiState>();
 const saved = vscode.getState();
@@ -24,6 +25,7 @@ let status: ServerStatus = { state: 'searching' };
 let busy = false;
 /** why tools are off or limited, per mode */
 let toolsNotes: Partial<Record<Mode, string>> = {};
+let records: RecordsInfo = { transcript: false, last: false };
 
 const post = (message: ViewToHost): void => vscode.postMessage(message);
 const persist = (): void => vscode.setState(ui);
@@ -41,7 +43,11 @@ const header = createHeader({
   onStatus: () => post(status.state === 'offline' ? { type: 'findServer' } : { type: 'selectModel' }),
   onNewChat: () => post({ type: 'newChat' }),
   onFocus: () => post({ type: 'showFocus' }),
+  onTranscript: () => post({ type: 'openTranscript' }),
+  onHandoff: () => post({ type: 'createHandoff' }),
 });
+
+const contextLine = createContextLine({ onCompact: () => post({ type: 'compact' }) });
 
 const composer = new Composer({
   onSend: (text) => {
@@ -85,12 +91,13 @@ const welcome = createWelcome({
   onSetApiKey: () => post({ type: 'setApiKey' }),
   onOpenSettings: () => post({ type: 'openSettings' }),
   onSelectModel: () => post({ type: 'selectModel' }),
+  onOpenTranscript: () => post({ type: 'openTranscript' }),
 });
 
 const dropZone = createDropZone((items) => post({ type: 'drop', uris: items.uris, paths: items.paths }));
 
 scroller.append(welcome.el, thread.el);
-document.getElementById('app')?.append(header.el, scroller, composer.el);
+document.getElementById('app')?.append(header.el, scroller, contextLine.el, composer.el);
 document.body.append(dropZone);
 
 composer.setMode(ui.mode, false);
@@ -99,6 +106,17 @@ composer.setDraft(ui.draft);
 function showWelcomeIfEmpty(): void {
   setHidden(welcome.el, !thread.isEmpty);
   setHidden(thread.el, thread.isEmpty);
+  applyChatState();
+}
+
+function applyChatState(): void {
+  header.setChat({ empty: thread.isEmpty, busy, transcript: records.transcript });
+}
+
+function applyRecords(next: RecordsInfo): void {
+  records = next;
+  welcome.setRecords(next);
+  applyChatState();
 }
 
 function applyStatus(next: ServerStatus): void {
@@ -122,6 +140,8 @@ function applyBusy(next: boolean): void {
   busy = next;
   composer.setBusy(next);
   thread.setBusy(next);
+  contextLine.setBusy(next);
+  applyChatState();
 }
 
 function applyPins(pins: Pin[]): void {
@@ -141,6 +161,8 @@ window.addEventListener('message', (event: MessageEvent<HostToView>) => {
       applyPins(m.pins);
       composer.setAuto(m.auto);
       applyToolsNotes(m.toolsNotes ?? {});
+      contextLine.set(m.context);
+      applyRecords(m.records ?? { transcript: false, last: false });
       stickToBottom = true;
       keepBottom();
       break;
@@ -184,6 +206,12 @@ window.addEventListener('message', (event: MessageEvent<HostToView>) => {
       break;
     case 'toolsNotes':
       applyToolsNotes(m.notes);
+      break;
+    case 'context':
+      contextLine.set(m.context);
+      break;
+    case 'records':
+      applyRecords(m.records);
       break;
   }
 });

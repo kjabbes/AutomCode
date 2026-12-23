@@ -4,7 +4,7 @@ import { readAppearance } from '../settings';
 import type { DroppedItems } from '../shared/dropData';
 import { asDroppedItems } from './drops';
 import { renderHtml } from './html';
-import { HostToView, Mode, Pin, ServerStatus, ThreadItem, ViewToHost } from './protocol';
+import { ContextInfo, HostToView, Mode, Pin, RecordsInfo, ServerStatus, ThreadItem, ViewToHost } from './protocol';
 
 export interface ViewActions {
   selectModel(): Promise<void>;
@@ -20,9 +20,11 @@ export interface ViewActions {
   drop(items: DroppedItems): Promise<void>;
   /** after a card decision, e.g. to close the diff editor of that change */
   decided(id: string): void;
+  openTranscript(): Promise<void>;
+  createHandoff(): Promise<void>;
 }
 
-const MODES: readonly Mode[] = ['ask', 'plan', 'build'];
+const MODES: readonly Mode[] = ['ask', 'plan', 'build', 'diag'];
 
 function asMode(value: unknown): Mode {
   return MODES.includes(value as Mode) ? (value as Mode) : 'ask';
@@ -89,6 +91,8 @@ export class ChatView implements vscode.WebviewViewProvider, SessionEvents {
           pins: this.session.pinList,
           auto: this.session.auto,
           toolsNotes: this.session.toolsNotes(),
+          context: this.session.context,
+          records: this.session.records,
         } satisfies HostToView);
         break;
       case 'send':
@@ -156,6 +160,15 @@ export class ChatView implements vscode.WebviewViewProvider, SessionEvents {
         if (items) void this.actions.drop(items);
         break;
       }
+      case 'openTranscript':
+        void this.actions.openTranscript();
+        break;
+      case 'createHandoff':
+        void this.actions.createHandoff();
+        break;
+      case 'compact':
+        void this.session.compact();
+        break;
     }
   }
 
@@ -193,5 +206,11 @@ export class ChatView implements vscode.WebviewViewProvider, SessionEvents {
   }
   toolsNotes(notes: Partial<Record<Mode, string>>): void {
     this.post({ type: 'toolsNotes', notes });
+  }
+  context(context: ContextInfo | undefined): void {
+    this.post({ type: 'context', context });
+  }
+  records(records: RecordsInfo): void {
+    this.post({ type: 'records', records });
   }
 }

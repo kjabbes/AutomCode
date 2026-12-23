@@ -10,6 +10,7 @@ export interface ToolArgs {
   write_file: { path: string; content: string };
   delete_file: { path: string };
   run_command: { command: string };
+  read_link: { url?: string; operation?: string; schema?: string; filter?: string; part?: number; section?: string; find?: string };
 }
 
 export type ValidCall = { [K in ToolName]: { name: K; args: ToolArgs[K] } }[ToolName];
@@ -29,6 +30,23 @@ const NAME_ALIASES: Record<string, ToolName> = {
   list_directory: 'list_files',
   list_folder: 'list_files',
   tree: 'list_files',
+  api: 'read_link',
+  openapi: 'read_link',
+  swagger: 'read_link',
+  api_docs: 'read_link',
+  read_api_docs: 'read_link',
+  fetch_api: 'read_link',
+  read_page: 'read_link',
+  open_page: 'read_link',
+  fetch_page: 'read_link',
+  read_url: 'read_link',
+  fetch_url: 'read_link',
+  open_url: 'read_link',
+  read_web: 'read_link',
+  read_document: 'read_link',
+  read_doc: 'read_link',
+  fetch_link: 'read_link',
+  open_link: 'read_link',
   search: 'search_code',
   grep: 'search_code',
   find: 'search_code',
@@ -59,7 +77,7 @@ const NAME_ALIASES: Record<string, ToolName> = {
   powershell: 'run_command',
 };
 
-const KNOWN = new Set<string>(['read_file', 'list_files', 'search_code', 'ask_user', 'replace_in_file', 'write_file', 'delete_file', 'run_command']);
+const KNOWN = new Set<string>(['read_file', 'list_files', 'search_code', 'ask_user', 'read_link', 'replace_in_file', 'write_file', 'delete_file', 'run_command']);
 
 /** "functions.readFile", "Read-File" and "read" all become read_file. */
 export function normalizeToolName(raw: string): string {
@@ -128,6 +146,11 @@ const KEY_ALIASES: Record<string, string> = {
   replacement: 'replace',
   replace_text: 'replace',
   prompt: 'question',
+  link: 'url',
+  href: 'url',
+  uri: 'url',
+  endpoint: 'operation',
+  operationid: 'operation',
   message: 'question',
   choices: 'options',
   answers: 'options',
@@ -241,6 +264,20 @@ export function validateCall(rawName: string, rawArgs: unknown, allowed: readonl
       const error = required(path, 'path', tool);
       if (error) return { ok: false, name, error };
       return { ok: true, call: { name: tool, args: { path: path as string, offset: asInt(a.offset), limit: asInt(a.limit) } } };
+    }
+    case 'read_link': {
+      // every argument is optional: read_link with only a link reads its overview
+      const part = asInt(a.part) ?? asInt(a.page);
+      const args = {
+        url: asString(a.url),
+        operation: asString(a.operation),
+        schema: asString(a.schema),
+        filter: asString(a.filter),
+        part,
+        section: asString(a.section) ?? asString(a.heading),
+        find: asString(a.find) ?? asString(a.search) ?? asString(a.query),
+      };
+      return { ok: true, call: { name: tool, args } };
     }
     case 'list_files':
       return { ok: true, call: { name: tool, args: { path: asString(a.path), depth: asInt(a.depth) } } };

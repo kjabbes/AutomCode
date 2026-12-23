@@ -16,7 +16,28 @@ test('Ask and Plan only get tools that change nothing', () => {
     assert.deepEqual(toolsFor(mode).filter((t) => CHANGING_TOOLS.has(t)), [], mode);
   }
   assert.deepEqual([...toolsFor('build')].sort(), Object.keys(TOOL_SPECS).sort());
-  assert.equal(Object.keys(TOOL_SPECS).length, 8);
+  assert.equal(Object.keys(TOOL_SPECS).length, 9);
+});
+
+test('Diag reads, and runs commands only through the read-only list; it never gets a write tool', () => {
+  assert.deepEqual([...toolsFor('diag')].sort(), ['ask_user', 'list_files', 'read_file', 'read_link', 'run_command', 'search_code']);
+});
+
+test('read_link is offered in every mode, and it changes nothing', () => {
+  for (const mode of ['ask', 'plan', 'diag', 'build'] as const) assert.ok(toolsFor(mode).includes('read_link'), mode);
+  assert.equal(CHANGING_TOOLS.has('read_link'), false);
+});
+
+test('the Diag prompt states the read-only rule, the questions first and the script rule', () => {
+  const native = systemPrompt({ mode: 'diag', format: 'native', tools: toolsFor('diag') });
+  assert.match(native, /Mode: Diag\./);
+  assert.match(native, /Diag is read-only/);
+  assert.match(native, /ask the user first/);
+  assert.match(native, /AutomCode can't connect to remote systems/);
+  const none = systemPrompt({ mode: 'diag', format: 'none', tools: [], toolsOff: 'Tools are off.' });
+  assert.match(none, /Mode: Diag\./);
+  assert.match(none, /AutomCode can't connect to remote systems/);
+  assert.doesNotMatch(systemPrompt({ mode: 'ask', format: 'native', tools: toolsFor('ask') }), /Diag/);
 });
 
 // ---------- validation ----------

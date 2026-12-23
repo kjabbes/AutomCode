@@ -120,7 +120,7 @@ test('a configured server needs no allowlist entry; a public one still needs htt
 });
 
 test('automcode.models keeps one string per mode', () => {
-  assert.deepEqual(readModeModels({ plan: ' gpu ', build: '', ask: 3, other: 'x' }), { plan: 'gpu' });
+  assert.deepEqual(readModeModels({ plan: ' gpu ', build: '', ask: 3, diag: 'gpu', other: 'x' }), { plan: 'gpu', diag: 'gpu' });
   assert.deepEqual(readModeModels('gpu'), {});
 });
 

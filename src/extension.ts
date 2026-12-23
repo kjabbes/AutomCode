@@ -19,11 +19,14 @@ import { ChatView } from './ui/view';
 
 const samePath = (a: string, b: string): boolean => isInside(a, b) && isInside(b, a);
 
+/** The session of the window, so deactivate can write the transcript's last steps. */
+let active: ChatSession | undefined;
+
 export function activate(context: vscode.ExtensionContext): void {
   const log = vscode.window.createOutputChannel('AutomCode', { log: true });
   const keys = new ApiKeyStore(context.secrets);
   // configured servers count as allowed: they are machine-scoped user settings, like the allowlist
-  const net = createGuardedFetch(() => allowedHostsFor(readSettings()));
+  const net = createGuardedFetch(() => allowedHostsFor(readSettings()), { sameHostRedirects: true });
   const storageDir = context.globalStorageUri.fsPath;
   const session = new ChatSession({
     net,
@@ -32,8 +35,20 @@ export function activate(context: vscode.ExtensionContext): void {
     log: (m) => log.info(m),
     workspace: readWorkspace,
     storageDir,
-    hooks: editorHooks(),
+    hooks: {
+      ...editorHooks(),
+      openRecord: (file, kind) => openRecord(file, kind),
+      progress: (title, task) =>
+        Promise.resolve(
+          vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title, cancellable: true }, (_progress, token) => {
+            const controller = new AbortController();
+            token.onCancellationRequested(() => controller.abort());
+            return task(controller.signal);
+          }),
+        ),
+    },
   });
+  active = session;
   const diffs = new DiffDocs();
 
   const openSettings = async (): Promise<void> => {
@@ -101,6 +116,42 @@ export function activate(context: vscode.ExtensionContext): void {
     }
   };
 
+  /** A transcript opens as a preview; a new handoff stays open for editing and offers to start a chat with it. */
+  async function openRecord(file: string, kind: 'transcript' | 'handoff'): Promise<void> {
+    await vscode.window.showTextDocument(vscode.Uri.file(file), { preview: kind === 'transcript' });
+    if (kind !== 'handoff') return;
+    const pick = await vscode.window.showInformationMessage(`AutomCode wrote ${path.basename(file)}. Start a new chat with it as context?`, 'Use as Context');
+    if (pick === 'Use as Context') await useAsContext(vscode.Uri.file(file));
+  }
+
+  const openTranscript = async (): Promise<void> => {
+    const file = await session.transcriptFile();
+    if (file) await openRecord(file, 'transcript');
+    else void vscode.window.showInformationMessage('There is no transcript yet. AutomCode starts one with the first message of a chat.');
+  };
+
+  const createHandoff = async (): Promise<void> => {
+    const result = await session.createHandoff();
+    if (result.file) await openRecord(result.file, 'handoff');
+    else if (result.problem) void vscode.window.showInformationMessage(result.problem);
+  };
+
+  /** "Use as Context" on a transcript or handoff: a new chat with the file pinned. */
+  async function useAsContext(uri?: vscode.Uri): Promise<void> {
+    const target = uri ?? vscode.window.activeTextEditor?.document.uri;
+    if (!target || target.scheme !== 'file') return;
+    if (session.busy) {
+      void vscode.window.showInformationMessage('Wait until the reply is finished, or stop it, then try again.');
+      return;
+    }
+    // the chat reads the file from disk, so edits to the handoff count
+    const doc = vscode.workspace.textDocuments.find((d) => d.uri.toString() === target.toString());
+    if (doc?.isDirty) await doc.save();
+    session.newChat();
+    await session.useAsContext(target.fsPath);
+    await focusView();
+  }
+
   /** Apply or Reject from the diff editor's title bar. */
   const decideFromEditor = (choice: 'apply' | 'reject') => (uri?: vscode.Uri): void => {
     const id = DiffDocs.idOf(uri ?? vscode.window.activeTextEditor?.document.uri);
@@ -124,6 +175,8 @@ export function activate(context: vscode.ExtensionContext): void {
     showFocus: () => showFocus(session),
     drop: dropOnChat,
     decided: (id) => void diffs.close(id),
+    openTranscript,
+    createHandoff,
   });
   session.attach(view);
   const focusTree = new FocusTree(session, () => readWorkspace().roots);
@@ -178,6 +231,15 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand('automcode.undo', () => session.undoLast()),
     vscode.commands.registerCommand('automcode.applyEdit', decideFromEditor('apply')),
     vscode.commands.registerCommand('automcode.rejectEdit', decideFromEditor('reject')),
+    vscode.commands.registerCommand('automcode.openTranscript', openTranscript),
+    vscode.commands.registerCommand('automcode.createHandoff', createHandoff),
+    vscode.commands.registerCommand('automcode.compact', async () => {
+      await focusView();
+      await session.compact();
+    }),
+    vscode.commands.registerCommand('automcode.useAsContext', (uri?: vscode.Uri) => useAsContext(uri)),
+    // the last transcript lives where the pins point
+    session.onPins(() => void session.refreshRecords()),
     vscode.workspace.onDidChangeConfiguration((e) => {
       if (['automcode.servers', 'automcode.server', 'automcode.network'].some((k) => e.affectsConfiguration(k))) {
         void session.findServer();
@@ -186,20 +248,27 @@ export function activate(context: vscode.ExtensionContext): void {
       }
       if (e.affectsConfiguration('automcode.agent.textToolFallback')) session.refreshToolsNotes();
       if (e.affectsConfiguration('automcode.appearance')) view.postAppearance();
+      if (e.affectsConfiguration('automcode.transcripts')) void session.refreshRecords();
     }),
     vscode.workspace.onDidChangeWorkspaceFolders(() => {
       session.refreshToolsNotes();
       focusTree.refresh();
+      void session.refreshRecords();
     }),
-    vscode.workspace.onDidGrantWorkspaceTrust(() => session.refreshToolsNotes()),
+    vscode.workspace.onDidGrantWorkspaceTrust(() => {
+      session.refreshToolsNotes();
+      void session.refreshRecords();
+    }),
   );
 
   void pruneCheckpoints(storageDir).catch((e: unknown) => log.warn(`Couldn't clean up old checkpoints: ${String(e)}`));
   void session.findServer();
+  void session.refreshRecords();
 }
 
-export function deactivate(): void {
-  // nothing to clean up: requests and commands are tied to the session's AbortController
+/** Writes the last steps of the transcript; VS Code waits for it while the window closes. */
+export async function deactivate(): Promise<void> {
+  await active?.flushRecords();
 }
 
 function openDocument(file: string): vscode.TextDocument | undefined {

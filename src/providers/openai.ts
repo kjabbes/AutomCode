@@ -85,12 +85,18 @@ export class OpenAiProvider implements Provider {
   }
 
   async listModels(signal?: AbortSignal): Promise<ModelInfo[]> {
-    const data = await requestJson<{ data?: { id?: string }[] }>(this.net, apiUrl(this.endpoint, '/models'), {
+    const data = await requestJson<{ data?: { id?: string; max_model_len?: unknown }[] }>(this.net, apiUrl(this.endpoint, '/models'), {
       headers: this.headers(),
       signal,
     });
-    // Ollama's OpenAI API lists its cloud models too
-    return (data.data ?? []).filter((m) => m.id).map((m) => ({ id: m.id as string, remote: isCloudModelName(m.id as string) }));
+    // Ollama's OpenAI API lists its cloud models too; vLLM says how much context it runs each model with
+    return (data.data ?? [])
+      .filter((m) => m.id)
+      .map((m) => {
+        const info: ModelInfo = { id: m.id as string, remote: isCloudModelName(m.id as string) };
+        if (typeof m.max_model_len === 'number' && Number.isFinite(m.max_model_len) && m.max_model_len > 0) info.contextLength = m.max_model_len;
+        return info;
+      });
   }
 
   /** LM Studio and llama.cpp give every model a tool format; others can't say. */
@@ -102,7 +108,29 @@ export class OpenAiProvider implements Provider {
     return finish(this.stream(req, signal), signal);
   }
 
+  /** Asks for token counts in the stream; off for good once a server refuses the field. */
+  private askUsage = true;
+
   private async *stream(req: ChatRequest, signal: AbortSignal): AsyncGenerator<StreamEvent> {
+    for (;;) {
+      const usage = this.askUsage;
+      let started = false;
+      try {
+        for await (const ev of this.read(req, signal, usage)) {
+          started = true;
+          yield ev;
+        }
+        return;
+      } catch (e) {
+        // a strict server may refuse stream_options: ask once more without it, before anything arrived
+        const refused = e instanceof ProviderError && (e.status === 400 || e.status === 422) && /stream_options|include_usage/i.test(e.message);
+        if (!usage || started || !refused) throw e;
+        this.askUsage = false;
+      }
+    }
+  }
+
+  private async *read(req: ChatRequest, signal: AbortSignal, usage: boolean): AsyncGenerator<StreamEvent> {
     const lines = streamLines(this.net, {
       url: apiUrl(this.endpoint, '/chat/completions'),
       headers: this.headers(),
@@ -111,6 +139,7 @@ export class OpenAiProvider implements Provider {
       body: {
         model: req.model,
         stream: true,
+        ...(usage ? { stream_options: { include_usage: true } } : {}),
         temperature: req.temperature,
         messages: [{ role: 'system', content: req.system }, ...toOpenAiMessages(req.messages)],
         ...(req.tools?.length ? { tools: req.tools.map((t) => ({ type: 'function', function: t })) } : {}),

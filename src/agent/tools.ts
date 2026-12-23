@@ -53,6 +53,23 @@ export const TOOL_SPECS: Record<ToolName, ToolSpec> = {
       required: ['question', 'options'],
     },
   },
+  read_link: {
+    name: 'read_link',
+    description:
+      'Read a link the user gave: an API description (OpenAPI or Swagger JSON), a web page, or a text document. For an API add operation, schema or filter. For a page add part (a number), section (a heading) or find (a word or phrase). With only the link you get the overview, and part 1 of a page.',
+    parameters: {
+      type: 'object',
+      properties: {
+        url: { type: 'string', description: 'The link. Can be left out when one link is read in this chat' },
+        operation: { type: 'string', description: 'API only: one endpoint, "GET /pets/{id}", or its operationId' },
+        schema: { type: 'string', description: 'API only: one data type by name, e.g. "Pet"' },
+        filter: { type: 'string', description: 'API only: the endpoints whose path, method, tag or summary contain this text' },
+        part: { type: 'integer', description: 'Page only: a part of the page, numbered from 1' },
+        section: { type: 'string', description: 'Page only: a heading of the page' },
+        find: { type: 'string', description: 'Page only: a word or phrase; returns where it is in the page' },
+      },
+    },
+  },
   replace_in_file: {
     name: 'replace_in_file',
     description:
@@ -94,12 +111,17 @@ export const TOOL_SPECS: Record<ToolName, ToolSpec> = {
   },
 };
 
-const READ_TOOLS: ToolName[] = ['read_file', 'list_files', 'search_code', 'ask_user'];
+const READ_TOOLS: ToolName[] = ['read_file', 'list_files', 'search_code', 'ask_user', 'read_link'];
 const ALL_TOOLS: ToolName[] = [...READ_TOOLS, 'replace_in_file', 'write_file', 'delete_file', 'run_command'];
 
-/** Ask and Plan only read; Build can change files and run commands. */
+/**
+ * Ask and Plan only read; Build can change files and run commands. Diag reads and may run commands
+ * too, but only the fixed read-only list in exec/policy.ts (classifyDiagCommand); it never gets the write tools.
+ */
 export function toolsFor(mode: Mode): ToolName[] {
-  return mode === 'build' ? ALL_TOOLS : READ_TOOLS;
+  if (mode === 'build') return ALL_TOOLS;
+  if (mode === 'diag') return [...READ_TOOLS, 'run_command'];
+  return READ_TOOLS;
 }
 
 export const CHANGING_TOOLS = new Set<ToolName>(['replace_in_file', 'write_file', 'delete_file', 'run_command']);

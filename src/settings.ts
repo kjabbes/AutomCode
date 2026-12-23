@@ -1,7 +1,7 @@
 import * as vscode from 'vscode';
 import { SessionSettings, WorkspaceInfo } from './chat/session';
 import { DEFAULT_DENIED_COMMANDS, DEFAULT_SAFE_COMMANDS } from './exec/policy';
-import { API_STYLES, ApiStyleSetting, readModeModels } from './providers/servers';
+import { API_STYLES, ApiStyleSetting, readModeModels, readSummaryModel } from './providers/servers';
 import { Appearance } from './ui/protocol';
 
 function clamp(value: unknown, min: number, max: number, fallback: number): number {
@@ -39,6 +39,8 @@ export function readSettings(): SessionSettings {
     shell: c.get<string>('exec.shell') === 'pwsh' ? 'pwsh' : 'powershell',
     maxIterations: Math.round(clamp(c.get('agent.maxIterations'), 1, 200, 25)),
     textToolFallback: c.get<boolean>('agent.textToolFallback') === true,
+    transcriptsFolder: (c.get<string>('transcripts.folder', '') ?? '').trim(),
+    summaryModel: readSummaryModel(c.get<unknown>('models')),
   };
 }
 

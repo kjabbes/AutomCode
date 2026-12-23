@@ -2,14 +2,23 @@ import type { Stats } from 'node:fs';
 import { mkdir, readFile, stat, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import type { ToolArgs, ValidCall } from '../agent/validate';
+import { findOperation, findSchema, operationText, outlineText, schemaProblem, schemaText } from '../api/render';
+import { cut } from '../api/schema';
+import type { LoadedApi } from '../api/types';
+import { classifyLink } from '../link/classify';
+import type { LoadedLink } from '../link/classify';
+import { MAX_LINKS_PER_CHAT, readLink } from '../link/read';
+import { pageFind, pageOverview, pagePart, pageSection, pageTitle, partCount } from '../page/page';
+import type { LoadedPage } from '../page/page';
 import { displayPath, Focus, isInside, pathProblem } from '../context/paths';
 import { isBinaryBuffer, renderTree, walk } from '../context/tree';
 import type { CheckpointStore } from '../edits/checkpoints';
 import { summarizeDiff } from '../edits/diff';
 import { applyEdits } from '../edits/matcher';
 import { countLines, decodeText, encodeText, findPlaceholders, toLf } from '../edits/text';
-import { classifyCommand, CommandPolicy } from '../exec/policy';
+import { classifyCommand, classifyDiagCommand, CommandPolicy, DIAG_COMMANDS, Verdict } from '../exec/policy';
 import { runCommand } from '../exec/run';
+import { classifyHost, NetFetch } from '../net/guard';
 import { isSensitiveFile, maskSecrets } from '../secrets/filter';
 import type { Approval, ToolItem } from '../ui/protocol';
 
@@ -30,6 +39,22 @@ export interface Decision {
   text?: string;
 }
 
+/** What a chat keeps for links: the ones read so far, and the hosts allowed for this chat only. */
+export interface LinkAccess {
+  /** a link read earlier in this chat, by its address */
+  cached(link: string): LoadedLink | undefined;
+  /** every link read in this chat */
+  loaded(): LoadedLink[];
+  /** keeps a link for the rest of the chat */
+  store(link: string, loaded: LoadedLink): void;
+  /** the host needs no question: the settings allow it, or it was allowed for this chat */
+  allowed(link: URL): boolean;
+  /** "Allow for this chat" */
+  allowChat(host: string): void;
+  /** the guarded GET for one link; the link's host is allowed for that call, and redirects stay on that host */
+  fetcher(host: string): NetFetch;
+}
+
 export interface ToolEnv {
   /** project root: relative paths and commands start here */
   base: string;
@@ -38,6 +63,10 @@ export interface ToolEnv {
   auto: boolean;
   autoScope: 'edits' | 'editsAndSafeCommands';
   policy: CommandPolicy;
+  /** Diag mode: nothing is changed, and only the commands of classifyDiagCommand run */
+  readOnly: boolean;
+  /** links read in this chat, and the guarded GET for a link */
+  links: LinkAccess;
   shell: 'powershell' | 'pwsh';
   excludes: readonly string[];
   newFileEol: '\n' | '\r\n';
@@ -101,6 +130,8 @@ export function toolTitle(call: ValidCall, base: string): { title: string; path?
       return { title: `Write ${rel(call.args.path)}`, path: abs(call.args.path) };
     case 'delete_file':
       return { title: `Delete ${rel(call.args.path)}`, path: abs(call.args.path) };
+    case 'read_link':
+      return { title: `Read ${linkAddressTitle(call.args.url)}` };
     case 'run_command': {
       const c = call.args.command.replace(/\s+/g, ' ');
       return { title: `Run ${c.length > 80 ? `${c.slice(0, 77)}…` : c}` };
@@ -385,7 +416,18 @@ async function deleteFileTool(args: ToolArgs['delete_file'], env: ToolEnv): Prom
 }
 
 async function runCommandTool(args: ToolArgs['run_command'], env: ToolEnv): Promise<ToolOutcome> {
-  const verdict = classifyCommand(args.command, env.policy, { base: env.base, inside: (p) => env.focus.containsLexically(p) });
+  const where = { base: env.base, inside: (p: string) => env.focus.containsLexically(p) };
+  let verdict: Verdict;
+  if (env.readOnly) {
+    // Diag refuses without a card: the user can't approve a change here
+    verdict = classifyDiagCommand(args.command, where);
+    if (!verdict.safe) {
+      const why = verdict.reason.replace(/^Needs your OK: /, '');
+      return fail(`Diag mode only runs read-only commands: ${DIAG_COMMANDS.join(', ')}. This one isn't allowed: ${why}`, 'not in Diag');
+    }
+  } else {
+    verdict = classifyCommand(args.command, env.policy, where);
+  }
   const runsByItself = env.auto && env.autoScope === 'editsAndSafeCommands' && verdict.safe;
   if (!runsByItself) {
     const d = await env.ask({ type: 'command', command: args.command, cwd: displayPath(env.base, path.dirname(env.base)), reason: verdict.reason });
@@ -422,6 +464,131 @@ async function runCommandTool(args: ToolArgs['run_command'], env: ToolEnv): Prom
   return { content: `Exit code ${res.exitCode ?? 'unknown'}${note}\n${output}`, state: 'done', meta: `exit ${res.exitCode ?? '?'}`, details, masked: masked.count };
 }
 
+/** Where the row says a link is, before it is read: its host and path. */
+function linkAddressTitle(url: string | undefined): string {
+  if (!url) return 'the link in this chat';
+  try {
+    const u = new URL(url);
+    return cut(`${u.host}${u.pathname}`, 70);
+  } catch {
+    return cut(url, 70);
+  }
+}
+
+/** The row's title once the link is read: what it turned out to be, and its title. */
+function readTitle(loaded: LoadedLink): string {
+  return loaded.kind === 'api' ? `Read API ${cut(loaded.api.title, 70)}` : `Read page ${pageTitle(loaded.page)}`;
+}
+
+const addressOf = (loaded: LoadedLink): string => (loaded.kind === 'api' ? loaded.api.link : loaded.page.link);
+
+/**
+ * Reads a link, once per chat. A host the settings don't allow asks first, once for each new host.
+ * The answer depends on what the link holds: an API description (operation, schema, filter), or a
+ * web page or text document (part, section, find). With none of those, the overview comes first.
+ */
+async function readLinkTool(args: ToolArgs['read_link'], env: ToolEnv): Promise<ToolOutcome> {
+  let given = args.url?.trim();
+  if (!given) {
+    const known = env.links.loaded();
+    if (known.length === 1) given = addressOf(known[0]);
+    else if (known.length === 0) return fail('Give the link to read: the address that starts with http:// or https://.', 'no link');
+    else return fail(`Several links are read in this chat: ${known.map(addressOf).join(', ')}. Give the link to use.`, 'no link');
+  }
+  let link: URL;
+  try {
+    link = new URL(given);
+  } catch {
+    return fail(`"${given}" isn't a link.`, 'not a link');
+  }
+  if (link.protocol !== 'http:' && link.protocol !== 'https:') return fail(`Only http and https links can be read, not ${link.protocol}`, 'not a link');
+  // refused before the question: a public address over plain http would be blocked by the guard anyway
+  if (classifyHost(link.hostname) === 'remote' && link.protocol !== 'https:') {
+    return fail(`${link.host} is a public address, and public addresses need https. Give the https link.`, 'not read');
+  }
+
+  let loaded = env.links.cached(link.href);
+  if (!loaded) {
+    if (env.links.loaded().length >= MAX_LINKS_PER_CHAT) {
+      return fail(`This chat already has ${MAX_LINKS_PER_CHAT} links read. Start a New chat to read another.`, 'limit');
+    }
+    if (!env.links.allowed(link)) {
+      const d = await env.ask({ type: 'network', url: link.href, host: link.host, kind: classifyHost(link.hostname) });
+      if (d.choice === 'stop') return stopped();
+      if (d.choice === 'deny') return { content: `The user didn't allow reading ${link.href}.`, state: 'rejected', meta: 'not read' };
+      if (d.choice === 'chat') env.links.allowChat(link.host);
+    }
+    const got = await readLink(env.links.fetcher(link.host), link, env.signal);
+    if (!got.ok) return got.stopped ? stopped() : fail(got.error, 'not read');
+    const classified = classifyLink(got.text, got.contentType, link, got.bytes);
+    if (!classified.ok) return fail(classified.error, 'not read');
+    loaded = classified.loaded;
+    env.links.store(link.href, loaded);
+  }
+  env.update({ title: readTitle(loaded) });
+  return loaded.kind === 'api' ? apiAnswer(loaded.api, args) : pageAnswer(loaded.page, args);
+}
+
+function apiAnswer(api: LoadedApi, args: ToolArgs['read_link']): ToolOutcome {
+  const op = args.operation?.trim();
+  const schema = args.schema?.trim();
+  if ((op || schema) && api.kind === 'json') {
+    return fail('This link holds a JSON answer, not an API description, so it has no operations or schemas. read_link without operation shows its shape.', 'no operations');
+  }
+  let text: string;
+  let meta: string;
+  if (op) {
+    const found = findOperation(api, op);
+    if ('problem' in found) return fail(found.problem, 'not found');
+    text = operationText(api, found.op);
+    meta = `${found.op.method} ${found.op.path}`;
+  } else if (schema) {
+    const name = findSchema(api, schema);
+    if (name === undefined) return fail(schemaProblem(api, schema), 'not found');
+    text = schemaText(api, name);
+    meta = `schema ${name}`;
+  } else {
+    text = outlineText(api, args.filter?.trim() || undefined);
+    meta = api.kind === 'json' ? 'JSON answer' : `${api.format} · ${api.operations.length} operations`;
+  }
+  const pageArgs = args.part !== undefined || args.section?.trim() || args.find?.trim();
+  const note = pageArgs ? 'part, section and find work on web pages; for an API description use operation, schema or filter.\n\n' : '';
+  const masked = maskSecrets(note + text);
+  return { content: masked.text, state: 'done', meta, details: masked.text, masked: masked.count || undefined };
+}
+
+function pageAnswer(page: LoadedPage, args: ToolArgs['read_link']): ToolOutcome {
+  const section = args.section?.trim();
+  const find = args.find?.trim();
+  const apiArgs = args.operation?.trim() || args.schema?.trim() || args.filter?.trim();
+  const note = apiArgs ? 'operation, schema and filter work on API descriptions; for a web page use part, section or find.\n\n' : '';
+  let text: string;
+  let meta: string;
+  if (section) {
+    const got = pageSection(page, section);
+    if ('problem' in got) return fail(got.problem, 'not found');
+    text = got.text;
+    meta = `section ${cut(section, 40)}`;
+  } else if (find) {
+    const got = pageFind(page, find);
+    if ('problem' in got) return fail(got.problem, 'not found');
+    text = got.text;
+    meta = `find "${cut(find, 40)}"`;
+  } else if (args.part !== undefined) {
+    const got = pagePart(page, args.part);
+    if ('problem' in got) return fail(got.problem, 'not found');
+    text = got.text;
+    meta = `part ${args.part} of ${got.parts}`;
+  } else {
+    const parts = partCount(page);
+    const first = pagePart(page, 1);
+    text = `${pageOverview(page)}\n\n${'problem' in first ? first.problem : first.text}`;
+    meta = `${parts} ${parts === 1 ? 'part' : 'parts'} · ${page.chars} characters`;
+  }
+  const masked = maskSecrets(note + text);
+  return { content: masked.text, state: 'done', meta, details: masked.text, masked: masked.count || undefined };
+}
+
 export async function executeTool(call: ValidCall, env: ToolEnv): Promise<ToolOutcome> {
   if (env.signal.aborted) return stopped();
   switch (call.name) {
@@ -441,5 +608,7 @@ export async function executeTool(call: ValidCall, env: ToolEnv): Promise<ToolOu
       return deleteFileTool(call.args, env);
     case 'run_command':
       return runCommandTool(call.args, env);
+    case 'read_link':
+      return readLinkTool(call.args, env);
   }
 }

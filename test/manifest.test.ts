@@ -26,9 +26,15 @@ test('the default command lists in package.json match the code', () => {
 });
 
 test('settings that could widen access are machine-scoped, so a workspace cannot set them', () => {
-  for (const key of ['servers', 'server.url', 'server.apiStyle', 'network.allowedHosts', 'auto.scope', 'auto.safeCommands', 'auto.deniedCommands', 'exec.shell']) {
+  // transcripts.folder too: a workspace must not send transcripts somewhere else
+  for (const key of ['servers', 'server.url', 'server.apiStyle', 'network.allowedHosts', 'auto.scope', 'auto.safeCommands', 'auto.deniedCommands', 'exec.shell', 'transcripts.folder']) {
     assert.equal(props[`automcode.${key}`]?.scope, 'machine', key);
   }
+});
+
+test('automcode.models has a model per mode and one for summaries, and nothing else', () => {
+  const models = props['automcode.models'] as { properties?: Record<string, unknown> };
+  assert.deepEqual(Object.keys(models.properties ?? {}).sort(), ['ask', 'build', 'diag', 'plan', 'summary']);
 });
 
 test('the server entry schema lists every field the code reads', () => {
@@ -139,7 +145,21 @@ test('the Secondary Side Bar needs VS Code 1.106, and the API types are not newe
 test('Apply and Reject only show on a proposed change', () => {
   const scheme = /PROPOSED_SCHEME = '([\w-]+)'/.exec(readFileSync('src/ui/diffDocs.ts', 'utf8'))?.[1];
   assert.equal(scheme, 'automcode-proposed');
-  for (const e of pkg.contributes.menus['editor/title']) assert.equal(e.when, `resourceScheme == ${scheme}`, e.command);
+  const entries = pkg.contributes.menus['editor/title'].filter((e) => e.command === 'automcode.applyEdit' || e.command === 'automcode.rejectEdit');
+  assert.equal(entries.length, 2);
+  for (const e of entries) assert.equal(e.when, `resourceScheme == ${scheme}`, e.command);
+});
+
+test('Use as Context shows on transcripts and handoff documents, and not on other Markdown files', () => {
+  const menus = [pkg.contributes.menus['editor/title'], pkg.contributes.menus.commandPalette];
+  for (const entries of menus) {
+    const when = entries.find((e) => e.command === 'automcode.useAsContext')?.when ?? '';
+    const m = /^resourceScheme == file && resourceFilename =~ \/(.+)\/$/.exec(when);
+    assert.ok(m, when);
+    const names = new RegExp(m[1]);
+    for (const yes of ['2026-12-23_1430_fix-login-redirect.md', '2026-12-23_1430_session-2.md', '2026-12-23_1510_fix-login-redirect-handoff.md']) assert.ok(names.test(yes), yes);
+    for (const no of ['README.md', 'notes-2026-12-23.md', '2026-12-23_1430_fix.txt', 'x2026-12-23_1430_a.md']) assert.ok(!names.test(no), no);
+  }
 });
 
 test('every setting the code reads is contributed', () => {
