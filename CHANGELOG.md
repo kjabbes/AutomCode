@@ -7,7 +7,7 @@ Security review and fixes; the Skills work follows in the same release.
 - **Masking:** a key counts as secret when its name ends in a secret word, so `token_type` and `tokenizer` stay readable. JSON members, `DB_PASS`, indexed keys, `Authorization` schemes, `Bearer` tokens, secrets in a URL's query string, Stripe and npm tokens, PGP blocks and trailing comments are masked. Search matches the masked text, and a private key's body is masked in the hits.
 - **Untrusted workspace:** no tool runs there, `read_link` included. Undo, the `.gitignore` card and pin sizing no longer touch the disk there.
 - **API keys over plain http:** a warning once per server.
-- **Node 22 or later** (`engines.node`, `@types/node`). A CI workflow runs the tests on Windows with Node 22 and 24, and the build on Ubuntu.
+- **Node 22 or later** (`engines.node`, `@types/node`).
 - **Colours:** the status colours pass on every surface, hover included.
 - **Network check** reads tokens, not lines, and also fails if a file other than `src/exec/run.ts` starts a child process.
 

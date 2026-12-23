@@ -1251,7 +1251,7 @@ An adversarial review of `a863501` (Phase 5) ran three reviewers and a verifier 
 - **Search that leaked through its answers (medium).** Matching used the unmasked text, so a query could learn a secret one character at a time, and a private key's body lines were shown raw. Search matches the masked text now, with every line break kept (`maskSecretsKeepingLines`), so a body line is masked and the line numbers hold.
 - **The static network check (high and medium).** The check worked on lines: it skipped lines that began with a comment marker, missed `globalThis['fetch']`, `import()`, `createRequire`, `process.binding`, `dns`, `.cjs` and `.tsx` files, and CR-only and U+2028 line ends. It reads tokens now (section 7), and `test/network-scan.test.ts` covers each probe.
 
-Kept from the 0.6.0 draft: the trust gate in `executeTool`, the child-process rule, the status colours, Node 22, the CI workflow, the warning for keyed plain-http servers, and port 9931, which is the llama.cpp default and stays.
+Kept from the 0.6.0 draft: the trust gate in `executeTool`, the child-process rule, the status colours, Node 22, the warning for keyed plain-http servers, and port 9931, which is the llama.cpp default and stays. The draft's GitHub Actions workflow was removed again: the project uses no CI service, and `npm test` runs locally before each commit.
 
 Open, not fixed in 0.6.0:
 - `--text-faint` is 3:1, below WCAG's 4.5:1 for small text, and it is used as text in about 17 places. Raising it changes the look, so it needs a design decision.
@@ -1261,7 +1261,7 @@ Open, not fixed in 0.6.0:
 - `mysql -pSECRET` puts a secret in the command line, which is not masked. A secret in a command output with no name or known shape is not masked either: masking recognizes secrets by name and by shape.
 - Not recognized yet: camelCase `Pass` (`dbPass: x`), `pw:`, a value on the line after a bare `API_KEY=`, and a JSON string with an escaped quote inside a secret value (partly masked).
 - A user who adds `git` (not `git status`) to `auto.safeCommands` lets `git -C . push` run, because the denylist matches whole words in a row.
-- The command tests drive Windows PowerShell and run only on Windows in CI; the Ubuntu job checks the build only.
+- The command tests drive Windows PowerShell, so they run only on Windows; on other systems they are skipped.
 
 ## 23. Risks and open points
 - **No real endpoint has been tested yet.** Phases 2 to 5 were built and tested against the mock server; their final acceptance needs a real endpoint, and real models will show how well the prompts and guards hold up.
