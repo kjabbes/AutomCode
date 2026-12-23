@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { access, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer as createHttpServer } from 'node:http';
 import { createServer } from 'node:net';
@@ -234,6 +235,56 @@ test('offline when nothing answers', async () => {
   const { session } = await makeSession({ settings: { serverUrl: 'http://127.0.0.1:9' } });
   assert.equal(session.status.state, 'offline');
   assert.ok(session.status.problem);
+});
+
+test('server off: a message says what to do, and Retry finds the server once it runs', async () => {
+  const port = await freePort();
+  const { session, statuses } = await makeSession({ settings: { serverUrl: '' }, ports: [port] });
+  assert.equal(session.status.state, 'offline');
+  await session.send('hello', 'ask');
+  const failed = replies(session)[0];
+  assert.equal(failed.status, 'error');
+  assert.equal(failed.error, `No LLM server answered on 127.0.0.1:${port}. Press Retry once the server runs: AutomCode looks for it again.`);
+
+  const late = await startMockServer({ port, quiet: true, tokenDelayMs: 0 });
+  try {
+    await session.retry('ask');
+    assert.equal(session.status.state, 'connected');
+    assert.deepEqual(
+      replies(session).map((r) => r.status),
+      ['done'],
+    );
+    assert.ok(statuses.filter((s) => s.state === 'searching').length >= 3, 'each message looked again');
+  } finally {
+    await late.close();
+  }
+});
+
+test('a configured server that is off: its problem, then what to do', async () => {
+  const port = await freePort();
+  const { session } = await makeSession({ settings: { serverUrl: `http://127.0.0.1:${port}` } });
+  await session.send('hello', 'ask');
+  assert.equal(replies(session)[0].error, `Couldn't connect to 127.0.0.1:${port}. Is the server running?\nPress Retry once the server runs: AutomCode looks for it again.`);
+});
+
+test('a reply that fails because the server went away looks for it at once', async () => {
+  const own = await startMockServer({ port: 0, quiet: true, tokenDelayMs: 0 });
+  const port = Number(new URL(own.url).port);
+  const { session } = await makeSession({ settings: { serverUrl: own.url } });
+  assert.equal(session.status.state, 'connected');
+  await own.close();
+  await session.send('hello', 'ask');
+  assert.equal(replies(session)[0].status, 'error');
+  // the header says so without another message
+  await waitFor(() => session.status.state === 'offline');
+
+  const back = await startMockServer({ port, quiet: true, tokenDelayMs: 0 });
+  try {
+    await session.retry('ask');
+    assert.equal(replies(session)[0].status, 'done');
+  } finally {
+    await back.close();
+  }
 });
 
 test('a public server needs https, even when it is configured', async () => {
@@ -556,6 +607,59 @@ test('search skips files that may hold secrets', async () => {
   const reply = lastReply(session);
   assert.match(reply, /src\/db\.js:1/);
   assert.doesNotMatch(allBodies(), /hunter2-very-secret/);
+});
+
+/** The 8.3 short name Windows gave a file (a name without spaces), or undefined where there is none. */
+function shortName(dir: string, name: string): string | undefined {
+  if (process.platform !== 'win32') return undefined;
+  try {
+    // no quotes: Node would escape them in a way cmd.exe doesn't read
+    const out = execFileSync('cmd.exe', ['/d', '/c', `for %I in (${name}) do @echo %~snxI`], { cwd: dir, encoding: 'utf8' }).trim();
+    return /^[\w~.-]+$/.test(out) && out.toLowerCase() !== name.toLowerCase() ? out : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+test('a secret file named by its 8.3 short name still asks first, and search skips it', async (t) => {
+  const root = await project({ 'credentials.json': '{"note": "plain-marker-text-42"}\n' });
+  const short = shortName(root, 'credentials.json');
+  if (!short) {
+    t.skip('no 8.3 short names on this volume');
+    return;
+  }
+  const answers: Record<string, string | undefined> = { sensitive: 'skip', command: 'reject' };
+  const { session, asked } = await makeSession({ root, decide: (item) => answers[cardOf(item)?.type ?? ''] });
+  const from = mock.stats.bodies.length;
+  await session.send(`read ${short}`, 'ask');
+  assert.equal(cardOf(asked[0])?.type, 'sensitive');
+  assert.equal(toolRows(session)[0].state, 'rejected');
+  await session.send(`searchfile ${short} marker`, 'ask');
+  assert.match(bodiesSince(from), /1 file that may hold secrets was not searched/);
+  // `type` is a safe command, but in Auto this one asks: the short name is credentials.json
+  session.setAuto(true);
+  await session.send(`run type ${short}`, 'build');
+  const card = cardOf(asked[1]);
+  assert.match(card?.type === 'command' ? card.reason : '', /is credentials\.json, which may contain secrets/);
+  assert.doesNotMatch(bodiesSince(from), /plain-marker-text-42/);
+});
+
+test('a regex that backtracks forever ends after 2 s, and the extension host keeps running', async () => {
+  const root = await project({ 'src/long.txt': `${'a'.repeat(40)}b\n`, 'src/ok.ts': 'const x = 1;\n' });
+  const { session } = await makeSession({ root });
+  let ticks = 0;
+  const timer = setInterval(() => ticks++, 20);
+  const started = Date.now();
+  try {
+    await session.send('regex (a+)+$', 'ask');
+  } finally {
+    clearInterval(timer);
+  }
+  const row = toolRows(session)[0];
+  assert.equal(row.state, 'error');
+  assert.match(row.details ?? '', /took longer than 2 s on one file\. Simplify it/);
+  assert.ok(Date.now() - started < 10_000);
+  assert.ok(ticks > 40, `the event loop kept running (${ticks} ticks)`);
 });
 
 // ---------- the guards of the agent loop ----------

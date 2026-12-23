@@ -23,6 +23,7 @@
 //   create <path>    write_file (a new file)        delete <path>   delete_file
 //   run <command>    run_command                    list [path]     list_files
 //   search <text>    search_code                    ask             ask_user with two options
+//   regex <pattern>  search_code with regex true    searchfile <path> <text>   search_code in one path
 //   outside          read_file ../outside.txt       secret          read_file .env
 //   badjson          a broken call, then a good one loop            the same call again and again
 //   announce         says "I'll…" without a call    sneaky          write_file, even in Ask mode
@@ -200,7 +201,7 @@ function tokens(text) {
 
 // ---------- the scripted agent ----------
 
-const VERBS = ['read', 'edit', 'create', 'delete', 'run', 'list', 'search', 'ask', 'outside', 'secret', 'badjson', 'loop', 'announce', 'sneaky', 'api', 'apiop', 'apischema', 'page', 'pagepart', 'pagesection', 'pagefind'];
+const VERBS = ['read', 'edit', 'create', 'delete', 'run', 'list', 'search', 'regex', 'searchfile', 'ask', 'outside', 'secret', 'badjson', 'loop', 'announce', 'sneaky', 'api', 'apiop', 'apischema', 'page', 'pagepart', 'pagesection', 'pagefind'];
 const DIRECTIVE = new RegExp(`^(${VERBS.join('|')})\\b[ \\t]*(.*)$`, 'i');
 const NUDGE = 'Go ahead: use the tools to do it now.';
 const TEXT_TOOL_MARKER = '```tool';
@@ -315,6 +316,15 @@ function agentStep(view, mode, available) {
       case 'search':
         plan.push(() => call('search_code', { query: a.arg || 'TODO' }));
         break;
+      case 'regex':
+        plan.push(() => call('search_code', { query: a.arg || 'TODO', regex: true }));
+        break;
+      case 'searchfile': {
+        // "searchfile <path> <text>"
+        const [path, ...words] = a.arg.split(' ');
+        plan.push(() => call('search_code', { query: words.join(' ') || 'TODO', path }));
+        break;
+      }
       case 'ask':
         plan.push(() => call('ask_user', { question: 'Which name should the new helper get?', options: ['slugify', 'toSlug'], recommended: 'slugify' }));
         break;

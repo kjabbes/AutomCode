@@ -203,6 +203,12 @@ export class ChatSession {
   private readonly shownNotes = new Set<string>();
   private controller?: AbortController;
   private discoverySeq = 0;
+  /** the running search, so a message sent meanwhile waits for it */
+  private searching?: Promise<void>;
+  /** when the last search finished */
+  private probedAt = 0;
+  /** a reply failed because its server didn't answer: look again once the turn is over */
+  private lostServer = false;
   private checkedContext = new Set<string>();
   private events?: Partial<SessionEvents>;
   /** more listeners for pin changes, such as the Focus view next to the chat */
@@ -307,6 +313,31 @@ export class ChatSession {
    * loopback ports, and chooses the model of each mode.
    */
   async findServer(): Promise<void> {
+    const run = this.discover();
+    this.searching = run;
+    try {
+      await run;
+    } finally {
+      if (this.searching === run) this.searching = undefined;
+      this.probedAt = Date.now();
+    }
+  }
+
+  /**
+   * Before a turn: waits for a search that is still running, and looks again when the mode has no
+   * model, or when a server is down and the last search is a while ago. A server started after
+   * VS Code, or one that came back, is found without "Find server".
+   */
+  private async reconnectIfNeeded(mode: Mode): Promise<void> {
+    if (this.searching) {
+      await this.searching;
+      return;
+    }
+    const down = this.servers.some((x) => !x.provider);
+    if (!this.routeFor(mode) || (down && Date.now() - this.probedAt > REPROBE_MS)) await this.findServer();
+  }
+
+  private async discover(): Promise<void> {
     const seq = ++this.discoverySeq;
     this.setStatus({ state: 'searching' });
     const s = this.deps.settings();
@@ -960,33 +991,29 @@ export class ChatSession {
     this.turnCache = undefined;
     this.events?.busy?.(true);
     let lastDone = false;
-    const route = this.routeFor(mode);
+    let route: Route | undefined;
     try {
+      await this.reconnectIfNeeded(mode);
+      const picked = this.routeFor(mode);
+      route = picked;
       await this.readLinks(mode, controller.signal);
-      if (!route) {
-        const item: AssistantItem = {
-          kind: 'assistant',
-          id: randomUUID(),
-          text: '',
-          status: 'error',
-          mode,
-          error: this.servers.some((x) => x.provider) ? (this._status.problem ?? 'No model is selected.') : 'No LLM server is connected.',
-        };
+      if (!picked) {
+        const item: AssistantItem = { kind: 'assistant', id: randomUUID(), text: '', status: 'error', mode, error: this.noRouteProblem() };
         this.add(item);
         return;
       }
-      if (route.note && !this.shownNotes.has(route.note)) {
-        this.shownNotes.add(route.note);
-        this.notice(route.note);
+      if (picked.note && !this.shownNotes.has(picked.note)) {
+        this.shownNotes.add(picked.note);
+        this.notice(picked.note);
       }
       const s = this.deps.settings();
       const host: TurnHost = {
         mode,
         signal: controller.signal,
         maxIterations: s.maxIterations,
-        toolsOn: () => this.toolFormat(route) !== 'none',
+        toolsOn: () => this.toolFormat(picked) !== 'none',
         callModel: async () => {
-          const reply = await this.callModel(mode, route, controller.signal);
+          const reply = await this.callModel(mode, picked, controller.signal);
           lastDone = reply.status === 'done';
           return reply;
         },
@@ -1006,7 +1033,31 @@ export class ChatSession {
     }
     await this.recordFile?.flush();
     if (lastDone && route) void this.checkContext(route);
+    // the header should say so now, not at the next message
+    if (this.lostServer) {
+      this.lostServer = false;
+      void this.findServer();
+    }
     await this.offerGitignore();
+  }
+
+  /** Why a turn has no model, after looking again: what was probed, and what to do. */
+  private noRouteProblem(): string {
+    if (this.servers.some((x) => x.provider)) return this._status.problem ?? 'No model is selected.';
+    const problem = this._status.state === 'offline' ? this._status.problem : undefined;
+    if (this._status.state === 'offline' && this._status.needsKey) {
+      return `${problem ?? `${this._status.needsKey} needs an API key.`}\nRun "AutomCode: Set API Key", then press Retry.`;
+    }
+    const retry = 'Press Retry once the server runs: AutomCode looks for it again.';
+    if (problem) return `${problem}\n${retry}`;
+    const hosts = this.probed.map((u) => {
+      try {
+        return new URL(u).host;
+      } catch {
+        return u;
+      }
+    });
+    return `No LLM server answered${hosts.length ? ` on ${hosts.join(', ')}` : ''}. ${retry}`;
   }
 
   /** What is sent as the requested context (num_ctx for Ollama). */
@@ -1086,6 +1137,7 @@ export class ChatSession {
         } else if (ev.reason === 'error') {
           status = 'error';
           error = ev.message;
+          if (ev.code === 'unreachable') this.lostServer = true;
         } else if (ev.reason === 'length') {
           note = 'The reply stopped at the length limit.';
         }
@@ -1592,6 +1644,9 @@ export class ChatSession {
 
 /** Compaction starts once a request would fill this much of the context. */
 const AUTO_COMPACT = 0.85;
+
+/** With a server down, a message looks for it again at most this often (ms), so typing doesn't wait on a probe each time. */
+const REPROBE_MS = 30_000;
 
 function tokensLabel(n: number): string {
   return n < 1000 ? String(n) : n < 10_000 ? `${(n / 1000).toFixed(1)}k` : `${Math.round(n / 1000)}k`;

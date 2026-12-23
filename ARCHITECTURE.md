@@ -67,7 +67,9 @@ AutomCode/
 │  │                          stream.ts (NDJSON/SSE), ollama.ts, openai.ts, anthropic.ts
 │  ├─ chat/session.ts         the conversation: history, pins, Auto, approvals, checkpoints and Undo
 │  ├─ agent/                  loop.ts, prompts.ts, tools.ts, validate.ts, toolText.ts
-│  ├─ tools/execute.ts        the 8 tools: path checks, approvals, results for the model
+│  ├─ tools/                  execute.ts (the tools: path checks, approvals, results for the model),
+│  │                          lineMatch.ts (regex search in a worker thread, 2 s per file)
+│  ├─ link/, api/, page/      links pasted in the chat: what a link is, API descriptions, web pages (section 14.1)
 │  ├─ edits/                  text.ts (EOL, BOM, placeholders), matcher.ts, diff.ts, checkpoints.ts
 │  ├─ exec/                   policy.ts, run.ts
 │  ├─ context/                paths.ts (focus boundary), tree.ts (ignore-aware walker), tokens.ts (estimate and
@@ -86,8 +88,9 @@ AutomCode/
 │  ├─ markdown.ts, icons.ts, dom.ts
 │  └─ styles/                 tokens.css, base.css, components.css
 ├─ test/                      unit and session tests (*.test.ts)
-├─ scripts/                   mock-llm.mjs, contrast.mjs, check-network.mjs
-├─ media/                     automcode.svg (Activity Bar and Secondary Side Bar); the PNG icon for the .vsix comes with Phase 5 (vsce rejects SVG icons)
+├─ scripts/                   mock-llm.mjs, contrast.mjs, check-network.mjs, icon.mjs (draws media/icon.png)
+├─ media/                     automcode.svg (Activity Bar and Secondary Side Bar), icon.png (the extension icon,
+│                             256 px; vsce rejects SVG icons)
 └─ .vscode/                   launch.json (F5), tasks.json (watch)
 ```
 
@@ -145,10 +148,14 @@ type StreamEvent =
   | { type: 'text'; delta: string }
   | { type: 'tool_call'; call: ToolCall }        // id, name, args
   | { type: 'usage'; input?: number; output?: number }
-  | { type: 'done'; reason: 'stop' | 'length' | 'tool_calls' | 'aborted' | 'error'; message?: string };
+  | { type: 'done'; reason: 'stop' | 'length' | 'tool_calls' | 'aborted' | 'error'; message?: string; code?: ProviderErrorCode };
 ```
+- **What a server sends is checked field by field (Phase 5).** The stream parsers read every field through small helpers (`textOf`, `countOf`, `objectOf`, `listOf`, `errorTextOf` in `providers/types.ts`): a number where text belongs, `null` as a line or a list that isn't one counts as missing. A line in an NDJSON stream that isn't JSON, such as a proxy's HTML page, ends the reply with "The server sent a line that isn't JSON: …". A seeded fuzz test holds every provider to this (section 21).
+- **`code` on an error** says why it happened; `unreachable` (connection refused, host not found, connection reset) makes the session look for the server again (below).
+
 ### Discovery
 - **When it runs:** at startup, when a server or network setting changes, after an API key is set or cleared, and when the user clicks the status while no server is found. With a server connected, the status opens the model picker instead.
+- **Looking again (Phase 5):** before each message, the session waits for a search that is still running, and searches again when the mode has no model, or when a server is down and the last search is more than 30 s ago. A reply that fails with `unreachable` starts a search right after the turn, so the header shows the server as gone before the next message. Send stays on while no server answers; the reply then names what was probed, or the server's own problem, and says to press Retry once the server runs.
 - **Configured servers:** if `automcode.servers` is set (or, while it is empty, `server.url`), only those servers are probed, in parallel: 1.5 s each on loopback, 5 s elsewhere.
 - **Otherwise:** loopback ports 11434, 1234, 9931 and 8080 are probed in parallel, with a 1.5 s timeout each, and every server that answers is kept.
 - **Style detection, in this order** (`<prefix>` is `/v1` unless the URL says otherwise, see below):
@@ -224,7 +231,8 @@ Nothing is written before the last step, and a key is stored only after the serv
   - With neither set, discovery keeps every loopback server it finds. They are named by flavor (`ollama`, `lmstudio`, `llamacpp`, `openai`), plus the port when two share one.
   - **Add LLM Server** first copies that setup into the list (the old `server.url`, or the servers discovery found), so adding a second server loses nothing.
 - **Which model answers:**
-  - `automcode.model` is the default: a model name, or a server name, which means that server's model. Empty means the first connected server's model: its entry's `model`, else the first local model it lists.
+  - `automcode.model` is the default: a model name, or a server name, which means that server's model. Empty means the first connected server's model: its entry's `model`, else the first local model it lists that can chat.
+  - **Embedding models (Phase 5)** can't chat. A model counts as one by its name (`embed`, `rerank`, `minilm`, `sentence-transformers`, or `bge-`, `gte-`, `e5-` after a separator) or by an Ollama family such as `bert` or `nomic-bert`; it gets `chat: false` and "embedding model" in the picker. The default then goes to the first server whose model can chat. With only embedding models left, AutomCode still uses one, because the guess may be wrong, and its note says why replies may fail. A model the settings or an entry name is never second-guessed.
   - `automcode.models` can set another for `ask`, `plan` and `build`, in the same way. It is window-scoped, so a project can plan with another model, but it can only choose among the servers in the machine-scoped list.
   - A model name means the first connected server whose entry names it, then the first that lists it, then a server that couldn't list its models (a gateway without `/models`). Model IDs can contain `/` and `:`, so the server is never encoded in the name. When two servers offer the same model, the server's name chooses one.
   - The model is resolved once per user turn, so a Build loop never switches models.
@@ -287,7 +295,7 @@ Nothing is written before the last step, and a key is stored only after the serv
 - **Always a card, even in Auto:** writes and deletes outside the focus or on sensitive files (section 15). A file with unsaved changes in an editor first gets the unsaved card (section 13).
 - **Read limits:**
   - `read_file` returns at most 400 lines per call, with a note on how to read more. Files over 20 MB are refused.
-  - `search_code` returns at most 50 hits and skips files over 1 MB.
+  - `search_code` returns at most 50 hits and skips files over 1 MB. With `regex: true` the pattern runs in a worker thread (`tools/lineMatch.ts`), 2 s per file: a pattern such as `(a+)+$` that backtracks without end stops the search with an error that asks for a simpler one, and the extension host keeps running. A plain query is escaped and matched in place.
   - `run_command` returns the last 64 KB of output and is stopped after 10 minutes.
 
 ## 11. Modes
@@ -322,7 +330,8 @@ Nothing is written before the last step, and a key is stored only after the serv
     2. **Words:** the command is split like a shell would split it. Quotes group text inside a word, so `--format="%h %s"` is one word.
     3. **Allowlist:** the command starts with an entry in `auto.safeCommands`, matched on whole words and case-insensitively.
     4. **Denylist:** no entry in `auto.deniedCommands` appears anywhere in the command as whole words. A deny match wins, unless a longer allowlist entry covers it: `npx` is denied, but the allowlisted `npx tsc --noEmit` runs.
-    5. **Arguments:** every argument that looks like a path, including the value in `--out=x` or `-Path:x`, must stay inside the focus. URLs, `~`, sensitive files (section 15) and PowerShell drives or providers (`Env:`, `HKLM:`, `Cert:`, `Microsoft.PowerShell.Core\Registry::…`) always ask.
+    5. **Arguments:** every argument that looks like a path, including the value in `--out=x` or `-Path:x`, must stay inside the focus. URLs, `~`, wildcards, sensitive files (section 15) and PowerShell drives or providers (`Env:`, `HKLM:`, `Cert:`, `Microsoft.PowerShell.Core\Registry::…`) always ask.
+    6. **On disk (Phase 5):** an argument that names an existing file or folder is also judged by its real path (`fs.realpathSync.native`, one lookup per argument). An 8.3 short name such as `CREDEN~1.JSO` for `credentials.json`, or a link to a sensitive file, asks; so does a link or junction that leads out of the focus. A word that is no file, such as `HEAD~1`, is unaffected.
   - **Reset:** Auto is reset to Manual for each new chat and after a window reload.
   - **Scope of the settings:** `auto.scope`, `auto.safeCommands`, `auto.deniedCommands` and `exec.shell` are machine-scoped, so a workspace can't widen what runs by itself.
 - **Default safe commands:**
@@ -398,7 +407,7 @@ Nothing is written before the last step, and a key is stored only after the serv
     - Paths are resolved against the focus root.
     - Existing paths are compared after `fs.realpath.native`, which resolves junctions, symlinks and 8.3 short names.
     - Comparison is case-insensitive on Windows, with a trailing separator.
-  - **Rejected paths:** `\\?\` and `\\.\` device paths, UNC paths (unless the root itself is UNC), alternate data streams (`file:stream`), and reserved names (`CON`, `NUL`, …).
+  - **Rejected paths:** `\\?\` and `\\.\` device paths, UNC paths (unless the root itself is UNC), alternate data streams (`file:stream`), reserved names (`CON`, `NUL`, …), and, since Phase 5, a name that ends in a dot or a space: Windows drops those, so `key.pem.` would open `key.pem` while every check saw another name.
 - **Tree first** (`context/tree.ts`), in the system prompt of every turn with tools:
   - **A pinned folder** adds a tree of up to 4 levels and at most 400 entries; the rest is summarised as "… 37 more entries". File contents are read later, on demand.
   - **A pinned file** adds its first 400 lines, masked (section 15). A pinned sensitive file adds only its name; the model has to read it, and you decide.
@@ -450,6 +459,7 @@ Paste a link into the chat and AutomCode reads it: a web page, a Markdown or tex
   - `.env` and `.env.*`, except `*.example` and `*.sample`.
   - `*.pem`, `*.key`, `*.pfx`, `*.p12`, `id_rsa*`, `id_ed25519*`.
   - `credentials*.json`, `secrets.*`, `.npmrc`, `.netrc`, `*.kdbx`.
+- **The name Windows opens (Phase 5):** a name also counts without a trailing dot or space and without a `:stream`, so `key.pem.` and `.env::$DATA` are sensitive. Reads, edits, deletes and a search in one named file check the real name on disk too, so an 8.3 short name or a link gets the same card. The walker for listings and searches never follows links, and `readdir` gives long names.
 - **Reading a sensitive file:** a card asks "Share .env with the model?" with "Share" and "Skip". Values that look like secrets are masked either way. "Skip" tells the model that you chose not to share the file.
 - **Writing, deleting or naming one:** edits and deletes of sensitive files always get a card, even in Auto, and a command that names one is never safe (section 12).
 - **Content rules**, applied to every file excerpt, search hit and command output before it reaches the model, and to everything written to a transcript:
@@ -551,7 +561,7 @@ Paste a link into the chat and AutomCode reads it: a web page, a Markdown or tex
 | `servers` | `[]` | The servers to use, in order: `{url, model?, name?, apiStyle?, contextWindow?, temperature?}` (section 8). Empty = `server.url`, else discovery on loopback |
 | `server.url` | `""` | One server, used only while `servers` is empty |
 | `server.apiStyle` | `auto` | `auto`, `ollama`, `openai` or `anthropic`, for `server.url` |
-| `model` | `""` | The default for every mode: a model name or a server name. Empty = the first server's model (its entry's `model`, else the first local model it lists) |
+| `model` | `""` | The default for every mode: a model name or a server name. Empty = the first server's model (its entry's `model`, else the first local model it lists that can chat) |
 | `models` | `{}` | A model name or server name per mode: `ask`, `plan`, `build`, `diag` (section 8); and `summary`, for compaction summaries and the handoff paragraph (section 14). Without `summary`, the model of the chat's latest request writes them |
 | `contextWindow` | `32768` | Requested context (sent as `num_ctx` to Ollama), and the size the context line uses unless the server reports one (section 14). A server entry can set its own |
 | `temperature` | `0.2` | A server entry can set its own |
@@ -612,7 +622,7 @@ Paste a link into the chat and AutomCode reads it: a web page, a Markdown or tex
 
 ## 19. Design system
 ### 19.1 Tokens (`webview/styles/tokens.css`)
-These values are AutomCode's own, inspired by a warm, editorial look. The contrast ratios were measured with the WCAG 2 formula; in Phase 5 the same check becomes `scripts/contrast.mjs`:
+These values are AutomCode's own, inspired by a warm, editorial look. The contrast ratios are measured with the WCAG 2 formula, and `scripts/contrast.mjs` checks them again in every `npm test` run:
 - Body text: at least 9.6:1 on every surface.
 - Muted text: at least 4.5:1 on every text surface.
 - Accent and status colours: at least 3:1 everywhere they appear as icons or lines.
@@ -946,6 +956,12 @@ Drop overlay over the chat
     - Resolving the default and each mode's model, with the fallback notes.
   - Providers (Phase 3b): probes of full endpoint URLs, a `/api` prefix, a server that needs a key and one without a model list, and loopback discovery with several servers.
   - Providers (Phase 4): the token counts in each API style, `include_usage` sent to OpenAI-style servers and dropped after one refusal, and `max_model_len` read as the context size.
+  - Hardening (Phase 5):
+    - Fuzz (`fuzz.test.ts`, seeded): random streams in each API style, with odd field types, broken JSON, broken UTF-8 and chunks cut anywhere. Each ends with exactly one `done`, every event has the right types, and an error never shows a raw JavaScript message. Random arguments for `validateCall` and random text for the tool-block parser never throw, and a valid call always has arguments of the right types.
+    - The regex worker (`lineMatch.test.ts`): the lines that match, a new worker after a timeout, `(a+)+$` ended at its limit while the event loop keeps running, and Stop.
+    - Windows names: `key.pem.`, `credentials.json ` and `x.pem::$DATA` count as secret files, and a path segment that ends in a dot or a space is refused.
+    - The walker: a folder with more files than the count limit stops early (`capped`), and a junction is never followed.
+    - Embedding models: names and Ollama families, and the default model skips them while a model that can chat is there.
 - **Session tests** drive the real session, agent loop and tools against the mock LLM in a temporary project. They cover the Phase 3 acceptance flows: an edit waits for Apply, keeps CRLF and is undone; a rejected edit leaves the file untouched; Auto runs `npm test` but asks for `git push`. They also cover outside access, sensitive files, unsaved editors, questions, the plan card, the guards, every tool format and the pin listeners that feed the Focus view. The Phase 3b flows run against several mock servers:
   - Plan on its own server while Build keeps the default.
   - A mode whose server is down falls back and says so once.
@@ -964,10 +980,15 @@ Drop overlay over the chat
   - The handoff: with the model's paragraph, with the placeholder once the server is gone, and refused for an empty chat.
   - The `.gitignore` card: Add writes the line once, Not now writes nothing, and a repository that already ignores the folder gets no card.
   - Use as Context: a new chat with the file pinned, and the workspace pinned first when nothing was.
+- **Session tests (Phase 5):**
+  - Server off: a message says where AutomCode looked; Retry finds a server started afterwards. With a configured server, its own problem comes first.
+  - A reply that fails because its server went away starts a new search at once, and Retry works once the server is back.
+  - A secret file named by its 8.3 short name still gets the card, and `search_code` on it skips it (Windows only; skipped where the volume has no short names).
+  - `search_code` with `(a+)+$` ends with an error after 2 s, and the event loop keeps running meanwhile.
 - **Mock LLM** (`scripts/mock-llm.mjs`):
   - Speaks Ollama native, OpenAI SSE and Anthropic Messages SSE on loopback (`npm run mock`, port 11434).
   - A word in the last user message picks the scenario. Phase 2 has: `slow` (for the Stop test), `stall` (idle timeout), `fail` (connection dropped), `error` (HTTP 500), `flaky` (fails once, then works on Retry) and `think` (a `<think>` block). The model list includes a cloud model, which must be refused.
-  - **Phase 3 agent script:** each line of the last user message is one directive, and the mock answers with the matching tool call in the style of the request (native in each of the three API styles, or a ```` ```tool ```` block in the text format): `read`, `edit`, `create`, `delete`, `run <command>`, `list`, `search`, `ask`, `outside`, `secret`, `badjson`, `loop`, `announce` and `sneaky`. The table is in the file's header comment.
+  - **Phase 3 agent script:** each line of the last user message is one directive, and the mock answers with the matching tool call in the style of the request (native in each of the three API styles, or a ```` ```tool ```` block in the text format): `read`, `edit`, `create`, `delete`, `run <command>`, `list`, `search`, `ask`, `outside`, `secret`, `badjson`, `loop`, `announce` and `sneaky`; Phase 5 adds `regex <pattern>` and `searchfile <path> <text>`. The table is in the file's header comment.
   - **A model without tools:** `mock-notools:1b` has no `tools` capability, and a request with tools for it gets HTTP 400 "does not support tools", as real servers answer.
   - **Several servers (Phase 3b):** options and flags set the models (`--models`), the APIs (`--apis`), the path prefix (`--prefix`), a required API key (`--key`) and a missing model list (`--no-model-list`). Tests can then run differently shaped servers side by side on their own ports (`--port`).
   - **Records and tokens (Phase 4):**
@@ -1178,9 +1199,46 @@ Drop overlay over the chat
 - **One tool for every link.** `read_link` answers for an API description and for a page. An argument that doesn't fit the link is explained in the answer rather than refused.
 - **A tokenizer, not a browser.** The HTML reader doesn't run scripts, load images or follow frames. It reads what the server sends, which is what a documentation page is.
 
+### Phase 5 status: hardening and the `.vsix` (0.5.0)
+**Built:**
+- **Server off** (section 8, "Looking again"): Send stays on while no server answers, a message or Retry looks again, and a reply that loses its server starts a search at once. The error reply names the probed addresses, or the server's own problem, and says what to do.
+- **Bad tool JSON and server output:** each provider reads every field through type checks (section 8). Tool-call repair and validation (section 9) were already in place; the fuzz test now holds them to "never throws, always well-typed".
+- **Large folders:** the walker stops counting 5000 entries past its limit, checked per entry rather than per folder, so a folder with 100,000 files ends quickly; listings then say "over 5000 more". Sorting uses one collator instead of `localeCompare` with options, which builds one per comparison.
+- **Runaway regex:** `search_code` with `regex: true` runs in a worker thread, 2 s per file (section 10).
+- **Windows paths:** names that end in a dot or a space are refused (section 14); secret files are recognised under the name Windows opens, by their real name on disk for reads, edits, deletes and searches (section 15), and for command arguments in Auto (section 12, rule 6).
+- **Embedding models** are no longer the default (section 8).
+- **Contrast check:** `scripts/contrast.mjs` has run in every `npm test` since Phase 2, so the item was done; 78 pairs pass in light and dark.
+- **Packaging:** `media/icon.png` (256 px, drawn by `scripts/icon.mjs`), `icon`, `bugs` and `homepage` in `package.json`, and `npm run package`, which runs `@vscode/vsce` 4.1.1 through npx with `--no-dependencies` (esbuild bundles the three runtime libraries). `.vscodeignore` also leaves out `.automcode/`, `.vscode-test/` and `.vsix` files.
+- **Guide:** [GUIDE.md](GUIDE.md) for installing and using AutomCode, [CHANGELOG.md](CHANGELOG.md), and an Install section in the README.
+
+**Acceptance:**
+- **Tests:** section 21, all green, with the network scan and the contrast check. Once, by hand, the fuzz tests also ran with 20,000 streams per API style, 200,000 tool calls and 150,000 replies: all green.
+- **The package:** `automcode-0.5.0.vsix`, 12 files and 158 KB: the three bundles, `package.json`, README, GUIDE, CHANGELOG, LICENSE and the two icons. It holds no source, maps, tests or personal paths, and the bundle's one `fetch(` is the guard's.
+- **A clean profile:** `code --user-data-dir <new folder> --extensions-dir <new folder> --install-extension automcode-0.5.0.vsix` installs it, and `--list-extensions --show-versions` lists `kjabbes.automcode@0.5.0`. The installed bundles passed the stub harness that drives activation, every command and the main flows.
+- **Still open:**
+  1. Open VS Code with that profile. The Extensions view shows the icon and the README. The Activity Bar shows AutomCode, and the chat opens on the right.
+  2. Send a message with no server running. The reply names the probed addresses. Start the server, press Retry: the reply arrives and the header shows the server.
+  3. The F5 checks of Phases 2 to 4 against a real endpoint.
+
+**Decisions made while building:**
+- **Send stays on while offline.** A message is the natural moment to look again, and an error reply with Retry says more than a greyed-out button. Only a running search turns Send off, for its few seconds.
+- **At most one search per 30 s while a server is down,** so with one dead server among several, a message doesn't wait for its timeout every time. A mode without a model looks again at once.
+- **A worker, not a step limit.** Node's regular expressions can't be given a step limit, and `vm` with a timeout would block the extension host for the whole timeout. The worker gets the pattern as data, and plain queries stay in place, since an escaped pattern can't backtrack.
+- **Embedding models by name.** Ollama's `/api/show` would take one request per model, and the other servers can't say. The guess only orders the models, so a wrong guess costs nothing.
+- **The icon is drawn in code.** A browser would render the SVG with less code, but it could make network requests of its own; the script writes the same bytes every time.
+- **vsce through npx with a fixed version,** as section 4 planned, rather than a dev dependency that would add about a hundred packages for everyone who runs `npm install`.
+- **Version 0.5.0,** not 1.0.0: 1.0.0 should follow the acceptance against a real endpoint.
+
+**Found by the tests and fixed:**
+- The fuzz test: a `null` line, an object where text belongs or a number as a tool name reached the session, or ended a reply with "Cannot read properties of null". Now every field is checked.
+- The fuzz test: an OpenAI-style stream with a nameless tool-call piece ended with the reason `tool_calls` but no call. The reason now counts the calls that were sent on.
+- Review: `type CREDEN~1.JSO` ran by itself in Auto, because `type` is a safe command and the short name hid `credentials.json`. Rule 6 of section 12 closes this.
+
 ## 23. Risks and open points
-- **No real endpoint has been tested yet.** Phases 2 to 4 were built and tested against the mock server; their final acceptance needs a real endpoint, and real models will show how well the prompts and guards hold up.
-- **Default model:** with `automcode.model` empty, AutomCode uses the first local model a server lists. On Ollama that can be an embedding model. Phase 5 should skip models without chat support (Ollama's `completion` capability).
+- **No real endpoint has been tested yet.** Phases 2 to 5 were built and tested against the mock server; their final acceptance needs a real endpoint, and real models will show how well the prompts and guards hold up.
+- **Embedding models are recognised by name.** One with an unusual name, on a server that doesn't report a family, can still become the default. `automcode.model` fixes that, and the model picker shows "embedding model" where the guess works.
+- **Commands see names, not files.** Rule 6 of section 12 looks up each argument on disk, but a command can still reach a file by a name it builds at run time, for example through a script it runs. Such commands are not on the safe list, so they ask.
+- **The README's screenshot** is loaded from GitHub when someone opens AutomCode's page in the Extensions view. VS Code does that, not AutomCode; the chat view itself loads nothing.
 - **Small models** may still struggle with tool calling. The mitigations are in section 9; the text fallback is the escape hatch.
 - **Switching models** (Phase 3b) throws away the server's prompt cache. On a single GPU the server may also unload one model to load the other, which takes a while for large models. The model therefore changes only with the mode, never inside a Build loop, and two modes on one GPU work best with models that fit into memory together.
 - **Drops on the chat depend on VS Code.**
@@ -1195,7 +1253,7 @@ Drop overlay over the chat
 - **A summary can lose details.** What a compaction's summary leaves out is gone for the model, though not from the chat or the transcript. Automatic compaction doesn't ask first; its notice says that it happened and holds the summary.
 - **A git repository in the home folder** (dotfiles, for example) makes every project below it look like part of a repository. The `.gitignore` card then offers that repository's `.gitignore` for a project without its own. The card names the file, so the user can see it and choose Not now.
 - **Transcripts hold the project's code and command output.** Masking catches the patterns in section 15, not every secret. A transcript should be read before it is shared, and `.automcode/` belongs out of git, which the card offers.
-- **Open:** publish to the VS Code Marketplace or Open VSX later, or ship only a local `.vsix`. The local `.vsix` is the default, and either choice leaves Phases 2–5 unchanged.
+- **Open:** publish to the VS Code Marketplace or Open VSX later, or ship only a local `.vsix`. The local `.vsix` is the default; `npm run package` builds it.
 - **Pages and descriptions can try to steer the model.** Their text is labelled as data in the system prompt and in tool results, but a model can still be influenced by text it reads. Read pages and descriptions from sources you trust, and keep Auto off for that chat if you don't.
 - **Hosts are classified by name.** The guard looks at the host name, not at the address it resolves to, so a public-looking name that resolves to a LAN address counts as public. This applies to every connection AutomCode makes, and it was true before links were added.
 - **Pages are read as text, not as a browser.** Scripts never run, so a page built with JavaScript shows little. Masking catches the patterns in section 15 in what the model receives, not every secret on a page.

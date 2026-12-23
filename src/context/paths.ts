@@ -24,6 +24,8 @@ export function pathProblem(raw: string, opts: { windows?: boolean; allowUnc?: b
   if (rest.includes(':')) return 'Alternate data streams (file:stream) are not allowed.';
   for (const part of raw.split(/[\\/]/)) {
     if (RESERVED.test(part.replace(/[ .]+$/, ''))) return `"${part}" is a reserved Windows name.`;
+    // Windows drops them, so "key.pem." opens key.pem: the checks would see another name than the disk
+    if (part !== '.' && part !== '..' && /[ .]$/.test(part)) return `"${part}" ends in a dot or a space, which Windows drops. Use the name without it.`;
   }
   return undefined;
 }

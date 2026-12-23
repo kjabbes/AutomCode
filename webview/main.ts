@@ -123,7 +123,8 @@ function applyStatus(next: ServerStatus): void {
   status = next;
   header.update(next, ui.mode);
   welcome.update(next);
-  composer.setReady(next.state === 'connected' && Boolean(next.model));
+  // offline or without a model, a message still goes: the chat looks for the server again and says what's wrong
+  composer.setReady(next.state !== 'searching');
 }
 
 function applyToolsNotes(notes: Partial<Record<Mode, string>>): void {

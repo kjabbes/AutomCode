@@ -20,10 +20,25 @@ export function isCloudModelName(name: string): boolean {
   return /(^|[-:])cloud$/i.test(name);
 }
 
+/** BERT-like families: Ollama reports them for embedding models such as nomic-embed-text and bge-m3. */
+const EMBEDDING_FAMILIES = new Set(['bert', 'nomic-bert', 'xlm-roberta', 'jina-bert', 'jina-bert-v2', 'roberta']);
+
+/**
+ * A model that turns text into vectors and can't chat: by its name (nomic-embed-text,
+ * text-embedding-…, bge-m3, a reranker) or by its Ollama family. A guess, so it only decides which
+ * model comes first; the user can still pick it.
+ */
+export function looksLikeEmbeddingModel(id: string, family?: string): boolean {
+  if (family && EMBEDDING_FAMILIES.has(family.toLowerCase())) return true;
+  return /embed|rerank|minilm|sentence-transformers|(^|[/:_-])(bge|gte|e5)-/i.test(id);
+}
+
 export interface ModelInfo {
   id: string;
   /** runs somewhere else even though the server is local (e.g. Ollama cloud models) */
   remote: boolean;
+  /** false for a model that can't chat, such as an embedding model: never chosen as the default */
+  chat?: false;
   /** short description, e.g. "7B · Q4_K_M" */
   detail?: string;
   /** the context size the server runs the model with, where it says so (vLLM's max_model_len) */
@@ -69,7 +84,8 @@ export type StreamEvent =
   | { type: 'text'; delta: string }
   | { type: 'tool_call'; call: ToolCall }
   | { type: 'usage'; input?: number; output?: number }
-  | { type: 'done'; reason: DoneReason; message?: string };
+  /** `code` says why an 'error' happened: 'unreachable' when the server didn't answer at all */
+  | { type: 'done'; reason: DoneReason; message?: string; code?: ProviderErrorCode };
 
 export interface Provider {
   readonly endpoint: Endpoint;
@@ -103,6 +119,28 @@ export function isNoToolsError(message: string | undefined): boolean {
   return /does not support tools|tools? (?:are|is) not supported|tool use is not supported|doesn't support tool|tool choice requires|enable-auto-tool-choice/i.test(
     message ?? '',
   );
+}
+
+// What a server sends is checked field by field: a buggy server, or a proxy's error page, must
+// end a reply with a clear message, never with "Cannot read properties of null".
+
+/** A server's field as text; a number or an object in its place counts as missing. */
+export const textOf = (v: unknown): string | undefined => (typeof v === 'string' ? v : undefined);
+
+/** A token count, or undefined. */
+export const countOf = (v: unknown): number | undefined => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : undefined);
+
+/** A JSON object, or undefined for anything else (null, an array, a string). */
+export function objectOf(v: unknown): Record<string, unknown> | undefined {
+  return typeof v === 'object' && v !== null && !Array.isArray(v) ? (v as Record<string, unknown>) : undefined;
+}
+
+export const listOf = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
+
+/** What an error field says: the text, or the message of an error object. */
+export function errorTextOf(v: unknown): string {
+  const text = textOf(v) ?? textOf(objectOf(v)?.message);
+  return text?.trim() ? text : 'The server reported an error.';
 }
 
 /** Tool arguments as an object, for APIs that want one (Ollama, Anthropic). */

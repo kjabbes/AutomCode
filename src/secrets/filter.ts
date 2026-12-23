@@ -10,9 +10,7 @@
 
 export const MASK = '«masked»';
 
-/** Names of files that typically hold secrets. `.env.example` and `.env.sample` are fine. */
-export function isSensitiveFile(path: string): boolean {
-  const name = path.split(/[\\/]/).pop() ?? '';
+function isSensitiveName(name: string): boolean {
   if (/^\.env/i.test(name)) return !/\.(example|sample|template|dist)$/i.test(name);
   return (
     /\.(pem|key|pfx|p12|kdbx|keystore|jks)$/i.test(name) ||
@@ -21,6 +19,17 @@ export function isSensitiveFile(path: string): boolean {
     /^secrets?\..+$/i.test(name) ||
     /^\.(npmrc|netrc|pgpass|git-credentials)$/i.test(name)
   );
+}
+
+/**
+ * Names of files that typically hold secrets. `.env.example` and `.env.sample` are fine.
+ * Windows opens `key.pem.`, `key.pem ` and `key.pem::$DATA` as key.pem, so the name also counts
+ * without a stream suffix and without trailing dots and spaces.
+ */
+export function isSensitiveFile(path: string): boolean {
+  const name = path.split(/[\\/]/).pop() ?? '';
+  const noStream = name.replace(/:.*$/, '');
+  return [name, noStream, name.replace(/[. ]+$/, ''), noStream.replace(/[. ]+$/, '')].some(isSensitiveName);
 }
 
 /** Words that mark a value as secret when they are part of the key name. */

@@ -43,15 +43,30 @@ export interface WalkOptions {
   /** glob patterns from files.exclude */
   excludes?: readonly string[];
   signal?: AbortSignal;
+  /** past maxEntries, how many more the walk counts before it stops; MAX_MORE */
+  maxMore?: number;
 }
 
 export interface WalkResult {
   entries: Entry[];
   /** entries that exist but weren't listed because of maxEntries */
   more: number;
+  /** the walk stopped counting: there are at least `more`, and likely many more */
+  capped?: boolean;
   /** folders at maxDepth whose content wasn't listed */
   cut: Set<string>;
 }
+
+/** "5 more" or, when the walk stopped counting, "over 5000 more". */
+export function moreLabel(result: WalkResult): string {
+  return result.capped ? `over ${result.more - 1}` : String(result.more);
+}
+
+/** Past the entry limit, the walk counts this many more, then stops: "over 5000 more" says enough. */
+export const MAX_MORE = 5000;
+
+/** One collator for every sort: localeCompare with options builds a new one per comparison. */
+const byName = new Intl.Collator(undefined, { sensitivity: 'base' });
 
 function isSkippedName(name: string): boolean {
   return ALWAYS_SKIPPED.has(name) || /\.min\.[a-z0-9]+$/i.test(name);
@@ -138,14 +153,17 @@ export async function walk(root: string, opts: WalkOptions): Promise<WalkResult>
       } catch {
         continue;
       }
-      children.sort((a, b) => Number(b.isDirectory()) - Number(a.isDirectory()) || a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }));
+      children.sort((a, b) => Number(b.isDirectory()) - Number(a.isDirectory()) || byName.compare(a.name, b.name));
       for (const c of children) {
+        if (opts.signal?.aborted) return { entries, more, cut };
+        // links and junctions are never followed: they can lead out of the focus or in a circle
         const isDir = c.isDirectory();
         if (!isDir && !c.isFile()) continue;
         const rel = relDir ? `${relDir}/${c.name}` : c.name;
         if (await stack.ignored(path.join(root, rel), isDir)) continue;
         if (entries.length >= opts.maxEntries) {
-          more++;
+          // checked here and not per folder: one folder can hold 100,000 files
+          if (++more > (opts.maxMore ?? MAX_MORE)) return { entries, more, capped: true, cut };
           continue;
         }
         entries.push({ rel, dir: isDir, depth });
@@ -154,7 +172,6 @@ export async function walk(root: string, opts: WalkOptions): Promise<WalkResult>
           else cut.add(rel);
         }
       }
-      if (more > 5000) return { entries, more, cut };
     }
     level = next;
   }
@@ -185,9 +202,7 @@ export function renderTree(result: WalkResult, rootLabel?: string): string {
   const lines: string[] = rootLabel ? [rootLabel] : [];
   const indent0 = rootLabel ? 1 : 0;
   const visit = (node: TreeNode, depth: number, rel: string): void => {
-    const kids = [...node.children.values()].sort(
-      (a, b) => Number(b.dir) - Number(a.dir) || a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }),
-    );
+    const kids = [...node.children.values()].sort((a, b) => Number(b.dir) - Number(a.dir) || byName.compare(a.name, b.name));
     for (const k of kids) {
       const childRel = rel ? `${rel}/${k.name}` : k.name;
       const suffix = k.dir ? (result.cut.has(childRel) ? '/ …' : '/') : '';
@@ -196,7 +211,7 @@ export function renderTree(result: WalkResult, rootLabel?: string): string {
     }
   };
   visit(top, indent0, '');
-  if (result.more > 0) lines.push(`${'  '.repeat(indent0)}… ${result.more} more entries`);
+  if (result.more > 0) lines.push(`${'  '.repeat(indent0)}… ${moreLabel(result)} more entries`);
   if (result.entries.length === 0) lines.push(`${'  '.repeat(indent0)}(empty)`);
   return lines.join('\n');
 }

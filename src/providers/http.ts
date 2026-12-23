@@ -189,6 +189,6 @@ export async function* finish(events: AsyncGenerator<StreamEvent>, signal: Abort
       yield { type: 'done', reason: 'aborted' };
       return;
     }
-    yield { type: 'done', reason: 'error', message: e instanceof Error ? e.message : String(e) };
+    yield { type: 'done', reason: 'error', message: e instanceof Error ? e.message : String(e), ...(e instanceof ProviderError ? { code: e.code } : {}) };
   }
 }

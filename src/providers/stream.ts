@@ -1,4 +1,5 @@
 /** Line, NDJSON and SSE readers for streamed HTTP bodies. No network access here. */
+import { ProviderError } from './types';
 
 /** Splits a byte stream into lines (without \r\n). Multi-byte characters may span chunks. */
 export async function* readLines(body: ReadableStream<Uint8Array>): AsyncGenerator<string> {
@@ -28,12 +29,20 @@ export async function* readLines(body: ReadableStream<Uint8Array>): AsyncGenerat
   }
 }
 
-/** Parses newline-delimited JSON; blank lines are skipped. */
+/** Parses newline-delimited JSON; blank lines are skipped. A line that isn't JSON ends the stream with a ProviderError. */
 export async function* readNdjson(lines: AsyncIterable<string>): AsyncGenerator<unknown> {
   for await (const line of lines) {
     const trimmed = line.trim();
     if (!trimmed) continue;
-    yield JSON.parse(trimmed);
+    let value: unknown;
+    try {
+      value = JSON.parse(trimmed);
+    } catch {
+      // such as a proxy's HTML page
+      const start = trimmed.length > 80 ? `${trimmed.slice(0, 80)}…` : trimmed;
+      throw new ProviderError(`The server sent a line that isn't JSON: ${start}`, 'protocol');
+    }
+    yield value;
   }
 }
 

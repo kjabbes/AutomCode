@@ -1,3 +1,4 @@
+import { realpathSync } from 'node:fs';
 import type { Stats } from 'node:fs';
 import { mkdir, readFile, stat, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -10,17 +11,18 @@ import type { LoadedLink } from '../link/classify';
 import { MAX_LINKS_PER_CHAT, readLink } from '../link/read';
 import { pageFind, pageOverview, pagePart, pageSection, pageTitle, partCount } from '../page/page';
 import type { LoadedPage } from '../page/page';
-import { displayPath, Focus, isInside, pathProblem } from '../context/paths';
+import { canonical, displayPath, Focus, isInside, pathProblem } from '../context/paths';
 import { isBinaryBuffer, renderTree, walk } from '../context/tree';
 import type { CheckpointStore } from '../edits/checkpoints';
 import { summarizeDiff } from '../edits/diff';
 import { applyEdits } from '../edits/matcher';
 import { countLines, decodeText, encodeText, findPlaceholders, toLf } from '../edits/text';
-import { classifyCommand, classifyDiagCommand, CommandPolicy, DIAG_COMMANDS, Verdict } from '../exec/policy';
+import { classifyCommand, classifyDiagCommand, CommandPolicy, DIAG_COMMANDS, PathCheck, Verdict } from '../exec/policy';
 import { runCommand } from '../exec/run';
 import { classifyHost, NetFetch } from '../net/guard';
 import { isSensitiveFile, maskSecrets } from '../secrets/filter';
 import type { Approval, ToolItem } from '../ui/protocol';
+import { LineMatcher, literalMatcher, SlowPatternError, WorkerMatcher } from './lineMatch';
 
 /** What only VS Code can do. Tests run without it. */
 export interface HostHooks {
@@ -160,6 +162,23 @@ async function resolvePath(raw: string, env: ToolEnv): Promise<Resolved | ToolOu
 
 const isOutcome = (r: Resolved | ToolOutcome): r is ToolOutcome => 'state' in r;
 
+/**
+ * A file that may hold secrets, by the name the model used or by its real name on disk: an 8.3
+ * short name such as CREDEN~1.JSO, or a link named like an ordinary file, leads to the real one.
+ */
+async function mayHoldSecrets(abs: string): Promise<boolean> {
+  return isSensitiveFile(abs) || isSensitiveFile(await canonical(abs).catch(() => abs));
+}
+
+/** For command arguments: one quick lookup each, and most words aren't files at all. */
+function realPathOrUndefined(p: string): string | undefined {
+  try {
+    return realpathSync.native(p);
+  } catch {
+    return undefined;
+  }
+}
+
 async function statOrUndefined(p: string): Promise<Stats | undefined> {
   try {
     return await stat(p);
@@ -180,7 +199,7 @@ async function readFileTool(args: ToolArgs['read_file'], env: ToolEnv): Promise<
   if (!st) return fail(`${r.rel} doesn't exist.`, 'not found');
   if (st.isDirectory()) return fail(`${r.rel} is a folder. Use list_files to see what's in it.`);
   if (st.size > MAX_FILE_BYTES) return fail(`${r.rel} is too large to read (${Math.round(st.size / 1048576)} MB).`);
-  if (isSensitiveFile(r.abs)) {
+  if (await mayHoldSecrets(r.abs)) {
     const d = await env.ask({ type: 'sensitive', path: r.rel });
     if (d.choice === 'stop') return stopped();
     if (d.choice !== 'send') return { content: `The user chose not to share ${r.rel}, because it may contain secrets.`, state: 'rejected', meta: 'not shared' };
@@ -214,7 +233,8 @@ async function listFilesTool(args: ToolArgs['list_files'], env: ToolEnv): Promis
   const result = await walk(r.abs, { maxDepth: depth, maxEntries: 400, ignoreBase: rootOf(r.abs, env) ?? r.abs, excludes: env.excludes, signal: env.signal });
   const label = r.rel === '.' ? './' : `${r.rel}/`;
   const count = result.entries.length + result.more;
-  return { content: renderTree(result, label), state: 'done', meta: `${count} ${count === 1 ? 'entry' : 'entries'}` };
+  const counted = result.capped ? `over ${count - 1} entries` : `${count} ${count === 1 ? 'entry' : 'entries'}`;
+  return { content: renderTree(result, label), state: 'done', meta: counted };
 }
 
 function escapeRegExp(s: string): string {
@@ -240,6 +260,8 @@ async function searchCodeTool(args: ToolArgs['search_code'], env: ToolEnv): Prom
   let more = 0;
   let skippedSensitive = 0;
   const deadline = Date.now() + 15_000;
+  // a pattern from the model runs in a worker, so one that backtracks forever can't hang VS Code
+  const matcher: LineMatcher = args.regex ? new WorkerMatcher(re) : literalMatcher(re);
   const searchFile = async (abs: string): Promise<void> => {
     if (isSensitiveFile(abs)) {
       skippedSensitive++;
@@ -249,10 +271,12 @@ async function searchCodeTool(args: ToolArgs['search_code'], env: ToolEnv): Prom
     if (!st || !st.isFile() || st.size > MAX_SEARCH_FILE_BYTES) return;
     const buf = await readFile(abs).catch(() => undefined);
     if (!buf || isBinaryBuffer(buf)) return;
-    const lines = toLf(buf.toString('utf8')).split('\n');
+    const text = toLf(buf.toString('utf8'));
+    const found = await matcher.match(text, env.signal);
+    if (found.length === 0) return;
+    const lines = text.split('\n');
     const rel = displayPath(abs, env.base);
-    for (let i = 0; i < lines.length; i++) {
-      if (!re.test(lines[i])) continue;
+    for (const i of found) {
       if (hits.length < MAX_HITS) {
         const line = lines[i].trim();
         hits.push(`${rel}:${i + 1}: ${line.length > 200 ? `${line.slice(0, 197)}…` : line}`);
@@ -261,20 +285,32 @@ async function searchCodeTool(args: ToolArgs['search_code'], env: ToolEnv): Prom
       }
     }
   };
-  for (const root of roots) {
-    const st = await statOrUndefined(root);
-    if (!st) continue;
-    if (st.isFile()) {
-      await searchFile(root);
-      continue;
+  try {
+    for (const root of roots) {
+      const st = await statOrUndefined(root);
+      if (!st) continue;
+      if (st.isFile()) {
+        // a path the model named: by its real name too (an 8.3 short name or a link)
+        if (await mayHoldSecrets(root)) skippedSensitive++;
+        else await searchFile(root);
+        continue;
+      }
+      const result = await walk(root, { maxDepth: 30, maxEntries: 20_000, ignoreBase: rootOf(root, env) ?? root, excludes: env.excludes, signal: env.signal });
+      for (const e of result.entries) {
+        if (env.signal.aborted) return stopped();
+        if (e.dir) continue;
+        if (Date.now() > deadline || more > 1000) break;
+        await searchFile(path.join(root, ...e.rel.split('/')));
+      }
     }
-    const result = await walk(root, { maxDepth: 30, maxEntries: 20_000, ignoreBase: rootOf(root, env) ?? root, excludes: env.excludes, signal: env.signal });
-    for (const e of result.entries) {
-      if (env.signal.aborted) return stopped();
-      if (e.dir) continue;
-      if (Date.now() > deadline || more > 1000) break;
-      await searchFile(path.join(root, ...e.rel.split('/')));
+  } catch (e) {
+    if (env.signal.aborted) return stopped();
+    if (e instanceof SlowPatternError) {
+      return fail(`${e.message} Simplify it: nested repeats such as (a+)+ can run for hours on some lines. Or search for plain text (regex false).`, 'too slow');
     }
+    return fail(`The search failed: ${e instanceof Error ? e.message : String(e)}`);
+  } finally {
+    matcher.dispose();
   }
   const masked = maskSecrets(hits.join('\n'));
   let content = hits.length ? masked.text : `No matches for "${args.query}".`;
@@ -323,7 +359,7 @@ async function applyChange(c: Change, env: ToolEnv): Promise<ToolOutcome> {
   env.update({ meta, diff: true, path: c.abs });
 
   const inside = await env.focus.contains(c.abs);
-  if (!env.auto || !inside || isSensitiveFile(c.abs)) {
+  if (!env.auto || !inside || (await mayHoldSecrets(c.abs))) {
     const d = await env.ask({ type: 'edit', path: c.rel, isNew, added: sum.added, removed: sum.removed, diff: sum.preview });
     if (d.choice === 'stop') return stopped();
     if (d.choice !== 'apply') return { content: `The user rejected the change to ${c.rel}. Nothing was changed.`, state: 'rejected', meta: 'rejected', endTurn: true };
@@ -405,7 +441,7 @@ async function deleteFileTool(args: ToolArgs['delete_file'], env: ToolEnv): Prom
   const buf = await readFile(r.abs);
   const lines = isBinaryBuffer(buf) ? 0 : countLines(toLf(buf.toString('utf8')));
   const inside = await env.focus.contains(r.abs);
-  if (!env.auto || !inside || isSensitiveFile(r.abs) || env.hooks.isDirty?.(r.abs)) {
+  if (!env.auto || !inside || (await mayHoldSecrets(r.abs)) || env.hooks.isDirty?.(r.abs)) {
     const d = await env.ask({ type: 'delete', path: r.rel, lines });
     if (d.choice === 'stop') return stopped();
     if (d.choice !== 'delete') return { content: `The user kept ${r.rel}; it wasn't deleted.`, state: 'rejected', meta: 'kept', endTurn: true };
@@ -416,7 +452,7 @@ async function deleteFileTool(args: ToolArgs['delete_file'], env: ToolEnv): Prom
 }
 
 async function runCommandTool(args: ToolArgs['run_command'], env: ToolEnv): Promise<ToolOutcome> {
-  const where = { base: env.base, inside: (p: string) => env.focus.containsLexically(p) };
+  const where: PathCheck = { base: env.base, inside: (p) => env.focus.containsLexically(p), realPath: realPathOrUndefined };
   let verdict: Verdict;
   if (env.readOnly) {
     // Diag refuses without a card: the user can't approve a change here

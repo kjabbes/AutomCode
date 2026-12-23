@@ -2,7 +2,7 @@
 
 A coding agent for VS Code that runs against your own LLM server. It can read your code, plan changes, edit files and run commands. Every step waits for your approval unless you switch it to Auto.
 
-**Status: Phase 4 of 5.** The agent works: pinning (also by drag and drop), the 8 tools, diffs with Apply and Undo, Manual or Auto with a command policy, several LLM servers with a model per mode, and the Diag mode. Each chat is written to a Markdown transcript, a handoff document carries a session over to the next one, and a context line shows how full the model's context is. The chat sits in the Secondary Side Bar or the Primary Side Bar, as you choose. So far it has been tested against a mock server; tests with real models come next. Phase 5 adds hardening, a packaged `.vsix` and an install guide (see [ARCHITECTURE.md](ARCHITECTURE.md#22-phases-and-acceptance)). There is no packaged release yet.
+**Status: version 0.5.0, all five phases built.** The agent works: pinning (also by drag and drop), the 8 tools, diffs with Apply and Undo, Manual or Auto with a command policy, several LLM servers with a model per mode, and the Diag mode. Each chat is written to a Markdown transcript, a handoff document carries a session over to the next one, and a context line shows how full the model's context is. Phase 5 hardened it against a server that is off, broken server output, runaway searches, large folders and Windows path tricks, and packaged it as a `.vsix`. So far it has been tested against a mock server; tests with real models come next. There is no release to download yet: you build the `.vsix` yourself (see [Install](#install)).
 
 <img width="699" height="556" alt="image" src="https://github.com/user-attachments/assets/f9d67739-961e-44b7-b7f4-99f3a8cf24d9" />
 
@@ -33,8 +33,17 @@ Available now:
 - **Handoff.** The Handoff button or `/handoff` writes a document for the next session: the goal, the approved plan, what was done, the decisions, the open points and suggested next steps. Only the short "Architecture and approach" paragraph comes from the model. **Use as Context** in the document's title bar starts a new chat with it pinned.
 - **Context line.** A thin line above the composer shows how full the model's context is, counted with the server's own numbers once it reports them. From 70 % a **Compact** link appears; `/compact` does the same. Compacting replaces the older turns with a summary for the model, and the chat and the transcript keep everything. From 85 % AutomCode compacts by itself.
 
-Planned:
-- **Phase 5.** Hardening, a packaged `.vsix` and an install guide.
+## Install
+You need VS Code 1.106 or later, and Node.js 22 or later to build the package.
+
+```sh
+git clone https://github.com/kjabbes/AutomCode.git
+cd AutomCode
+npm install
+npm run package
+```
+
+Then install `automcode-0.5.0.vsix`: in the Extensions view, click **…** › **Install from VSIX…**, or run `code --install-extension automcode-0.5.0.vsix`. [GUIDE.md](GUIDE.md) covers connecting a server, the modes, Manual and Auto, the records and troubleshooting.
 
 ## The chat on the right or the left
 The chat opens in the **Secondary Side Bar** on the right, so the Explorer keeps its place on the left. The AutomCode icon in the Activity Bar opens it there. The side bar on the left then shows a short note with **Open Chat** and **Move Chat Here**. **Ctrl+Alt+B** (**Cmd+Alt+B** on macOS) shows and hides the Secondary Side Bar, and **AutomCode: Open Chat** brings the chat up from anywhere.
@@ -109,6 +118,8 @@ If Ollama is already running on port 11434, the test server doesn't start and Au
 `npm test` runs the unit and integration tests, the network-call scan and the colour contrast check.
 
 ## Documents
+- [GUIDE.md](GUIDE.md): installing and using AutomCode.
+- [CHANGELOG.md](CHANGELOG.md): what changed in each version.
 - [RESEARCH.md](RESEARCH.md): what we learned from Claude Code, Cline, Roo Code, Kilo Code and Continue, and from the local LLM servers.
 - [ARCHITECTURE.md](ARCHITECTURE.md): decisions, modules, the safety rules, design tokens and the sidebar layout.
 

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { checkUrl } from '../src/net/guard';
 import { allowedHostsFor, nameFor, parseServerUrl, planRoutes, readModeModels, readServers, resolveRef, ServerView } from '../src/providers/servers';
+import { looksLikeEmbeddingModel } from '../src/providers/types';
 import type { ModelInfo } from '../src/providers/types';
 
 const config = (servers: unknown[], serverUrl = '') => ({ servers, serverUrl, apiStyle: 'auto' as const });
@@ -154,6 +155,32 @@ test('the default is automcode.model, else the first server with a model', () =>
   const cloudEntry: ServerView = { name: 'e', connected: true, model: 'x:cloud', models: [cloud('x:cloud'), m('y')], listed: true };
   assert.deepEqual(planRoutes([cloudEntry], '', {}).default, { index: 0, model: 'y' }, "a cloud model in an entry isn't used");
   assert.deepEqual(planRoutes([OFF], '', {}), { default: undefined, modes: {} });
+});
+
+test('names and Ollama families mark embedding models', () => {
+  for (const id of ['nomic-embed-text:latest', 'mxbai-embed-large', 'text-embedding-nomic-embed-text-v1.5', 'qwen3-embedding:0.6b', 'bge-m3', 'BAAI/bge-large-en-v1.5', 'intfloat/multilingual-e5-large', 'all-minilm:l6-v2', 'sentence-transformers/all-mpnet-base-v2', 'jina-reranker-v2']) {
+    assert.equal(looksLikeEmbeddingModel(id), true, id);
+  }
+  assert.equal(looksLikeEmbeddingModel('paraphrase-multilingual:278m', 'bert'), true, 'by its family');
+  for (const id of ['qwen2.5-coder:7b', 'llama3.1:8b', 'gpt-oss:20b', 'gemma-3n-e4b', 'deepseek-r1:14b', 'mistral-nemo', 'phi4-mini']) {
+    assert.equal(looksLikeEmbeddingModel(id, 'llama'), false, id);
+  }
+});
+
+test('an embedding model is never the default while a model that can chat is there', () => {
+  const embed = (id: string): ModelInfo => ({ id, remote: false, chat: false });
+  const mixed: ServerView = { name: 'local', connected: true, models: [embed('nomic-embed-text:latest'), m('qwen2.5-coder:7b')], listed: true };
+  assert.deepEqual(planRoutes([mixed], '', {}).default, { index: 0, model: 'qwen2.5-coder:7b' });
+
+  const onlyEmbed: ServerView = { name: 'vectors', connected: true, models: [embed('bge-m3')], listed: true };
+  assert.deepEqual(planRoutes([onlyEmbed, LOCAL], '', {}).default, { index: 1, model: 'a:7b' }, 'the next server that can chat');
+  const alone = planRoutes([onlyEmbed], '', {}).default;
+  assert.deepEqual([alone?.index, alone?.model], [0, 'bge-m3'], 'the guess may be wrong, so it is still used');
+  assert.match(alone?.note ?? '', /bge-m3 looks like an embedding model, which can't chat/);
+
+  const named: ServerView = { ...onlyEmbed, model: 'bge-m3' };
+  assert.equal(planRoutes([named], '', {}).default?.note, undefined, 'a model the entry names is no guess');
+  assert.deepEqual(planRoutes([mixed], 'nomic-embed-text:latest', {}).default, { index: 0, model: 'nomic-embed-text:latest' }, 'automcode.model wins');
 });
 
 test('a mode can have its own model, and falls back to the default with a note', () => {

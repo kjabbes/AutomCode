@@ -1,0 +1,175 @@
+# AutomCode: install and usage guide
+
+AutomCode is a coding agent for VS Code that runs against an LLM server you control: one on your PC, one on your network, or one you reach over HTTPS. This guide covers installing it, connecting a server and day-to-day use. For how it works inside, see [ARCHITECTURE.md](ARCHITECTURE.md).
+
+## Contents
+1. [What you need](#1-what-you-need)
+2. [Install](#2-install)
+3. [Connect an LLM server](#3-connect-an-llm-server)
+4. [The chat](#4-the-chat)
+5. [Working with the agent](#5-working-with-the-agent)
+6. [Records: transcripts, handoff and context](#6-records-transcripts-handoff-and-context)
+7. [Privacy and safety](#7-privacy-and-safety)
+8. [Troubleshooting](#8-troubleshooting)
+9. [Settings](#9-settings)
+
+## 1. What you need
+- **VS Code 1.106 or later**, on Windows, macOS or Linux. AutomCode is mostly tested on Windows.
+- **An LLM server.** Any of these works:
+  - [Ollama](https://ollama.com), [LM Studio](https://lmstudio.ai) or llama.cpp's `llama-server` on your PC. AutomCode finds them by itself.
+  - vLLM or any other server with an OpenAI-compatible API (`/v1/chat/completions`) or an Anthropic Messages API (`/v1/messages`), on your network or over HTTPS.
+- **A model that can call tools**, for Build and Diag. Most current instruction-tuned coding models can. A model without tool support can still chat in Ask and Plan.
+- **To build the `.vsix` yourself:** Node.js 22 or later and git.
+
+## 2. Install
+AutomCode isn't on the VS Code Marketplace. You install it from a `.vsix` file.
+
+### Build the `.vsix`
+```sh
+git clone https://github.com/kjabbes/AutomCode.git
+cd AutomCode
+npm install
+npm run package
+```
+This writes `automcode-<version>.vsix` into the folder. `npm run package` fetches the packaging tool (`@vscode/vsce`, a fixed version) from the npm registry the first time.
+
+### Install it
+- **In VS Code:** open the Extensions view (**Ctrl+Shift+X**), click **…** at the top, choose **Install from VSIX…** and pick the file.
+- **On the command line:** `code --install-extension automcode-<version>.vsix`
+
+Reload VS Code if it asks. The AutomCode icon (a speech bubble with `< >`) appears in the Activity Bar, and the chat opens in the Secondary Side Bar on the right.
+
+**Update:** install the new `.vsix` the same way; it replaces the old version. **Uninstall:** in the Extensions view, right-click AutomCode › **Uninstall**. AutomCode's transcripts stay where they were written (see [Records](#6-records-transcripts-handoff-and-context)).
+
+## 3. Connect an LLM server
+The header at the top of the chat always shows the state:
+
+| Header | Meaning |
+|---|---|
+| Local · *model* | Connected to a server on this PC. |
+| LAN · *model* | Connected to a server on your network. |
+| Remote · *host* · *model*, with a globe | Connected to a public host over HTTPS. The marker stays as long as it is in use. |
+| Looking for a server… | AutomCode is probing. Send is off for these few seconds. |
+| No server | Nothing answered. Send a message anyway: the reply says where AutomCode looked and what to do. |
+
+The dot before the label turns amber when something needs your attention, such as a model the settings ask for that isn't there; hover over the header to read why. A click on it picks another model.
+
+### A server on this PC
+Start Ollama, LM Studio or `llama-server`. With no server configured, AutomCode looks on `127.0.0.1` at ports 11434 (Ollama), 1234 (LM Studio), 9931 and 8080 (llama.cpp), and connects to every server it finds. If you start the server after VS Code, just send your message or press **Retry**: AutomCode looks again by itself. **AutomCode: Find LLM Server** does the same by hand.
+
+### Any other server
+Run **AutomCode: Add LLM Server** and paste the URL from the server's docs. It checks the server, offers its models and writes the entry into your user settings. Or add the entry yourself:
+
+```jsonc
+// settings.json (user settings)
+"automcode.servers": [
+  { "url": "https://llm.example.com/v1/chat/completions", "model": "my-model" }
+]
+```
+
+- The URL can be the full endpoint, as above, or just the server's address: AutomCode works out the API from it.
+- **API key:** if the server needs one, AutomCode asks for it and keeps it in VS Code's secret storage, never in the settings. **AutomCode: Set API Key** and **Clear API Key** change it later.
+- **Public hosts need HTTPS.** A host on your network (`192.168.x.x`, `*.local`, a single-label name) may use plain HTTP.
+- Once the list has an entry, AutomCode uses only the listed servers and stops searching this PC. Add LLM Server copies the servers it found into the list first.
+- `automcode.servers` is read from your user settings only, so a workspace you open can't add servers.
+
+### Models
+- **The default model** is the entry's `model`, else the first model the server lists that can chat. Models that turn text into vectors (embedding models such as `nomic-embed-text`) are skipped; AutomCode tells them by their name. **AutomCode: Select Model**, or a click on the header, picks another.
+- **Cloud models are refused.** Ollama can serve models that actually run on ollama.com (names ending in `-cloud`). AutomCode hides them and never sends them your code.
+- **A model per mode:** `"automcode.models": { "plan": "big-model", "build": "fast-model" }`. A value is a model name or the name of a server in `automcode.servers`.
+
+## 4. The chat
+### Where it lives
+The chat opens in the **Secondary Side Bar** on the right. **Ctrl+Alt+B** (**Cmd+Alt+B** on macOS) shows and hides it, and **AutomCode: Open Chat** brings it up from anywhere. To have it on the left, click the side bar button in the chat's title bar or run **AutomCode: Move Chat to Primary Side Bar**; the same button moves it back.
+
+### Modes
+Choose the mode in the composer's footer before you send.
+
+| Mode | What the model may do |
+|---|---|
+| **Ask** | Read, list and search files, read links, ask you questions. It changes nothing. |
+| **Plan** | The same as Ask. A plan ends with a **Build this plan** card. |
+| **Build** | Everything: edit, create and delete files, run commands. |
+| **Diag** | Find problems: security issues, overengineering, the cause of a fault. It only reads, and runs a fixed list of read-only commands. For a remote system it writes a script for you to run, and you paste the output back. |
+
+### Composer
+- **Enter** sends, **Shift+Enter** starts a new line, **Esc** stops a reply.
+- **@** pins a file or folder. Type **/** for the commands: `/compact`, `/handoff`, `/new`, `/undo`.
+- **Stop** keeps what arrived so far. **Retry** on a failed reply sends the request again.
+
+### Focus
+The model works inside the **focus**: the files and folders you pin. Pin them with `@`, with **Add to Chat** in the Explorer or an editor tab, or by dropping them on the **Focus** view under the chat. The model gets a tree of each pinned folder. Anything outside the focus needs your OK in a card. Without a workspace folder, or in a workspace you haven't trusted, AutomCode only chats.
+
+## 5. Working with the agent
+### Manual and Auto
+Every new chat starts in **Manual**: each edit, delete and command waits for you in a card.
+
+**Auto**, the toggle in the composer's footer, lets AutomCode apply edits inside the focus and run safe commands by itself, such as `npm test` or `git status` (see `automcode.auto.safeCommands`). These always ask, even in Auto:
+- `git push`, `git reset`, installs, deletes, network and system commands (`automcode.auto.deniedCommands`)
+- commands that chain, redirect or use wildcards
+- changes outside the focus
+- files that may hold secrets
+
+### Changes and Undo
+An edit shows a diff card with **Apply**, **Open diff** and **Reject**. **Open diff** shows it in VS Code's diff editor; saving there never applies anything. Each applied change can be undone step by step with **Undo** on the card, `/undo` or **AutomCode: Undo Last Change**. Undo covers AutomCode's file changes, not what a command did.
+
+### Commands
+Commands run in PowerShell on Windows (`automcode.exec.shell`) and `/bin/sh` elsewhere, in the focus folder. **Stop** ends a command and the processes it started.
+
+### Links
+Paste a link to a web page, a Markdown or text file, or an API description (an OpenAPI or Swagger JSON file). AutomCode asks once for each new host, reads the link with one GET request, and the model then answers from it. It never calls an API itself. PDFs, images and YAML files aren't read, and pages built with JavaScript show little.
+
+## 6. Records: transcripts, handoff and context
+- **Transcripts.** Each chat is written to a Markdown file as it goes: the conversation, every tool step, your decisions, a table of the changes and the errors. They go to `.automcode/transcripts/` in the workspace folder, or to `automcode.transcripts.folder`. In a git repository AutomCode offers once to add `.automcode/` to `.gitignore`. The transcript button in the header opens the current one.
+- **Handoff.** The Handoff button or `/handoff` writes a document for the next session: goal, plan, what was done, decisions, open points and next steps. **Use as Context** in its title bar starts a new chat with it pinned.
+- **Context line.** The thin line above the composer shows how full the model's context is. From 70 % a **Compact** link appears; from 85 % AutomCode compacts by itself. Compacting replaces older turns with a summary for the model; the chat and the transcript keep everything.
+
+## 7. Privacy and safety
+- **No telemetry.** AutomCode has no analytics, crash reporting, update checks or cloud fallback. There is no such code, so there is nothing to switch off.
+- **Network guard.** AutomCode connects only to `localhost`, to the servers you set up, to hosts in `automcode.network.allowedHosts`, and to a link you pass on in the chat after you allow its host. Redirects to another host are refused. Everything else is blocked.
+- **Secrets.** `.env` files, keys, certificates and credential files reach the model only after you say yes, also when they are named another way, such as by a Windows short name. Values that look like keys or passwords are masked in everything the model sees and in transcripts and handoff documents.
+- **The chat view** loads nothing from the internet: no fonts, scripts or images.
+- **VS Code itself** has online features of its own, such as its telemetry (`telemetry.telemetryLevel`) and the settings tagged `@tag:usesOnlineServices`. AutomCode doesn't change them.
+
+## 8. Troubleshooting
+The **AutomCode** output channel (**View › Output**, then AutomCode) logs each server probe, the models found and every failure.
+
+| What you see | What to do |
+|---|---|
+| "No LLM server answered on 127.0.0.1:11434, …" | Start the server, then press **Retry** or send again. If it runs on another port, add it to `automcode.servers`. |
+| "Couldn't connect to *host*. Is the server running?" | Check that the server runs and the URL in `automcode.servers` is right. |
+| "*host* needs an API key" or "refused the API key" | Run **AutomCode: Set API Key**, then **Retry**. |
+| "public hosts need https" | Use the server's `https://` address. |
+| "This server only offers cloud models" | Pull or load a model that runs locally. |
+| "… looks like an embedding model, which can't chat" | Load a chat model, or name one in `automcode.model`. |
+| A reply stops with "No reply from *host* for 120 s" | A large model can take a while to load. Raise `automcode.timeoutSec`. |
+| The model forgets the start of a long file or chat | The context is too small. Raise `automcode.contextWindow` (sent to Ollama as `num_ctx`) or the context in your server's settings, or use `/compact`. |
+| "*model* can't use tools, so AutomCode only chats with it" | The model has no native tool support. Pick another model, or turn on `automcode.agent.textToolFallback`. |
+| "The regular expression took longer than 2 s on one file" | The model searched with a pattern that backtracks without end. It usually retries with a simpler one. |
+| "… ends in a dot or a space, which Windows drops" | Windows would open a different file than the name says, so AutomCode refuses the path. The model retries with the plain name. |
+| The chat doesn't pin a file you drop on it | Hold **Shift** while you drop, or drop it on the Focus view instead. |
+
+## 9. Settings
+All settings start with `automcode.`. The most used:
+
+| Setting | Default | What it does |
+|---|---|---|
+| `servers` | `[]` | Your LLM servers, in order. The first one's model is the default. |
+| `model` | (empty) | The default model for every mode, or the name of a server. |
+| `models` | `{}` | A model per mode (`ask`, `plan`, `build`, `diag`), and `summary` for compaction summaries. |
+| `contextWindow` | `32768` | Context size to request, in tokens. |
+| `temperature` | `0.2` | Sampling temperature. |
+| `timeoutSec` | `120` | Seconds to wait for the next piece of a reply. |
+| `network.allowedHosts` | `[]` | More hosts AutomCode may contact. |
+| `auto.scope` | `editsAndSafeCommands` | What Auto may do without asking. |
+| `auto.safeCommands` | `npm test`, `git status`, … | Commands Auto runs by itself. |
+| `auto.deniedCommands` | `git push`, `npm install`, … | Commands that always ask. |
+| `exec.shell` | `powershell` | The shell for commands on Windows. |
+| `agent.maxIterations` | `25` | Model calls per request before AutomCode asks whether to go on. |
+| `agent.textToolFallback` | `false` | Tool calls in the reply text, for models without native tools. |
+| `transcripts.folder` | (empty) | A fixed folder for transcripts and handoff documents. |
+| `appearance.theme` | `claude` | The chat's look; `vscode` follows your VS Code theme. |
+| `appearance.font` | `sans` | The font for replies; `serif` is the other choice. |
+| `location` | `secondarySideBar` | Where the chat lives. |
+
+`server.url` and `server.apiStyle` are the older way to set one server; `servers` replaces them.

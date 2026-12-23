@@ -14,3 +14,7 @@ RESEARCH.md
 ARCHITECTURE.md
 .gitattributes
 .gitignore
+.vscodeignore
+.automcode/**
+.vscode-test/**
+*.vsix

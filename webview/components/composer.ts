@@ -318,7 +318,7 @@ export class Composer {
     const label = this.busy ? 'Stop' : 'Send';
     this.send.setAttribute('aria-label', label);
     const slash = isSlash(this.input.value);
-    this.send.title = this.busy ? 'Stop (Esc)' : this.ready || slash ? 'Send (Enter)' : 'No model available';
+    this.send.title = this.busy ? 'Stop (Esc)' : this.ready || slash ? 'Send (Enter)' : 'Looking for an LLM server…';
     this.send.disabled = !this.busy && (this.input.value.trim() === '' || (!this.ready && !slash));
   }
 

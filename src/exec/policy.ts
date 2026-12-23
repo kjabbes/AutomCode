@@ -174,7 +174,16 @@ const SHAPE = /[;|<>`&$\r\n{}]|@\(/;
  * denied entry, and every path argument stays inside the focus. A denied entry wins over an
  * allowed one, unless the allowed one extends it (`npx tsc --noEmit` against `npx`).
  */
-export function classifyCommand(command: string, policy: CommandPolicy, opts: { base: string; inside(p: string): boolean }): Verdict {
+export interface PathCheck {
+  /** where relative arguments start: the command's working folder */
+  base: string;
+  /** true when a path lies in the focus; looks only at the path */
+  inside(p: string): boolean;
+  /** the real path of an existing file or folder, with links, junctions and 8.3 short names resolved; undefined when it doesn't exist */
+  realPath?(p: string): string | undefined;
+}
+
+export function classifyCommand(command: string, policy: CommandPolicy, opts: PathCheck): Verdict {
   const cmd = command.trim();
   if (!cmd) return { safe: false, reason: 'The command is empty.' };
   const shape = SHAPE.exec(cmd);
@@ -206,6 +215,13 @@ export function classifyCommand(command: string, policy: CommandPolicy, opts: { 
       return { safe: false, reason: `Needs your OK: ${value} is outside the focus.` };
     }
     if (isSensitiveFile(value)) return { safe: false, reason: `Needs your OK: ${value} may contain secrets.` };
+    // the checks above see the name as typed: an 8.3 short name such as CREDEN~1.JSO, or a link,
+    // names another file on disk
+    const abs = path.resolve(opts.base, value);
+    const real = opts.realPath?.(abs);
+    if (!real) continue;
+    if (path.relative(abs, real) !== '' && !opts.inside(real)) return { safe: false, reason: `Needs your OK: ${value} leads to ${real}, outside the focus.` };
+    if (isSensitiveFile(real)) return { safe: false, reason: `Needs your OK: ${value} is ${path.basename(real)}, which may contain secrets.` };
   }
   return { safe: true, reason: 'Safe: on the list of read-only, build and test commands.' };
 }
@@ -214,7 +230,7 @@ export function classifyCommand(command: string, policy: CommandPolicy, opts: { 
  * Diag mode: a command runs only if it is on DIAG_COMMANDS and passes the same checks as every other
  * command (shape, denied entries, paths inside the focus). Anything else is refused without a card.
  */
-export function classifyDiagCommand(command: string, opts: { base: string; inside(p: string): boolean }): Verdict {
+export function classifyDiagCommand(command: string, opts: PathCheck): Verdict {
   // git diff --output=<file> writes a file, and Diag never writes
   if (tokenize(command).some((t) => /^--output(=|$)/.test(t))) {
     return { safe: false, reason: 'Needs your OK: --output writes a file.' };

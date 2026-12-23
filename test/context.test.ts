@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
@@ -36,6 +36,14 @@ test('paths a model must never use are refused before any disk access', () => {
   for (const ok of ['src/app.ts', 'C:\\proj\\a.ts', '..\\x.ts', 'console.ts', 'com10.txt']) assert.equal(pathProblem(ok, win), undefined, ok);
   assert.equal(pathProblem('notes.txt:hidden', { windows: false }), undefined);
   assert.equal(pathProblem('\\\\server\\share\\x', { windows: true, allowUnc: true }), undefined);
+});
+
+test('a name that ends in a dot or a space is refused on Windows, which would open another file', () => {
+  const win = { windows: true };
+  // Windows drops the end: "key.pem." opens key.pem, so a check of the name would miss it
+  for (const bad of ['key.pem.', 'credentials.json ', 'src./app.ts', 'config\\.env. ', 'a/b../c']) assert.match(pathProblem(bad, win) ?? '', /ends in a dot or a space/, bad);
+  for (const ok of ['.', '..', './src/a.ts', '../x.ts', '.env.example', 'src/.gitignore']) assert.equal(pathProblem(ok, win), undefined, ok);
+  assert.equal(pathProblem('key.pem.', { windows: false }), undefined, 'other systems keep the dot');
 });
 
 test('isInside is exact about folder boundaries and case on Windows', () => {
@@ -102,6 +110,38 @@ test('a capped walk says how much more there is, and renders as a tree', async (
   assert.equal(shallow.split('\n')[0], './');
   assert.match(shallow, /^ {2}src\/$/m);
   assert.match(shallow, /^ {4}deep\/ …$/m, 'folders cut at maxDepth are marked');
+});
+
+test('a folder with thousands of files stops the walk early instead of counting them all', async () => {
+  const files: Record<string, string> = {};
+  for (let i = 0; i < 120; i++) files[`big/f${String(i).padStart(3, '0')}.txt`] = '';
+  const root = await tree(files);
+  const result = await walk(root, { maxDepth: 3, maxEntries: 10, maxMore: 25 });
+  assert.equal(result.entries.length, 10);
+  assert.equal(result.more, 26, 'counting stops one past the limit');
+  assert.equal(result.capped, true);
+  assert.match(renderTree(result, './'), /… over 25 more entries$/);
+
+  const exact = await walk(root, { maxDepth: 3, maxEntries: 100 });
+  assert.equal(exact.more, 21);
+  assert.equal(exact.capped, undefined);
+});
+
+test('the walk never follows a link or junction out of the folder', async (t) => {
+  const root = await tree({ 'inside/a.ts': '' });
+  const outside = await tree({ 'secret.txt': '' });
+  try {
+    // a junction needs no rights on Windows; elsewhere a folder symlink
+    await symlink(outside, path.join(root, 'inside', 'link'), process.platform === 'win32' ? 'junction' : 'dir');
+  } catch {
+    t.skip('this system refuses links');
+    return;
+  }
+  const result = await walk(root, { maxDepth: 5, maxEntries: 100 });
+  assert.deepEqual(
+    result.entries.map((e) => e.rel),
+    ['inside', 'inside/a.ts'],
+  );
 });
 
 test('binary content is recognized by a NUL byte', () => {

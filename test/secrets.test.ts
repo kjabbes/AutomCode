@@ -11,6 +11,14 @@ test('files that typically hold secrets are recognized', () => {
   }
 });
 
+test('names Windows opens as a secret file count as that file', () => {
+  // "key.pem." and "key.pem " open key.pem; "key.pem::$DATA" is its content stream
+  for (const name of ['key.pem.', 'credentials.json ', '.env. .', 'C:\\proj\\id_rsa.', 'x.pem::$DATA', '.env::$DATA', '.npmrc:stream', 'secrets.yaml. ::$DATA']) {
+    assert.equal(isSensitiveFile(name), true, name);
+  }
+  for (const name of ['notes.txt.', 'app.ts::$DATA', 'keyboard.ts ']) assert.equal(isSensitiveFile(name), false, name);
+});
+
 const masked = (text: string): string => maskSecrets(text).text;
 
 test('well-known token formats are masked, keeping the prefix', () => {

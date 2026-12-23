@@ -6,13 +6,17 @@ import {
   argsObject,
   ChatMessage,
   ChatRequest,
+  countOf,
   Endpoint,
+  errorTextOf,
   isCloudModelName,
   ModelInfo,
+  objectOf,
   parseArgs,
   Provider,
   ProviderError,
   StreamEvent,
+  textOf,
 } from './types';
 
 const API_VERSION = '2023-06-01';
@@ -106,39 +110,46 @@ export class AnthropicProvider implements Provider {
     let input: number | undefined;
     const tools = new Map<number, { id: string; name: string; json: string }>();
     for await (const ev of readSse(lines)) {
-      let data: MessagesEvent;
+      let parsed: unknown;
       try {
-        data = JSON.parse(ev.data) as MessagesEvent;
+        parsed = JSON.parse(ev.data);
       } catch {
         continue;
       }
-      const type = data.type ?? ev.event;
-      const index = data.index ?? 0;
-      if (type === 'error') throw new ProviderError(data.error?.message ?? 'The server reported an error.', 'http');
-      if (type === 'message_start') input = data.message?.usage?.input_tokens;
-      if (type === 'content_block_start' && data.content_block?.type === 'tool_use') {
-        const block = data.content_block;
-        const start = block.input && typeof block.input === 'object' && Object.keys(block.input).length > 0 ? JSON.stringify(block.input) : '';
-        tools.set(index, { id: block.id || `call_${tools.size + 1}`, name: block.name ?? '', json: start });
+      // MessagesEvent is the shape; each field is checked, since servers differ
+      const data = objectOf(parsed) as Partial<Record<keyof MessagesEvent, unknown>> | undefined;
+      if (!data) continue;
+      const type = textOf(data.type) ?? ev.event;
+      const index = typeof data.index === 'number' ? data.index : 0;
+      if (type === 'error') throw new ProviderError(errorTextOf(data.error), 'http');
+      if (type === 'message_start') input = countOf(objectOf(objectOf(data.message)?.usage)?.input_tokens);
+      const block = objectOf(data.content_block);
+      if (type === 'content_block_start' && block?.type === 'tool_use') {
+        const given = objectOf(block.input);
+        const start = given && Object.keys(given).length > 0 ? JSON.stringify(given) : '';
+        tools.set(index, { id: textOf(block.id) || `call_${tools.size + 1}`, name: textOf(block.name) ?? '', json: start });
       }
+      const delta = objectOf(data.delta);
       if (type === 'content_block_delta') {
-        if (data.delta?.type === 'text_delta' && data.delta.text) yield { type: 'text', delta: data.delta.text };
-        if (data.delta?.type === 'input_json_delta' && data.delta.partial_json) {
+        const text = textOf(delta?.text);
+        if (delta?.type === 'text_delta' && text) yield { type: 'text', delta: text };
+        const part = textOf(delta?.partial_json);
+        if (delta?.type === 'input_json_delta' && part) {
           const tool = tools.get(index);
-          if (tool) tool.json += data.delta.partial_json;
+          if (tool) tool.json += part;
         }
       }
       if (type === 'content_block_stop') {
         const tool = tools.get(index);
-        if (tool?.name) {
+        if (tool?.name.trim()) {
           tools.delete(index);
           yield { type: 'tool_call', call: { id: tool.id, name: tool.name, args: parseArgs(tool.json) } };
         }
       }
       if (type === 'message_delta') {
-        if (data.delta?.stop_reason === 'max_tokens') reason = 'length';
-        else if (data.delta?.stop_reason === 'tool_use') reason = 'tool_calls';
-        yield { type: 'usage', input, output: data.usage?.output_tokens };
+        if (delta?.stop_reason === 'max_tokens') reason = 'length';
+        else if (delta?.stop_reason === 'tool_use') reason = 'tool_calls';
+        yield { type: 'usage', input, output: countOf(objectOf(data.usage)?.output_tokens) };
       }
       if (type === 'message_stop') break;
     }

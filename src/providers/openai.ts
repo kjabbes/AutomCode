@@ -1,7 +1,24 @@
 import { NetFetch } from '../net/guard';
 import { finish, requestJson, streamLines } from './http';
 import { readSse } from './stream';
-import { apiUrl, ChatMessage, ChatRequest, Endpoint, isCloudModelName, ModelInfo, parseArgs, Provider, ProviderError, StreamEvent } from './types';
+import {
+  apiUrl,
+  ChatMessage,
+  ChatRequest,
+  countOf,
+  Endpoint,
+  errorTextOf,
+  isCloudModelName,
+  listOf,
+  looksLikeEmbeddingModel,
+  ModelInfo,
+  objectOf,
+  parseArgs,
+  Provider,
+  ProviderError,
+  StreamEvent,
+  textOf,
+} from './types';
 
 interface OpenAiToolDelta {
   index?: number;
@@ -41,20 +58,23 @@ class ToolCallCollector {
   private readonly calls: { id?: string; name: string; args: string }[] = [];
   private readonly byIndex = new Map<number, number>();
 
-  add(delta: OpenAiToolDelta): void {
-    const index = delta.index ?? 0;
+  /** One piece, shaped like OpenAiToolDelta; each field is checked. */
+  add(delta: Record<string, unknown>): void {
+    const index = typeof delta.index === 'number' && Number.isInteger(delta.index) ? delta.index : 0;
+    const id = textOf(delta.id);
     let slot = this.byIndex.get(index);
     // a new id on a known index means the server reuses indexes: start another call
-    if (slot !== undefined && delta.id && this.calls[slot].id && this.calls[slot].id !== delta.id) slot = undefined;
+    if (slot !== undefined && id && this.calls[slot].id && this.calls[slot].id !== id) slot = undefined;
     if (slot === undefined) {
       slot = this.calls.push({ name: '', args: '' }) - 1;
       this.byIndex.set(index, slot);
     }
     const call = this.calls[slot];
-    if (delta.id) call.id = delta.id;
-    const name = delta.function?.name;
+    if (id) call.id = id;
+    const fn = objectOf(delta.function);
+    const name = textOf(fn?.name);
     if (name && name !== call.name) call.name += name;
-    const args = delta.function?.arguments;
+    const args = fn?.arguments;
     if (typeof args === 'string') call.args += args;
     else if (args && typeof args === 'object') call.args = JSON.stringify(args);
   }
@@ -63,12 +83,8 @@ class ToolCallCollector {
     let n = 0;
     for (const c of this.calls) {
       n++;
-      if (c.name) yield { type: 'tool_call', call: { id: c.id || `call_${n}`, name: c.name, args: parseArgs(c.args) } };
+      if (c.name.trim()) yield { type: 'tool_call', call: { id: c.id || `call_${n}`, name: c.name, args: parseArgs(c.args) } };
     }
-  }
-
-  get size(): number {
-    return this.calls.length;
   }
 }
 
@@ -95,6 +111,11 @@ export class OpenAiProvider implements Provider {
       .map((m) => {
         const info: ModelInfo = { id: m.id as string, remote: isCloudModelName(m.id as string) };
         if (typeof m.max_model_len === 'number' && Number.isFinite(m.max_model_len) && m.max_model_len > 0) info.contextLength = m.max_model_len;
+        // LM Studio lists its embedding models here too, such as text-embedding-nomic-embed-text-v1.5
+        if (looksLikeEmbeddingModel(info.id)) {
+          info.chat = false;
+          info.detail = 'embedding model';
+        }
         return info;
       });
   }
@@ -149,24 +170,33 @@ export class OpenAiProvider implements Provider {
     const calls = new ToolCallCollector();
     for await (const ev of readSse(lines)) {
       if (ev.data === '[DONE]') break;
-      let chunk: OpenAiChunk;
+      let parsed: unknown;
       try {
-        chunk = JSON.parse(ev.data) as OpenAiChunk;
+        parsed = JSON.parse(ev.data);
       } catch {
         continue; // ignore non-JSON keep-alive data
       }
-      if (chunk.error) {
-        const message = typeof chunk.error === 'string' ? chunk.error : chunk.error.message;
-        throw new ProviderError(message ?? 'The server reported an error.', 'http');
-      }
-      const choice = chunk.choices?.[0];
-      const text = choice?.delta?.content;
+      // OpenAiChunk is the shape; each field is checked, since servers differ
+      const chunk = objectOf(parsed) as Partial<Record<keyof OpenAiChunk, unknown>> | undefined;
+      if (!chunk) continue;
+      if (chunk.error) throw new ProviderError(errorTextOf(chunk.error), 'http');
+      const choice = objectOf(listOf(chunk.choices)[0]);
+      const delta = objectOf(choice?.delta);
+      const text = textOf(delta?.content);
       if (text) yield { type: 'text', delta: text };
-      for (const tc of choice?.delta?.tool_calls ?? []) calls.add(tc);
+      for (const tc of listOf(delta?.tool_calls)) {
+        const piece = objectOf(tc);
+        if (piece) calls.add(piece);
+      }
       if (choice?.finish_reason === 'length') reason = 'length';
-      if (chunk.usage) yield { type: 'usage', input: chunk.usage.prompt_tokens, output: chunk.usage.completion_tokens };
+      const usage = objectOf(chunk.usage);
+      if (usage) yield { type: 'usage', input: countOf(usage.prompt_tokens), output: countOf(usage.completion_tokens) };
     }
-    yield* calls.events();
-    yield { type: 'done', reason: reason === 'length' ? 'length' : calls.size > 0 ? 'tool_calls' : 'stop' };
+    let called = 0;
+    for (const ev of calls.events()) {
+      called++;
+      yield ev;
+    }
+    yield { type: 'done', reason: reason === 'length' ? 'length' : called > 0 ? 'tool_calls' : 'stop' };
   }
 }

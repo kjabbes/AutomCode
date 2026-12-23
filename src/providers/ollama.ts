@@ -1,14 +1,30 @@
 import { NetFetch } from '../net/guard';
 import { finish, joinUrl, requestJson, streamLines } from './http';
 import { readNdjson } from './stream';
-import { argsObject, ChatMessage, ChatRequest, Endpoint, isCloudModelName, ModelInfo, Provider, ProviderError, StreamEvent } from './types';
+import {
+  argsObject,
+  ChatMessage,
+  ChatRequest,
+  countOf,
+  Endpoint,
+  errorTextOf,
+  isCloudModelName,
+  listOf,
+  looksLikeEmbeddingModel,
+  ModelInfo,
+  objectOf,
+  Provider,
+  ProviderError,
+  StreamEvent,
+  textOf,
+} from './types';
 
 interface OllamaTagModel {
   name?: string;
   model?: string;
   remote_model?: string;
   remote_host?: string;
-  details?: { parameter_size?: string; quantization_level?: string };
+  details?: { parameter_size?: string; quantization_level?: string; family?: unknown };
 }
 
 interface OllamaToolCall {
@@ -74,11 +90,18 @@ export class OllamaProvider implements Provider {
     });
     return (data.models ?? [])
       .filter((m) => m.name ?? m.model)
-      .map((m) => ({
-        id: (m.name ?? m.model) as string,
-        remote: isRemoteOllamaModel(m),
-        detail: [m.details?.parameter_size, m.details?.quantization_level].filter(Boolean).join(' · ') || undefined,
-      }));
+      .map((m) => {
+        const id = (m.name ?? m.model) as string;
+        const family = typeof m.details?.family === 'string' ? m.details.family : undefined;
+        const embedding = looksLikeEmbeddingModel(id, family);
+        const info: ModelInfo = {
+          id,
+          remote: isRemoteOllamaModel(m),
+          detail: [embedding ? 'embedding model' : undefined, m.details?.parameter_size, m.details?.quantization_level].filter(Boolean).join(' · ') || undefined,
+        };
+        if (embedding) info.chat = false;
+        return info;
+      });
   }
 
   /** /api/show lists a model's capabilities; "tools" means it takes tool definitions. */
@@ -127,18 +150,23 @@ export class OllamaProvider implements Provider {
     });
     let calls = 0;
     for await (const raw of readNdjson(lines)) {
-      const chunk = raw as OllamaChatChunk;
-      if (chunk.error) throw new ProviderError(chunk.error, 'http');
-      const text = chunk.message?.content;
+      // OllamaChatChunk is what Ollama sends; each field is checked, since another server may send less
+      const chunk = objectOf(raw) as Partial<Record<keyof OllamaChatChunk, unknown>> | undefined;
+      if (!chunk) continue;
+      if (chunk.error) throw new ProviderError(errorTextOf(chunk.error), 'http');
+      const message = objectOf(chunk.message);
+      const text = textOf(message?.content);
       if (text) yield { type: 'text', delta: text };
-      for (const tc of chunk.message?.tool_calls ?? []) {
-        const name = tc.function?.name;
-        if (!name) continue;
+      for (const item of listOf(message?.tool_calls)) {
+        const tc = objectOf(item);
+        const fn = objectOf(tc?.function);
+        const name = textOf(fn?.name);
+        if (!name?.trim()) continue;
         calls++;
-        yield { type: 'tool_call', call: { id: tc.id || `call_${calls}`, name, args: tc.function?.arguments ?? {} } };
+        yield { type: 'tool_call', call: { id: textOf(tc?.id) || `call_${calls}`, name, args: fn?.arguments ?? {} } };
       }
-      if (chunk.done) {
-        yield { type: 'usage', input: chunk.prompt_eval_count, output: chunk.eval_count };
+      if (chunk.done === true) {
+        yield { type: 'usage', input: countOf(chunk.prompt_eval_count), output: countOf(chunk.eval_count) };
         yield { type: 'done', reason: chunk.done_reason === 'length' ? 'length' : calls > 0 ? 'tool_calls' : 'stop' };
         return;
       }

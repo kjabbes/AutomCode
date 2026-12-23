@@ -248,10 +248,14 @@ export type Resolved = { ok: true; index: number; model: string } | { ok: false;
 
 const isCloud = (s: ServerView, id: string): boolean => s.models.some((m) => m.id === id && m.remote);
 
-/** The model a server uses unless told otherwise: its entry's model, else the first local one it lists. */
+/**
+ * The model a server uses unless told otherwise: its entry's model, else the first local one it
+ * lists that can chat, else the first local one (the guess that a model can't chat may be wrong).
+ */
 export function defaultModelOf(s: ServerView): string | undefined {
   if (s.model && !isCloud(s, s.model)) return s.model;
-  return s.models.find((m) => !m.remote)?.id;
+  const local = s.models.filter((m) => !m.remote);
+  return (local.find((m) => m.chat !== false) ?? local[0])?.id;
 }
 
 /**
@@ -305,10 +309,18 @@ export function planRoutes(servers: readonly ServerView[], defaultRef: string, m
     else missing = `The model "${ref}" isn't available: ${r.problem}.`;
   }
   if (!def) {
-    const index = servers.findIndex((s) => s.connected && defaultModelOf(s));
+    // a server whose model can chat comes first: one that only offers an embedding model would fail every message
+    const chats = (s: ServerView): boolean => {
+      const id = defaultModelOf(s);
+      return id !== undefined && (id === s.model || !s.models.some((m) => m.id === id && m.chat === false));
+    };
+    let index = servers.findIndex((s) => s.connected && chats(s));
+    if (index < 0) index = servers.findIndex((s) => s.connected && defaultModelOf(s));
     if (index >= 0) {
       def = { index, model: defaultModelOf(servers[index]) as string };
-      if (missing) def.note = `${missing} AutomCode uses ${where(def)} instead.`;
+      const notes = missing ? [`${missing} AutomCode uses ${where(def)} instead.`] : [];
+      if (!chats(servers[index])) notes.push(`${def.model} looks like an embedding model, which can't chat. Load a chat model, or name one in automcode.model.`);
+      if (notes.length) def.note = notes.join(' ');
     }
   }
   const modes: Partial<Record<Mode, RouteChoice>> = {};

@@ -86,6 +86,21 @@ test('paths outside the focus, URLs, the home folder and secret files ask', () =
   assert.match(verdict('   ').reason, /empty/);
 });
 
+test('an argument is judged by the file it names on disk: a short name or a link can hide a secret file or lead out', () => {
+  // what realPath would say: CREDEN~1.JSO is credentials.json, notes.txt a link out of the focus, docs a folder inside
+  const disk: Record<string, string> = {
+    [path.join(base, 'CREDEN~1.JSO')]: path.join(base, 'credentials.json'),
+    [path.join(base, 'notes.txt')]: path.resolve('/elsewhere/secret.txt'),
+    [path.join(base, 'docs')]: path.join(base, 'docs'),
+    [path.join(base, 'package.json')]: path.join(base, 'package.json'),
+  };
+  const onDisk = (command: string) => classifyCommand(command, policy, { base, inside: (p) => isInside(p, base), realPath: (p) => disk[p] });
+  assert.match(onDisk('type CREDEN~1.JSO').reason, /CREDEN~1\.JSO is credentials\.json, which may contain secrets/);
+  assert.match(onDisk('Get-Content notes.txt').reason, /notes\.txt leads to .*secret\.txt, outside the focus/);
+  for (const c of ['Get-Content package.json', 'dir docs', 'git log HEAD~1', 'git status']) assert.equal(onDisk(c).safe, true, `${c}: ${onDisk(c).reason}`);
+  assert.equal(classifyDiagCommand('type CREDEN~1.JSO', { base, inside: (p) => isInside(p, base), realPath: (p) => disk[p] }).safe, false, 'Diag too');
+});
+
 const windowsOnly = { skip: process.platform !== 'win32' && 'Windows paths and PowerShell' };
 
 test('a drive path outside the focus asks', windowsOnly, () => {
