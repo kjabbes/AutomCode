@@ -40,6 +40,7 @@ export function readSettings(): SessionSettings {
     maxIterations: Math.round(clamp(c.get('agent.maxIterations'), 1, 200, 25)),
     textToolFallback: c.get<boolean>('agent.textToolFallback') === true,
     transcriptsFolder: (c.get<string>('transcripts.folder', '') ?? '').trim(),
+    skillsFolder: (c.get<string>('skills.folder', '') ?? '').trim(),
     summaryModel: readSummaryModel(c.get<unknown>('models')),
   };
 }

@@ -2,6 +2,8 @@
 
 ## Unreleased (0.6.0, in progress)
 Security review and fixes; the Skills work follows in the same release.
+- **Skills (Agent Skills, SKILL.md):** one folder per skill, set in `automcode.skills.folder`. A Skills switch in the chat (on by default; turning it on asks for the folder when none is set) adds the skills that fit each message: an AI step picks them, and a skill picked with `@` is added to every message of the chat. Text-only models get skills too. New tool `read_skill` reads a skill, or one file in its `references`, `assets` or `scripts` folder, read only. Skill text is masked like any other file.
+- **Host environment:** the OS, the shell and the common tools found on PATH go into the system prompt, names only.
 - **Commands in Auto:** a character outside plain ASCII asks, because PowerShell reads curly quotes and dashes as quotes and parameters. Parentheses and commas count as shell syntax, so `dir (rm …)` asks. `--output` and `git -O` ask. `node --version --run x` asks: a version check takes no other argument. A bare file name outside a narrower focus asks, as a link does.
 - **Build and test commands** (`npm test`, `npm run build`, `dotnet test`, `npx tsc --noEmit`) are no longer in the default Auto list: they run the project's own code. List them in `automcode.auto.safeCommands` to let Auto run them.
 - **Masking:** a key counts as secret when its name ends in a secret word, so `token_type` and `tokenizer` stay readable. JSON members, `DB_PASS`, indexed keys, `Authorization` schemes, `Bearer` tokens, secrets in a URL's query string, Stripe and npm tokens, PGP blocks and trailing comments are masked. Search matches the masked text, and a private key's body is masked in the hits.

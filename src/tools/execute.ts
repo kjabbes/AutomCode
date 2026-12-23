@@ -21,6 +21,7 @@ import { classifyCommand, classifyDiagCommand, CommandPolicy, DIAG_COMMANDS, Pat
 import { runCommand } from '../exec/run';
 import { classifyHost, NetFetch } from '../net/guard';
 import { isSensitiveFile, maskSecrets, maskSecretsKeepingLines } from '../secrets/filter';
+import { bodyForModel, escapeTags, MAX_FILE, parseSkill, scanSkills, skillFileAllowed } from '../skills/skills';
 import type { Approval, ToolItem } from '../ui/protocol';
 import { LineMatcher, literalMatcher, SlowPatternError, WorkerMatcher } from './lineMatch';
 
@@ -62,6 +63,8 @@ export interface ToolEnv {
   base: string;
   /** false in an untrusted workspace: executeTool then runs nothing, whichever tool was asked for */
   trusted: boolean;
+  /** the folder of skills from automcode.skills.folder; empty when none is set */
+  skillFolder: string;
   workspaceRoots: readonly string[];
   focus: Focus;
   auto: boolean;
@@ -134,6 +137,8 @@ export function toolTitle(call: ValidCall, base: string): { title: string; path?
       return { title: `Write ${rel(call.args.path)}`, path: abs(call.args.path) };
     case 'delete_file':
       return { title: `Delete ${rel(call.args.path)}`, path: abs(call.args.path) };
+    case 'read_skill':
+      return { title: `Read skill ${call.args.name}` };
     case 'read_link':
       return { title: `Read ${linkAddressTitle(call.args.url)}` };
     case 'run_command': {
@@ -510,6 +515,36 @@ async function runCommandTool(args: ToolArgs['run_command'], env: ToolEnv): Prom
   return { content: `Exit code ${res.exitCode ?? 'unknown'}${note}\n${output}`, state: 'done', meta: `exit ${res.exitCode ?? '?'}`, details, masked: masked.count };
 }
 
+/**
+ * read_skill: the full text of a skill, or one file in its references, assets or scripts folder.
+ * Read only. A file must stay inside the skill folder, be text, and be at most 64 KB; it is masked
+ * like any other file the model reads, and a script is shown, never run.
+ */
+async function readSkillTool(args: ToolArgs['read_skill'], env: ToolEnv): Promise<ToolOutcome> {
+  if (!env.skillFolder) return fail('No skill folder is set. The user sets it in the AutomCode settings (automcode.skills.folder).', 'no folder');
+  const { skills } = await scanSkills(env.skillFolder);
+  const skill = skills.find((s) => s.name === args.name);
+  if (!skill) return fail(`No skill called "${args.name}". Skills: ${skills.map((s) => s.name).join(', ') || 'none'}.`, 'not found');
+  if (!args.path) {
+    const text = await readFile(path.join(skill.dir, 'SKILL.md'), 'utf8');
+    const parsed = parseSkill(text);
+    return { content: bodyForModel('body' in parsed ? parsed.body : text), state: 'done', meta: skill.name };
+  }
+  if (!skillFileAllowed(args.path)) return fail('A skill file must be in references/, assets/ or scripts/.', 'not allowed');
+  const target = path.resolve(skill.dir, args.path);
+  // the real place on disk must still be inside the skill: a link out of it is refused
+  const real = realPathOrUndefined(target);
+  const root = realpathSync.native(skill.dir);
+  if (!real || !isInside(real, root)) return fail(`${args.path} is not a file of the skill ${skill.name}.`, 'not found');
+  const st = await statOrUndefined(real);
+  if (!st || !st.isFile()) return fail(`${args.path} is not a file.`, 'not found');
+  if (st.size > MAX_FILE) return fail(`${args.path} is larger than 64 KB.`, 'too large');
+  const buf = await readFile(real);
+  if (isBinaryBuffer(buf)) return fail(`${args.path} is a binary file.`, 'binary');
+  const masked = maskSecrets(toLf(buf.toString('utf8')));
+  return { content: escapeTags(masked.text), state: 'done', meta: args.path, masked: masked.count };
+}
+
 /** Where the row says a link is, before it is read: its host and path. */
 function linkAddressTitle(url: string | undefined): string {
   if (!url) return 'the link in this chat';
@@ -658,5 +693,7 @@ export async function executeTool(call: ValidCall, env: ToolEnv): Promise<ToolOu
       return runCommandTool(call.args, env);
     case 'read_link':
       return readLinkTool(call.args, env);
+    case 'read_skill':
+      return readSkillTool(call.args, env);
   }
 }

@@ -11,6 +11,7 @@ export interface ToolArgs {
   delete_file: { path: string };
   run_command: { command: string };
   read_link: { url?: string; operation?: string; schema?: string; filter?: string; part?: number; section?: string; find?: string };
+  read_skill: { name: string; path?: string };
 }
 
 export type ValidCall = { [K in ToolName]: { name: K; args: ToolArgs[K] } }[ToolName];
@@ -77,7 +78,7 @@ const NAME_ALIASES: Record<string, ToolName> = {
   powershell: 'run_command',
 };
 
-const KNOWN = new Set<string>(['read_file', 'list_files', 'search_code', 'ask_user', 'read_link', 'replace_in_file', 'write_file', 'delete_file', 'run_command']);
+const KNOWN = new Set<string>(['read_file', 'list_files', 'search_code', 'ask_user', 'read_link', 'read_skill', 'replace_in_file', 'write_file', 'delete_file', 'run_command']);
 
 /** "functions.readFile", "Read-File" and "read" all become read_file. */
 export function normalizeToolName(raw: string): string {
@@ -278,6 +279,12 @@ export function validateCall(rawName: string, rawArgs: unknown, allowed: readonl
         find: asString(a.find) ?? asString(a.search) ?? asString(a.query),
       };
       return { ok: true, call: { name: tool, args } };
+    }
+    case 'read_skill': {
+      const skill = asString(a.name) ?? asString(a.skill);
+      const error = required(skill, 'name', tool);
+      if (error) return { ok: false, name, error };
+      return { ok: true, call: { name: tool, args: { name: skill as string, path: asString(a.path) } } };
     }
     case 'list_files':
       return { ok: true, call: { name: tool, args: { path: asString(a.path), depth: asInt(a.depth) } } };

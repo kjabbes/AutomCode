@@ -22,6 +22,7 @@ const TOOL_ICONS: Record<ToolName | 'unknown', IconName> = {
   search_code: 'search',
   ask_user: 'help',
   read_link: 'globe',
+  read_skill: 'list',
   replace_in_file: 'edit',
   write_file: 'edit',
   delete_file: 'trash',

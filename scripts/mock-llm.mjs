@@ -172,10 +172,22 @@ export const MOCK_APPROACH =
   'The work happened in a small TypeScript project with one module per concern. AutomCode read the affected files first and changed them in small, reviewed steps. This is a mock paragraph from the AutomCode test server.';
 
 /** AutomCode's own requests that aren't chat turns: a summary for compaction, or the handoff paragraph. */
-function specialReply(system) {
+function specialReply(system, messages) {
   if (/summarise the earlier part of a coding conversation/.test(system)) return { kind: 'summary', text: MOCK_SUMMARY };
   if (/one section of a handoff document/.test(system)) return { kind: 'handoff', text: MOCK_APPROACH };
+  if (/You choose which skills fit a request/.test(system)) {
+    // the AI skill router: the catalog names that the request mentions, as the JSON it asks for
+    const last = messages?.at(-1)?.content;
+    return { kind: 'route', text: JSON.stringify(routeReply(system, typeof last === 'string' ? last : '')) };
+  }
   return undefined;
+}
+
+function routeReply(system, userText) {
+  const names = [...system.matchAll(/^- ([a-z0-9-]+): /gm)].map((m) => m[1]);
+  const text = userText.toLowerCase();
+  const chosen = names.filter((n) => text.includes(n));
+  return { skills: chosen, reason: chosen.length ? 'the request names it' : 'nothing fits' };
 }
 
 /** Roughly what a server counts as prompt tokens: characters / 4, times `ratio` for another tokenizer. */
@@ -533,7 +545,7 @@ export async function startMockServer({
       sendJson(res, 400, errorBody(style, `registry.ollama.ai/library/${body.model} does not support tools`));
       return undefined;
     }
-    const special = specialReply(system);
+    const special = specialReply(system, messages);
     if (special) {
       stats.special[special.kind] = (stats.special[special.kind] ?? 0) + 1;
       log(`${style} ${body.model} ${special.kind}`);

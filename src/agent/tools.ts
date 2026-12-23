@@ -16,6 +16,19 @@ export const TOOL_SPECS: Record<ToolName, ToolSpec> = {
       required: ['path'],
     },
   },
+  read_skill: {
+    name: 'read_skill',
+    description:
+      "Read a skill from the user's skill folder (see <available_skills>): its full instructions, or one file of it (references, assets or scripts) with path. Read only; never runs anything.",
+    parameters: {
+      type: 'object',
+      properties: {
+        name: { type: 'string', description: 'The skill name from <available_skills>' },
+        path: { type: 'string', description: 'Optional: a file in the skill, such as references/api.md' },
+      },
+      required: ['name'],
+    },
+  },
   list_files: {
     name: 'list_files',
     description: 'List files and folders as a tree. Ignored and build folders are left out.',
@@ -111,7 +124,7 @@ export const TOOL_SPECS: Record<ToolName, ToolSpec> = {
   },
 };
 
-const READ_TOOLS: ToolName[] = ['read_file', 'list_files', 'search_code', 'ask_user', 'read_link'];
+const READ_TOOLS: ToolName[] = ['read_file', 'list_files', 'search_code', 'ask_user', 'read_link', 'read_skill'];
 const ALL_TOOLS: ToolName[] = [...READ_TOOLS, 'replace_in_file', 'write_file', 'delete_file', 'run_command'];
 
 /**

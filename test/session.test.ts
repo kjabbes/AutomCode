@@ -104,6 +104,7 @@ function defaults(): SessionSettings {
     maxIterations: 25,
     textToolFallback: false,
     transcriptsFolder: '',
+    skillsFolder: '',
     summaryModel: '',
   };
 }
@@ -768,7 +769,7 @@ test('Ask mode cannot write, even when the model tries', async () => {
   assert.equal(await exists(path.join(root, 'sneaky.txt')), false);
   assert.deepEqual(
     (lastBody().tools as { function: { name: string } }[]).map((t) => t.function.name).sort(),
-    ['ask_user', 'list_files', 'read_file', 'read_link', 'search_code'],
+    ['ask_user', 'list_files', 'read_file', 'read_link', 'read_skill', 'search_code'],
   );
 });
 
@@ -784,7 +785,7 @@ test('Diag cannot write, even when the model tries', async () => {
   assert.equal(await exists(path.join(root, 'sneaky.txt')), false);
   assert.deepEqual(
     (lastBody().tools as { function: { name: string } }[]).map((t) => t.function.name).sort(),
-    ['ask_user', 'list_files', 'read_file', 'read_link', 'run_command', 'search_code'],
+    ['ask_user', 'list_files', 'read_file', 'read_link', 'read_skill', 'run_command', 'search_code'],
   );
 });
 
@@ -1664,4 +1665,48 @@ test('Use as Context pins the workspace first, then the document', async () => {
       ['notes.md', 'file'],
     ],
   );
+});
+
+// ---------- skills: the AI router, @ picks, the switch ----------
+
+const PDF_SKILL = '---\nname: pdf-helper\ndescription: Works with PDF files: merges, splits and reads them.\n---\n# PDF\nUse pdftotext for the text.\n';
+const GIT_SKILL = '---\nname: git-review\ndescription: Reviews a git diff before a commit.\n---\n# Review\nCheck the diff first.\n';
+/** The text of a request body's messages, without the JSON escaping. */
+const bodyText = (body: { messages?: { content?: unknown }[] }): string =>
+  (body.messages ?? []).map((m) => (typeof m.content === 'string' ? m.content : '')).join('\n');
+
+test('the AI router picks a skill for the message: its text goes in once, and a follow-up does not repeat it', async () => {
+  const skillsRoot = await project({ 'pdf-helper/SKILL.md': PDF_SKILL, 'git-review/SKILL.md': GIT_SKILL });
+  const root = await project({ 'notes.txt': 'x\n' });
+  const { session } = await makeSession({ root, settings: { skillsFolder: skillsRoot } });
+  await session.send('please merge this pdf-helper file', 'ask');
+  const first = bodyText(lastBody());
+  assert.match(first, /<active_skill name="pdf-helper" hash="[0-9a-f]{12}" source="routed">/);
+  assert.match(first, /Use pdftotext for the text\./);
+  assert.doesNotMatch(first, /name="git-review"/, 'only the skill the request names');
+  assert.match(bodyText(lastBody()), /<available_skills>/, 'the catalog is in the system prompt');
+
+  await session.send('and the second page?', 'ask');
+  const second = bodyText(lastBody());
+  assert.equal((second.match(/<active_skill name="pdf-helper"/g) ?? []).length, 1, 'the skill is in the history once');
+});
+
+test('a skill picked with @ is in every message of the chat, with no router call needed', async () => {
+  const skillsRoot = await project({ 'git-review/SKILL.md': GIT_SKILL });
+  const root = await project({ 'notes.txt': 'x\n' });
+  const { session } = await makeSession({ root, settings: { skillsFolder: skillsRoot } });
+  session.pinSkill('git-review', true);
+  await session.send('hello there', 'ask');
+  assert.match(bodyText(lastBody()), /<active_skill name="git-review" hash="[0-9a-f]{12}" source="pinned">/);
+});
+
+test('with the skills switch off: no router call, no skill text, and no catalog in the system prompt', async () => {
+  const skillsRoot = await project({ 'pdf-helper/SKILL.md': PDF_SKILL });
+  const root = await project({ 'notes.txt': 'x\n' });
+  const { session } = await makeSession({ root, settings: { skillsFolder: skillsRoot } });
+  session.setSkills(false);
+  const routerCallsBefore = mock.stats.special.route ?? 0;
+  await session.send('please merge this pdf-helper file', 'ask');
+  assert.equal(mock.stats.special.route ?? 0, routerCallsBefore, 'the router was not called');
+  assert.doesNotMatch(bodyText(lastBody()), /<active_skill|<available_skills>/);
 });
