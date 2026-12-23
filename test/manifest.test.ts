@@ -12,7 +12,7 @@ interface Manifest {
     keybindings?: { command: string; when?: string }[];
     views: Record<string, { id: string; type?: string; when?: string }[]>;
     viewsContainers: Record<string, { id: string }[]>;
-    viewsWelcome?: { view: string }[];
+    viewsWelcome?: { view: string; contents: string; when?: string }[];
     configuration: { properties: Record<string, { default?: unknown; scope?: string; enum?: string[] }> };
   };
 }
@@ -48,6 +48,20 @@ test('every contributed command is registered, and every menu entry is a command
   for (const k of pkg.contributes.keybindings ?? []) assert.ok(commands.includes(k.command), `keybinding: ${k.command}`);
 });
 
+/** The ID of the view that keeps the Activity Bar icon while the chat is on the right. */
+function launcherId(): string {
+  const id = /launcherId = '([\w.]+)'/.exec(readFileSync('src/ui/view.ts', 'utf8'))?.[1];
+  assert.ok(id, 'ChatView.launcherId');
+  return id;
+}
+
+/** Whether a view with this `when` clause shows for a value of automcode.location. */
+function shows(when: string | undefined, location: string): boolean {
+  const m = /^config\.automcode\.location (==|!=) (\w+)$/.exec(when ?? '');
+  assert.ok(m, `unexpected when clause: ${when}`);
+  return m[1] === '==' ? location === m[2] : location !== m[2];
+}
+
 /** The view IDs a source file declares as `{ primarySideBar: '…', secondarySideBar: '…' }` after `name`. */
 function viewIds(file: string, name: string): [string, string] {
   const src = readFileSync(file, 'utf8');
@@ -67,6 +81,7 @@ test('the chat and the Focus view exist once per side bar, and automcode.locatio
   assert.deepEqual(views.automcode.map((v) => [v.id, v.type ?? 'tree', v.when]), [
     [chatLeft, 'webview', left],
     [focusLeft, 'tree', left],
+    [launcherId(), 'tree', right],
   ]);
   assert.deepEqual(views['automcode-secondary'].map((v) => [v.id, v.type ?? 'tree', v.when]), [
     [chatRight, 'webview', right],
@@ -76,6 +91,22 @@ test('the chat and the Focus view exist once per side bar, and automcode.locatio
   assert.equal(props['automcode.location'].default, 'secondarySideBar');
   assert.deepEqual(props['automcode.location'].enum, ['secondarySideBar', 'primarySideBar']);
   assert.match(readFileSync('src/settings.ts', 'utf8'), /=== 'primarySideBar' \? 'primarySideBar' : 'secondarySideBar'/);
+});
+
+test('the AutomCode icon stays in the Activity Bar wherever the chat is', () => {
+  // VS Code hides an extension's view container once none of its views shows
+  const views = pkg.contributes.views.automcode;
+  for (const location of ['primarySideBar', 'secondarySideBar']) {
+    assert.ok(views.some((v) => shows(v.when, location)), location);
+  }
+  // with the chat on the right, the container's view says where the chat is and offers both ways to it
+  const welcome = (pkg.contributes.viewsWelcome ?? []).filter((w) => w.view === launcherId());
+  assert.deepEqual(welcome.map((w) => w.when).sort(), ['!isMac', 'isMac']);
+  for (const w of welcome) {
+    assert.match(w.contents, /\(command:automcode\.openChat\)/);
+    assert.match(w.contents, /\(command:automcode\.moveToPrimarySideBar\)/);
+  }
+  assert.match(readFileSync('src/extension.ts', 'utf8'), /launcher\.onDidChangeVisibility\(/);
 });
 
 test('each move command shows only where it moves the chat away from', () => {

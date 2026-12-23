@@ -127,11 +127,23 @@ export function activate(context: vscode.ExtensionContext): void {
   });
   session.attach(view);
   const focusTree = new FocusTree(session, () => readWorkspace().roots);
+  // The AutomCode icon in the Activity Bar opens this empty view while the chat is on the right. Its
+  // welcome content says where the chat is; showing the view opens the chat there, so one click is enough.
+  // VS Code reports the view's visibility right after the tree registers, so this works too when the
+  // click is what activated the extension.
+  const launcher = vscode.window.createTreeView<vscode.TreeItem>(ChatView.launcherId, {
+    treeDataProvider: { getChildren: () => [], getTreeItem: (item) => item },
+  });
+  const openFromLauncher = (): void => {
+    if (launcher.visible && readLocation() === 'secondarySideBar') void focusView();
+  };
 
   context.subscriptions.push(
     log,
     diffs.register(),
     focusTree,
+    launcher,
+    launcher.onDidChangeVisibility(openFromLauncher),
     vscode.window.registerWebviewViewProvider(ChatView.viewIds.primarySideBar, view),
     vscode.window.registerWebviewViewProvider(ChatView.viewIds.secondarySideBar, view),
     vscode.commands.registerCommand('automcode.openChat', focusView),

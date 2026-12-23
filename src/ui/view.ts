@@ -37,6 +37,11 @@ const str = (v: unknown): string | undefined => (typeof v === 'string' ? v : und
  */
 export class ChatView implements vscode.WebviewViewProvider, SessionEvents {
   static readonly viewIds = { primarySideBar: 'automcode.chat', secondarySideBar: 'automcode.chatSecondary' } as const;
+  /**
+   * Stands in for the chat in the Activity Bar's container while the chat is in the Secondary Side Bar,
+   * so the AutomCode icon stays: VS Code hides an extension's container once none of its views shows.
+   */
+  static readonly launcherId = 'automcode.launcher';
   private readonly views = new Map<string, vscode.WebviewView>();
 
   constructor(

@@ -28,7 +28,7 @@ AutomCode is a VS Code coding agent that talks only to an LLM server you control
 | Auto scope | Auto applies file edits inside the focus and runs allowlisted safe commands. Deletes outside the focus, `git push`, installs, network and system commands always ask. Auto resets to Manual for each new chat. | Fast loops for builds and tests, with a hard floor of safety. |
 | Transcripts | `<focus root>/.automcode/transcripts/YYYY-MM-DD_HHmm_<slug>.md`, handoff docs in `.automcode/handoff/`. A fixed folder in settings overrides this. | One hidden folder and one `.gitignore` line. |
 | UI technology | Vanilla TypeScript and CSS in the webview, no framework. | A chat list needs no virtual DOM; less code to audit; easy to keep CSP-strict. |
-| Chat location | The chat and the Focus view sit in the Secondary Side Bar by default. `automcode.location`, or one button in the chat's title bar, moves both to the Primary Side Bar with an Activity Bar icon. Needs VS Code 1.106. | The chat stays next to the code and the Explorer keeps its place, as with other chat tools in VS Code. |
+| Chat location | The chat and the Focus view sit in the Secondary Side Bar by default. `automcode.location`, or one button in the chat's title bar, moves both to the Primary Side Bar. The AutomCode icon stays in the Activity Bar either way and opens the chat where it is. Needs VS Code 1.106. | The chat stays next to the code and the Explorer keeps its place, as with other chat tools in VS Code. An installed extension is expected to show its icon. |
 | Drag and drop | A native Focus view under the chat takes drops from the Explorer, editor tabs and the file manager. The chat itself takes drops from the Explorer and editor tabs where VS Code passes them on (with Shift), and pins only what is inside the workspace. | VS Code blocks drags into webviews, while tree views get every dragged item through the stable API (section 14). |
 | Checkpoints | Pre-images of touched files in extension storage, no shadow git. | Fast on any repo size, no nested-repo problems, no `reset --hard`. |
 | License | MIT. | Permissive; matches the dependencies. |
@@ -678,8 +678,12 @@ body.vscode-high-contrast-light {
 
 ## 20. Sidebar layout
 **Where:**
-- **Container:** the chat and the Focus view share one view container. By default it is the Secondary Side Bar on the right, which Ctrl+Alt+B (Cmd+Alt+B on macOS) shows and hides. With `automcode.location` set to `primarySideBar` it is the Primary Side Bar, with an AutomCode icon in the Activity Bar.
-- **Views:** each container has its own pair of views. The `when` clauses on `config.automcode.location` show one pair, and VS Code hides a container with no visible views.
+- **Container:** the chat and the Focus view share one view container. By default it is the Secondary Side Bar on the right, which Ctrl+Alt+B (Cmd+Alt+B on macOS) shows and hides. With `automcode.location` set to `primarySideBar` it is the Primary Side Bar.
+- **Views:** each container has its own pair of views. The `when` clauses on `config.automcode.location` show one pair.
+- **Activity Bar icon:**
+  - **The problem:** VS Code hides an extension's container, and its icon with it, once none of its views shows.
+  - **The launcher view:** while the chat is on the right, the Activity Bar container shows a third view, `automcode.launcher`. It is an empty tree. Its welcome content says where the chat is and offers Open Chat and Move Chat Here.
+  - **One click:** when the launcher becomes visible, the extension opens the chat on the right.
 - **Sizes:** the chat starts with five sixths of the height and the Focus view with one sixth (`initialSize` 5 and 1). Both can be resized and collapsed, and the Focus view can be hidden.
 
 ### 20.1 Main view
@@ -836,6 +840,7 @@ Drop overlay over the chat
   - Manifest: settings defaults equal the code's defaults, security settings are machine-scoped, every command is registered with the right `when` clauses, and the server entry schema lists every field the code reads.
     - Both locations show one chat and one Focus view, with `when` clauses that match `automcode.location` and the IDs in the code.
     - Each move command shows only where it applies, and the Focus views have no welcome content.
+    - The Activity Bar container has a visible view for either location. The launcher's welcome content links to Open Chat and Move Chat Here.
     - `engines.vscode` is at least 1.106, and `@types/vscode` isn't newer.
   - Drops:
     - Reading a drop: VS Code's own list first, then the fallbacks. Comments, duplicates and the cap are handled, and text drags are ignored.
@@ -965,6 +970,23 @@ Drop overlay over the chat
 - **Two trust levels:** a drop on the Focus view may pin anything on the computer, like Add to Chat, because VS Code delivers the data. A drop on the chat pins only what is inside the workspace, because the webview delivers it.
 - **The engine moved from 1.95 to 1.106.** The `secondarySidebar` container is stable from 1.106, and older versions would put its views into the Explorer.
 
+### 0.3.3: the Activity Bar icon stays
+**Found in review:** in 0.3.2, with the chat on the right (the default), the AutomCode icon was missing from the Activity Bar. VS Code hides an extension's container once none of its views shows, and both views had moved to the Secondary Side Bar.
+
+**Built:** the launcher view in the Activity Bar container (section 20). A click on the icon opens the chat on the right. The side bar on the left shows a short note with Open Chat and Move Chat Here.
+
+**Acceptance:**
+- **Unit tests:** the container has a visible view for both locations, and the note links to commands that exist.
+- **Built extension:** these paths were driven through the VS Code stub:
+  - Showing the launcher opens the chat on the right.
+  - Hiding it does nothing.
+  - A late event after the chat has moved to the left does nothing.
+- **Still open:** the run in the F5 window.
+
+**Decisions made while building:**
+- **Open on show:** the chat opens as soon as the launcher shows, so a click on the icon reaches the chat without a button. VS Code reports a tree's visibility right after the tree registers. So this also works when the click is what activates the extension (checked in the 1.151 build).
+- **Side effect:** while the launcher stays open on the left, reloading the window opens the chat on the right again. It was the view left open, so the chat is what the user was working with.
+
 ## 23. Risks and open points
 - **No real endpoint has been tested yet.** Phases 2 to 3b were built and tested against the mock server; their final acceptance needs a real endpoint, and real models will show how well the prompts and guards hold up.
 - **Default model:** with `automcode.model` empty, AutomCode uses the first local model a server lists. On Ollama that can be an embedding model. Phase 5 should skip models without chat support (Ollama's `completion` capability).
@@ -974,7 +996,7 @@ Drop overlay over the chat
   - **The block:** VS Code 1.151 turns off pointer events on every webview while a drag from its own window is in progress. Only a `drag` or `dragover` event with Shift held turns them back on.
   - **Reports:** since VS Code 1.140, users on Windows and Linux report that such drops don't arrive even with Shift.
   - **Fallback:** the Focus view doesn't depend on this, so it is the dependable drop target. The overlay on the chat helps where drops do arrive.
-- **The Secondary Side Bar can be closed.** Then the chat isn't visible until you press Ctrl+Alt+B or run Open Chat. The README says so.
+- **The Secondary Side Bar can be closed.** Then the chat isn't visible until you click the AutomCode icon, press Ctrl+Alt+B or run Open Chat. The README says so.
 - **PowerShell syntax from small models:** commands are passed with `-EncodedCommand`, so there is no quoting layer in between, but a model may still write Unix syntax (`&&`, `export`, `rm -rf`). Such commands fail or ask; they never run by themselves, because the shape rule and the deny list catch them.
 - **`npm run …` as a safe command** is only as safe as the project's scripts.
 - **Open:** publish to the VS Code Marketplace or Open VSX later, or ship only a local `.vsix`. The local `.vsix` is the default, and either choice leaves Phases 2–5 unchanged.

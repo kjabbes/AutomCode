@@ -31,9 +31,9 @@ Planned:
 - **Records (Phase 4).** Each session is written to a Markdown transcript, and a handoff document can be generated for the next session.
 
 ## The chat on the right or the left
-The chat opens in the **Secondary Side Bar** on the right, so the Explorer keeps its place on the left. **Ctrl+Alt+B** (**Cmd+Alt+B** on macOS) shows and hides that side bar. **AutomCode: Open Chat** brings the chat up from anywhere.
+The chat opens in the **Secondary Side Bar** on the right, so the Explorer keeps its place on the left. The AutomCode icon in the Activity Bar opens it there. The side bar on the left then shows a short note with **Open Chat** and **Move Chat Here**. **Ctrl+Alt+B** (**Cmd+Alt+B** on macOS) shows and hides the Secondary Side Bar, and **AutomCode: Open Chat** brings the chat up from anywhere.
 
-To have it on the left, click the side bar button in the chat's title bar, or run **AutomCode: Move Chat to Primary Side Bar**. AutomCode then gets its own icon in the Activity Bar, and the same button moves it back. Both set `automcode.location`.
+To have the chat on the left, click **Move Chat Here**, click the side bar button in the chat's title bar, or run **AutomCode: Move Chat to Primary Side Bar**. The icon then opens the chat on the left, and the same title bar button moves it back. All three set `automcode.location`.
 
 ## Drag and drop
 - **Onto the Focus view**, under the chat: drop files and folders from the Explorer, from editor tabs or from your file manager. This always works. Click a pin to open it, and use × or Delete to unpin it.
@@ -64,7 +64,7 @@ Section 8 of [ARCHITECTURE.md](ARCHITECTURE.md#8-llm-providers-and-discovery) ex
 You need Node.js 20 or later and VS Code 1.106 or later.
 
 1. Clone the repository and run `npm install` in it.
-2. Open the folder in VS Code and press **F5** to start **Run AutomCode (mock server)**. It builds the extension, starts a small test server on `127.0.0.1:11434` and opens a second VS Code window. AutomCode sits in that window's Secondary Side Bar: press **Ctrl+Alt+B** if it is hidden.
+2. Open the folder in VS Code and press **F5** to start **Run AutomCode (mock server)**. It builds the extension, starts a small test server on `127.0.0.1:11434` and opens a second VS Code window. AutomCode sits in that window's Secondary Side Bar. If it is hidden, click the AutomCode icon in the Activity Bar or press **Ctrl+Alt+B**.
 3. In that window, open a small project to try things on (**File › Open Folder**). Without a folder, or in a workspace you haven't trusted, AutomCode only chats.
 4. Chat with the test server. Put one of these words in a message to try other cases:
 
