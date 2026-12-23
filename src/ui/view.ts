@@ -2,12 +2,18 @@ import * as vscode from 'vscode';
 import { ChatSession, SessionEvents } from '../chat/session';
 import { readAppearance } from '../settings';
 import { renderHtml } from './html';
-import { ChatMessageView, HostToView, MessageStatus, Mode, ServerStatus, ViewToHost } from './protocol';
+import { HostToView, Mode, Pin, ServerStatus, ThreadItem, ViewToHost } from './protocol';
 
 export interface ViewActions {
   selectModel(): Promise<void>;
   openSettings(): Promise<void>;
   openLink(url: string): Promise<void>;
+  openDiff(id: string): Promise<void>;
+  openFile(path: string): Promise<void>;
+  pickFiles(): Promise<void>;
+  showFocus(): Promise<void>;
+  /** after a card decision, e.g. to close the diff editor of that change */
+  decided(id: string): void;
 }
 
 const MODES: readonly Mode[] = ['ask', 'plan', 'build'];
@@ -15,6 +21,8 @@ const MODES: readonly Mode[] = ['ask', 'plan', 'build'];
 function asMode(value: unknown): Mode {
   return MODES.includes(value as Mode) ? (value as Mode) : 'ask';
 }
+
+const str = (v: unknown): string | undefined => (typeof v === 'string' ? v : undefined);
 
 /** The sidebar chat. Forwards session events to the webview and webview actions to the session. */
 export class ChatView implements vscode.WebviewViewProvider, SessionEvents {
@@ -55,9 +63,12 @@ export class ChatView implements vscode.WebviewViewProvider, SessionEvents {
         this.post({
           type: 'snapshot',
           status: this.session.status,
-          messages: this.session.messages,
+          items: this.session.items,
           appearance: readAppearance(),
           busy: this.session.busy,
+          pins: this.session.pinList,
+          auto: this.session.auto,
+          toolsNote: this.session.toolsNote(),
         });
         break;
       case 'send':
@@ -87,6 +98,33 @@ export class ChatView implements vscode.WebviewViewProvider, SessionEvents {
       case 'openLink':
         if (typeof m.url === 'string') void this.actions.openLink(m.url);
         break;
+      case 'decide': {
+        const id = str(m.id);
+        const choice = str(m.choice);
+        if (id && choice && this.session.decide(id, choice, str(m.text))) this.actions.decided(id);
+        break;
+      }
+      case 'undo':
+        if (str(m.id)) void this.session.undo(m.id);
+        break;
+      case 'openDiff':
+        if (str(m.id)) void this.actions.openDiff(m.id);
+        break;
+      case 'openFile':
+        if (str(m.path)) void this.actions.openFile(m.path);
+        break;
+      case 'setAuto':
+        this.session.setAuto(m.auto === true);
+        break;
+      case 'pickFiles':
+        void this.actions.pickFiles();
+        break;
+      case 'unpin':
+        if (str(m.path)) this.session.removePin(m.path);
+        break;
+      case 'showFocus':
+        void this.actions.showFocus();
+        break;
     }
   }
 
@@ -95,22 +133,34 @@ export class ChatView implements vscode.WebviewViewProvider, SessionEvents {
   status(status: ServerStatus): void {
     this.post({ type: 'status', status });
   }
-  messageStart(message: ChatMessageView): void {
-    this.post({ type: 'messageStart', message });
+  itemAdd(item: ThreadItem): void {
+    this.post({ type: 'itemAdd', item });
   }
-  messageDelta(id: string, delta: string): void {
-    this.post({ type: 'messageDelta', id, delta });
+  itemUpdate(item: ThreadItem): void {
+    this.post({ type: 'itemUpdate', item });
   }
-  messageEnd(id: string, status: MessageStatus, error?: string, note?: string): void {
-    this.post({ type: 'messageEnd', id, status, error, note });
+  itemDelta(id: string, delta: string): void {
+    this.post({ type: 'itemDelta', id, delta });
   }
-  messageRemoved(id: string): void {
-    this.post({ type: 'messageRemoved', id });
+  itemRemove(id: string): void {
+    this.post({ type: 'itemRemove', id });
   }
   busy(busy: boolean): void {
     this.post({ type: 'busy', busy });
   }
   cleared(): void {
     this.post({ type: 'cleared' });
+  }
+  pins(pins: Pin[]): void {
+    this.post({ type: 'pins', pins });
+  }
+  auto(auto: boolean): void {
+    this.post({ type: 'auto', auto });
+  }
+  mode(mode: Mode): void {
+    this.post({ type: 'mode', mode });
+  }
+  toolsNote(note: string | undefined): void {
+    this.post({ type: 'toolsNote', note });
   }
 }

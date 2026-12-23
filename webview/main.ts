@@ -1,23 +1,23 @@
-import type { Appearance, ChatMessageView, HostToView, Mode, ServerStatus, ViewToHost } from '../src/ui/protocol';
+import type { Appearance, HostToView, Mode, Pin, ServerStatus, ViewToHost } from '../src/ui/protocol';
 import { Composer } from './components/composer';
 import { createHeader } from './components/header';
 import { Thread } from './components/thread';
 import { createWelcome } from './components/welcome';
 import { h, setHidden } from './dom';
 
-/** What survives the view being hidden and shown again (the host keeps the messages). */
+/** What survives the view being hidden and shown again (the host keeps the thread, pins and Auto). */
 interface UiState {
   mode: Mode;
-  auto: boolean;
   draft: string;
 }
+
+const MODES: readonly Mode[] = ['ask', 'plan', 'build'];
 
 const vscode = acquireVsCodeApi<UiState>();
 const saved = vscode.getState();
 const ui: UiState = {
-  mode: saved?.mode ?? 'ask',
-  auto: saved?.auto ?? false,
-  draft: saved?.draft ?? '',
+  mode: saved && MODES.includes(saved.mode) ? saved.mode : 'ask',
+  draft: typeof saved?.draft === 'string' ? saved.draft : '',
 };
 let status: ServerStatus = { state: 'searching' };
 let busy = false;
@@ -37,6 +37,7 @@ const keepBottom = (): void => {
 const header = createHeader({
   onStatus: () => post(status.state === 'offline' ? { type: 'findServer' } : { type: 'selectModel' }),
   onNewChat: () => post({ type: 'newChat' }),
+  onFocus: () => post({ type: 'showFocus' }),
 });
 
 const composer = new Composer({
@@ -49,25 +50,30 @@ const composer = new Composer({
     ui.mode = mode;
     persist();
   },
-  onAuto: (auto) => {
-    ui.auto = auto;
-    persist();
-  },
+  onAuto: (auto) => post({ type: 'setAuto', auto }),
   onDraft: (draft) => {
     ui.draft = draft;
     persist();
   },
+  onPick: () => post({ type: 'pickFiles' }),
+  onUnpin: (path) => post({ type: 'unpin', path }),
+  onOpenPin: (path) => post({ type: 'openFile', path }),
 });
 
 const thread = new Thread({
   onRetry: () => post({ type: 'retry', mode: ui.mode }),
   onCopy: (text) => post({ type: 'copy', text }),
   onLink: (url) => post({ type: 'openLink', url }),
+  onDecide: (id, choice, text) => post({ type: 'decide', id, choice, text }),
+  onUndo: (id) => post({ type: 'undo', id }),
+  onOpenDiff: (id) => post({ type: 'openDiff', id }),
+  onOpenFile: (path) => post({ type: 'openFile', path }),
   onRendered: keepBottom,
 });
 
 const welcome = createWelcome({
   onQuick: (mode, prefill) => composer.prefill(mode, prefill),
+  onPick: () => post({ type: 'pickFiles' }),
   onFindServer: () => post({ type: 'findServer' }),
   onOpenSettings: () => post({ type: 'openSettings' }),
   onSelectModel: () => post({ type: 'selectModel' }),
@@ -77,7 +83,6 @@ scroller.append(welcome.el, thread.el);
 document.getElementById('app')?.append(header.el, scroller, composer.el);
 
 composer.setMode(ui.mode, false);
-composer.setAuto(ui.auto, false);
 composer.setDraft(ui.draft);
 
 function showWelcomeIfEmpty(): void {
@@ -97,9 +102,15 @@ function applyAppearance(a: Appearance): void {
   document.body.dataset.font = a.font;
 }
 
-function setMessages(messages: ChatMessageView[]): void {
-  thread.set(messages);
-  showWelcomeIfEmpty();
+function applyBusy(next: boolean): void {
+  busy = next;
+  composer.setBusy(next);
+  thread.setBusy(next);
+}
+
+function applyPins(pins: Pin[]): void {
+  composer.setPins(pins);
+  header.setPins(pins);
 }
 
 window.addEventListener('message', (event: MessageEvent<HostToView>) => {
@@ -108,9 +119,12 @@ window.addEventListener('message', (event: MessageEvent<HostToView>) => {
     case 'snapshot':
       applyAppearance(m.appearance);
       applyStatus(m.status);
-      setMessages(m.messages);
-      busy = m.busy;
-      composer.setBusy(m.busy);
+      thread.set(m.items);
+      showWelcomeIfEmpty();
+      applyBusy(m.busy);
+      applyPins(m.pins);
+      composer.setAuto(m.auto);
+      composer.setNote(m.toolsNote);
       stickToBottom = true;
       keepBottom();
       break;
@@ -120,28 +134,40 @@ window.addEventListener('message', (event: MessageEvent<HostToView>) => {
     case 'appearance':
       applyAppearance(m.appearance);
       break;
-    case 'messageStart':
-      thread.add(m.message);
+    case 'itemAdd':
+      thread.add(m.item);
       showWelcomeIfEmpty();
       break;
-    case 'messageDelta':
+    case 'itemUpdate':
+      thread.update(m.item);
+      showWelcomeIfEmpty();
+      break;
+    case 'itemDelta':
       thread.delta(m.id, m.delta);
       break;
-    case 'messageEnd':
-      thread.end(m.id, m.status, m.error, m.note);
-      break;
-    case 'messageRemoved':
+    case 'itemRemove':
       thread.remove(m.id);
       showWelcomeIfEmpty();
       break;
     case 'busy':
-      busy = m.busy;
-      composer.setBusy(m.busy);
+      applyBusy(m.busy);
       break;
     case 'cleared':
       thread.clear();
       showWelcomeIfEmpty();
       composer.focus();
+      break;
+    case 'pins':
+      applyPins(m.pins);
+      break;
+    case 'auto':
+      composer.setAuto(m.auto);
+      break;
+    case 'mode':
+      composer.setMode(m.mode, true);
+      break;
+    case 'toolsNote':
+      composer.setNote(m.note);
       break;
   }
 });

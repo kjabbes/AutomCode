@@ -1,13 +1,14 @@
-import type { ServerStatus } from '../../src/ui/protocol';
+import type { Pin, ServerStatus } from '../../src/ui/protocol';
 import { h, setHidden } from '../dom';
 import { icon } from '../icons';
 
 export interface HeaderActions {
   onStatus(): void;
   onNewChat(): void;
+  onFocus(): void;
 }
 
-/** Slim header: connection status (opens the model picker) and New chat. */
+/** Slim header: connection status (opens the model picker), the focus badge and New chat. */
 export function createHeader(actions: HeaderActions) {
   const dot = h('span', { class: 'dot' });
   const globe = icon('globe', 'globe');
@@ -22,12 +23,14 @@ export function createHeader(actions: HeaderActions) {
     text,
     icon('chevronDown', 'chev'),
   );
+  const focusText = h('span', { class: 'focus-text' });
+  const focus = h('button', { class: 'focus-badge', type: 'button', onclick: () => actions.onFocus() }, icon('pin'), focusText);
   const newChat = h(
     'button',
     { class: 'icon-btn', type: 'button', title: 'New chat', 'aria-label': 'New chat', onclick: () => actions.onNewChat() },
     icon('plus'),
   );
-  const el = h('header', { class: 'hdr' }, status, h('div', { class: 'hdr-actions' }, newChat));
+  const el = h('header', { class: 'hdr' }, status, h('div', { class: 'hdr-actions' }, focus, newChat));
 
   function update(s: ServerStatus): void {
     const remote = s.state === 'connected' && s.kind === 'remote';
@@ -56,5 +59,16 @@ export function createHeader(actions: HeaderActions) {
     status.setAttribute('aria-label', `${label.textContent}${model.textContent}. Choose a model.`);
   }
 
-  return { el, update };
+  /** "src/ +1": the focus when something is pinned; hidden while the focus is the whole workspace. */
+  function setPins(pins: Pin[]): void {
+    setHidden(focus, pins.length === 0);
+    if (pins.length === 0) return;
+    focusText.textContent = pins.length > 1 ? `${pins[0].label} +${pins.length - 1}` : pins[0].label;
+    const names = pins.map((p) => p.label).join(', ');
+    focus.title = `Focus: ${names}. AutomCode works here without asking for access. Click to change it.`;
+    focus.setAttribute('aria-label', `Focus: ${names}. Change the focus.`);
+  }
+
+  setPins([]);
+  return { el, update, setPins };
 }

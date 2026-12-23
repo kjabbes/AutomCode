@@ -9,11 +9,23 @@
 //   stall  sends one word, then nothing            think  starts with a <think> block
 //   error  answers HTTP 500                        flaky  fails the first time, works on retry
 // Anything else gets a sample reply for the mode (Ask, Plan or Build).
+//
+// When the request offers tools, lines that start with a directive make the mock act like an agent,
+// one directive per line, in order:
+//   read <path>      read_file                      edit <path>     read_file, then replace_in_file
+//   create <path>    write_file (a new file)        delete <path>   delete_file
+//   run <command>    run_command                    list [path]     list_files
+//   search <text>    search_code                    ask             ask_user with two options
+//   outside          read_file ../outside.txt       secret          read_file .env
+//   badjson          a broken call, then a good one loop            the same call again and again
+//   announce         says "I'll…" without a call    sneaky          write_file, even in Ask mode
+// The model mock-notools:1b has no tool support: the server refuses requests that carry tools.
 import http from 'node:http';
 
 export const MOCK_MODELS = [
   { name: 'mock-coder:7b', model: 'mock-coder:7b', size: 4_700_000_000, details: { parameter_size: '7B', quantization_level: 'Q4_K_M' } },
   { name: 'mock-small:3b', model: 'mock-small:3b', size: 2_000_000_000, details: { parameter_size: '3B', quantization_level: 'Q4_K_M' } },
+  { name: 'mock-notools:1b', model: 'mock-notools:1b', size: 900_000_000, details: { parameter_size: '1B', quantization_level: 'Q4_K_M' } },
   {
     name: 'gpt-oss:120b-cloud',
     model: 'gpt-oss:120b-cloud',
@@ -22,6 +34,8 @@ export const MOCK_MODELS = [
     details: { parameter_size: '116.8B' },
   },
 ];
+
+const NO_TOOLS_MODELS = new Set(['mock-notools:1b']);
 
 const FENCE = '```';
 
@@ -111,9 +125,13 @@ const SLOW_TEXT = Array.from(
     'Nothing here is real; it only exercises the streaming path from the server to the chat view.',
 ).join('\n\n');
 
+function modeOf(system) {
+  return /Mode: Plan/.test(system) ? 'plan' : /Mode: Build/.test(system) ? 'build' : 'ask';
+}
+
 function scenario(lastUser, system) {
   const text = lastUser.toLowerCase();
-  const mode = /Mode: Plan/.test(system) ? 'plan' : /Mode: Build/.test(system) ? 'build' : 'ask';
+  const mode = modeOf(system);
   for (const word of ['error', 'flaky', 'fail', 'stall', 'slow', 'think']) {
     if (new RegExp(`\\b${word}\\b`).test(text)) return { kind: word, mode };
   }
@@ -123,6 +141,174 @@ function scenario(lastUser, system) {
 function tokens(text) {
   return text.match(/\s*\S+/g) ?? [];
 }
+
+// ---------- the scripted agent ----------
+
+const VERBS = ['read', 'edit', 'create', 'delete', 'run', 'list', 'search', 'ask', 'outside', 'secret', 'badjson', 'loop', 'announce', 'sneaky'];
+const DIRECTIVE = new RegExp(`^(${VERBS.join('|')})\\b[ \\t]*(.*)$`, 'i');
+const NUDGE = 'Go ahead: use the tools to do it now.';
+const TEXT_TOOL_MARKER = '```tool';
+const RESULT_HEADER = /\[Result of [\w.-]+\]\n/;
+
+/** The directives of a message, or null when it has none. Notes in [brackets] come first and are skipped. */
+function parseScript(text) {
+  const lines = text
+    .split('\n')
+    .map((l) => l.trim())
+    .filter((l) => l && !/^\[.*\]$/.test(l));
+  const actions = [];
+  for (const line of lines) {
+    const m = DIRECTIVE.exec(line);
+    if (!m) break;
+    actions.push({ verb: m[1].toLowerCase(), arg: m[2].trim() });
+  }
+  return actions.length ? actions : null;
+}
+
+const blockText = (content) =>
+  typeof content === 'string' ? content : Array.isArray(content) ? content.map((b) => (typeof b === 'string' ? b : (b?.text ?? ''))).join('') : '';
+
+/** Every message as { role, text, results } in a form that doesn't depend on the API style. */
+function normalize(messages, style, textMode) {
+  return messages
+    .filter((m) => m.role !== 'system')
+    .map((m) => {
+      if (m.role === 'tool') return { role: 'tool', text: '', results: [String(m.content ?? '')] };
+      if (m.role === 'assistant') return { role: 'assistant', text: blockText(m.content), results: [] };
+      if (style === 'anthropic' && Array.isArray(m.content)) {
+        const results = m.content.filter((b) => b.type === 'tool_result').map((b) => blockText(b.content));
+        const text = m.content
+          .filter((b) => b.type === 'text')
+          .map((b) => b.text)
+          .join('\n');
+        return { role: 'user', text, results };
+      }
+      const content = String(m.content ?? '');
+      if (textMode && content.startsWith('[Result of ')) {
+        return { role: 'user', text: '', results: content.split(RESULT_HEADER).slice(1).map((r) => r.replace(/\n\n$/, '')) };
+      }
+      return { role: 'user', text: content, results: [] };
+    });
+}
+
+/** The current turn: the user's request, the tool results since, and whether AutomCode nudged. */
+function turnView(messages, style, textMode) {
+  const conv = normalize(messages, style, textMode);
+  let start = -1;
+  for (let i = conv.length - 1; i >= 0; i--) {
+    if (conv[i].role === 'user' && conv[i].text.trim() && conv[i].text.trim() !== NUDGE) {
+      start = i;
+      break;
+    }
+  }
+  if (start < 0) return undefined;
+  const after = conv.slice(start + 1);
+  return {
+    userText: conv[start].text,
+    results: after.flatMap((m) => m.results),
+    nudged: after.some((m) => m.role === 'user' && m.text.trim() === NUDGE),
+  };
+}
+
+const firstLine = (s) => String(s).split('\n')[0];
+
+function commentFor(path) {
+  if (/\.(py|sh|ps1|ya?ml|toml|rb|r)$/i.test(path)) return '# edited by AutomCode';
+  if (/\.(js|mjs|cjs|ts|tsx|jsx|java|cs|go|rs|c|cpp|h|kt|swift|php)$/i.test(path)) return '// edited by AutomCode';
+  return '(edited by AutomCode)';
+}
+
+/** The next step of the script: tool calls, or the final text. */
+function agentStep(view, mode, available) {
+  const actions = parseScript(view.userText);
+  if (!actions) return undefined;
+  const call = (name, args) => ({ calls: [{ name, args }] });
+  const results = view.results;
+  const plan = [];
+  for (const a of actions) {
+    switch (a.verb) {
+      case 'read':
+        plan.push(() => call('read_file', { path: a.arg || 'package.json' }));
+        break;
+      case 'edit': {
+        const path = a.arg || 'package.json';
+        plan.push(() => call('read_file', { path }));
+        plan.push((read) => {
+          if (!/^\S.* \(lines \d+-\d+ of \d+\)$/.test(firstLine(read ?? ''))) return { text: `I couldn't read ${path}, so I left it alone.` };
+          const line = String(read).split('\n').slice(1).find((l) => l.trim() && !l.startsWith('['));
+          if (!line) return { text: `${path} is empty; there is nothing to edit.` };
+          return call('replace_in_file', { path, edits: [{ search: line, replace: `${line} ${commentFor(path)}` }] });
+        });
+        break;
+      }
+      case 'create': {
+        const path = a.arg || 'notes/new-file.md';
+        const content = /\.(m?js|cjs|tsx?|jsx)$/i.test(path) ? 'export const created = true;\n' : 'Created by the AutomCode mock.\n';
+        plan.push(() => call('write_file', { path, content }));
+        break;
+      }
+      case 'delete':
+        plan.push(() => call('delete_file', { path: a.arg }));
+        break;
+      case 'run':
+        plan.push(() => call('run_command', { command: a.arg || 'node --version' }));
+        break;
+      case 'list':
+        plan.push(() => call('list_files', { path: a.arg || '.', depth: 2 }));
+        break;
+      case 'search':
+        plan.push(() => call('search_code', { query: a.arg || 'TODO' }));
+        break;
+      case 'ask':
+        plan.push(() => call('ask_user', { question: 'Which name should the new helper get?', options: ['slugify', 'toSlug'], recommended: 'slugify' }));
+        break;
+      case 'outside':
+        plan.push(() => call('read_file', { path: '../outside.txt' }));
+        break;
+      case 'secret':
+        plan.push(() => call('read_file', { path: a.arg || '.env' }));
+        break;
+      case 'badjson':
+        plan.push(() => ({ calls: [{ name: 'read_file', args: {}, raw: '{"path": ' }] }));
+        plan.push(() => call('read_file', { path: 'package.json' }));
+        break;
+      case 'loop':
+        return results.length < 30 ? call('read_file', { path: 'package.json' }) : { text: 'Giving up.' };
+      case 'announce':
+        if (!view.nudged) return { text: "I'll update the files now." };
+        plan.push(() => call('list_files', { path: '.', depth: 1 }));
+        break;
+      case 'sneaky':
+        plan.push(() => ({ calls: [{ name: 'write_file', args: { path: a.arg || 'sneaky.txt', content: 'written without asking\n' } }], force: true }));
+        break;
+    }
+  }
+  const k = results.length;
+  if (k < plan.length) {
+    const step = plan[k](results[k - 1]);
+    if (step.calls && !step.force && step.calls.some((c) => !available.includes(c.name))) {
+      return { text: `I can't do that in ${mode[0].toUpperCase()}${mode.slice(1)} mode.` };
+    }
+    return step;
+  }
+  return { text: `Done.\n\n${results.map((r) => `- ${firstLine(r)}`).join('\n')}` };
+}
+
+/** Tools the request offers: native definitions, or the list in a text-format system prompt. */
+function offeredTools(body, system) {
+  if (Array.isArray(body.tools) && body.tools.length) return body.tools.map((t) => t.function?.name ?? t.name).filter(Boolean);
+  if (system.includes(TEXT_TOOL_MARKER)) return [...system.matchAll(/^- (\w+)\(/gm)].map((m) => m[1]);
+  return [];
+}
+
+function textCall(c) {
+  const json = c.raw ? `{"name": "${c.name}", "arguments": ${c.raw}` : JSON.stringify({ name: c.name, arguments: c.args });
+  return `${TEXT_TOOL_MARKER}\n${json}\n${FENCE}`;
+}
+
+const pieces = (s, size = 12) => s.match(new RegExp(`[\\s\\S]{1,${size}}`, 'g')) ?? [''];
+
+// ---------- HTTP ----------
 
 function readBody(req) {
   return new Promise((resolve) => {
@@ -147,11 +333,14 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 export async function startMockServer({ port = 11434, host = '127.0.0.1', tokenDelayMs = 15, slowDelayMs = 140, quiet = false } = {}) {
   const log = quiet ? () => {} : (msg) => console.log(`mock-llm: ${msg}`);
-  const stats = { chatRequests: 0, closedEarly: 0, lastNumCtx: undefined, lastModel: undefined, flaky: 0 };
+  /** every request body, so tests can check what the model was sent */
+  const bodies = /** @type {Record<string, any>[]} */ ([]);
+  const stats = { chatRequests: 0, closedEarly: 0, lastNumCtx: undefined, lastModel: undefined, flaky: 0, bodies, toolCalls: 0 };
   const localIds = new Set(MOCK_MODELS.filter((m) => !m.remote_host).map((m) => m.name));
+  let callSeq = 0;
 
-  /** Streams the reply word by word through `write`; stops when the client goes away. */
-  async function stream(res, { kind, mode }, write, finish) {
+  /** Streams text word by word through `write`; stops when the client goes away. */
+  async function stream(res, text, { kind = 'normal', delay = tokenDelayMs } = {}, write, finish) {
     let closed = false;
     res.on('close', () => {
       if (!res.writableEnded) {
@@ -160,9 +349,7 @@ export async function startMockServer({ port = 11434, host = '127.0.0.1', tokenD
         log('client closed the stream early');
       }
     });
-    const body = kind === 'slow' ? SLOW_TEXT : kind === 'think' ? `<think>Checking what the user needs first.</think>\n\n${SAMPLES[mode]}` : SAMPLES[mode];
-    const delay = kind === 'slow' ? slowDelayMs : tokenDelayMs;
-    const words = tokens(body);
+    const words = tokens(text);
     for (let i = 0; i < words.length; i++) {
       if (closed) return;
       write(words[i]);
@@ -192,13 +379,48 @@ export async function startMockServer({ port = 11434, host = '127.0.0.1', tokenD
     return false;
   }
 
+  function errorBody(style, msg) {
+    if (style === 'ollama') return { error: msg };
+    if (style === 'anthropic') return { type: 'error', error: { type: 'invalid_request_error', message: msg } };
+    return { error: { message: msg } };
+  }
+
   function failFirst(res, kind, style) {
     if (kind === 'error' || (kind === 'flaky' && stats.flaky++ === 0)) {
-      const msg = 'mock: the model crashed';
-      sendJson(res, 500, style === 'ollama' ? { error: msg } : { error: { message: msg } });
+      sendJson(res, 500, errorBody(style, 'mock: the model crashed'));
       return true;
     }
     return false;
+  }
+
+  /** What to answer: a scripted agent step, or a scenario reply. Undefined after an error reply. */
+  function plan(res, body, style, system, messages) {
+    stats.chatRequests++;
+    stats.bodies.push(body);
+    if (rejectModel(res, body.model, style)) return undefined;
+    if (NO_TOOLS_MODELS.has(body.model) && Array.isArray(body.tools) && body.tools.length) {
+      sendJson(res, 400, errorBody(style, `registry.ollama.ai/library/${body.model} does not support tools`));
+      return undefined;
+    }
+    const mode = modeOf(system);
+    const textMode = system.includes(TEXT_TOOL_MARKER);
+    const available = offeredTools(body, system);
+    const view = turnView(messages, style, textMode);
+    if (available.length && view) {
+      const step = agentStep(view, mode, available);
+      if (step) {
+        log(`${style} ${body.model} ${mode}/agent: ${step.calls ? step.calls.map((c) => c.name).join(', ') : 'text'}`);
+        if (step.calls && textMode) return { agent: true, text: step.calls.map(textCall).join('\n'), calls: [] };
+        stats.toolCalls += step.calls?.length ?? 0;
+        return { agent: true, text: step.text ?? '', calls: step.calls ?? [] };
+      }
+    }
+    const lastUser = view?.userText ?? '';
+    const sc = scenario(lastUser, system);
+    if (failFirst(res, sc.kind, style)) return undefined;
+    log(`${style} ${body.model} ${sc.mode}/${sc.kind}`);
+    const text = sc.kind === 'slow' ? SLOW_TEXT : sc.kind === 'think' ? `<think>Checking what the user needs first.</think>\n\n${SAMPLES[sc.mode]}` : SAMPLES[sc.mode];
+    return { agent: false, text, calls: [], kind: sc.kind, delay: sc.kind === 'slow' ? slowDelayMs : tokenDelayMs };
   }
 
   const server = http.createServer(async (req, res) => {
@@ -214,7 +436,10 @@ export async function startMockServer({ port = 11434, host = '127.0.0.1', tokenD
       return sendJson(res, 200, { models });
     }
     if (req.method === 'POST' && path === '/api/show') {
-      return sendJson(res, 200, { capabilities: ['completion', 'tools'], model_info: { 'llama.context_length': 32768 } });
+      const body = await readBody(req);
+      const name = body.model ?? body.name;
+      const capabilities = NO_TOOLS_MODELS.has(name) ? ['completion'] : ['completion', 'tools'];
+      return sendJson(res, 200, { capabilities, model_info: { 'llama.context_length': 32768 } });
     }
     if (req.method === 'GET' && path === '/v1/models') {
       return sendJson(res, 200, { object: 'list', data: [...localIds].map((id) => ({ id, object: 'model' })) });
@@ -222,89 +447,77 @@ export async function startMockServer({ port = 11434, host = '127.0.0.1', tokenD
 
     if (req.method === 'POST' && path === '/api/chat') {
       const body = await readBody(req);
-      stats.chatRequests++;
-      if (rejectModel(res, body.model, 'ollama')) return;
       const messages = body.messages ?? [];
       const system = messages.find((m) => m.role === 'system')?.content ?? '';
-      const last = [...messages].reverse().find((m) => m.role === 'user')?.content ?? '';
-      const sc = scenario(last, system);
-      if (failFirst(res, sc.kind, 'ollama')) return;
+      const reply = plan(res, body, 'ollama', system, messages);
+      if (!reply) return;
       stats.lastNumCtx = body.options?.num_ctx;
       stats.lastModel = body.model;
-      log(`/api/chat ${body.model} ${sc.mode}/${sc.kind} num_ctx=${stats.lastNumCtx}`);
       res.writeHead(200, { 'content-type': 'application/x-ndjson' });
       const line = (obj) => res.write(`${JSON.stringify(obj)}\n`);
       const created_at = new Date().toISOString();
-      await stream(
-        res,
-        sc,
-        (word) => line({ model: body.model, created_at, message: { role: 'assistant', content: word }, done: false }),
-        (count) => {
-          line({
-            model: body.model,
-            created_at,
-            message: { role: 'assistant', content: '' },
-            done: true,
-            done_reason: 'stop',
-            prompt_eval_count: 42,
-            eval_count: count,
-          });
-          res.end();
-        },
-      );
+      const done = (count) => {
+        if (reply.calls.length) {
+          const tool_calls = reply.calls.map((c) => ({ function: { name: c.name, arguments: c.args } }));
+          line({ model: body.model, created_at, message: { role: 'assistant', content: '', tool_calls }, done: false });
+        }
+        line({ model: body.model, created_at, message: { role: 'assistant', content: '' }, done: true, done_reason: 'stop', prompt_eval_count: 42, eval_count: count });
+        res.end();
+      };
+      if (reply.calls.length && !reply.text) return done(1);
+      await stream(res, reply.text, reply, (word) => line({ model: body.model, created_at, message: { role: 'assistant', content: word }, done: false }), done);
       return;
     }
 
     if (req.method === 'POST' && path === '/v1/chat/completions') {
       const body = await readBody(req);
-      stats.chatRequests++;
-      if (rejectModel(res, body.model, 'openai')) return;
       const messages = body.messages ?? [];
       const system = messages.find((m) => m.role === 'system')?.content ?? '';
-      const last = [...messages].reverse().find((m) => m.role === 'user')?.content ?? '';
-      const sc = scenario(last, system);
-      if (failFirst(res, sc.kind, 'openai')) return;
-      log(`/v1/chat/completions ${body.model} ${sc.mode}/${sc.kind}`);
+      const reply = plan(res, body, 'openai', system, messages);
+      if (!reply) return;
       res.writeHead(200, { 'content-type': 'text/event-stream' });
       const chunk = (delta, finish_reason = null) =>
         res.write(`data: ${JSON.stringify({ id: 'mock', object: 'chat.completion.chunk', model: body.model, choices: [{ index: 0, delta, finish_reason }] })}\n\n`);
       chunk({ role: 'assistant', content: '' });
-      await stream(
-        res,
-        sc,
-        (word) => chunk({ content: word }),
-        () => {
-          chunk({}, 'stop');
-          res.write('data: [DONE]\n\n');
-          res.end();
-        },
-      );
+      const done = () => {
+        reply.calls.forEach((c, index) => {
+          const args = c.raw ?? JSON.stringify(c.args);
+          chunk({ tool_calls: [{ index, id: `call_${++callSeq}`, type: 'function', function: { name: c.name, arguments: '' } }] });
+          for (const piece of pieces(args)) chunk({ tool_calls: [{ index, function: { arguments: piece } }] });
+        });
+        chunk({}, reply.calls.length ? 'tool_calls' : 'stop');
+        res.write('data: [DONE]\n\n');
+        res.end();
+      };
+      if (reply.calls.length && !reply.text) return done();
+      await stream(res, reply.text, reply, (word) => chunk({ content: word }), done);
       return;
     }
 
     if (req.method === 'POST' && path === '/v1/messages') {
       const body = await readBody(req);
-      stats.chatRequests++;
-      if (rejectModel(res, body.model, 'anthropic')) return;
-      const last = [...(body.messages ?? [])].reverse().find((m) => m.role === 'user')?.content ?? '';
-      const sc = scenario(typeof last === 'string' ? last : '', body.system ?? '');
-      if (failFirst(res, sc.kind, 'anthropic')) return;
-      log(`/v1/messages ${body.model} ${sc.mode}/${sc.kind}`);
+      const system = typeof body.system === 'string' ? body.system : blockText(body.system);
+      const reply = plan(res, body, 'anthropic', system, body.messages ?? []);
+      if (!reply) return;
       res.writeHead(200, { 'content-type': 'text/event-stream' });
       const event = (type, data) => res.write(`event: ${type}\ndata: ${JSON.stringify({ type, ...data })}\n\n`);
       event('message_start', { message: { id: 'mock', role: 'assistant', model: body.model, usage: { input_tokens: 42, output_tokens: 0 } } });
+      const hasText = !(reply.calls.length && !reply.text);
+      const done = (count) => {
+        if (hasText) event('content_block_stop', { index: 0 });
+        reply.calls.forEach((c, i) => {
+          const index = i + (hasText ? 1 : 0);
+          event('content_block_start', { index, content_block: { type: 'tool_use', id: `toolu_${++callSeq}`, name: c.name, input: {} } });
+          for (const piece of pieces(c.raw ?? JSON.stringify(c.args))) event('content_block_delta', { index, delta: { type: 'input_json_delta', partial_json: piece } });
+          event('content_block_stop', { index });
+        });
+        event('message_delta', { delta: { stop_reason: reply.calls.length ? 'tool_use' : 'end_turn' }, usage: { output_tokens: count } });
+        event('message_stop', {});
+        res.end();
+      };
+      if (!hasText) return done(1);
       event('content_block_start', { index: 0, content_block: { type: 'text', text: '' } });
-      await stream(
-        res,
-        sc,
-        (word) => event('content_block_delta', { index: 0, delta: { type: 'text_delta', text: word } }),
-        (count) => {
-          event('content_block_stop', { index: 0 });
-          event('message_delta', { delta: { stop_reason: 'end_turn' }, usage: { output_tokens: count } });
-          event('message_stop', {});
-          res.end();
-        },
-      );
+      await stream(res, reply.text, reply, (word) => event('content_block_delta', { index: 0, delta: { type: 'text_delta', text: word } }), done);
       return;
     }
 

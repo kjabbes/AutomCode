@@ -4,6 +4,7 @@ import { icon, IconName } from '../icons';
 
 export interface WelcomeActions {
   onQuick(mode: Mode, prefill: string): void;
+  onPick(): void;
   onFindServer(): void;
   onOpenSettings(): void;
   onSelectModel(): void;
@@ -79,6 +80,7 @@ export function createWelcome(actions: WelcomeActions) {
     }
 
     const list = h('div', { class: 'quick' });
+    list.append(h('button', { class: 'quick-row', type: 'button', onclick: () => actions.onPick() }, icon('pin'), h('span', null, 'Pin files or folders')));
     for (const q of QUICK) {
       list.append(
         h('button', { class: 'quick-row', type: 'button', onclick: () => actions.onQuick(q.mode, q.prefill) }, icon(q.icon), h('span', null, q.label)),

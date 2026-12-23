@@ -1,31 +1,76 @@
-import type { ChatMessageView, MessageStatus } from '../../src/ui/protocol';
-import { stripThinking } from '../../src/shared/think';
+import type { Approval, AssistantItem, CardItem, DiffLine, ThreadItem, ToolItem, ToolName } from '../../src/ui/protocol';
+import { visibleText } from '../../src/shared/think';
 import { h, setHidden } from '../dom';
-import { icon } from '../icons';
+import { icon, IconName } from '../icons';
 import { renderMarkdown } from '../markdown';
 
 export interface ThreadActions {
   onRetry(): void;
   onCopy(text: string): void;
   onLink(url: string): void;
+  onDecide(id: string, choice: string, text?: string): void;
+  onUndo(id: string): void;
+  onOpenDiff(id: string): void;
+  onOpenFile(path: string): void;
   /** called after content changed, so the view can keep the bottom in sight */
   onRendered(): void;
 }
 
-interface Node {
-  message: ChatMessageView;
-  el: HTMLElement;
-  body: HTMLElement;
-  foot?: HTMLElement;
+const TOOL_ICONS: Record<ToolName | 'unknown', IconName> = {
+  read_file: 'file',
+  list_files: 'folder',
+  search_code: 'search',
+  ask_user: 'help',
+  replace_in_file: 'edit',
+  write_file: 'edit',
+  delete_file: 'trash',
+  run_command: 'terminal',
+  unknown: 'alert',
+};
+
+/** Rows whose file can be opened from the row. */
+const OPENS_FILE = new Set<ToolName | 'unknown'>(['read_file', 'replace_in_file', 'write_file']);
+
+const STATE_WORDS: Partial<Record<ToolItem['state'], string>> = {
+  waiting: 'waiting for you',
+  stopped: 'stopped',
+  undone: 'undone',
+};
+
+interface ToolParts {
+  toggle: HTMLButtonElement;
+  chev: HTMLElement;
+  ico: HTMLElement;
+  title: HTMLElement;
+  meta: HTMLElement;
+  actions: HTMLElement;
+  details: HTMLElement;
+  card: HTMLElement;
+  /** what the card shows now, so updates don't rebuild it (and lose typed text) */
+  cardKey: string;
 }
 
-/** The message list. Streaming updates are batched per animation frame. */
+interface Node {
+  item: ThreadItem;
+  el: HTMLElement;
+  body?: HTMLElement;
+  foot?: HTMLElement;
+  tool?: ToolParts;
+}
+
+function plural(n: number, word: string): string {
+  return `${n} ${word}${n === 1 ? '' : 's'}`;
+}
+
+/** The thread: messages, tool rows with their cards, plan and pause cards, notices. */
 export class Thread {
   readonly el = h('div', { class: 'thread', role: 'log', 'aria-live': 'off' });
   private readonly announcer = h('div', { class: 'sr-only', 'aria-live': 'polite' });
   private readonly nodes = new Map<string, Node>();
   private readonly dirty = new Set<string>();
+  private readonly expanded = new Set<string>();
   private frame = 0;
+  private busy = false;
 
   constructor(private readonly actions: ThreadActions) {
     this.el.append(this.announcer);
@@ -36,53 +81,54 @@ export class Thread {
     return this.nodes.size === 0;
   }
 
-  set(messages: ChatMessageView[]): void {
+  set(items: ThreadItem[]): void {
     this.clear();
-    for (const m of messages) this.add(m);
+    for (const item of items) this.add(item);
   }
 
   clear(): void {
     for (const node of this.nodes.values()) node.el.remove();
     this.nodes.clear();
     this.dirty.clear();
+    this.expanded.clear();
   }
 
-  add(message: ChatMessageView): void {
-    const m = { ...message };
-    let node: Node;
-    if (m.role === 'user') {
-      const body = h('div', { class: 'bubble' });
-      body.textContent = m.text;
-      node = { message: m, el: h('div', { class: 'msg user' }, body), body };
-    } else {
-      const body = h('div', { class: 'md' });
-      const foot = h('div', { class: 'msg-foot' });
-      node = { message: m, el: h('div', { class: 'msg assistant' }, body, foot), body, foot };
+  setBusy(busy: boolean): void {
+    this.busy = busy;
+    for (const node of this.nodes.values()) {
+      if (node.item.kind === 'card' && node.item.card === 'plan' && node.item.state === 'open') this.render(node);
     }
-    this.nodes.set(m.id, node);
+  }
+
+  add(item: ThreadItem): void {
+    const node = this.create(structuredClone(item));
+    this.nodes.set(item.id, node);
     this.el.insertBefore(node.el, this.announcer);
-    if (m.role === 'assistant') this.renderAssistant(node);
+    this.render(node);
     this.refreshRetry();
+    this.actions.onRendered();
+  }
+
+  update(item: ThreadItem): void {
+    const node = this.nodes.get(item.id);
+    if (!node) {
+      this.add(item);
+      return;
+    }
+    const before = node.item;
+    node.item = structuredClone(item);
+    this.dirty.delete(item.id);
+    this.render(node);
+    this.refreshRetry();
+    this.announce(before, node.item);
     this.actions.onRendered();
   }
 
   delta(id: string, delta: string): void {
     const node = this.nodes.get(id);
-    if (!node) return;
-    node.message.text += delta;
+    if (!node || node.item.kind !== 'assistant') return;
+    node.item.text += delta;
     this.schedule(id);
-  }
-
-  end(id: string, status: MessageStatus, error?: string, note?: string): void {
-    const node = this.nodes.get(id);
-    if (!node) return;
-    Object.assign(node.message, { status, error, note });
-    this.dirty.delete(id);
-    this.renderAssistant(node);
-    this.refreshRetry();
-    if (status === 'done') this.announcer.textContent = 'Reply finished.';
-    else if (status === 'error') this.announcer.textContent = `Error: ${error ?? ''}`;
-    this.actions.onRendered();
   }
 
   remove(id: string): void {
@@ -90,7 +136,17 @@ export class Thread {
     if (!node) return;
     node.el.remove();
     this.nodes.delete(id);
+    this.expanded.delete(id);
     this.refreshRetry();
+  }
+
+  private announce(before: ThreadItem, after: ThreadItem): void {
+    if (after.kind === 'assistant' && before.kind === 'assistant' && before.status === 'streaming') {
+      if (after.status === 'done') this.announcer.textContent = 'Reply finished.';
+      else if (after.status === 'error') this.announcer.textContent = `Error: ${after.error ?? ''}`;
+    } else if (after.kind === 'tool' && after.state === 'waiting' && after.approval && (before.kind !== 'tool' || before.state !== 'waiting')) {
+      this.announcer.textContent = `AutomCode is waiting for you: ${after.title}.`;
+    }
   }
 
   private schedule(id: string): void {
@@ -100,17 +156,82 @@ export class Thread {
       this.frame = 0;
       for (const dirtyId of this.dirty) {
         const node = this.nodes.get(dirtyId);
-        if (node) this.renderAssistant(node);
+        if (node) this.render(node);
       }
       this.dirty.clear();
       this.actions.onRendered();
     });
   }
 
-  private renderAssistant(node: Node): void {
-    const m = node.message;
-    const { text, thinking } = stripThinking(m.text);
-    node.body.innerHTML = text.trim() ? renderMarkdown(text) : '';
+  // ---------- building ----------
+
+  private create(item: ThreadItem): Node {
+    switch (item.kind) {
+      case 'user': {
+        const body = h('div', { class: 'bubble' });
+        return { item, el: h('div', { class: 'msg user' }, body), body };
+      }
+      case 'assistant': {
+        const body = h('div', { class: 'md' });
+        const foot = h('div', { class: 'msg-foot' });
+        return { item, el: h('div', { class: 'msg assistant' }, body, foot), body, foot };
+      }
+      case 'tool':
+        return this.createTool(item);
+      case 'card':
+        return { item, el: h('div', { class: 'flow-card' }) };
+      case 'notice':
+        return { item, el: h('div', { class: 'notice-line', role: 'note' }) };
+    }
+  }
+
+  private createTool(item: ToolItem): Node {
+    const chev = h('span', { class: 'tool-chev', 'aria-hidden': 'true' }, icon('chevronRight'));
+    const ico = h('span', { class: 'tool-ico', 'aria-hidden': 'true' });
+    const title = h('span', { class: 'tool-title' });
+    const meta = h('span', { class: 'tool-meta' });
+    const toggle = h('button', { class: 'tool-toggle', type: 'button' }, chev, ico, title, meta);
+    toggle.addEventListener('click', () => {
+      const id = item.id;
+      if (this.expanded.has(id)) this.expanded.delete(id);
+      else this.expanded.add(id);
+      const node = this.nodes.get(id);
+      if (node) this.render(node);
+    });
+    const actions = h('span', { class: 'tool-actions' });
+    const details = h('pre', { class: 'tool-details' });
+    const card = h('div', { class: 'approval-slot' });
+    const el = h('div', { class: 'tool' }, h('div', { class: 'tool-head' }, toggle, actions), details, card);
+    return { item, el, tool: { toggle, chev, ico, title, meta, actions, details, card, cardKey: '' } };
+  }
+
+  // ---------- rendering ----------
+
+  private render(node: Node): void {
+    const item = node.item;
+    switch (item.kind) {
+      case 'user':
+        (node.body as HTMLElement).textContent = item.text;
+        return;
+      case 'assistant':
+        this.renderAssistant(node, item);
+        return;
+      case 'tool':
+        this.renderTool(node, item);
+        return;
+      case 'card':
+        this.renderCard(node, item);
+        return;
+      case 'notice':
+        node.el.replaceChildren(icon('info'), h('span', null, item.text));
+        return;
+    }
+  }
+
+  private renderAssistant(node: Node, m: AssistantItem): void {
+    const { text, thinking } = visibleText(m.text);
+    const body = node.body as HTMLElement;
+    body.innerHTML = text.trim() ? renderMarkdown(text) : '';
     const foot = node.foot as HTMLElement;
     foot.replaceChildren();
 
@@ -135,7 +256,188 @@ export class Thread {
     }
   }
 
-  /** Only the last reply can be retried. */
+  private renderTool(node: Node, t: ToolItem): void {
+    const p = node.tool as ToolParts;
+    node.el.className = `tool ${t.state}`;
+    p.ico.replaceChildren(icon(TOOL_ICONS[t.tool] ?? 'alert'));
+    p.title.textContent = t.title;
+    p.title.title = t.path ?? t.title;
+
+    const stateWord = STATE_WORDS[t.state];
+    const words = [t.meta, stateWord !== t.meta ? stateWord : undefined].filter((w): w is string => Boolean(w));
+    p.meta.replaceChildren(words.join(' · '));
+    if (t.masked) p.meta.append(h('span', { class: 'masked', title: 'Values that looked like secrets were masked before the model saw them' }, icon('lock'), plural(t.masked, 'secret') + ' masked'));
+    // The meta is the first thing cut in a narrow sidebar; the tooltip keeps it readable.
+    p.meta.title = [...words, t.masked ? `${plural(t.masked, 'secret')} masked` : ''].filter(Boolean).join(' · ');
+
+    const hasDetails = Boolean(t.details);
+    const open = hasDetails && this.expanded.has(t.id);
+    p.toggle.disabled = !hasDetails;
+    p.toggle.setAttribute('aria-expanded', String(open));
+    if (!hasDetails) p.toggle.removeAttribute('aria-expanded');
+    p.chev.classList.toggle('open', open);
+    p.chev.classList.toggle('none', !hasDetails);
+    setHidden(p.details, !open);
+    if (open && p.details.textContent !== t.details) {
+      const stick = p.details.scrollHeight - p.details.scrollTop - p.details.clientHeight < 24;
+      p.details.textContent = t.details ?? '';
+      if (stick) p.details.scrollTop = p.details.scrollHeight;
+    }
+
+    p.actions.replaceChildren();
+    const done = t.state !== 'waiting' && t.state !== 'running';
+    if (t.path && OPENS_FILE.has(t.tool) && t.state !== 'error' && (t.tool === 'read_file' || done)) {
+      p.actions.append(this.rowButton('file', `Open ${t.title.replace(/^\S+\s/, '')}`, () => this.actions.onOpenFile(t.path as string)));
+    }
+    if (t.diff && t.state !== 'error') {
+      p.actions.append(this.rowButton('diff', 'Open diff', () => this.actions.onOpenDiff(t.id)));
+    }
+    if (t.undo === 'available') {
+      p.actions.append(h('button', { class: 'text-btn undo', type: 'button', title: 'Put the file back the way it was before this step', onclick: () => this.actions.onUndo(t.id) }, icon('undo'), 'Undo'));
+    }
+
+    const key = t.state === 'waiting' && t.approval ? JSON.stringify(t.approval) : '';
+    if (key !== p.cardKey) {
+      p.cardKey = key;
+      p.card.replaceChildren(key && t.approval ? this.approvalCard(t, t.approval) : '');
+    }
+  }
+
+  private rowButton(name: IconName, label: string, onclick: () => void): HTMLButtonElement {
+    return h('button', { class: 'icon-btn row-btn', type: 'button', title: label, 'aria-label': label, onclick }, icon(name));
+  }
+
+  // ---------- cards ----------
+
+  /** Buttons that answer the card. After a click they wait for the host's update. */
+  private choice(id: string, label: string, choice: string, primary = false, text?: () => string | undefined): HTMLButtonElement {
+    const btn = h('button', { class: primary ? 'btn-primary' : 'btn-ghost', type: 'button' }, label);
+    btn.addEventListener('click', () => {
+      const value = text?.();
+      if (text && !value) return;
+      btn.closest('.approval, .flow-card')?.querySelectorAll('button, input').forEach((b) => ((b as HTMLButtonElement).disabled = true));
+      this.actions.onDecide(id, choice, value);
+    });
+    return btn;
+  }
+
+  private approvalCard(t: ToolItem, a: Approval): HTMLElement {
+    const card = h('div', { class: 'approval', role: 'group', 'aria-label': 'Waiting for your decision' });
+    const head = (text: string, extra?: string): HTMLElement => h('div', { class: 'approval-head' }, h('span', { class: 'approval-title' }, text), extra ? h('span', { class: 'approval-meta' }, extra) : null);
+    const row = (...buttons: HTMLElement[]): HTMLElement => h('div', { class: 'actions' }, ...buttons);
+    const note = (text: string): HTMLElement => h('p', { class: 'approval-note' }, text);
+
+    switch (a.type) {
+      case 'edit': {
+        card.append(
+          head(a.isNew ? `Create ${a.path}?` : `Change ${a.path}?`, a.isNew ? plural(a.added, 'line') : `+${a.added} −${a.removed}`),
+          diffPreview(a.diff),
+          row(
+            this.choice(t.id, a.isNew ? 'Create' : 'Apply', 'apply', true),
+            h('button', { class: 'btn-ghost', type: 'button', onclick: () => this.actions.onOpenDiff(t.id) }, icon('diff'), 'Open diff'),
+            this.choice(t.id, 'Reject', 'reject'),
+          ),
+        );
+        break;
+      }
+      case 'delete':
+        card.append(
+          head(`Delete ${a.path}?`, a.lines ? plural(a.lines, 'line') : undefined),
+          note('You can undo this afterwards.'),
+          row(this.choice(t.id, 'Delete', 'delete', true), this.choice(t.id, 'Keep', 'keep')),
+        );
+        break;
+      case 'command':
+        card.append(
+          head('Run this command?'),
+          h('pre', { class: 'approval-cmd' }, h('code', null, a.command)),
+          note(`In ${a.cwd}. ${a.reason}`),
+          row(this.choice(t.id, 'Run', 'run', true), this.choice(t.id, 'Reject', 'reject')),
+        );
+        break;
+      case 'outside':
+        card.append(
+          head(`Allow access to ${a.path}?`),
+          note(a.outsideWorkspace ? 'It is outside the workspace.' : "It isn't in the pinned files and folders."),
+          row(this.choice(t.id, 'Allow once', 'once', true), this.choice(t.id, 'Add to focus', 'add'), this.choice(t.id, 'Deny', 'deny')),
+        );
+        break;
+      case 'sensitive':
+        card.append(
+          head(`Share ${a.path} with the model?`),
+          note('It may contain passwords or keys. Values that look like secrets are masked either way.'),
+          row(this.choice(t.id, 'Share', 'send', true), this.choice(t.id, 'Skip', 'skip')),
+        );
+        break;
+      case 'unsaved':
+        card.append(
+          head(`Save ${a.path} first?`),
+          note('It has unsaved changes in the editor. AutomCode saves them before it changes the file, so nothing is lost.'),
+          row(this.choice(t.id, 'Save and go on', 'save', true), this.choice(t.id, 'Cancel', 'cancel')),
+        );
+        break;
+      case 'question':
+        card.append(this.questionCard(t.id, a));
+        break;
+    }
+    return card;
+  }
+
+  private questionCard(id: string, a: Extract<Approval, { type: 'question' }>): HTMLElement {
+    const wrap = h('div', { class: 'question' }, h('p', { class: 'approval-title' }, a.question));
+    const options = a.recommended && !a.options.includes(a.recommended) ? [a.recommended, ...a.options] : a.options;
+    if (options.length) {
+      const list = h('div', { class: 'q-options' });
+      for (const opt of options) {
+        const btn = this.choice(id, '', 'answer', false, () => opt);
+        btn.className = 'q-option';
+        btn.replaceChildren(h('span', { class: 'q-text' }, opt), opt === a.recommended ? h('span', { class: 'tag' }, 'Recommended') : '');
+        list.append(btn);
+      }
+      wrap.append(list);
+    }
+    const input = h('input', { class: 'q-input', type: 'text', placeholder: options.length ? 'Something else…' : 'Your answer', 'aria-label': 'Your answer' });
+    const send = this.choice(id, '', 'answer', false, () => input.value.trim() || undefined);
+    send.className = 'icon-btn q-send';
+    send.setAttribute('aria-label', 'Send answer');
+    send.title = 'Send answer (Enter)';
+    send.append(icon('send'));
+    input.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Enter' && !ev.isComposing) {
+        ev.preventDefault();
+        send.click();
+      }
+    });
+    wrap.append(h('div', { class: 'q-other' }, input, send));
+    return wrap;
+  }
+
+  private renderCard(node: Node, c: CardItem): void {
+    node.el.className = `flow-card ${c.card} ${c.state}`;
+    if (c.card === 'plan') {
+      if (c.state === 'open') {
+        const build = this.choice(c.id, 'Build this plan', 'build', true);
+        const keep = this.choice(c.id, 'Keep planning', 'keep');
+        build.disabled = this.busy;
+        if (this.busy) build.title = 'Wait until the reply is finished';
+        node.el.replaceChildren(h('p', { class: 'approval-title' }, 'Ready to build this plan?'), h('div', { class: 'actions' }, build, keep));
+      } else {
+        node.el.replaceChildren(h('p', { class: 'card-done' }, icon(c.choice === 'build' ? 'check' : 'list'), c.choice === 'build' ? 'Building the plan.' : 'Kept planning.'));
+      }
+      return;
+    }
+    if (c.state === 'open') {
+      node.el.replaceChildren(
+        h('p', { class: 'approval-title' }, c.text ?? 'AutomCode paused.'),
+        h('p', { class: 'approval-note' }, 'Go on with this request?'),
+        h('div', { class: 'actions' }, this.choice(c.id, 'Continue', 'continue', true), this.choice(c.id, 'Stop', 'stop')),
+      );
+    } else {
+      node.el.replaceChildren(h('p', { class: 'card-done' }, icon('info'), `${c.text ?? 'Paused.'} ${c.choice === 'continue' ? 'Continued.' : 'Stopped here.'}`));
+    }
+  }
+
+  /** Only the last item, if it is a failed reply, can be retried. */
   private refreshRetry(): void {
     const ids = [...this.nodes.keys()];
     const lastId = ids[ids.length - 1];
@@ -166,4 +468,18 @@ export class Thread {
       if (href) this.actions.onLink(href);
     }
   }
+}
+
+function diffPreview(lines: DiffLine[]): HTMLElement {
+  const inner = h('div', { class: 'diff-inner' });
+  for (const l of lines) {
+    if (l.kind === 'gap') {
+      inner.append(h('div', { class: 'dl gap' }, l.text || '⋯'));
+      continue;
+    }
+    const sign = l.kind === 'add' ? '+' : l.kind === 'del' ? '−' : ' ';
+    const sr = l.kind === 'add' ? 'added: ' : l.kind === 'del' ? 'removed: ' : '';
+    inner.append(h('div', { class: `dl ${l.kind}` }, h('span', { class: 'sign', 'aria-hidden': 'true' }, sign), h('span', { class: 'code' }, sr ? h('span', { class: 'sr-only' }, sr) : '', l.text || ' ')));
+  }
+  return h('div', { class: 'diff', role: 'group', 'aria-label': 'Preview of the change', tabindex: 0 }, inner);
 }

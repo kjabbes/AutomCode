@@ -1,0 +1,295 @@
+import type { EditBlock } from '../edits/matcher';
+import type { ToolName } from '../ui/protocol';
+
+export interface ToolArgs {
+  read_file: { path: string; offset?: number; limit?: number };
+  list_files: { path?: string; depth?: number };
+  search_code: { query: string; path?: string; regex?: boolean };
+  ask_user: { question: string; options: string[]; recommended?: string };
+  replace_in_file: { path: string; edits: EditBlock[] };
+  write_file: { path: string; content: string };
+  delete_file: { path: string };
+  run_command: { command: string };
+}
+
+export type ValidCall = { [K in ToolName]: { name: K; args: ToolArgs[K] } }[ToolName];
+
+export type Validation = { ok: true; call: ValidCall } | { ok: false; name: string; error: string };
+
+const NAME_ALIASES: Record<string, ToolName> = {
+  read: 'read_file',
+  readfile: 'read_file',
+  cat: 'read_file',
+  open_file: 'read_file',
+  view_file: 'read_file',
+  get_file: 'read_file',
+  list: 'list_files',
+  ls: 'list_files',
+  list_dir: 'list_files',
+  list_directory: 'list_files',
+  list_folder: 'list_files',
+  tree: 'list_files',
+  search: 'search_code',
+  grep: 'search_code',
+  find: 'search_code',
+  search_files: 'search_code',
+  ask: 'ask_user',
+  ask_question: 'ask_user',
+  ask_followup_question: 'ask_user',
+  edit: 'replace_in_file',
+  edit_file: 'replace_in_file',
+  replace: 'replace_in_file',
+  str_replace: 'replace_in_file',
+  apply_diff: 'replace_in_file',
+  search_replace: 'replace_in_file',
+  write: 'write_file',
+  create_file: 'write_file',
+  write_to_file: 'write_file',
+  save_file: 'write_file',
+  delete: 'delete_file',
+  remove_file: 'delete_file',
+  rm: 'delete_file',
+  run: 'run_command',
+  bash: 'run_command',
+  shell: 'run_command',
+  exec: 'run_command',
+  execute: 'run_command',
+  execute_command: 'run_command',
+  terminal: 'run_command',
+  powershell: 'run_command',
+};
+
+const KNOWN = new Set<string>(['read_file', 'list_files', 'search_code', 'ask_user', 'replace_in_file', 'write_file', 'delete_file', 'run_command']);
+
+/** "functions.readFile", "Read-File" and "read" all become read_file. */
+export function normalizeToolName(raw: string): string {
+  let n = raw.trim().replace(/^functions?[.:]/i, '');
+  n = n.replace(/([a-z0-9])([A-Z])/g, '$1_$2').replace(/[-\s]+/g, '_').toLowerCase();
+  if (KNOWN.has(n)) return n;
+  return NAME_ALIASES[n] ?? NAME_ALIASES[n.replace(/_/g, '')] ?? n;
+}
+
+/** Parses JSON the way models write it: in code fences, with trailing commas, sometimes twice encoded. */
+export function parseLenient(raw: string): unknown {
+  let text = raw.trim();
+  const fence = /^```[a-z]*\s*([\s\S]*?)\s*```$/i.exec(text);
+  if (fence) text = fence[1].trim();
+  const attempts = [text, text.replace(/,\s*([}\]])/g, '$1')];
+  for (const t of attempts) {
+    try {
+      const v = JSON.parse(t) as unknown;
+      return typeof v === 'string' && /^\s*[{[]/.test(v) ? parseLenient(v) : v;
+    } catch {
+      // try the next repair
+    }
+  }
+  throw new Error('not JSON');
+}
+
+const KEY_ALIASES: Record<string, string> = {
+  file: 'path',
+  filepath: 'path',
+  file_path: 'path',
+  filename: 'path',
+  file_name: 'path',
+  target_file: 'path',
+  relative_path: 'path',
+  dir: 'path',
+  directory: 'path',
+  folder: 'path',
+  cmd: 'command',
+  script: 'command',
+  shell_command: 'command',
+  contents: 'content',
+  text: 'content',
+  code: 'content',
+  file_text: 'content',
+  new_content: 'content',
+  file_content: 'content',
+  pattern: 'query',
+  search_query: 'query',
+  term: 'query',
+  keyword: 'query',
+  changes: 'edits',
+  replacements: 'edits',
+  blocks: 'edits',
+  diffs: 'edits',
+  old: 'search',
+  old_str: 'search',
+  old_string: 'search',
+  old_text: 'search',
+  original: 'search',
+  search_text: 'search',
+  find: 'search',
+  new: 'replace',
+  new_str: 'replace',
+  new_string: 'replace',
+  new_text: 'replace',
+  replacement: 'replace',
+  replace_text: 'replace',
+  prompt: 'question',
+  message: 'question',
+  choices: 'options',
+  answers: 'options',
+  suggestions: 'options',
+  default: 'recommended',
+  recommendation: 'recommended',
+  start_line: 'offset',
+  line: 'offset',
+  from_line: 'offset',
+  start: 'offset',
+  count: 'limit',
+  max_lines: 'limit',
+  num_lines: 'limit',
+  lines: 'limit',
+  max_depth: 'depth',
+  level: 'depth',
+};
+
+function renameKeys(obj: Record<string, unknown>, keep: readonly string[]): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(obj)) {
+    const lower = k.toLowerCase();
+    const key = keep.includes(lower) ? lower : (KEY_ALIASES[lower] ?? lower);
+    if (!(key in out)) out[key] = v;
+  }
+  return out;
+}
+
+const asString = (v: unknown): string | undefined => (typeof v === 'string' ? v : typeof v === 'number' ? String(v) : undefined);
+
+function asInt(v: unknown): number | undefined {
+  const n = typeof v === 'number' ? v : typeof v === 'string' && /^\s*\d+\s*$/.test(v) ? Number(v) : undefined;
+  return n !== undefined && Number.isFinite(n) ? Math.trunc(n) : undefined;
+}
+
+const asBool = (v: unknown): boolean | undefined => (typeof v === 'boolean' ? v : v === 'true' ? true : v === 'false' ? false : undefined);
+
+function asStringList(v: unknown): string[] | undefined {
+  if (Array.isArray(v)) return v.map((x) => (typeof x === 'string' ? x : typeof x === 'object' && x ? (asString((x as Record<string, unknown>).label) ?? JSON.stringify(x)) : String(x))).filter((s) => s.trim() !== '');
+  if (typeof v === 'string') return v.split(/\r?\n|\s*\|\s*/).map((s) => s.replace(/^\s*(?:[-*]|\d+[.)])\s*/, '').trim()).filter(Boolean);
+  return undefined;
+}
+
+function editBlocks(args: Record<string, unknown>): EditBlock[] | string {
+  let edits = args.edits;
+  if (typeof edits === 'string') {
+    try {
+      edits = parseLenient(edits);
+    } catch {
+      return 'edits must be a list of {"search": "...", "replace": "..."} objects.';
+    }
+  }
+  if (edits === undefined && ('search' in args || 'replace' in args)) edits = [{ search: args.search, replace: args.replace }];
+  if (edits && !Array.isArray(edits) && typeof edits === 'object') edits = [edits];
+  if (!Array.isArray(edits) || edits.length === 0) return 'edits must be a non-empty list of {"search": "...", "replace": "..."} objects.';
+  const out: EditBlock[] = [];
+  for (const [i, e] of edits.entries()) {
+    if (typeof e !== 'object' || e === null) return `Edit ${i + 1} must be an object with search and replace.`;
+    const block = renameKeys(e as Record<string, unknown>, ['search', 'replace']);
+    const search = asString(block.search);
+    const replace = asString(block.replace) ?? (block.replace === null ? '' : undefined);
+    if (search === undefined) return `Edit ${i + 1} has no search text.`;
+    if (replace === undefined) return `Edit ${i + 1} has no replace text (use "" to delete).`;
+    out.push({ search, replace });
+  }
+  return out;
+}
+
+function required(value: string | undefined, name: string, tool: string): string | undefined {
+  return value === undefined || value.trim() === '' ? `${tool} needs "${name}".` : undefined;
+}
+
+/** Repairs what can be repaired, then checks the arguments of one call. */
+export function validateCall(rawName: string, rawArgs: unknown, allowed: readonly ToolName[]): Validation {
+  const name = normalizeToolName(rawName);
+  if (!KNOWN.has(name)) return { ok: false, name: rawName, error: `There is no tool called "${rawName}". Available: ${allowed.join(', ')}.` };
+  if (!allowed.includes(name as ToolName)) {
+    return { ok: false, name, error: `${name} isn't available in this mode. Available: ${allowed.join(', ')}.` };
+  }
+
+  let parsed: unknown = rawArgs;
+  if (typeof parsed === 'string') {
+    try {
+      parsed = parseLenient(parsed);
+    } catch {
+      return { ok: false, name, error: `The arguments for ${name} aren't valid JSON. Send them as a JSON object.` };
+    }
+  }
+  if (parsed === null || parsed === undefined) parsed = {};
+  if (typeof parsed !== 'object' || Array.isArray(parsed)) return { ok: false, name, error: `The arguments for ${name} must be a JSON object.` };
+  let obj = parsed as Record<string, unknown>;
+  // {"arguments": {...}} or {"parameters": {...}} wrappers
+  for (const wrapper of ['arguments', 'parameters', 'args', 'input']) {
+    const inner = obj[wrapper];
+    if (Object.keys(obj).length <= 2 && inner && (typeof inner === 'object' || typeof inner === 'string')) {
+      try {
+        const v = typeof inner === 'string' ? parseLenient(inner) : inner;
+        if (v && typeof v === 'object' && !Array.isArray(v)) obj = v as Record<string, unknown>;
+      } catch {
+        // keep the outer object
+      }
+    }
+  }
+  const keep = name === 'search_code' ? ['search', 'regex'] : name === 'replace_in_file' ? ['search', 'replace'] : name === 'write_file' ? [] : [];
+  const a = renameKeys(obj, keep);
+  const tool = name as ToolName;
+
+  switch (tool) {
+    case 'read_file': {
+      const path = asString(a.path);
+      const error = required(path, 'path', tool);
+      if (error) return { ok: false, name, error };
+      return { ok: true, call: { name: tool, args: { path: path as string, offset: asInt(a.offset), limit: asInt(a.limit) } } };
+    }
+    case 'list_files':
+      return { ok: true, call: { name: tool, args: { path: asString(a.path), depth: asInt(a.depth) } } };
+    case 'search_code': {
+      // {"regex": "foo.*"} means a regular expression query
+      let query = asString(a.query) ?? asString(a.search);
+      let regex = asBool(a.regex);
+      if (query === undefined && typeof a.regex === 'string') {
+        query = a.regex;
+        regex = true;
+      }
+      const error = required(query, 'query', tool);
+      if (error) return { ok: false, name, error };
+      return { ok: true, call: { name: tool, args: { query: query as string, path: asString(a.path), regex } } };
+    }
+    case 'ask_user': {
+      const question = asString(a.question) ?? asString(a.content);
+      const error = required(question, 'question', tool);
+      if (error) return { ok: false, name, error };
+      const options = (asStringList(a.options) ?? []).slice(0, 4);
+      return { ok: true, call: { name: tool, args: { question: question as string, options, recommended: asString(a.recommended) } } };
+    }
+    case 'replace_in_file': {
+      const path = asString(a.path);
+      const error = required(path, 'path', tool);
+      if (error) return { ok: false, name, error };
+      const edits = editBlocks(a);
+      if (typeof edits === 'string') return { ok: false, name, error: edits };
+      return { ok: true, call: { name: tool, args: { path: path as string, edits } } };
+    }
+    case 'write_file': {
+      const path = asString(a.path);
+      const error = required(path, 'path', tool);
+      if (error) return { ok: false, name, error };
+      const content = asString(a.content);
+      if (content === undefined) return { ok: false, name, error: 'write_file needs "content" (the complete file).' };
+      return { ok: true, call: { name: tool, args: { path: path as string, content } } };
+    }
+    case 'delete_file': {
+      const path = asString(a.path);
+      const error = required(path, 'path', tool);
+      if (error) return { ok: false, name, error };
+      return { ok: true, call: { name: tool, args: { path: path as string } } };
+    }
+    case 'run_command': {
+      const command = asString(a.command);
+      const error = required(command, 'command', tool);
+      if (error) return { ok: false, name, error };
+      return { ok: true, call: { name: tool, args: { command: (command as string).trim() } } };
+    }
+  }
+}

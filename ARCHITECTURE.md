@@ -21,6 +21,7 @@ AutomCode is a VS Code coding agent that talks only to an LLM server you control
 |---|---|---|
 | Language | English only: UI, model replies, docs. No translation layer. | One string set to test; the project is public. |
 | LLM server | Any server, reached over HTTP. The API style is detected: Ollama native, OpenAI-compatible or Anthropic Messages. An optional API key is kept in VS Code SecretStorage. | The target server isn't fixed. Each of the three styles covers several servers. |
+| Several LLMs | From Phase 3b: several servers in `automcode.servers`, and a model per job (Ask, Plan, Build, summaries) with `model` as the default. One model answers at a time. | Jobs differ: a large model can plan while a fast one summarises, and local and LAN servers can be mixed. |
 | Network | localhost always. LAN hosts only when allowlisted. Public hosts only when allowlisted, over HTTPS, and with a permanent "Remote" marker. | Local by default, while still allowing your own server elsewhere, but never silently. |
 | Look | Claude-inspired look with Sans, light or dark following VS Code. Serif replies and "Follow VS Code theme" are settings. High-contrast themes always use VS Code colours. | Sans reads best in a narrow panel full of code; high-contrast users need their theme. |
 | Auto scope | Auto applies file edits inside the focus and runs allowlisted safe commands. Deletes outside the focus, `git push`, installs, network and system commands always ask. Auto resets to Manual for each new chat. | Fast loops for builds and tests, with a hard floor of safety. |
@@ -54,25 +55,28 @@ Dev dependencies are `typescript`, `esbuild`, `@types/vscode` and `@types/node`,
 ```
 AutomCode/
 ├─ src/
-│  ├─ extension.ts            activation, registrations
+│  ├─ extension.ts            activation, commands, pickers, editor hooks (diagnostics, unsaved files)
+│  ├─ settings.ts, keys.ts    settings with clamping; API keys in SecretStorage
 │  ├─ net/guard.ts            the only network door
-│  ├─ providers/              types.ts, discovery.ts, ollama.ts, openai.ts, anthropic.ts, stream.ts (NDJSON/SSE)
-│  ├─ agent/                  loop.ts, prompts.ts, tools.ts, validate.ts, toolText.ts, session.ts
-│  ├─ tools/                  readFile.ts, listFiles.ts, searchCode.ts, replaceInFile.ts, writeFile.ts, deleteFile.ts, runCommand.ts, askUser.ts
-│  ├─ edits/                  matcher.ts, diffView.ts, apply.ts, checkpoints.ts
-│  ├─ exec/                   run.ts, policy.ts
-│  ├─ context/                focus.ts, tree.ts, tokens.ts, compact.ts, memory.ts
+│  ├─ providers/              types.ts, discovery.ts, http.ts, stream.ts (NDJSON/SSE), ollama.ts, openai.ts, anthropic.ts
+│  ├─ chat/session.ts         the conversation: history, pins, Auto, approvals, checkpoints and Undo
+│  ├─ agent/                  loop.ts, prompts.ts, tools.ts, validate.ts, toolText.ts
+│  ├─ tools/execute.ts        the 8 tools: path checks, approvals, results for the model
+│  ├─ edits/                  text.ts (EOL, BOM, placeholders), matcher.ts, diff.ts, checkpoints.ts
+│  ├─ exec/                   policy.ts, run.ts
+│  ├─ context/                paths.ts (focus boundary), tree.ts (ignore-aware walker); Phase 4 adds tokens.ts, compact.ts
 │  ├─ secrets/filter.ts
-│  ├─ transcript/             writer.ts, handoff.ts, location.ts, slug.ts
-│  └─ ui/                     host side: view.ts (WebviewViewProvider), protocol.ts
+│  ├─ shared/think.ts         <think> handling, used by both sides
+│  ├─ transcript/             Phase 4: writer.ts, handoff.ts, location.ts, slug.ts
+│  └─ ui/                     view.ts (WebviewViewProvider), protocol.ts, diffDocs.ts, html.ts
 ├─ webview/
 │  ├─ main.ts                 entry, message router, state
-│  ├─ components/             header, message, toolRow, diffCard, questionCard, planCard, commandCard, composer, chips, welcome, contextLine
-│  ├─ markdown.ts, icons.ts
+│  ├─ components/             header.ts, thread.ts (messages, tool rows, cards), composer.ts (chips, modes, Auto), welcome.ts
+│  ├─ markdown.ts, icons.ts, dom.ts
 │  └─ styles/                 tokens.css, base.css, components.css
-├─ test/                      unit tests (*.test.ts)
+├─ test/                      unit and session tests (*.test.ts)
 ├─ scripts/                   mock-llm.mjs, contrast.mjs, check-network.mjs
-├─ media/                     icon.png (no SVG: vsce rejects SVG icons)
+├─ media/                     automcode.svg (activity bar); the PNG icon for the .vsix comes with Phase 5 (vsce rejects SVG icons)
 └─ .vscode/                   launch.json (F5), tasks.json (watch)
 ```
 
@@ -153,39 +157,87 @@ type StreamEvent =
 - **Stop:** `AbortController.abort()` closes the socket, which is what actually stops generation on Ollama. The UI shows "Stopped" and keeps the partial text.
 - **Timeouts:** connect timeout 10 s. `timeoutSec` (default 120) is the idle timeout between stream chunks, not a total limit.
 
+### Several servers and model roles (Phase 3b)
+Phases 2 and 3 connect one server and one model. Phase 3b adds a layer above the providers, so several servers can be connected at once and each job can use its own model. The `Provider` interface, the adapters and the neutral message history stay as they are. One model answers at a time: this is not a step towards parallel agents (section 1).
+
+```jsonc
+"automcode.servers": [
+  { "id": "local", "url": "http://127.0.0.1:11434" },
+  { "id": "gpu", "url": "http://192.168.1.20:4000", "apiStyle": "openai",
+    "models": { "vllm/Qwen/Qwen3-Coder-30B-A3B-Instruct": { "contextWindow": 65536 } } }
+],
+"automcode.model": "qwen3.5:9b",
+"automcode.models": {
+  "plan": { "server": "gpu", "model": "vllm/Qwen/Qwen3-Coder-30B-A3B-Instruct" }
+}
+```
+- **Servers** (`automcode.servers`, machine-scoped like `server.url`): each entry has an `id` and a `url`, and optionally `apiStyle`, `apiPrefix` and `models`.
+  - **`id`:** lower-case letters, digits and `-`. It names the server in the header, the model picker and the role settings.
+  - **`apiPrefix`:** the path in front of `/chat/completions`, `/models` and `/messages`; the default is `/v1`. Some servers use another one; Open WebUI, for example, serves `/api/chat/completions`.
+  - **`models`:** `contextWindow` and `temperature` per model, overriding the global settings.
+  - **Network:** the guard checks every server on its own. A server that isn't on loopback still needs its host in `network.allowedHosts`.
+- **Compatibility:** without `servers`, everything works as in Phase 3. A set `server.url` becomes one server with the id `default`. Loopback discovery keeps every server it finds instead of only the first. Their ids are the flavor (`ollama`, `lmstudio`, `llamacpp`, `openai`), plus the port when two share a flavor.
+- **Roles:** `automcode.model` stays the default model. `automcode.models` can name another model for `ask`, `plan`, `build` and `summary` (compaction and the handoff paragraph, both Phase 4).
+  - **A role is** a model name, which resolves to the first connected server that lists it. When several servers offer the name, or a server can't list its models, the role is `{ "server", "model" }`. Model IDs can contain `/` and `:`, so the server is never encoded in the name.
+  - **Scope:** roles may be set per workspace, but they can only name servers from the machine-scoped list.
+- **Registry** (`providers/registry.ts`): probes all servers in parallel, at the same moments discovery runs today. It holds one `Provider` and one model list per server, and resolves a role to `{ provider, model, options }`.
+- **Session:**
+  - `callModel` asks the registry instead of reading the single `provider` and `model`.
+  - The model is resolved once per user turn, so a Build loop never switches models.
+  - Tool support is already cached per server and model. The tool format (native, text or none) is chosen for the resolved model, and the history is rendered for that format, as `toTextConversation` does today.
+  - The context budget and trimming use the resolved model's context size.
+  - Each reply stores its server and model, for its meta line and for the Phase 4 transcript.
+- **Interface changes:**
+  - `Endpoint` gains `id` and `apiPrefix`.
+  - `Provider` gains an optional `loadedInfo?(model)`, which only Ollama implements (`/api/ps`). It replaces the `instanceof OllamaProvider` check in the session.
+  - `chat()` stays unchanged.
+- **Fallback:** if a role's server is down or its model is gone, the turn uses the default model and a notice row says so. If the default is unavailable too, the "no server" card appears (section 20.2).
+- **UI:**
+  - The header shows the server and model of the current mode, including the Remote marker, and changes with the mode.
+  - The model picker groups the models by server and sets the default. A model with a role carries the role's name.
+  - A reply from a model other than the default names that model in its meta line.
+  - "Set API Key" asks which server when several are configured. Keys stay stored per base URL, so renaming an `id` keeps them.
+- **Cloud models** are refused on every server. A gateway that forwards requests to a cloud API is the server's own behaviour, which the guard can't see (section 7).
+- **Not in Phase 3b:** several models answering in parallel, automatic routing by task, and load balancing or failover between servers for one role.
+
 ## 9. Agent loop (`agent/loop.ts`)
-- **Iterations:** at most `agent.maxIterations` (default 25) model calls per user turn. At the limit, a question card offers "Continue" or "Stop here".
+- **Iterations:** at most `agent.maxIterations` (default 25) model calls per user turn. At the limit, a pause card offers "Continue" or "Stop".
 - **Validation:**
   - Every tool call is checked against its schema.
-  - Lenient repairs come first: strip code fences, parse stringified `arguments`, drop trailing commas, map common key aliases (for example `file` → `path`).
+  - Lenient repairs come first: strip code fences, parse stringified `arguments`, drop trailing commas, and map common aliases for tool names (`readfile` → `read_file`) and keys (`file_path` → `path`, `old_string` → `search`).
   - Anything still invalid is sent back as an error tool result.
-- **Retries:** malformed calls and failed edits get **at most 2 automatic correction retries** per problem. After that the loop stops and shows a question card asking the user how to proceed. The counter resets after a successful call.
-- **Repetition:** 3 identical calls in a row (same name and same normalised arguments) pause the loop with a question card.
+- **Failures:** the model sees each error and can correct itself. After **3 failed calls in a row** (invalid calls, failed edits, tool errors) a pause card shows the last problem and offers "Continue" or "Stop". A successful call, or Continue, resets the count.
+- **Repetition:** 3 identical calls in a row (same name and same normalised arguments) show the pause card.
 - **Prose without a tool call** in Build mode, when the reply announces work ("I will now…"): one nudge, then hand back to the user.
+- **Rejections end the turn:** when you reject an edit, a delete or a command, the model isn't called again. The other calls of the same reply are answered with "Not run: …", so the history stays valid. Denying access outside the focus or to a sensitive file only fails that call, and the loop goes on.
 - **Thinking:** `<think>` blocks are stripped from the visible answer and from the history. The server's think option is used where it exists.
 - **System message:** exactly one, always first. Project memory and the focus summary are part of it.
+- **Tool support** is read from the server (Ollama `/api/show` capabilities) and cached per server and model. A server that answers a request with tools with HTTP 400 "does not support tools" marks the model, and the request is repeated without native tools.
+- **Without native tools** AutomCode only chats, and the composer says why. With `agent.textToolFallback` on, it uses the text format below instead.
 - **Text tool fallback** (`toolText.ts`), off by default:
   - **Prompt:** the tools are described in the system prompt.
   - **Call format:** the model answers with one fenced block, ```` ```tool {"name": "...", "arguments": {...}} ``` ````.
-  - **Parsing:** the block is parsed after the stream ends.
+  - **Results** go back as user messages that start with `[Result of NAME]`.
+  - **Parsing:** the block is parsed after the stream ends. A model with native tools that writes such a block anyway is parsed the same way.
 
 ## 10. Tools
 | Tool | Ask | Plan | Build | Manual | Auto |
 |---|---|---|---|---|---|
 | `read_file(path, offset?, limit?)` | ✓ | ✓ | ✓ | no prompt inside the focus | no prompt inside the focus |
-| `list_files(path, depth?)` | ✓ | ✓ | ✓ | no prompt inside the focus | no prompt inside the focus |
+| `list_files(path, depth? 1–4, default 2)` | ✓ | ✓ | ✓ | no prompt inside the focus | no prompt inside the focus |
 | `search_code(query, path?, regex?)` | ✓ | ✓ | ✓ | no prompt inside the focus | no prompt inside the focus |
 | `ask_user(question, options[], recommended?)` | ✓ | ✓ | ✓ | question card | question card |
 | `replace_in_file(path, edits[{search, replace}])` | – | – | ✓ | diff card | applied, with checkpoint |
 | `write_file(path, content)` | – | – | ✓ | diff card | applied, with checkpoint |
 | `delete_file(path)` | – | – | ✓ | confirm card | applied, with checkpoint |
-| `run_command(command)` | – | – | ✓ | command card | runs if safe (section 12), otherwise card |
+| `run_command(command)` | – | – | ✓ | command card | runs if safe and `auto.scope` includes commands (section 12), otherwise card |
 
 - **Outside the focus:** every access outside the focus asks first, in every mode (section 14).
+- **Always a card, even in Auto:** writes and deletes outside the focus or on sensitive files (section 15). A file with unsaved changes in an editor first gets the unsaved card (section 13).
 - **Read limits:**
-  - `read_file` returns at most 400 lines per call, with a note on how to read more.
-  - `search_code` returns at most 50 hits.
-  - `run_command` returns the last 64 KB of output.
+  - `read_file` returns at most 400 lines per call, with a note on how to read more. Files over 20 MB are refused.
+  - `search_code` returns at most 50 hits and skips files over 1 MB.
+  - `run_command` returns the last 64 KB of output and is stopped after 10 minutes.
 
 ## 11. Modes
 - **Ask:**
@@ -193,11 +245,11 @@ type StreamEvent =
   - Never edits.
 - **Plan:**
   - Reads and asks questions, then writes a plan as Markdown: goal, steps, files, risks.
-  - The plan ends in a **plan card** with "Build this plan" (switches to Build with the plan pinned as context) and "Keep planning".
+  - A reply that looks like a plan (numbered steps or a "Steps" heading) ends in a **plan card** with "Build this plan" and "Keep planning". Build switches the composer to Build and sends "Build the plan above.", so the plan is the latest thing in the conversation.
 - **Build:**
   - All tools.
   - The system prompt requires `ask_user` whenever the goal, the target files or the expected behaviour is unclear. It should not build on guesses.
-  - The first turn in a pinned folder the model hasn't seen yet starts with `list_files`.
+  - The model starts from the tree of each pinned folder in the system prompt (section 14), so it doesn't need a `list_files` call to find its way.
 - **Question cards:**
   - 2–4 options, one optionally marked "Recommended".
   - A free-text line ("Something else…").
@@ -208,12 +260,14 @@ type StreamEvent =
 - **Auto:**
   - **Where:** set by the composer toggle and shown with an accent outline and an "Auto" label.
   - **Edits:** file edits and deletes inside the focus are applied directly. Each one gets a checkpoint and an Undo link.
-  - **Commands** run without asking only if `policy.ts` classifies them as safe, which requires all of:
-    1. **Shape:** none of `;` `&&` `||` `|` `>` `<` `` ` `` `$(` `@(`, a leading `&` (PowerShell call operator), or a newline.
-    2. **Allowlist:** the command starts with an entry in `auto.safeCommands`, matched on whole words and case-insensitively.
-    3. **Denylist:** it matches no entry in `auto.deniedCommands`. A deny match always wins.
-    4. **Paths:** no path argument points outside the focus.
+  - **Commands** run without asking only if `auto.scope` is `editsAndSafeCommands` and `policy.ts` classifies them as safe, which requires all of:
+    1. **Shape:** none of `;` `|` `<` `>` `` ` `` `&` `$` `{` `}`, `@(` or a line break. This covers chaining, pipes, redirection, the call operator, variables and subexpressions, and script blocks.
+    2. **Words:** the command is split like a shell would split it. Quotes group text inside a word, so `--format="%h %s"` is one word.
+    3. **Allowlist:** the command starts with an entry in `auto.safeCommands`, matched on whole words and case-insensitively.
+    4. **Denylist:** no entry in `auto.deniedCommands` appears anywhere in the command as whole words. A deny match wins, unless a longer allowlist entry covers it: `npx` is denied, but the allowlisted `npx tsc --noEmit` runs.
+    5. **Arguments:** every argument that looks like a path, including the value in `--out=x` or `-Path:x`, must stay inside the focus. URLs, `~`, sensitive files (section 15) and PowerShell drives or providers (`Env:`, `HKLM:`, `Cert:`, `Microsoft.PowerShell.Core\Registry::…`) always ask.
   - **Reset:** Auto is reset to Manual for each new chat and after a window reload.
+  - **Scope of the settings:** `auto.scope`, `auto.safeCommands`, `auto.deniedCommands` and `exec.shell` are machine-scoped, so a workspace can't widen what runs by itself.
 - **Default safe commands:**
   - git: `git status`, `git diff`, `git log`, `git show`, `git branch --list`, `git rev-parse`.
   - File listing and reading: `dir`, `ls`, `Get-ChildItem`, `Get-Content`, `type`, `Select-String`.
@@ -222,81 +276,90 @@ type StreamEvent =
   - Version checks: `node --version`, `npm --version`, `python --version`.
 - **Always ask (default deny list):**
   - git: `git push`, `git reset`, `git clean`, `git checkout --`, `git rebase`, `git branch -d/-D`.
-  - Deleting: `rm`, `del`, `erase`, `rd`, `rmdir`, `Remove-Item`.
-  - Package managers: `npm install`, `npm i`, `npm uninstall`, `npm publish`, `npx` (other than the allowlisted entry), `pip`, `winget`, `choco`, `scoop`.
+  - Deleting: `rm`, `del`, `erase`, `rd`, `rmdir`, `Remove-Item`, `ri`.
+  - Package managers: `npm install`, `npm i`, `npm ci`, `npm uninstall`, `npm publish`, `npx` (other than the allowlisted entry), `pip`, `winget`, `choco`, `scoop`.
   - Network: `curl`, `wget`, `Invoke-WebRequest`, `Invoke-RestMethod`, `iwr`, `irm`, `ssh`, `scp`.
-  - System changes: `Set-ExecutionPolicy`, `reg`, `sc`, `net`, `netsh`, `schtasks`, `Start-Process`, `runas`, `shutdown`, `Restart-Computer`, `format`, `diskpart`, `icacls`, `takeown`.
+  - System changes: `Set-ExecutionPolicy`, `reg`, `sc`, `net`, `netsh`, `schtasks`, `Start-Process`, `saps`, `runas`, `shutdown`, `Restart-Computer`, `Stop-Computer`, `format`, `diskpart`, `icacls`, `takeown`.
+  - Running arbitrary text: `Invoke-Expression`, `iex`.
 - **Caveat:** `npm run …` executes the project's own scripts, so it is only as safe as those scripts. The setting's description says so.
 - **Running commands** (`exec/run.ts`):
-  - **Shell:** `child_process.spawn('powershell.exe', ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', cmd])`, or `pwsh` if configured. The working directory is the focus root.
-  - **Output:** stdout and stderr are captured together with the exit code and shown in the step details.
-  - **Stop:** `taskkill /PID <pid> /T /F`.
+  - **Shell:** `powershell.exe -NoLogo -NoProfile -NonInteractive -EncodedCommand <base64>`, or `pwsh` if configured. The encoded script switches the output to UTF-8, runs the command and exits with the command's own exit code. Encoding the command means no quoting layer sits between AutomCode and PowerShell.
+  - **Working directory:** the first workspace folder (the project root). The command card shows it.
+  - **Output:** stdout and stderr are captured together with the exit code, masked (section 15) and shown in the step details. The model gets the last 64 KB.
+  - **Stop and timeout:** `taskkill /PID <pid> /T /F` ends the whole process tree, on Stop or after 10 minutes.
   - **Why not the terminal API:** shell integration isn't available for Windows PowerShell 5.1, and the exit code can be undefined.
 
 ## 13. Edits, diff view and checkpoints
 - **Matching** (`edits/matcher.ts`):
   - Normalise line endings to `\n`.
   - Try an exact match first, then a whitespace-insensitive match (line by line, ignoring indentation and trailing spaces).
+  - **Re-indenting:** when only the whitespace-insensitive match finds the block, the replacement is re-indented. Each indent of the search text maps to the indent found in the file. Indents that only the replacement uses follow the same offset or ratio, with tabs when the file uses tabs.
   - The match must be unique.
   - All blocks of one call are applied, or none of them.
   - On failure the model gets the closest region with line numbers, or the list of ambiguous locations.
-- **Placeholder guard:** `write_file` on an existing file is rejected if the content contains placeholder lines such as `// ... rest of file`, `(unchanged)` or `... existing code ...`.
-- **Diff view** (`edits/diffView.ts`):
-  - `vscode.diff(automcode-orig:…, automcode-proposed:…)`. Both sides are read-only virtual documents, so an accidental save can't accept anything.
-  - The editor title bar of the proposed document carries **Apply** and **Reject**, and so does the diff card in the chat.
-- **Apply** (`edits/apply.ts`):
-  - **How:** a `WorkspaceEdit` followed by a save, so open editors stay in sync.
-  - **Unsaved changes:** if the target has unsaved changes, the user is asked first.
+- **Placeholder guard:** a replacement or a whole file is rejected if it adds placeholder lines such as `// ... rest of file`, `(unchanged)` or `... existing code ...` that weren't there before. Such lines would delete code.
+- **Diff view** (`ui/diffDocs.ts`):
+  - `vscode.diff` between two read-only virtual documents, so an accidental save can't accept anything.
+  - **Pending change:** the right side uses the `automcode-proposed` scheme. Only that scheme gets **Apply** and **Reject** in the editor title bar, next to the same buttons on the card in the chat.
+  - **Decided change:** "Open diff" on a finished row uses the `automcode-applied` scheme, which has no buttons.
+  - Deciding on the card closes an open diff tab for that change.
+- **Apply** (`tools/execute.ts`):
+  - **How:** after the checkpoint, the file is written with `fs`. VS Code reloads open editors that have no unsaved changes.
+  - **Unsaved changes:** if the target is dirty in an editor, an unsaved card offers "Save and go on" or "Cancel" first, so neither your typing nor the change is lost.
   - **Preserved:** the file's line endings (CRLF or LF), BOM and final newline.
-  - **Diagnostics:** about 1 s later, only *new* Error diagnostics for the file (at most 20) are added to the tool result.
+  - **Diagnostics:** after the write, AutomCode waits until the file's diagnostics have been quiet for 300 ms (at most 1.5 s). Only *new* Error diagnostics (at most 20) are added to the tool result.
 - **Checkpoints** (`edits/checkpoints.ts`):
-  - **Pre-image:** before each applied change, `{path, existed, contentBase64, eol}` is written to `globalStorageUri/checkpoints/<session>/<step>.json`.
-  - **Undo:** works per step (the Undo link on the card or row) and through `/undo` for the last step. If the file changed again since then, the diff is shown and the user confirms.
-  - **What isn't covered:** changes made by shell commands, which the command card states.
+  - **Pre-image:** before each applied change, `{path, existed, before, after, time}` is written to `globalStorageUri/checkpoints/<session>/<step>.json`. `before` holds the old bytes in base64 (so line endings and BOM come back exactly), and `after` is a hash of the written bytes, which tells Undo whether the file changed since.
+  - **Undo:** works per step (the Undo link on the row) and through "AutomCode: Undo Last Change". A created file is removed again; a deleted file comes back. If the file changed again since then, a dialog asks before the later changes are lost.
+  - **What isn't covered:** changes made by shell commands.
   - **Retention:** 20 sessions or 14 days, pruned on activation.
   - **Location:** never inside the workspace or a synced folder.
 
 ## 14. Focus and context
 - **Pinning:**
-  - `@` in the composer, which opens a fuzzy picker over the walker's file list.
-  - The pin button in the composer.
-  - Explorer right-click "AutomCode: Add to Chat", with multi-select.
-  - Drag and drop, best effort only: it needs Shift and is unreliable since VS Code 1.140.
-- **Chips** sit inside the composer card. Each shows a type icon, the name (folders with a trailing `/`), about the token count and a ×.
-- **Header badge:** `Focus: src/ (+1)`. Clicking it lists the pins.
-- **Boundary** (`context/focus.ts`):
+  - The `@` button in the composer, or `@` typed at the start of a word. Both open a multi-select Quick Pick over the project's files and folders (ignore-aware, up to 5,000 entries); the typed `@` is removed once something is pinned.
+  - "AutomCode: Add to Chat" in the Explorer, editor tab and editor context menus, with multi-select.
+  - "Pin files or folders" on the welcome view.
+  - Drag and drop is not built: it needs Shift and is unreliable since VS Code 1.140 (section 23).
+- **Chips** sit inside the composer card. Each shows a type icon, the name (folders with a trailing `/`), about the token count and a ×. Clicking a chip opens the file.
+- **Header badge:** a pin icon with the first pin and "+N" for the rest, hidden while nothing is pinned. Clicking it opens a Quick Pick with the pins, "Pin files or folders…" and "Unpin all".
+- **Pins and Auto across chats:** pins stay when you start a new chat; Auto goes back to Manual.
+- **Boundary** (`context/paths.ts`):
   - **With pins:** the pinned folders and files are the boundary.
   - **Without pins:** the workspace folders are.
-  - **Access outside the boundary** shows a card with "Allow once", "Add to focus" and "Deny". Outside the workspace it always asks, even in Auto.
+  - **Access outside the boundary** shows a card with "Allow once", "Add to focus" and "Deny". Outside the workspace it always asks, even in Auto. "Allow once" covers that one call. "Add to focus" with nothing pinned pins the workspace folders first, so the boundary only grows.
   - **Path normalisation:**
     - Paths are resolved against the focus root.
     - Existing paths are compared after `fs.realpath.native`, which resolves junctions, symlinks and 8.3 short names.
     - Comparison is case-insensitive on Windows, with a trailing separator.
   - **Rejected paths:** `\\?\` and `\\.\` device paths, UNC paths (unless the root itself is UNC), alternate data streams (`file:stream`), and reserved names (`CON`, `NUL`, …).
-- **Tree first** (`context/tree.ts`):
-  - **What a pinned folder adds:** a tree of up to 4 levels deep and at most 400 entries; the rest is summarised as "… 37 more files". File contents are read later, on demand.
+- **Tree first** (`context/tree.ts`), in the system prompt of every turn with tools:
+  - **A pinned folder** adds a tree of up to 4 levels and at most 400 entries; the rest is summarised as "… 37 more entries". File contents are read later, on demand.
+  - **A pinned file** adds its first 400 lines, masked (section 15). A pinned sensitive file adds only its name; the model has to read it, and you decide.
+  - **Nothing pinned:** each workspace folder (at most 3) adds a tree of 2 levels and at most 150 entries.
+  - **Cap:** the focus part of the prompt is cut at 40,000 characters.
   - **Ignore rules:** `.gitignore` (root and nested), `.automcodeignore` and `files.exclude`.
   - **Always skipped:** `node_modules`, `.git`, `dist`, `out`, `build`, `coverage`, `bin`, `obj`, `.venv`, `__pycache__` and `*.min.*`.
   - **Binary files** (a NUL byte in the first 8 KB) are listed but never read.
-  - **Files over 1 MB** are only readable in ranges.
-- **Budget** (`context/tokens.ts`):
+- **Budget** (`context/tokens.ts`, Phase 4):
   - **Context size:** the server-reported value, or the `contextWindow` setting.
   - **Token counts:** estimated at characters / 4 and corrected with the server's usage numbers.
-  - **Deterministic trimming first:** tool outputs older than the last 3 turns are replaced by one line, such as `[read_file src/a.ts · 142 lines · removed to save space]`.
+  - **Deterministic trimming first** (built in Phase 3): tool outputs from before the last 3 user turns are replaced by one line, such as `[Read src/a.ts · 142 lines · output removed to save space]`.
 - **Context line:** a thin line above the composer. The fill colour is the accent, and the warn colour from 90 %. From 70 % a "Compact" link appears.
 - **Compaction** (`context/compact.ts`, also `/compact`):
   - The LLM summarises the older turns, and the summary replaces them in the model context.
   - The last 2 turns stay verbatim, and the pins are listed again.
   - The transcript keeps everything and marks the point.
   - It runs automatically at 85 %.
-- **Project memory:** `AUTOMCODE.md` in the focus root (or the workspace root) is loaded into the system prompt, the first 200 lines only. The header tooltip says when it is loaded.
+- **Project memory:** `AUTOMCODE.md` in a pinned folder (or the workspace root) is loaded into the system prompt, the first 200 lines only, masked. From Phase 4 the context line's tooltip says when it is loaded.
 
 ## 15. Secret protection (`secrets/filter.ts`)
 - **Sensitive files by name:**
   - `.env` and `.env.*`, except `*.example` and `*.sample`.
   - `*.pem`, `*.key`, `*.pfx`, `*.p12`, `id_rsa*`, `id_ed25519*`.
   - `credentials*.json`, `secrets.*`, `.npmrc`, `.netrc`, `*.kdbx`.
-- **Reading a sensitive file:** a read returns "sensitive file, ask the user" to the model, and the UI shows a card with "Send masked" and "Don't send". Values are always masked.
+- **Reading a sensitive file:** a card asks "Share .env with the model?" with "Share" and "Skip". Values that look like secrets are masked either way. "Skip" tells the model that you chose not to share the file.
+- **Writing, deleting or naming one:** edits and deletes of sensitive files always get a card, even in Auto, and a command that names one is never safe (section 12).
 - **Content rules**, applied to every file excerpt, search hit and command output before it reaches the model, and to everything written to a transcript:
   - Private-key blocks (`-----BEGIN … PRIVATE KEY-----`).
   - Token formats: `AKIA…`, `ghp_` / `gho_` / `ghs_` / `github_pat_`, `sk-…`, `xox[abprs]-…`, `AIza…`, JWTs (`eyJ….eyJ….…`).
@@ -361,7 +424,9 @@ type StreamEvent =
 |---|---|---|
 | `server.url` | `""` | Empty = auto-discover on loopback |
 | `server.apiStyle` | `auto` | `auto`, `ollama`, `openai` or `anthropic` |
-| `model` | `""` | Empty = first model with tool support |
+| `servers` | `[]` | Phase 3b: several servers, each `{id, url, apiStyle?, apiPrefix?, models?}` (section 8) |
+| `model` | `""` | Empty = first model with tool support. From Phase 3b, the default for every role |
+| `models` | `{}` | Phase 3b: a model per role: `ask`, `plan`, `build`, `summary` (section 8) |
 | `contextWindow` | `32768` | Requested context (sent as `num_ctx` to Ollama) |
 | `temperature` | `0.2` | |
 | `timeoutSec` | `120` | Idle timeout between stream chunks |
@@ -376,19 +441,21 @@ type StreamEvent =
 | `agent.maxIterations` | `25` | Model calls per user turn |
 | `agent.textToolFallback` | `false` | Text tool format for models without native tools |
 
-**Machine scope:** `server.url`, `server.apiStyle` and `network.allowedHosts` are declared with `"scope": "machine"`, so only user settings count. A workspace's `.vscode/settings.json` can't point AutomCode at another server or widen the allowlist.
+**Machine scope:** `server.url`, `server.apiStyle`, `network.allowedHosts`, `auto.scope`, `auto.safeCommands`, `auto.deniedCommands` and `exec.shell` are declared with `"scope": "machine"`, so only user settings count. A workspace's `.vscode/settings.json` can't point AutomCode at another server, widen the allowlist or make more commands run by themselves.
+
+**Untrusted workspaces:** AutomCode chats, but the tools stay off until you trust the workspace. The same applies when no folder is open.
 
 **Commands:**
 - AutomCode: New Chat
-- AutomCode: Add to Chat (Explorer and editor context menus)
-- AutomCode: Open Transcript
-- AutomCode: Create Handoff
+- AutomCode: Add to Chat (Explorer, editor tab and editor context menus)
 - AutomCode: Undo Last Change
-- AutomCode: Compact Context
+- AutomCode: Apply Change / Reject Change (title bar of a pending diff)
 - AutomCode: Select Model
+- AutomCode: Find LLM Server
 - AutomCode: Set API Key / Clear API Key
+- Phase 4: Open Transcript, Create Handoff, Compact Context
 
-**Slash commands in the composer:** `/compact`, `/new`, `/undo` and `/handoff`.
+**Slash commands in the composer** (Phase 4): `/compact`, `/new`, `/undo` and `/handoff`.
 
 ## 18. Webview
 - **CSP:** `default-src 'none'; script-src 'nonce-<random>'; style-src ${webview.cspSource}; img-src ${webview.cspSource} data:; font-src 'none';`
@@ -396,14 +463,17 @@ type StreamEvent =
   - Styles come only from bundled CSS files. Dynamic values are set through CSSOM (`el.style.setProperty`), which CSP allows.
 - **Local resources:** `localResourceRoots` = `[media, dist]`. Assets are local only: no CDN, no web fonts, no remote images.
 - **State:**
-  - **Persistence:** `vscode.setState` keeps the draft, scroll position and collapsed rows. `retainContextWhenHidden` is not used.
-  - **Source of truth:** the extension host holds the session. On `ready` it sends a full snapshot.
+  - **Persistence:** `vscode.setState` keeps only the mode and the draft. `retainContextWhenHidden` is not used.
+  - **Source of truth:** the extension host holds the session: the thread, the pins, Auto and every open card. On `ready` it sends a full snapshot, so hiding and showing the view loses nothing.
 - **Markdown:**
   - `marked` with HTML tokens escaped, and `highlight.js` for code blocks.
   - Every code block has a Copy button; copying goes through the host's clipboard API.
   - Links render as text buttons. Opening one goes through the host, and external URLs need confirmation.
-- **Messages from webview to host:** `ready`, `send {text, mode}`, `stop`, `setMode`, `setAuto`, `pinRequest`, `pinRemove`, `answer {cardId, optionId | text}`, `approve {stepId}`, `reject {stepId, feedback?}`, `openDiff {stepId}`, `undo {stepId}`, `compact`, `newChat`, `openTranscript`, `createHandoff`, `copy {text}`, `openLink {url}`, `selectModel`.
-- **Messages from host to webview:** `snapshot`, `status {connection, model, endpointKind, host, contextUsed, contextMax, focus}`, `messageStart / messageDelta / messageEnd`, `step {id, kind, title, meta, status, details?}`, `card {id, type, …}`, `chips`, `notice`, `error`.
+- **Messages** are typed in `src/ui/protocol.ts`, which both sides import:
+  - **Webview to host:** `ready`, `send {text, mode}`, `stop`, `retry`, `newChat`, `decide {id, choice, text?}`, `undo {id}`, `openDiff {id}`, `openFile {path}`, `setAuto`, `pickFiles`, `unpin {path}`, `showFocus`, `selectModel`, `findServer`, `openSettings`, `copy {text}`, `openLink {url}`.
+  - **Host to webview:** `snapshot`, `status`, `appearance`, `itemAdd`, `itemUpdate`, `itemDelta`, `itemRemove`, `busy`, `cleared`, `pins`, `auto`, `mode`, `toolsNote`.
+  - **Thread items:** user and assistant messages, tool rows (with the card they wait for), plan and pause cards, and notice lines.
+- **Decisions are checked on the host:** `decide` must name an open card and one of the choices that card offers (`CHOICES` in `protocol.ts`). Anything else is ignored, and Stop answers every open card with "stop". `openFile` only opens a path that a tool row or a pin shows.
 
 ## 19. Design system
 ### 19.1 Tokens (`webview/styles/tokens.css`)
@@ -551,7 +621,7 @@ body.vscode-high-contrast-light {
 ### 20.1 Main view
 ```
 ┌──────────────────────────────────────────────┐
-│ ● Local · qwen3.5:9b    ◎ Focus: src/ (+1)   │  header: status, focus badge
+│ ● Local · qwen3.5:9b          ◎ src/ +1      │  header: status, focus badge
 │                              ▤   ⇢   ＋      │  Transcript · Handoff · New chat
 ├──────────────────────────────────────────────┤
 │                                              │
@@ -585,13 +655,15 @@ body.vscode-high-contrast-light {
   - About 36 px high.
   - Status dot: success when local, warn with "▲ Remote · host" when remote, faint when disconnected.
   - Clicking the status opens the model picker. The actions are icon buttons with tooltips and aria-labels.
-- **Tool row states:**
-  - Running: pulsing dot.
-  - Waiting for you: accent dot.
-  - Done: no dot.
-  - Failed: danger icon.
-  - Masked secrets: a lock and "2 masked".
-  - Clicking a row opens its details (arguments, output in mono, at most 240 px high with scroll).
+- **Tool rows:** a chevron (only when there are details), the tool's icon, the title and a quiet meta, with row actions on the right (Open file, Open diff, Undo).
+  - Running: the icon pulses in the accent colour; a running command also says "running…".
+  - Waiting for you: an accent icon, "waiting for you" in accent text, and the card below the row.
+  - Done: a muted icon.
+  - Failed: a danger icon and meta.
+  - Rejected, stopped and undone: a muted title; undone is also struck through.
+  - Masked secrets: a lock and "2 secrets masked".
+  - Clicking a row opens its details (output or error in mono, at most 240 px high with scroll).
+  - **Narrow sidebar:** the meta gives way first and ends in "…", with the full text in its tooltip, so the title stays readable.
 - **Auto on:** the toggle gets an accent outline and accent text, and the composer border becomes `--accent-soft`.
 - **Send ↔ Stop:** a round 28 px accent button with an up-arrow, which becomes a square icon while a reply runs.
 
@@ -620,7 +692,7 @@ body.vscode-high-contrast-light {
 
 **When the server has no usable model,** a "No model to use" card offers "Choose model" and "Search again". If the server offers cloud models, a quiet line under the quick actions says how many were hidden.
 
-**Phase 2** shows three quick actions: Explain code (Ask), Plan a feature (Plan) and Write code (Build). Each prefills the composer and selects its mode. "Pin project folder" arrives with Phase 3, and "Open last transcript" with Phase 4.
+**Phase 2** shows three quick actions: Explain code (Ask), Plan a feature (Plan) and Write code (Build). Each prefills the composer and selects its mode. Phase 3 adds "Pin files or folders" as the first row, and "Open last transcript" arrives with Phase 4.
 
 ### 20.3 Cards
 ```
@@ -642,22 +714,28 @@ Plan card                                    Applied change (in place of the dif
 ```
 - **Cards:** `--surface-1`, a 1 px `--border` and `--radius-lg`.
 - **Buttons:** the primary action uses the accent fill; secondary actions are text buttons.
-- **Width:** never more than 3 buttons per row, and labels never wrap.
+- **Width:** never more than 3 buttons per row, and labels never wrap. In a narrow sidebar the buttons move to a second line.
+- **Built in Phase 3:** edit (with a diff preview), delete, command, outside the focus, sensitive file, unsaved file, question, plan and pause cards. An applied change keeps its row with Open diff and Undo, instead of a separate "Applied" line.
 
 ## 21. Testing
 - **Unit tests** (`node:test`, no VS Code needed):
   - Network: guard classification and redirects, plus the source scan for network calls.
-  - Commands: the policy, including shape checks, allow/deny and paths.
-  - Edits: the matcher (exact, whitespace, ambiguous, CRLF files) and the placeholder guard.
+  - Commands: the policy (shape checks, quoting, allow/deny, paths, URLs, PowerShell drives), with a regression test for every bypass found so far, and the runner (exit codes, UTF-8 output, Stop).
+  - Edits: the matcher (exact, whitespace, ambiguous, CRLF files, re-indenting with spaces and tabs), the placeholder guard, EOL and BOM, and checkpoints.
   - Secrets: the filter, with true and false positives.
-  - Naming: slug and file collisions.
   - Paths, Windows cases: case, junctions, UNC, ADS, `..`, reserved names.
-  - Parsing: NDJSON and SSE with split chunks, and tool-call repair and validation.
-  - Context: token budget and trimming.
+  - Parsing: NDJSON and SSE with split chunks, tool calls in each API style, and tool-call repair and validation.
+  - Context: the walker with ignore rules, tree rendering, and history trimming (the token budget follows in Phase 4).
+  - Manifest: settings defaults equal the code's defaults, security settings are machine-scoped, and every command is registered with the right `when` clauses.
+  - Naming (Phase 4): slug and file collisions.
+  - Servers and roles (Phase 3b): parsing `servers` and the id rules, resolving roles and the fallback, the `server.url` compatibility and `apiPrefix`.
+- **Session tests** drive the real session, agent loop and tools against the mock LLM in a temporary project. They cover the Phase 3 acceptance flows: an edit waits for Apply, keeps CRLF and is undone; a rejected edit leaves the file untouched; Auto runs `npm test` but asks for `git push`. They also cover outside access, sensitive files, unsaved editors, questions, the plan card, the guards and every tool format.
 - **Mock LLM** (`scripts/mock-llm.mjs`):
   - Speaks Ollama native, OpenAI SSE and Anthropic Messages SSE on loopback (`npm run mock`, port 11434).
   - A word in the last user message picks the scenario. Phase 2 has: `slow` (for the Stop test), `stall` (idle timeout), `fail` (connection dropped), `error` (HTTP 500), `flaky` (fails once, then works on Retry) and `think` (a `<think>` block). The model list includes a cloud model, which must be refused.
-  - Phase 3 adds a tool call, malformed tool JSON and a repetition loop.
+  - **Phase 3 agent script:** each line of the last user message is one directive, and the mock answers with the matching tool call in the style of the request (native in each of the three API styles, or a ```` ```tool ```` block in the text format): `read`, `edit`, `create`, `delete`, `run <command>`, `list`, `search`, `ask`, `outside`, `secret`, `badjson`, `loop`, `announce` and `sneaky`. The table is in the file's header comment.
+  - **A model without tools:** `mock-notools:1b` has no `tools` capability, and a request with tools for it gets HTTP 400 "does not support tools", as real servers answer.
+  - Phase 3b runs two instances on different ports (`--port`), so one test can use two servers.
   - Development and tests run against it until a real endpoint is available.
 - **Contrast:** `scripts/contrast.mjs` checks every token pair against the targets in section 19.1.
 - **Network scan:** `scripts/check-network.mjs` fails if any file in `src/` or `webview/` other than `net/guard.ts` opens a connection.
@@ -670,6 +748,7 @@ Plan card                                    Applied change (in place of the dif
 | 1 | Research, design, architecture (this document) | Docs reviewed, open questions answered |
 | 2 | Extension skeleton, CSP, network guard and its test, the full design system (light/dark, welcome, composer), discovery, streaming chat, Stop, the 3 modes, mock LLM | Live chat in the F5 window against a real endpoint; the look matches section 20 in light and dark |
 | 3 | Pinning and chips, tree-first context, the 8 tools, tool rows, diff view, checkpoints and Undo, Manual ↔ Auto with the command policy, question and plan cards | A safe change in a test project: diff, apply, undo; Auto runs `npm test` but asks for `git push` |
+| 3b | Several servers (`automcode.servers`), a model per role, the server registry, context size and temperature per model, `apiPrefix`, the model picker grouped by server (section 8) | With two servers (two mock instances), Plan replies come from one and Build replies from the other, and the header and reply meta say which; an existing `server.url` setup works unchanged; all tests green |
 | 4 | Transcript writer with the secret filter, the fixed-folder setting, the Transcript and Handoff actions, the context line and `/compact` | A complete transcript and a condensed handoff in the right place, with secrets masked |
 | 5 | Hardening: server off, bad tool JSON, large folders, Windows paths, contrast check, `.vsix` packaging, install and usage guide | All tests green; the `.vsix` installs into a clean VS Code profile |
 
@@ -684,10 +763,36 @@ Plan card                                    Applied change (in place of the dif
 - The model picker lists every local model, because tool support only matters once tools exist.
 - The Ollama context check (smaller context than requested, partial GPU offload) writes to the AutomCode output channel. The sidebar shows it with the context line in Phase 4.
 
+### Phase 3 status
+**Built:**
+- Pinning with `@`, the "Add to Chat" menus, chips and the focus badge; tree-first context; `AUTOMCODE.md`.
+- The 8 tools, called natively in all three API styles, with the text format as an opt-in fallback.
+- Tool rows and all cards (section 20.3), the diff editor with Apply and Reject, checkpoints and Undo.
+- Manual ↔ Auto with the command policy and the PowerShell runner.
+- The loop guards: iteration limit, failures in a row, repeated calls, the Build nudge, the plan card.
+
+**Acceptance:** the two acceptance flows run as session tests against the mock server: diff, apply and undo; Auto runs `npm test` but asks for `git push`. The run in the F5 window against a real endpoint is still open, because the endpoint isn't chosen yet.
+
+**Found by the tests and fixed:**
+- Three ways past the command policy in Auto: quotes in the middle of a word (`git diff --output="../../x"`), PowerShell's colon syntax (`Get-Content -Path:..\..\x`) and PowerShell drives (`Get-ChildItem Env:`). All three now ask, and each has a regression test.
+- Re-indenting moved every replacement line by the first line's offset, so nested lines came out wrong.
+
+**Decisions made while building:**
+- Files are written with `fs` after a checkpoint, not through a `WorkspaceEdit`. A dirty editor gets the unsaved card first (section 13).
+- Commands run in the project root, not in the pinned folder: build and test scripts expect the root.
+- Rejecting an edit, a delete or a command ends the turn. Denying outside access or a sensitive file doesn't (section 9).
+- "Allow once" covers one call. Reading and then editing a file outside the focus asks for each call, and the edit still shows its card; "Add to focus" avoids the repeats.
+- Pins stay when you start a new chat; Auto goes back to Manual.
+- Without native tool support, AutomCode chats without tools unless the text fallback is on.
+- `git show HEAD:file` asks even in Auto, because `HEAD:` looks like a PowerShell drive. The check errs on the safe side.
+
+**Moved to later phases:** slash commands, the context line and the token budget (Phase 4), the PNG icon for the `.vsix` (Phase 5). Drag and drop from the Explorer isn't planned (section 23).
+
 ## 23. Risks and open points
-- **The endpoint and model aren't chosen yet.** Phase 2 development runs against the mock server; acceptance needs a real endpoint.
+- **The endpoint and model aren't chosen yet.** Phases 2 and 3 were built and tested against the mock server; their final acceptance needs a real endpoint, and real models will show how well the prompts and guards hold up.
 - **Small models** may still struggle with tool calling. The mitigations are in section 9; the text fallback is the escape hatch.
-- **Explorer drag and drop** into webviews is unreliable in current VS Code. `@` and the context menu are the primary ways to pin.
-- **Quoting in PowerShell 5.1** for commands generated by the model. Commands run with `-Command`; complex quoting needs tests.
+- **Switching models** (Phase 3b) throws away the server's prompt cache. On a single GPU the server may also unload one model to load the other, which takes a while for large models. Roles therefore change only with the mode, never inside a Build loop, and two roles on one GPU work best with models that fit into memory together.
+- **Explorer drag and drop** into webviews is unreliable in current VS Code, so it isn't built. `@` and the context menus are the ways to pin.
+- **PowerShell syntax from small models:** commands are passed with `-EncodedCommand`, so there is no quoting layer in between, but a model may still write Unix syntax (`&&`, `export`, `rm -rf`). Such commands fail or ask; they never run by themselves, because the shape rule and the deny list catch them.
 - **`npm run …` as a safe command** is only as safe as the project's scripts.
 - **Open:** publish to the VS Code Marketplace or Open VSX later, or ship only a local `.vsix`. The local `.vsix` is the default, and either choice leaves Phases 2–5 unchanged.

@@ -1,0 +1,134 @@
+import assert from 'node:assert/strict';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { after, test } from 'node:test';
+import { isInside } from '../src/context/paths';
+import { classifyCommand, DEFAULT_DENIED_COMMANDS, DEFAULT_SAFE_COMMANDS, tokenize } from '../src/exec/policy';
+import { runCommand } from '../src/exec/run';
+
+const base = path.resolve('/work/project');
+const policy = { safe: DEFAULT_SAFE_COMMANDS, denied: DEFAULT_DENIED_COMMANDS };
+const verdict = (command: string) => classifyCommand(command, policy, { base, inside: (p) => isInside(p, base) });
+
+test('tokenize keeps quoted parts together', () => {
+  assert.deepEqual(tokenize('git log --format="%h %s" -n 3'), ['git', 'log', '--format=%h %s', '-n', '3']);
+  assert.deepEqual(tokenize("echo 'a b' c"), ['echo', 'a b', 'c']);
+  assert.deepEqual(tokenize('a "" b"c d"e'), ['a', '', 'bc de']);
+});
+
+test('read-only, build and test commands are safe', () => {
+  for (const c of ['npm test', 'npm test -- --watch=false', 'npm run build', 'git status', 'git diff src/app.ts', 'git log -n 5', 'npx tsc --noEmit', 'dotnet test', 'node --version', 'Get-ChildItem src', 'dir .\\src', 'GIT STATUS']) {
+    assert.equal(verdict(c).safe, true, `${c}: ${verdict(c).reason}`);
+  }
+});
+
+test('denied commands always ask, wherever they appear', () => {
+  const cases: [string, RegExp][] = [
+    ['git push', /"git push" always asks/],
+    ['git push --force origin main', /"git push"/],
+    ['git branch -D feature', /"git branch -D"/],
+    ['git branch -d feature', /"git branch -d"/],
+    ['npm install left-pad', /"npm install"/],
+    ['npx some-tool', /"npx"/],
+    ['npx tsc --noEmit --watch', /safe/i],
+    ['Remove-Item -Recurse src', /"Remove-Item"/],
+    ['curl https://example.com', /"curl"/],
+    ['dotnet test Invoke-Expression', /"Invoke-Expression"/],
+  ];
+  for (const [c, reason] of cases) assert.match(verdict(c).reason, reason, c);
+  assert.equal(verdict('npx tsc --noEmit --watch').safe, true, 'an allowed entry that extends a denied one wins');
+});
+
+test('chaining, redirection and expansion always ask', () => {
+  for (const c of ['npm test; git push', 'npm test && git push', 'npm test || echo x', 'npm test | Out-File x', 'npm run build > out.txt', 'npm test < in.txt', 'git log $(whoami)', 'git status `whoami`', 'git status @(1,2)', 'git status ${env:PATH}', 'npm test\ngit push']) {
+    const v = verdict(c);
+    assert.equal(v.safe, false, c);
+    assert.match(v.reason, /chain, redirect or expand/, c);
+  }
+});
+
+test('paths outside the focus, URLs, the home folder and secret files ask', () => {
+  assert.match(verdict('Get-Content ..\\..\\other\\file.txt').reason, /outside the focus/);
+  assert.match(verdict('git diff --output=../x.patch').reason, /outside the focus/);
+  assert.match(verdict('git show https://example.com/x').reason, /URL/);
+  assert.match(verdict('Get-Content ~/notes.txt').reason, /home folder/);
+  assert.match(verdict('Get-Content .env').reason, /may contain secrets/);
+  assert.match(verdict('Get-Content src\\tls.key').reason, /may contain secrets/);
+  assert.match(verdict('Write-Output hi').reason, /isn't on the list/);
+  assert.match(verdict('   ').reason, /empty/);
+});
+
+const windowsOnly = { skip: process.platform !== 'win32' && 'Windows paths and PowerShell' };
+
+test('a drive path outside the focus asks', windowsOnly, () => {
+  assert.match(verdict('type C:\\Windows\\win.ini').reason, /outside the focus/);
+  assert.match(verdict('dir D:\\').reason, /outside the focus/);
+});
+
+test('quotes, the colon syntax and PowerShell drives cannot sneak past the checks', windowsOnly, () => {
+  assert.match(verdict('git diff --output="../../x.patch"').reason, /outside the focus/);
+  assert.match(verdict("git diff --output='..\\..\\x.patch'").reason, /outside the focus/);
+  assert.match(verdict('Get-Content -Path:..\\..\\secret.txt').reason, /outside the focus/);
+  assert.match(verdict('Get-ChildItem Env:').reason, /PowerShell drive/);
+  assert.match(verdict('Get-Content env:API_KEY').reason, /PowerShell drive/);
+  assert.match(verdict('Get-ChildItem HKLM:\\SOFTWARE').reason, /PowerShell drive/);
+  assert.match(verdict('Get-Content Microsoft.PowerShell.Core\\FileSystem::C:\\x.txt').reason, /PowerShell drive or provider/);
+  assert.equal(verdict('Get-Content -Path:src\\app.ts').safe, true);
+});
+
+// ---------- the runner ----------
+
+const temps: string[] = [];
+after(async () => {
+  await Promise.all(temps.map((d) => rm(d, { recursive: true, force: true })));
+});
+
+const run = (command: string, extra: Partial<Parameters<typeof runCommand>[1]> = {}) =>
+  runCommand(command, { cwd: process.cwd(), shell: 'powershell', timeoutMs: 60_000, signal: new AbortController().signal, ...extra });
+
+test('a command runs in the given folder with UTF-8 output', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'automcode-run-'));
+  temps.push(dir);
+  const r = await run('node -e "console.log(process.cwd()); console.log(\'grüße ✓\')"', { cwd: dir });
+  assert.equal(r.exitCode, 0, r.output);
+  const [cwd, text] = r.output.trim().split('\n');
+  assert.equal(path.resolve(cwd).toLowerCase(), path.resolve(dir).toLowerCase());
+  assert.equal(text, 'grüße ✓');
+});
+
+test("the command's own exit code is reported", windowsOnly, async () => {
+  const r = await run('node -e "process.exit(3)"');
+  assert.equal(r.exitCode, 3);
+  const failed = await run('Get-Item C:\\does-not-exist-automcode');
+  assert.equal(failed.exitCode, 1);
+  assert.match(failed.output, /does-not-exist-automcode/);
+});
+
+test('Stop kills the command and its children quickly', async () => {
+  const controller = new AbortController();
+  const started = Date.now();
+  const pending = run('node -e "setTimeout(() => {}, 60000)"', { signal: controller.signal });
+  setTimeout(() => controller.abort(), 800);
+  const r = await pending;
+  assert.equal(r.stopped, true);
+  assert.ok(Date.now() - started < 15_000, `took ${Date.now() - started} ms`);
+});
+
+test('a timeout stops the command', async () => {
+  const r = await run('node -e "setTimeout(() => {}, 60000)"', { timeoutMs: 1500 });
+  assert.equal(r.timedOut, true);
+});
+
+test('only the end of long output is kept', async () => {
+  const r = await run('node -e "for (let i = 0; i < 3000; i++) console.log(\'line \' + i)"', { maxChars: 1000 });
+  assert.equal(r.truncated, true);
+  assert.ok(r.output.length <= 1000);
+  assert.match(r.output, /line 2999\n$/);
+});
+
+test('live output arrives while the command runs', async () => {
+  const chunks: string[] = [];
+  await run('node -e "console.log(\'first\'); setTimeout(() => console.log(\'second\'), 300)"', { onOutput: (t) => chunks.push(t) });
+  assert.match(chunks.join(''), /first\nsecond/);
+});

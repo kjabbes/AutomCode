@@ -1,5 +1,5 @@
-import type { Mode } from '../../src/ui/protocol';
-import { h } from '../dom';
+import type { Mode, Pin } from '../../src/ui/protocol';
+import { h, setHidden } from '../dom';
 import { icon } from '../icons';
 
 export interface ComposerActions {
@@ -8,20 +8,33 @@ export interface ComposerActions {
   onMode(mode: Mode): void;
   onAuto(auto: boolean): void;
   onDraft(text: string): void;
+  onPick(): void;
+  onUnpin(path: string): void;
+  onOpenPin(path: string): void;
 }
 
 const MODES: { id: Mode; label: string; hint: string; placeholder: string }[] = [
-  { id: 'ask', label: 'Ask', hint: 'Ask: questions and explanations, no changes', placeholder: 'Ask about your code…' },
+  { id: 'ask', label: 'Ask', hint: 'Ask: questions and explanations. AutomCode reads, but changes nothing.', placeholder: 'Ask about your code…' },
   { id: 'plan', label: 'Plan', hint: 'Plan: a step-by-step plan before any code', placeholder: 'Describe what you want to plan…' },
-  { id: 'build', label: 'Build', hint: 'Build: write the code', placeholder: 'Describe what to build…' },
+  { id: 'build', label: 'Build', hint: 'Build: change files and run commands', placeholder: 'Describe what to build…' },
 ];
+
+const MANUAL_HINT = 'Manual: every file change and command waits for your OK. Click for Auto.';
+const AUTO_HINT = 'Auto: changes inside the focus and safe commands run without asking. Click for Manual.';
 
 const MAX_LINES_HEIGHT = 0.4; // of the view height
 
-/** The raised input card: (chips), text field, and the footer with @, modes, Manual/Auto and Send/Stop. */
+export function formatTokens(n: number): string {
+  if (n < 1000) return String(n);
+  return n < 10_000 ? `${(n / 1000).toFixed(1)}k` : `${Math.round(n / 1000)}k`;
+}
+
+/** The raised input card: chips, text field, and the footer with @, modes, Manual/Auto and Send/Stop. */
 export class Composer {
   readonly el: HTMLElement;
   private readonly card: HTMLElement;
+  private readonly chips: HTMLElement;
+  private readonly note: HTMLElement;
   private readonly input: HTMLTextAreaElement;
   private readonly send: HTMLButtonElement;
   private readonly modeButtons = new Map<Mode, HTMLButtonElement>();
@@ -30,19 +43,18 @@ export class Composer {
   private auto = false;
   private busy = false;
   private ready = false;
+  private pinCount = 0;
+  /** where an "@" was typed that opened the picker; removed once something is pinned */
+  private pendingAt = -1;
 
   constructor(private readonly actions: ComposerActions) {
     this.input = h('textarea', { rows: 1, 'aria-label': 'Message', spellcheck: 'true' });
-    this.input.addEventListener('input', () => {
-      this.autosize();
-      this.refreshSend();
-      this.actions.onDraft(this.input.value);
-    });
+    this.input.addEventListener('input', (ev) => this.onInput(ev as InputEvent));
     this.input.addEventListener('keydown', (ev) => this.onKey(ev));
 
     const pin = h(
       'button',
-      { class: 'icon-btn', type: 'button', disabled: true, title: 'Pin files and folders (coming in Phase 3)', 'aria-label': 'Pin files and folders' },
+      { class: 'icon-btn', type: 'button', title: 'Pin files and folders (@)', 'aria-label': 'Pin files and folders', onclick: () => this.actions.onPick() },
       icon('at'),
     );
 
@@ -53,32 +65,27 @@ export class Composer {
       modes.append(btn);
     }
 
-    this.autoButton = h(
-      'button',
-      {
-        class: 'auto-toggle',
-        type: 'button',
-        'aria-pressed': 'false',
-        title: 'Manual: every file change and command waits for your OK. Auto: edits and safe commands run on their own. (Tools arrive in Phase 3.)',
-        onclick: () => this.setAuto(!this.auto, true),
-      },
-      'Manual',
-    );
+    this.autoButton = h('button', { class: 'auto-toggle', type: 'button', 'aria-pressed': 'false', onclick: () => this.actions.onAuto(!this.auto) }, 'Manual');
 
     this.send = h('button', { class: 'send', type: 'button', onclick: () => this.onSendClick() });
+    this.chips = h('div', { class: 'chips', role: 'list', 'aria-label': 'Pinned files and folders' });
+    this.note = h('div', { class: 'tools-note', role: 'status' });
 
     this.card = h(
       'div',
       { class: 'composer' },
+      this.chips,
       this.input,
       h('div', { class: 'composer-foot' }, h('div', { class: 'foot-left' }, pin, modes, this.autoButton), this.send),
     );
     this.card.addEventListener('click', (ev) => {
       if (ev.target === this.card) this.input.focus();
     });
-    this.el = h('div', { class: 'composer-wrap' }, this.card);
+    this.el = h('div', { class: 'composer-wrap' }, this.note, this.card);
     this.setMode('ask', false);
-    this.setAuto(false, false);
+    this.setAuto(false);
+    this.setPins([]);
+    this.setNote(undefined);
     this.refreshSend();
   }
 
@@ -108,12 +115,13 @@ export class Composer {
     if (notify) this.actions.onMode(mode);
   }
 
-  setAuto(auto: boolean, notify: boolean): void {
+  /** Auto lives in the host (it resets for every new chat); this only shows it. */
+  setAuto(auto: boolean): void {
     this.auto = auto;
     this.autoButton.setAttribute('aria-pressed', String(auto));
     this.autoButton.textContent = auto ? 'Auto' : 'Manual';
+    this.autoButton.title = auto ? AUTO_HINT : MANUAL_HINT;
     this.card.classList.toggle('auto', auto);
-    if (notify) this.actions.onAuto(auto);
   }
 
   setBusy(busy: boolean): void {
@@ -124,6 +132,52 @@ export class Composer {
   setReady(ready: boolean): void {
     this.ready = ready;
     this.refreshSend();
+  }
+
+  /** Why the tools are off or limited; hidden when they work. */
+  setNote(note: string | undefined): void {
+    this.note.replaceChildren(note ? icon('info') : '', note ? h('span', null, note) : '');
+    setHidden(this.note, !note);
+  }
+
+  setPins(pins: Pin[]): void {
+    if (pins.length > this.pinCount) this.dropPendingAt();
+    this.pinCount = pins.length;
+    this.chips.replaceChildren();
+    for (const p of pins) {
+      const tokens = p.tokens ? h('span', { class: 'chip-tokens' }, `≈${formatTokens(p.tokens)}`) : '';
+      this.chips.append(
+        h(
+          'span',
+          { class: 'chip', role: 'listitem', title: p.path },
+          h('button', { class: 'chip-open', type: 'button', title: `Open ${p.path}`, onclick: () => this.actions.onOpenPin(p.path) }, icon(p.kind === 'folder' ? 'folder' : 'file'), h('span', { class: 'chip-label' }, p.label), tokens),
+          h('button', { class: 'chip-x', type: 'button', title: `Unpin ${p.label}`, 'aria-label': `Unpin ${p.label}`, onclick: () => this.actions.onUnpin(p.path) }, icon('close')),
+        ),
+      );
+    }
+    setHidden(this.chips, pins.length === 0);
+  }
+
+  private onInput(ev: InputEvent): void {
+    const at = this.input.selectionStart - 1;
+    const typedAt = ev.inputType === 'insertText' && ev.data === '@' && (at === 0 || /\s/.test(this.input.value[at - 1] ?? ''));
+    this.pendingAt = typedAt ? at : -1;
+    this.autosize();
+    this.refreshSend();
+    this.actions.onDraft(this.input.value);
+    if (typedAt) this.actions.onPick();
+  }
+
+  /** The "@" that opened the picker has done its job once a pin arrives. */
+  private dropPendingAt(): void {
+    const at = this.pendingAt;
+    this.pendingAt = -1;
+    if (at < 0 || this.input.value[at] !== '@') return;
+    this.input.value = this.input.value.slice(0, at) + this.input.value.slice(at + 1);
+    this.input.setSelectionRange(at, at);
+    this.autosize();
+    this.refreshSend();
+    this.actions.onDraft(this.input.value);
   }
 
   private onKey(ev: KeyboardEvent): void {
@@ -145,6 +199,7 @@ export class Composer {
     const text = this.input.value.trim();
     if (!text || !this.ready) return;
     this.actions.onSend(text);
+    this.pendingAt = -1;
     this.setDraft('');
     this.actions.onDraft('');
   }

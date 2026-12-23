@@ -4,7 +4,8 @@ import { after, before, test } from 'node:test';
 import { startMockServer } from '../scripts/mock-llm.mjs';
 import { createGuardedFetch } from '../src/net/guard';
 import { createProvider, discover } from '../src/providers/discovery';
-import { ApiStyle, ChatRequest, StreamEvent } from '../src/providers/types';
+import { TOOL_SPECS } from '../src/agent/tools';
+import { ApiStyle, ChatMessage, ChatRequest, isNoToolsError, StreamEvent, ToolCall } from '../src/providers/types';
 
 type Mock = Awaited<ReturnType<typeof startMockServer>>;
 let mock: Mock;
@@ -150,4 +151,49 @@ test('a cloud model is refused before any request is sent', async () => {
 test('an unknown model gets the server message', async () => {
   const { last } = await run('ollama', request('hello', { model: 'nope:1b' }));
   assert.match(last.type === 'done' ? (last.message ?? '') : '', /404.*not found/);
+});
+
+const TOOLS = [TOOL_SPECS.read_file, TOOL_SPECS.search_code];
+const callsOf = (events: StreamEvent[]): ToolCall[] => events.flatMap((e) => (e.type === 'tool_call' ? [e.call] : []));
+
+for (const style of ['ollama', 'openai', 'anthropic'] as const) {
+  test(`${style}: a tool call arrives as one event`, async () => {
+    const { events, last } = await run(style, request('read src/a.ts', { tools: TOOLS }));
+    const calls = callsOf(events);
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].name, 'read_file');
+    assert.deepEqual(calls[0].args, { path: 'src/a.ts' });
+    assert.ok(calls[0].id);
+    assert.deepEqual(last, { type: 'done', reason: 'tool_calls' });
+  });
+
+  test(`${style}: a tool result goes back to the model`, async () => {
+    const messages: ChatMessage[] = [
+      { role: 'user', content: 'read src/a.ts' },
+      { role: 'assistant', content: '', toolCalls: [{ id: 'call_7', name: 'read_file', args: { path: 'src/a.ts' } }] },
+      { role: 'tool', callId: 'call_7', name: 'read_file', content: 'src/a.ts (lines 1-1 of 1)\nexport {};' },
+    ];
+    const { text, last } = await run(style, request('', { messages, tools: TOOLS }));
+    assert.equal(text, 'Done.\n\n- src/a.ts (lines 1-1 of 1)');
+    assert.deepEqual(last, { type: 'done', reason: 'stop' });
+  });
+
+  test(`${style}: a model without tool support refuses them recognizably`, async () => {
+    const { last } = await run(style, request('hello', { model: 'mock-notools:1b', tools: TOOLS }));
+    assert.equal(last.type === 'done' && last.reason, 'error');
+    assert.ok(isNoToolsError(last.type === 'done' ? last.message : ''), last.type === 'done' ? last.message : '');
+  });
+}
+
+for (const style of ['openai', 'anthropic'] as const) {
+  test(`${style}: broken argument JSON stays raw for the validator`, async () => {
+    const { events } = await run(style, request('badjson', { tools: TOOLS }));
+    assert.equal(callsOf(events)[0]?.args, '{"path": ');
+  });
+}
+
+test('Ollama says which models take tools', async () => {
+  const provider = createProvider({ baseUrl: mock.url, style: 'ollama', flavor: 'ollama' }, net);
+  assert.equal(await provider.supportsTools('mock-coder:7b', AbortSignal.timeout(3000)), true);
+  assert.equal(await provider.supportsTools('mock-notools:1b', AbortSignal.timeout(3000)), false);
 });

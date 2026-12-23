@@ -1,0 +1,92 @@
+import { realpath } from 'node:fs';
+import path from 'node:path';
+import { promisify } from 'node:util';
+
+/** fs.realpath.native resolves junctions, symlinks and 8.3 short names the way Windows does. */
+const realpathNative = promisify(realpath.native);
+
+export const IS_WINDOWS = process.platform === 'win32';
+
+const RESERVED = /^(con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³]|conin\$|conout\$)(\..*)?$/i;
+
+/**
+ * Rejects paths a model should never use, before anything touches the disk:
+ * device paths, network paths, alternate data streams and reserved Windows names.
+ */
+export function pathProblem(raw: string, opts: { windows?: boolean; allowUnc?: boolean } = {}): string | undefined {
+  const windows = opts.windows ?? IS_WINDOWS;
+  if (typeof raw !== 'string' || raw.trim() === '') return 'The path is empty.';
+  if (raw.includes('\0')) return 'The path contains a NUL character.';
+  if (/^[\\/]{2}[?.][\\/]/.test(raw)) return 'Device paths (\\\\?\\ and \\\\.\\) are not allowed.';
+  if (!windows) return undefined;
+  if (/^[\\/]{2}[^\\/]/.test(raw) && !opts.allowUnc) return 'Network (UNC) paths are not allowed.';
+  const rest = /^[a-zA-Z]:/.test(raw) ? raw.slice(2) : raw;
+  if (rest.includes(':')) return 'Alternate data streams (file:stream) are not allowed.';
+  for (const part of raw.split(/[\\/]/)) {
+    if (RESERVED.test(part.replace(/[ .]+$/, ''))) return `"${part}" is a reserved Windows name.`;
+  }
+  return undefined;
+}
+
+/** True when `child` is `root` or lies below it. Case-insensitive on Windows. */
+export function isInside(child: string, root: string, windows = IS_WINDOWS): boolean {
+  const norm = (s: string): string => {
+    const r = path.resolve(s);
+    return windows ? r.toLowerCase() : r;
+  };
+  const c = norm(child);
+  const r = norm(root);
+  if (c === r) return true;
+  return c.startsWith(r.endsWith(path.sep) ? r : r + path.sep);
+}
+
+/**
+ * The real location of a path: the realpath of its deepest existing ancestor plus the rest.
+ * Works for files that don't exist yet, so new files can be checked against the focus too.
+ */
+export async function canonical(p: string): Promise<string> {
+  let current = path.resolve(p);
+  const rest: string[] = [];
+  for (;;) {
+    try {
+      const real = await realpathNative(current);
+      return path.join(real, ...rest.reverse());
+    } catch {
+      const parent = path.dirname(current);
+      if (parent === current) return path.join(current, ...rest.reverse());
+      rest.push(path.basename(current));
+      current = parent;
+    }
+  }
+}
+
+/** The folders and files AutomCode may work in without asking. */
+export class Focus {
+  private constructor(
+    readonly roots: readonly string[],
+    private readonly real: readonly string[],
+  ) {}
+
+  static async create(roots: readonly string[]): Promise<Focus> {
+    return new Focus(roots, await Promise.all(roots.map(canonical)));
+  }
+
+  /** Lexical check without touching the disk, for command arguments. */
+  containsLexically(p: string): boolean {
+    return this.roots.some((r) => isInside(p, r)) || this.real.some((r) => isInside(p, r));
+  }
+
+  async contains(p: string): Promise<boolean> {
+    const real = await canonical(p);
+    return this.real.some((r) => isInside(real, r));
+  }
+}
+
+/** A path as the model and the user see it: relative to the project root, with forward slashes. */
+export function displayPath(abs: string, base: string | undefined): string {
+  if (base && isInside(abs, base)) {
+    const rel = path.relative(base, abs);
+    return rel === '' ? '.' : rel.split(path.sep).join('/');
+  }
+  return abs;
+}

@@ -1,12 +1,75 @@
 import { NetFetch } from '../net/guard';
 import { finish, joinUrl, requestJson, streamLines } from './http';
 import { readSse } from './stream';
-import { ChatRequest, Endpoint, ModelInfo, Provider, ProviderError, StreamEvent } from './types';
+import { ChatMessage, ChatRequest, Endpoint, ModelInfo, parseArgs, Provider, ProviderError, StreamEvent } from './types';
+
+interface OpenAiToolDelta {
+  index?: number;
+  id?: string;
+  function?: { name?: string; arguments?: unknown };
+}
 
 interface OpenAiChunk {
-  choices?: { delta?: { content?: string | null; reasoning_content?: string | null }; finish_reason?: string | null }[];
+  choices?: {
+    delta?: { content?: string | null; reasoning_content?: string | null; tool_calls?: OpenAiToolDelta[] };
+    finish_reason?: string | null;
+  }[];
   usage?: { prompt_tokens?: number; completion_tokens?: number } | null;
   error?: { message?: string } | string;
+}
+
+function toOpenAiMessages(messages: ChatMessage[]): unknown[] {
+  return messages.map((m) => {
+    if (m.role === 'tool') return { role: 'tool', tool_call_id: m.callId, content: m.content };
+    if (m.role === 'assistant' && m.toolCalls?.length) {
+      return {
+        role: 'assistant',
+        content: m.content,
+        tool_calls: m.toolCalls.map((c) => ({
+          id: c.id,
+          type: 'function',
+          function: { name: c.name, arguments: typeof c.args === 'string' ? c.args : JSON.stringify(c.args ?? {}) },
+        })),
+      };
+    }
+    return { role: m.role, content: m.content };
+  });
+}
+
+/** Collects streamed tool-call pieces by index; arguments arrive as text fragments. */
+class ToolCallCollector {
+  private readonly calls: { id?: string; name: string; args: string }[] = [];
+  private readonly byIndex = new Map<number, number>();
+
+  add(delta: OpenAiToolDelta): void {
+    const index = delta.index ?? 0;
+    let slot = this.byIndex.get(index);
+    // a new id on a known index means the server reuses indexes: start another call
+    if (slot !== undefined && delta.id && this.calls[slot].id && this.calls[slot].id !== delta.id) slot = undefined;
+    if (slot === undefined) {
+      slot = this.calls.push({ name: '', args: '' }) - 1;
+      this.byIndex.set(index, slot);
+    }
+    const call = this.calls[slot];
+    if (delta.id) call.id = delta.id;
+    const name = delta.function?.name;
+    if (name && name !== call.name) call.name += name;
+    const args = delta.function?.arguments;
+    if (typeof args === 'string') call.args += args;
+    else if (args && typeof args === 'object') call.args = JSON.stringify(args);
+  }
+
+  *events(): Generator<StreamEvent> {
+    let n = 0;
+    for (const c of this.calls) {
+      n++;
+      if (c.name) yield { type: 'tool_call', call: { id: c.id || `call_${n}`, name: c.name, args: parseArgs(c.args) } };
+    }
+  }
+
+  get size(): number {
+    return this.calls.length;
+  }
 }
 
 /** OpenAI-compatible servers: LM Studio, llama.cpp, vLLM and others. */
@@ -29,6 +92,11 @@ export class OpenAiProvider implements Provider {
     return (data.data ?? []).filter((m) => m.id).map((m) => ({ id: m.id as string, remote: false }));
   }
 
+  /** LM Studio and llama.cpp give every model a tool format; others can't say. */
+  async supportsTools(): Promise<boolean | undefined> {
+    return undefined;
+  }
+
   chat(req: ChatRequest, signal: AbortSignal): AsyncGenerator<StreamEvent> {
     return finish(this.stream(req, signal), signal);
   }
@@ -43,10 +111,12 @@ export class OpenAiProvider implements Provider {
         model: req.model,
         stream: true,
         temperature: req.temperature,
-        messages: [{ role: 'system', content: req.system }, ...req.messages],
+        messages: [{ role: 'system', content: req.system }, ...toOpenAiMessages(req.messages)],
+        ...(req.tools?.length ? { tools: req.tools.map((t) => ({ type: 'function', function: t })) } : {}),
       },
     });
     let reason: 'stop' | 'length' = 'stop';
+    const calls = new ToolCallCollector();
     for await (const ev of readSse(lines)) {
       if (ev.data === '[DONE]') break;
       let chunk: OpenAiChunk;
@@ -62,9 +132,11 @@ export class OpenAiProvider implements Provider {
       const choice = chunk.choices?.[0];
       const text = choice?.delta?.content;
       if (text) yield { type: 'text', delta: text };
+      for (const tc of choice?.delta?.tool_calls ?? []) calls.add(tc);
       if (choice?.finish_reason === 'length') reason = 'length';
       if (chunk.usage) yield { type: 'usage', input: chunk.usage.prompt_tokens, output: chunk.usage.completion_tokens };
     }
-    yield { type: 'done', reason };
+    yield* calls.events();
+    yield { type: 'done', reason: reason === 'length' ? 'length' : calls.size > 0 ? 'tool_calls' : 'stop' };
   }
 }

@@ -1,5 +1,6 @@
 import * as vscode from 'vscode';
-import { SessionSettings } from './chat/session';
+import { SessionSettings, WorkspaceInfo } from './chat/session';
+import { DEFAULT_DENIED_COMMANDS, DEFAULT_SAFE_COMMANDS } from './exec/policy';
 import { ApiStyle } from './providers/types';
 import { Appearance } from './ui/protocol';
 
@@ -10,14 +11,17 @@ function clamp(value: unknown, min: number, max: number, fallback: number): numb
   return Math.min(max, Math.max(min, n));
 }
 
+function stringList(value: unknown, fallback: readonly string[]): string[] {
+  return Array.isArray(value) ? value.filter((v): v is string => typeof v === 'string' && v.trim() !== '') : [...fallback];
+}
+
 /**
- * server.url, server.apiStyle and network.allowedHosts are machine-scoped in package.json,
- * so a workspace's .vscode/settings.json can't redirect AutomCode to another host.
+ * The server, network, Auto and shell settings are machine-scoped in package.json, so a
+ * workspace's .vscode/settings.json can't redirect AutomCode or widen what Auto may do.
  */
 export function readSettings(): SessionSettings {
   const c = vscode.workspace.getConfiguration('automcode');
   const style = c.get<string>('server.apiStyle', 'auto');
-  const hosts = c.get<unknown>('network.allowedHosts', []);
   return {
     serverUrl: (c.get<string>('server.url', '') ?? '').trim(),
     apiStyle: (API_STYLES as readonly string[]).includes(style) ? (style as ApiStyle | 'auto') : 'auto',
@@ -25,7 +29,27 @@ export function readSettings(): SessionSettings {
     contextWindow: Math.round(clamp(c.get('contextWindow'), 2048, 1_048_576, 32768)),
     temperature: clamp(c.get('temperature'), 0, 2, 0.2),
     timeoutSec: clamp(c.get('timeoutSec'), 10, 3600, 120),
-    allowedHosts: Array.isArray(hosts) ? hosts.filter((h): h is string => typeof h === 'string') : [],
+    allowedHosts: stringList(c.get('network.allowedHosts'), []),
+    autoScope: c.get<string>('auto.scope') === 'edits' ? 'edits' : 'editsAndSafeCommands',
+    safeCommands: stringList(c.get('auto.safeCommands'), DEFAULT_SAFE_COMMANDS),
+    deniedCommands: stringList(c.get('auto.deniedCommands'), DEFAULT_DENIED_COMMANDS),
+    shell: c.get<string>('exec.shell') === 'pwsh' ? 'pwsh' : 'powershell',
+    maxIterations: Math.round(clamp(c.get('agent.maxIterations'), 1, 200, 25)),
+    textToolFallback: c.get<boolean>('agent.textToolFallback') === true,
+  };
+}
+
+/** Workspace folders on disk, trust, files.exclude and the line ending for new files. */
+export function readWorkspace(): WorkspaceInfo {
+  const excludes = vscode.workspace.getConfiguration('files').get<Record<string, unknown>>('exclude') ?? {};
+  const eol = vscode.workspace.getConfiguration('files').get<string>('eol', 'auto');
+  return {
+    roots: (vscode.workspace.workspaceFolders ?? []).filter((f) => f.uri.scheme === 'file').map((f) => f.uri.fsPath),
+    trusted: vscode.workspace.isTrusted,
+    excludes: Object.entries(excludes)
+      .filter(([, on]) => on === true)
+      .map(([glob]) => glob),
+    newFileEol: eol === '\r\n' ? '\r\n' : eol === '\n' ? '\n' : process.platform === 'win32' ? '\r\n' : '\n',
   };
 }
 

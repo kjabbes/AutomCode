@@ -1,27 +1,82 @@
-import { Mode } from '../ui/protocol';
+import type { Mode, ToolName } from '../ui/protocol';
+import { textToolPrompt } from './toolText';
+
+export type ToolFormat = 'native' | 'text' | 'none';
+
+export interface PromptContext {
+  mode: Mode;
+  format: ToolFormat;
+  tools: readonly ToolName[];
+  /** the project root that relative paths start from */
+  base?: string;
+  /** trees of the pinned folders, contents of pinned files, or the project tree */
+  focus?: string;
+  /** AUTOMCODE.md, first 200 lines */
+  memory?: string;
+  /** why tools are off, told to the model so it doesn't pretend */
+  toolsOff?: string;
+}
 
 /** Kept short on purpose: small local models follow short prompts better. */
 const BASE = [
   "You are AutomCode, a coding assistant inside VS Code. You run on a model hosted on the user's own machine or network.",
   'Reply in English. Be concise and concrete; skip filler and repetition.',
-  'Use Markdown. Put code in fenced blocks with a language tag. Name the file before code that belongs in a file.',
-  'If the request is unclear or you would have to guess something important, ask one short question first.',
+  'Use Markdown. Put code in fenced blocks with a language tag.',
 ].join('\n');
 
-const MODES: Record<Mode, string> = {
-  ask: "Mode: Ask. Answer questions and explain code. Don't propose changes unless the user asks for them.",
-  plan: [
-    "Mode: Plan. Don't write the implementation yet.",
-    'Reply with a short plan: Goal, Steps (numbered), Files likely affected, Risks, Open questions.',
-    'Ask first if the goal is unclear.',
-  ].join(' '),
-  build: [
-    'Mode: Build. Implement what is asked.',
-    'Show each changed file as a complete fenced code block, preceded by its path.',
-    "You can't edit files yourself yet; the user applies your changes.",
-  ].join(' '),
+const WITH_TOOLS = [
+  'Work through the tools: read files before you describe or change them, and never invent file contents.',
+  'Paths are relative to the project root.',
+  'If the goal, the files or the expected behaviour is unclear, call ask_user instead of guessing.',
+];
+
+const CHANGE_RULES = [
+  'To change a file, read it first, then use replace_in_file with search text copied exactly from the file. Keep each search short but unique.',
+  'Use write_file only for new files or complete rewrites, and always write the whole content: never placeholders like "// ... rest unchanged".',
+  'run_command runs one Windows PowerShell command in the project root. Run one command per call.',
+];
+
+const MODE_LINES: Record<Mode, { tools: string; none: string }> = {
+  ask: {
+    tools: "Mode: Ask. Answer questions about the code. You can read and search files; you can't change them in this mode.",
+    none: "Mode: Ask. Answer questions and explain code. Don't propose changes unless the user asks for them.",
+  },
+  plan: {
+    tools:
+      "Mode: Plan. Read what you need, then reply with a plan: Goal, Steps (numbered), Files likely affected, Risks, Open questions. Don't change files in this mode.",
+    none: "Mode: Plan. Don't write the implementation yet. Reply with a short plan: Goal, Steps (numbered), Files likely affected, Risks, Open questions.",
+  },
+  build: {
+    tools: 'Mode: Build. Make the change with the tools. When you are done, say in two or three sentences what you changed.',
+    none: "Mode: Build. Implement what is asked. Show each changed file as a complete fenced code block, preceded by its path. You can't edit files yourself; the user applies your changes.",
+  },
 };
 
-export function systemPrompt(mode: Mode): string {
-  return `${BASE}\n\n${MODES[mode]}`;
+export function systemPrompt(ctx: PromptContext): string {
+  const parts = [BASE];
+  if (ctx.format === 'none') {
+    if (ctx.toolsOff) parts.push(ctx.toolsOff);
+    parts.push(MODE_LINES[ctx.mode].none);
+  } else {
+    parts.push(WITH_TOOLS.join('\n'));
+    if (ctx.mode === 'build') parts.push(CHANGE_RULES.join('\n'));
+    parts.push(MODE_LINES[ctx.mode].tools);
+    if (ctx.format === 'text') parts.push(textToolPrompt(ctx.tools));
+  }
+  if (ctx.focus) parts.push(ctx.focus);
+  if (ctx.memory) parts.push(`Project notes (AUTOMCODE.md):\n${ctx.memory}`);
+  return parts.join('\n\n');
+}
+
+/** One nudge when a Build reply only announces work ("I'll now update…") instead of calling a tool. */
+export const NUDGE = 'Go ahead: use the tools to do it now.';
+
+export function announcesWork(text: string): boolean {
+  const tail = text.trim().slice(-400);
+  return /\b(?:I(?:'ll| will| am going to|'m going to)|Let me|Next,? I(?:'ll| will)|Now,? I(?:'ll| will))\b[^.?!]*(?:\.|:|…)?\s*$/i.test(tail) && !/```/.test(tail);
+}
+
+/** A Plan reply that looks like a plan (numbered steps) gets the "Build this plan" card. */
+export function looksLikePlan(text: string): boolean {
+  return /^\s*\d+[.)]\s+\S/m.test(text) || /\*\*Steps\*\*|^#+\s*Steps\b/im.test(text);
 }

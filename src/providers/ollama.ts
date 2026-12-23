@@ -1,7 +1,7 @@
 import { NetFetch } from '../net/guard';
 import { finish, joinUrl, requestJson, streamLines } from './http';
 import { readNdjson } from './stream';
-import { ChatRequest, Endpoint, ModelInfo, Provider, ProviderError, StreamEvent } from './types';
+import { argsObject, ChatMessage, ChatRequest, Endpoint, ModelInfo, Provider, ProviderError, StreamEvent } from './types';
 
 interface OllamaTagModel {
   name?: string;
@@ -11,8 +11,13 @@ interface OllamaTagModel {
   details?: { parameter_size?: string; quantization_level?: string };
 }
 
+interface OllamaToolCall {
+  id?: string;
+  function?: { name?: string; arguments?: unknown };
+}
+
 interface OllamaChatChunk {
-  message?: { content?: string; thinking?: string };
+  message?: { content?: string; thinking?: string; tool_calls?: OllamaToolCall[] };
   done?: boolean;
   done_reason?: string;
   prompt_eval_count?: number;
@@ -38,6 +43,20 @@ export function isRemoteOllamaModel(m: OllamaTagModel): boolean {
   return Boolean(m.remote_model || m.remote_host) || /(^|[-:])cloud$/i.test(name);
 }
 
+function toOllamaMessages(messages: ChatMessage[]): unknown[] {
+  return messages.map((m) => {
+    if (m.role === 'tool') return { role: 'tool', content: m.content, tool_name: m.name };
+    if (m.role === 'assistant' && m.toolCalls?.length) {
+      return {
+        role: 'assistant',
+        content: m.content,
+        tool_calls: m.toolCalls.map((c) => ({ function: { name: c.name, arguments: argsObject(c.args) } })),
+      };
+    }
+    return { role: m.role, content: m.content };
+  });
+}
+
 export class OllamaProvider implements Provider {
   constructor(
     readonly endpoint: Endpoint,
@@ -61,6 +80,17 @@ export class OllamaProvider implements Provider {
         remote: isRemoteOllamaModel(m),
         detail: [m.details?.parameter_size, m.details?.quantization_level].filter(Boolean).join(' · ') || undefined,
       }));
+  }
+
+  /** /api/show lists a model's capabilities; "tools" means it takes tool definitions. */
+  async supportsTools(model: string, signal?: AbortSignal): Promise<boolean | undefined> {
+    const data = await requestJson<{ capabilities?: unknown }>(this.net, joinUrl(this.endpoint.baseUrl, '/api/show'), {
+      method: 'POST',
+      headers: this.headers(),
+      body: { model },
+      signal,
+    });
+    return Array.isArray(data.capabilities) ? data.capabilities.includes('tools') : undefined;
   }
 
   /** Context size and GPU fit of a loaded model, from /api/ps. */
@@ -91,18 +121,26 @@ export class OllamaProvider implements Provider {
       body: {
         model: req.model,
         stream: true,
-        messages: [{ role: 'system', content: req.system }, ...req.messages],
+        messages: [{ role: 'system', content: req.system }, ...toOllamaMessages(req.messages)],
         options: { num_ctx: req.contextWindow, temperature: req.temperature },
+        ...(req.tools?.length ? { tools: req.tools.map((t) => ({ type: 'function', function: t })) } : {}),
       },
     });
+    let calls = 0;
     for await (const raw of readNdjson(lines)) {
       const chunk = raw as OllamaChatChunk;
       if (chunk.error) throw new ProviderError(chunk.error, 'http');
       const text = chunk.message?.content;
       if (text) yield { type: 'text', delta: text };
+      for (const tc of chunk.message?.tool_calls ?? []) {
+        const name = tc.function?.name;
+        if (!name) continue;
+        calls++;
+        yield { type: 'tool_call', call: { id: tc.id || `call_${calls}`, name, args: tc.function?.arguments ?? {} } };
+      }
       if (chunk.done) {
         yield { type: 'usage', input: chunk.prompt_eval_count, output: chunk.eval_count };
-        yield { type: 'done', reason: chunk.done_reason === 'length' ? 'length' : 'stop' };
+        yield { type: 'done', reason: chunk.done_reason === 'length' ? 'length' : calls > 0 ? 'tool_calls' : 'stop' };
         return;
       }
     }

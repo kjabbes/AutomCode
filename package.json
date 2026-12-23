@@ -2,7 +2,7 @@
   "name": "automcode",
   "displayName": "AutomCode",
   "description": "Local-first coding agent for VS Code. Runs against your own LLM server, no telemetry.",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "publisher": "kjabbes",
   "license": "MIT",
   "repository": {
@@ -76,8 +76,78 @@
         "command": "automcode.clearApiKey",
         "title": "Clear API Key",
         "category": "AutomCode"
+      },
+      {
+        "command": "automcode.addToChat",
+        "title": "Add to Chat",
+        "category": "AutomCode"
+      },
+      {
+        "command": "automcode.undo",
+        "title": "Undo Last Change",
+        "category": "AutomCode"
+      },
+      {
+        "command": "automcode.applyEdit",
+        "title": "Apply Change",
+        "category": "AutomCode",
+        "icon": "$(check)"
+      },
+      {
+        "command": "automcode.rejectEdit",
+        "title": "Reject Change",
+        "category": "AutomCode",
+        "icon": "$(close)"
       }
     ],
+    "menus": {
+      "explorer/context": [
+        {
+          "command": "automcode.addToChat",
+          "group": "automcode@1"
+        }
+      ],
+      "editor/title/context": [
+        {
+          "command": "automcode.addToChat",
+          "when": "resourceScheme == file",
+          "group": "automcode@1"
+        }
+      ],
+      "editor/context": [
+        {
+          "command": "automcode.addToChat",
+          "when": "resourceScheme == file",
+          "group": "automcode@1"
+        }
+      ],
+      "editor/title": [
+        {
+          "command": "automcode.applyEdit",
+          "when": "resourceScheme == automcode-proposed",
+          "group": "navigation@1"
+        },
+        {
+          "command": "automcode.rejectEdit",
+          "when": "resourceScheme == automcode-proposed",
+          "group": "navigation@2"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "automcode.applyEdit",
+          "when": "resourceScheme == automcode-proposed"
+        },
+        {
+          "command": "automcode.rejectEdit",
+          "when": "resourceScheme == automcode-proposed"
+        },
+        {
+          "command": "automcode.addToChat",
+          "when": "resourceScheme == file"
+        }
+      ]
+    },
     "configuration": {
       "title": "AutomCode",
       "properties": {
@@ -163,6 +233,139 @@
           ],
           "default": "sans",
           "description": "Font for assistant replies."
+        },
+        "automcode.auto.scope": {
+          "type": "string",
+          "enum": [
+            "editsAndSafeCommands",
+            "edits"
+          ],
+          "enumDescriptions": [
+            "Auto applies file changes inside the focus and runs commands from the safe list.",
+            "Auto applies file changes inside the focus; every command still asks."
+          ],
+          "default": "editsAndSafeCommands",
+          "scope": "machine",
+          "markdownDescription": "What **Auto** may do without asking. Changes outside the focus, files that may hold secrets and commands on the denied list always ask. Auto switches back to Manual for every new chat."
+        },
+        "automcode.auto.safeCommands": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [
+            "git status",
+            "git diff",
+            "git log",
+            "git show",
+            "git branch --list",
+            "git rev-parse",
+            "dir",
+            "ls",
+            "Get-ChildItem",
+            "Get-Content",
+            "type",
+            "Select-String",
+            "npm test",
+            "npm run test",
+            "npm run lint",
+            "npm run build",
+            "npm run typecheck",
+            "npx tsc --noEmit",
+            "dotnet build",
+            "dotnet test",
+            "node --version",
+            "npm --version",
+            "python --version"
+          ],
+          "scope": "machine",
+          "markdownDescription": "Commands Auto may run without asking, matched word by word from the start: `npm test` also allows `npm test -- --watch`. A command still asks if it chains or redirects (`;`, `|`, `&&`, `>`, `$(…)`), names a path outside the focus, contains a URL or matches `#automcode.auto.deniedCommands#`. `npm run …` is only as safe as the project's own scripts."
+        },
+        "automcode.auto.deniedCommands": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [
+            "git push",
+            "git reset",
+            "git clean",
+            "git checkout --",
+            "git rebase",
+            "git branch -d",
+            "git branch -D",
+            "rm",
+            "del",
+            "erase",
+            "rd",
+            "rmdir",
+            "Remove-Item",
+            "ri",
+            "npm install",
+            "npm i",
+            "npm ci",
+            "npm uninstall",
+            "npm publish",
+            "npx",
+            "pip",
+            "winget",
+            "choco",
+            "scoop",
+            "curl",
+            "wget",
+            "Invoke-WebRequest",
+            "Invoke-RestMethod",
+            "iwr",
+            "irm",
+            "ssh",
+            "scp",
+            "Set-ExecutionPolicy",
+            "reg",
+            "sc",
+            "net",
+            "netsh",
+            "schtasks",
+            "Start-Process",
+            "saps",
+            "runas",
+            "shutdown",
+            "Restart-Computer",
+            "Stop-Computer",
+            "format",
+            "diskpart",
+            "icacls",
+            "takeown",
+            "Invoke-Expression",
+            "iex"
+          ],
+          "scope": "machine",
+          "markdownDescription": "Commands that always ask, even in Auto, wherever they appear in the command line. This list wins over `#automcode.auto.safeCommands#`, except where a safe entry extends a denied one (`npx tsc --noEmit` against `npx`)."
+        },
+        "automcode.exec.shell": {
+          "type": "string",
+          "enum": [
+            "powershell",
+            "pwsh"
+          ],
+          "enumDescriptions": [
+            "Windows PowerShell 5.1 (powershell.exe), part of Windows.",
+            "PowerShell 7 (pwsh.exe), if it is installed."
+          ],
+          "default": "powershell",
+          "scope": "machine",
+          "description": "Shell for commands on Windows. Other systems use /bin/sh."
+        },
+        "automcode.agent.maxIterations": {
+          "type": "number",
+          "default": 25,
+          "minimum": 1,
+          "maximum": 200,
+          "description": "Model calls per request before AutomCode pauses and asks whether to go on."
+        },
+        "automcode.agent.textToolFallback": {
+          "type": "boolean",
+          "default": false,
+          "markdownDescription": "For models without native tool support: describe the tools in the prompt and read tool calls from the reply text. Less reliable than native tools. When off, AutomCode only chats with such models."
         }
       }
     }
@@ -183,6 +386,7 @@
   },
   "dependencies": {
     "highlight.js": "^11.13.0",
+    "ignore": "^7.0.18",
     "marked": "^18.4.4"
   }
 }
