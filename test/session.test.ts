@@ -10,7 +10,7 @@ import { DEFAULT_DENIED_COMMANDS, DEFAULT_SAFE_COMMANDS } from '../src/exec/poli
 import { createGuardedFetch } from '../src/net/guard';
 import { allowedHostsFor } from '../src/providers/servers';
 import type { HostHooks } from '../src/tools/execute';
-import type { AssistantItem, CardItem, Mode, ServerStatus, ToolItem } from '../src/ui/protocol';
+import type { AssistantItem, CardItem, Mode, Pin, ServerStatus, ToolItem } from '../src/ui/protocol';
 
 // npm must not look for its own updates while the tests run commands
 process.env.npm_config_update_notifier = 'false';
@@ -494,6 +494,29 @@ test('"Add to focus" pins the workspace and the file', async () => {
   assert.deepEqual(
     session.pinList.map((p) => p.label),
     ['project/', 'outside.txt'],
+  );
+});
+
+test('pin listeners such as the Focus view hear each change and the token estimate, until disposed', async () => {
+  const root = await project({ 'src/app.js': ORIGINAL, 'notes.md': '# notes\n' });
+  const { session } = await makeSession({ root });
+  const heard: Pin[][] = [];
+  const sub = session.onPins((pins) => heard.push(pins));
+  // a path that doesn't exist is skipped; one already pinned isn't added twice
+  assert.equal(await session.addPins([path.join(root, 'src'), path.join(root, 'missing.txt')]), 1);
+  assert.equal(await session.addPins([path.join(root, 'src')]), 0);
+  assert.deepEqual(
+    heard.map((pins) => pins.map((p) => [p.label, p.tokens !== undefined])),
+    [[['src/', false]], [['src/', true]]],
+  );
+  session.removePin(path.join(root, 'src'));
+  assert.deepEqual(heard.at(-1), []);
+  sub.dispose();
+  await session.addPins([path.join(root, 'notes.md')]);
+  assert.equal(heard.length, 3);
+  assert.deepEqual(
+    session.pinList.map((p) => p.label),
+    ['notes.md'],
   );
 });
 

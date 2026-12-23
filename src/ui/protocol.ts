@@ -214,4 +214,6 @@ export type ViewToHost =
   | { type: 'setAuto'; auto: boolean }
   | { type: 'pickFiles' }
   | { type: 'unpin'; path: string }
-  | { type: 'showFocus' };
+  | { type: 'showFocus' }
+  /** files and folders dropped on the chat; the host pins those inside the workspace */
+  | { type: 'drop'; uris: string[]; paths: string[] };

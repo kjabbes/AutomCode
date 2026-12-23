@@ -56,6 +56,14 @@ export function readWorkspace(): WorkspaceInfo {
   };
 }
 
+export type ChatLocation = 'secondarySideBar' | 'primarySideBar';
+
+/** Where the chat and the Focus view live; package.json shows one pair of views per location. */
+export function readLocation(): ChatLocation {
+  const c = vscode.workspace.getConfiguration('automcode');
+  return c.get<string>('location') === 'primarySideBar' ? 'primarySideBar' : 'secondarySideBar';
+}
+
 export function readAppearance(): Appearance {
   const c = vscode.workspace.getConfiguration('automcode');
   return {

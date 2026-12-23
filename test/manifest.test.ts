@@ -4,10 +4,16 @@ import { test } from 'node:test';
 import { DEFAULT_DENIED_COMMANDS, DEFAULT_SAFE_COMMANDS } from '../src/exec/policy';
 
 interface Manifest {
+  engines: { vscode: string };
+  devDependencies: Record<string, string>;
   contributes: {
     commands: { command: string }[];
     menus: Record<string, { command: string; when?: string }[]>;
-    configuration: { properties: Record<string, { default?: unknown; scope?: string }> };
+    keybindings?: { command: string; when?: string }[];
+    views: Record<string, { id: string; type?: string; when?: string }[]>;
+    viewsContainers: Record<string, { id: string }[]>;
+    viewsWelcome?: { view: string }[];
+    configuration: { properties: Record<string, { default?: unknown; scope?: string; enum?: string[] }> };
   };
 }
 
@@ -39,6 +45,64 @@ test('every contributed command is registered, and every menu entry is a command
   for (const [menu, entries] of Object.entries(pkg.contributes.menus)) {
     for (const e of entries) assert.ok(commands.includes(e.command), `${menu}: ${e.command}`);
   }
+  for (const k of pkg.contributes.keybindings ?? []) assert.ok(commands.includes(k.command), `keybinding: ${k.command}`);
+});
+
+/** The view IDs a source file declares as `{ primarySideBar: '…', secondarySideBar: '…' }` after `name`. */
+function viewIds(file: string, name: string): [string, string] {
+  const src = readFileSync(file, 'utf8');
+  const m = /primarySideBar: '([\w.]+)', secondarySideBar: '([\w.]+)'/.exec(src.slice(src.indexOf(name)));
+  assert.ok(m, `${file}: ${name}`);
+  return [m[1], m[2]];
+}
+
+test('the chat and the Focus view exist once per side bar, and automcode.location shows one pair', () => {
+  const { views, viewsContainers } = pkg.contributes;
+  assert.deepEqual(viewsContainers.activitybar.map((c) => c.id), ['automcode']);
+  assert.deepEqual(viewsContainers.secondarySidebar.map((c) => c.id), ['automcode-secondary']);
+  const [chatLeft, chatRight] = viewIds('src/ui/view.ts', 'viewIds');
+  const [focusLeft, focusRight] = viewIds('src/ui/focusView.ts', 'FOCUS_VIEW_IDS');
+  const left = 'config.automcode.location == primarySideBar';
+  const right = 'config.automcode.location != primarySideBar';
+  assert.deepEqual(views.automcode.map((v) => [v.id, v.type ?? 'tree', v.when]), [
+    [chatLeft, 'webview', left],
+    [focusLeft, 'tree', left],
+  ]);
+  assert.deepEqual(views['automcode-secondary'].map((v) => [v.id, v.type ?? 'tree', v.when]), [
+    [chatRight, 'webview', right],
+    [focusRight, 'tree', right],
+  ]);
+  // anything but primarySideBar means the Secondary Side Bar, in the when clauses and in the code
+  assert.equal(props['automcode.location'].default, 'secondarySideBar');
+  assert.deepEqual(props['automcode.location'].enum, ['secondarySideBar', 'primarySideBar']);
+  assert.match(readFileSync('src/settings.ts', 'utf8'), /=== 'primarySideBar' \? 'primarySideBar' : 'secondarySideBar'/);
+});
+
+test('each move command shows only where it moves the chat away from', () => {
+  const title = pkg.contributes.menus['view/title'];
+  const palette = pkg.contributes.menus.commandPalette;
+  const when = (entries: { command: string; when?: string }[], command: string) => entries.find((e) => e.command === command)?.when;
+  assert.equal(when(title, 'automcode.moveToSecondarySideBar'), 'view == automcode.chat');
+  assert.equal(when(title, 'automcode.moveToPrimarySideBar'), 'view == automcode.chatSecondary');
+  assert.equal(when(palette, 'automcode.moveToSecondarySideBar'), 'config.automcode.location == primarySideBar');
+  assert.equal(when(palette, 'automcode.moveToPrimarySideBar'), 'config.automcode.location != primarySideBar');
+});
+
+test('the Focus views have no welcome content: VS Code would hide the tree behind it, and it takes no drops', () => {
+  const welcome = (pkg.contributes.viewsWelcome ?? []).map((w) => w.view);
+  for (const id of viewIds('src/ui/focusView.ts', 'FOCUS_VIEW_IDS')) assert.ok(!welcome.includes(id), id);
+});
+
+test('the Secondary Side Bar needs VS Code 1.106, and the API types are not newer than the engine', () => {
+  const version = (v: string): [number, number] => {
+    const m = /(\d+)\.(\d+)/.exec(v);
+    assert.ok(m, v);
+    return [Number(m[1]), Number(m[2])];
+  };
+  const [major, minor] = version(pkg.engines.vscode);
+  assert.ok(major > 1 || minor >= 106, pkg.engines.vscode);
+  const [typesMajor, typesMinor] = version(pkg.devDependencies['@types/vscode']);
+  assert.ok(typesMajor < major || (typesMajor === major && typesMinor <= minor), `@types/vscode ${pkg.devDependencies['@types/vscode']}`);
 });
 
 test('Apply and Reject only show on a proposed change', () => {

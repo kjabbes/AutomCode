@@ -176,6 +176,8 @@ export class ChatSession {
   private discoverySeq = 0;
   private checkedContext = new Set<string>();
   private events?: Partial<SessionEvents>;
+  /** more listeners for pin changes, such as the Focus view next to the chat */
+  private readonly pinListeners = new Set<(pins: Pin[]) => void>();
   private _auto = false;
   private pins: string[] = [];
   private readonly pinInfo = new Map<string, { kind: 'file' | 'folder'; tokens?: number }>();
@@ -195,6 +197,12 @@ export class ChatSession {
 
   attach(events: Partial<SessionEvents>): void {
     this.events = events;
+  }
+
+  /** Calls `listener` with the pins whenever they or their token estimates change. */
+  onPins(listener: (pins: Pin[]) => void): { dispose(): void } {
+    this.pinListeners.add(listener);
+    return { dispose: () => void this.pinListeners.delete(listener) };
   }
 
   get status(): ServerStatus {
@@ -673,11 +681,18 @@ export class ChatSession {
 
   private emitPins(): void {
     this.turnCache = undefined;
-    this.events?.pins?.(this.pinList);
+    this.notifyPins();
   }
 
-  async addPins(paths: readonly string[]): Promise<void> {
-    let added = false;
+  private notifyPins(): void {
+    const pins = this.pinList;
+    this.events?.pins?.(pins);
+    for (const listener of this.pinListeners) listener(pins);
+  }
+
+  /** Pins files and folders that exist; returns how many were new. */
+  async addPins(paths: readonly string[]): Promise<number> {
+    let added = 0;
     for (const raw of paths) {
       const abs = path.resolve(raw);
       if (this.pins.some((p) => samePath(p, abs))) continue;
@@ -685,11 +700,12 @@ export class ChatSession {
       if (!st) continue;
       this.pins.push(abs);
       this.pinInfo.set(abs, { kind: st.isDirectory() ? 'folder' : 'file' });
-      added = true;
+      added++;
     }
-    if (!added) return;
+    if (added === 0) return 0;
     this.emitPins();
     await this.estimatePins();
+    return added;
   }
 
   removePin(p: string): void {
@@ -728,7 +744,7 @@ export class ChatSession {
         info.tokens = 0;
       }
     }
-    this.events?.pins?.(this.pinList);
+    this.notifyPins();
   }
 
   /** What the pins add to the system prompt: trees for folders, content for files. */

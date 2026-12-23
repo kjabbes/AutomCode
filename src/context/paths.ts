@@ -82,6 +82,19 @@ export class Focus {
   }
 }
 
+/**
+ * A pin as the Focus view lists it: "src/app.ts", "src/", the folder's name for a workspace folder,
+ * "web/src/" with several workspace folders, and the full path outside them.
+ */
+export function pinLabel(abs: string, kind: 'file' | 'folder', roots: readonly string[]): string {
+  const root = roots.find((r) => isInside(abs, r));
+  if (!root) return abs;
+  const name = `${path.basename(root)}/`;
+  const rel = path.relative(root, abs).split(path.sep).join('/');
+  if (rel === '') return name;
+  return `${roots.length > 1 ? name : ''}${rel}${kind === 'folder' ? '/' : ''}`;
+}
+
 /** A path as the model and the user see it: relative to the project root, with forward slashes. */
 export function displayPath(abs: string, base: string | undefined): string {
   if (base && isInside(abs, base)) {

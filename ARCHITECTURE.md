@@ -28,6 +28,8 @@ AutomCode is a VS Code coding agent that talks only to an LLM server you control
 | Auto scope | Auto applies file edits inside the focus and runs allowlisted safe commands. Deletes outside the focus, `git push`, installs, network and system commands always ask. Auto resets to Manual for each new chat. | Fast loops for builds and tests, with a hard floor of safety. |
 | Transcripts | `<focus root>/.automcode/transcripts/YYYY-MM-DD_HHmm_<slug>.md`, handoff docs in `.automcode/handoff/`. A fixed folder in settings overrides this. | One hidden folder and one `.gitignore` line. |
 | UI technology | Vanilla TypeScript and CSS in the webview, no framework. | A chat list needs no virtual DOM; less code to audit; easy to keep CSP-strict. |
+| Chat location | The chat and the Focus view sit in the Secondary Side Bar by default. `automcode.location`, or one button in the chat's title bar, moves both to the Primary Side Bar with an Activity Bar icon. Needs VS Code 1.106. | The chat stays next to the code and the Explorer keeps its place, as with other chat tools in VS Code. |
+| Drag and drop | A native Focus view under the chat takes drops from the Explorer, editor tabs and the file manager. The chat itself takes drops from the Explorer and editor tabs where VS Code passes them on (with Shift), and pins only what is inside the workspace. | VS Code blocks drags into webviews, while tree views get every dragged item through the stable API (section 14). |
 | Checkpoints | Pre-images of touched files in extension storage, no shadow git. | Fast on any repo size, no nested-repo problems, no `reset --hard`. |
 | License | MIT. | Permissive; matches the dependencies. |
 
@@ -68,18 +70,20 @@ AutomCode/
 │  ├─ exec/                   policy.ts, run.ts
 │  ├─ context/                paths.ts (focus boundary), tree.ts (ignore-aware walker); Phase 4 adds tokens.ts, compact.ts
 │  ├─ secrets/filter.ts
-│  ├─ shared/think.ts         <think> handling, used by both sides
+│  ├─ shared/                 used by both sides: think.ts (<think> handling), dropData.ts (reading a drop)
 │  ├─ transcript/             Phase 4: writer.ts, handoff.ts, location.ts, slug.ts
-│  └─ ui/                     view.ts (WebviewViewProvider), protocol.ts, diffDocs.ts, html.ts,
-│                             serverCommands.ts (model picker, Add LLM Server, API keys)
+│  └─ ui/                     view.ts (WebviewViewProvider for both chat views), protocol.ts, diffDocs.ts, html.ts,
+│                             serverCommands.ts (model picker, Add LLM Server, API keys),
+│                             focusView.ts (the Focus tree and its drops), drops.ts (checks dropped paths)
 ├─ webview/
 │  ├─ main.ts                 entry, message router, state
-│  ├─ components/             header.ts, thread.ts (messages, tool rows, cards), composer.ts (chips, modes, Auto), welcome.ts
+│  ├─ components/             header.ts, thread.ts (messages, tool rows, cards), composer.ts (chips, modes, Auto), welcome.ts,
+│  │                          dropZone.ts (the drop overlay)
 │  ├─ markdown.ts, icons.ts, dom.ts
 │  └─ styles/                 tokens.css, base.css, components.css
 ├─ test/                      unit and session tests (*.test.ts)
 ├─ scripts/                   mock-llm.mjs, contrast.mjs, check-network.mjs
-├─ media/                     automcode.svg (activity bar); the PNG icon for the .vsix comes with Phase 5 (vsce rejects SVG icons)
+├─ media/                     automcode.svg (Activity Bar and Secondary Side Bar); the PNG icon for the .vsix comes with Phase 5 (vsce rejects SVG icons)
 └─ .vscode/                   launch.json (F5), tasks.json (watch)
 ```
 
@@ -359,8 +363,17 @@ Nothing is written before the last step, and a key is stored only after the serv
 - **Pinning:**
   - The `@` button in the composer, or `@` typed at the start of a word. Both open a multi-select Quick Pick over the project's files and folders (ignore-aware, up to 5,000 entries); the typed `@` is removed once something is pinned.
   - "AutomCode: Add to Chat" in the Explorer, editor tab and editor context menus, with multi-select.
-  - "Pin files or folders" on the welcome view.
-  - Drag and drop is not built: it needs Shift and is unreliable since VS Code 1.140 (section 23).
+  - "Pin files or folders" on the welcome view, and + in the Focus view's title bar.
+  - Drag and drop onto the Focus view or the chat (below).
+- **Focus view** (`ui/focusView.ts`): a native tree under the chat, in the same side bar, that lists the pins.
+  - **Items:** the path relative to the workspace folder (`src/ui/`; the folder's name for a workspace folder; the full path outside the workspace), the file icon from the icon theme and the token estimate. Clicking opens a file or reveals a folder in the Explorer.
+  - **Actions:** × on each item, Delete, or Unpin in the context menu, with multi-select. Unpin All and + in the title bar.
+  - **Empty:** a `TreeView.message` says where to drop. It isn't `viewsWelcome`: VS Code hides the tree behind welcome content, and welcome content takes no drops.
+- **Drag and drop:**
+  - **Onto the Focus view:** its `TreeDragAndDropController` accepts `text/uri-list`. VS Code fills it with every dragged item: files and folders from the Explorer, editor tabs, and files from the operating system. The data comes from VS Code itself, so paths outside the workspace are allowed, as with Add to Chat.
+  - **Onto the chat** (`webview/components/dropZone.ts`): the webview reacts only to drags that carry VS Code's resource types (`shared/dropData.ts`). Text drags and files from the operating system are left to VS Code, which opens such files in an editor: a webview can't see their paths. While a resource drag hovers, an overlay says "Drop to add to the focus". On drop, the webview reads `application/vnd.code.uri-list` (every item, folders included), else `resourceurls`, `text/uri-list` and `codefiles`, and posts `drop {uris, paths}`.
+  - **The host checks a drop from the chat again** (`ui/drops.ts`). Only `file:` URIs and absolute paths count, and network, device and stream paths are refused as everywhere else. Only existing paths inside a workspace folder, compared after `realpath`, are pinned. The webview shows what the model writes, so a message from it must never widen the focus beyond the workspace. For anything else a notice points to the Focus view or Add to Chat.
+  - **Limits:** at most 200 items per drop. A drop on the chat needs Shift, because VS Code blocks webviews during drags from its own window (section 23).
 - **Chips** sit inside the composer card. Each shows a type icon, the name (folders with a trailing `/`), about the token count and a ×. Clicking a chip opens the file.
 - **Header badge:** a pin icon with the first pin and "+N" for the rest, hidden while nothing is pinned. Clicking it opens a Quick Pick with the pins, "Pin files or folders…" and "Unpin all".
 - **Pins and Auto across chats:** pins stay when you start a new chat; Auto goes back to Manual.
@@ -471,6 +484,7 @@ Nothing is written before the last step, and a key is stored only after the serv
 | `temperature` | `0.2` | A server entry can set its own |
 | `timeoutSec` | `120` | Idle timeout between stream chunks |
 | `network.allowedHosts` | `[]` | More LAN or remote hosts, e.g. `192.168.1.20:11434`, `llm.example.com`. Configured servers need no entry |
+| `location` | `secondarySideBar` | `secondarySideBar` or `primarySideBar`: where the chat and the Focus view live |
 | `appearance.theme` | `claude` | `claude` or `vscode` |
 | `appearance.font` | `sans` | `sans` or `serif` (assistant prose only) |
 | `auto.scope` | `editsAndSafeCommands` | or `edits` |
@@ -486,8 +500,11 @@ Nothing is written before the last step, and a key is stored only after the serv
 **Untrusted workspaces:** AutomCode chats, but the tools stay off until you trust the workspace. The same applies when no folder is open.
 
 **Commands:**
+- AutomCode: Open Chat
+- AutomCode: Move Chat to Secondary Side Bar / Move Chat to Primary Side Bar (also a button in the chat's title bar; the palette shows only the one that applies)
 - AutomCode: New Chat
 - AutomCode: Add to Chat (Explorer, editor tab and editor context menus)
+- AutomCode: Pin Files or Folders… / Unpin All (also in the Focus view's title bar). Unpin works on Focus view items: ×, the context menu, or Delete.
 - AutomCode: Undo Last Change
 - AutomCode: Apply Change / Reject Change (title bar of a pending diff)
 - AutomCode: Select Model
@@ -505,16 +522,17 @@ Nothing is written before the last step, and a key is stored only after the serv
 - **Local resources:** `localResourceRoots` = `[media, dist]`. Assets are local only: no CDN, no web fonts, no remote images.
 - **State:**
   - **Persistence:** `vscode.setState` keeps only the mode and the draft. `retainContextWhenHidden` is not used.
-  - **Source of truth:** the extension host holds the session: the thread, the pins, Auto and every open card. On `ready` it sends a full snapshot, so hiding and showing the view loses nothing.
+  - **Source of truth:** the extension host holds the session: the thread, the pins, Auto and every open card. On `ready` it sends a full snapshot to the view that asked, so hiding, showing or moving the view loses nothing.
+  - **Two chat views:** one provider serves `automcode.chat` (Primary Side Bar) and `automcode.chatSecondary` (Secondary Side Bar). `automcode.location` shows one of them, and session events go to every view that is alive.
 - **Markdown:**
   - `marked` with HTML tokens escaped, and `highlight.js` for code blocks.
   - Every code block has a Copy button; copying goes through the host's clipboard API.
   - Links render as text buttons. Opening one goes through the host, and external URLs need confirmation.
 - **Messages** are typed in `src/ui/protocol.ts`, which both sides import:
-  - **Webview to host:** `ready`, `send {text, mode}`, `stop`, `retry`, `newChat`, `decide {id, choice, text?}`, `undo {id}`, `openDiff {id}`, `openFile {path}`, `setAuto`, `pickFiles`, `unpin {path}`, `showFocus`, `selectModel`, `findServer`, `addServer`, `setApiKey`, `openSettings`, `copy {text}`, `openLink {url}`.
+  - **Webview to host:** `ready`, `send {text, mode}`, `stop`, `retry`, `newChat`, `decide {id, choice, text?}`, `undo {id}`, `openDiff {id}`, `openFile {path}`, `setAuto`, `pickFiles`, `unpin {path}`, `showFocus`, `drop {uris, paths}`, `selectModel`, `findServer`, `addServer`, `setApiKey`, `openSettings`, `copy {text}`, `openLink {url}`.
   - **Host to webview:** `snapshot`, `status` (with each mode's server and model), `appearance`, `itemAdd`, `itemUpdate`, `itemDelta`, `itemRemove`, `busy`, `cleared`, `pins`, `auto`, `mode`, `toolsNotes` (one note per mode).
   - **Thread items:** user and assistant messages, tool rows (with the card they wait for), plan and pause cards, and notice lines.
-- **Decisions are checked on the host:** `decide` must name an open card and one of the choices that card offers (`CHOICES` in `protocol.ts`). Anything else is ignored, and Stop answers every open card with "stop". `openFile` only opens a path that a tool row or a pin shows.
+- **Decisions are checked on the host:** `decide` must name an open card and one of the choices that card offers (`CHOICES` in `protocol.ts`). Anything else is ignored, and Stop answers every open card with "stop". `openFile` only opens a path that a tool row or a pin shows. `drop` must be two arrays of strings, at most 200 entries in all, and pins only paths inside the workspace (section 14).
 
 ## 19. Design system
 ### 19.1 Tokens (`webview/styles/tokens.css`)
@@ -659,6 +677,11 @@ body.vscode-high-contrast-light {
 - **High contrast:** high-contrast themes always use the VS Code mapping.
 
 ## 20. Sidebar layout
+**Where:**
+- **Container:** the chat and the Focus view share one view container. By default it is the Secondary Side Bar on the right, which Ctrl+Alt+B (Cmd+Alt+B on macOS) shows and hides. With `automcode.location` set to `primarySideBar` it is the Primary Side Bar, with an AutomCode icon in the Activity Bar.
+- **Views:** each container has its own pair of views. The `when` clauses on `config.automcode.location` show one pair, and VS Code hides a container with no visible views.
+- **Sizes:** the chat starts with five sixths of the height and the Focus view with one sixth (`initialSize` 5 and 1). Both can be resized and collapsed, and the Focus view can be hidden.
+
 ### 20.1 Main view
 ```
 ┌──────────────────────────────────────────────┐
@@ -775,6 +798,32 @@ Plan card                                    Applied change (in place of the dif
 - **Width:** never more than 3 buttons per row, and labels never wrap. In a narrow sidebar the buttons move to a second line.
 - **Built in Phase 3:** edit (with a diff preview), delete, command, outside the focus, sensitive file, unsaved file, question, plan and pause cards. An applied change keeps its row with Open diff and Undo, instead of a separate "Applied" line.
 
+### 20.4 Focus view and drop overlay
+```
+Focus view, under the chat
+┌──────────────────────────────────────┐
+│ ▾ FOCUS                       ＋  ⊗  │  title bar: Pin Files or Folders…, Unpin All
+│   ▣ src/ui/       ≈3,200 tokens   ×  │  click: reveal in the Explorer
+│   ▢ package.json     ≈410 tokens  ×  │  click: open the file
+└──────────────────────────────────────┘
+Empty: "Drop files or folders here to pin them: from the Explorer, an editor tab
+or your file manager. Without pins, the focus is the whole workspace."
+
+Drop overlay over the chat
+┌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌┐
+╎      ╭──────────────────────────╮      ╎  dashed accent border, soft accent tint
+╎      │            ⊥             │      ╎  pin icon in the accent
+╎      │ Drop to add to the focus │      ╎
+╎      │  Files and folders from  │      ╎
+╎      │      this workspace      │      ╎
+╎      ╰──────────────────────────╯      ╎
+└╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌┘
+```
+- **Focus view:** a native tree, so it follows the VS Code theme rather than the chat's look. The title bar has Pin Files or Folders… (＋) and, while something is pinned, Unpin All. Each item has × on hover.
+- **Overlay:**
+  - **Look:** `--accent-soft` over the whole view, with a 1.5 px dashed `--accent` border 8 px from the edges, and a `--surface-2` card in the middle with the pin icon in the accent.
+  - **Behaviour:** it never takes pointer events and fades in over 120 ms, with no fade under reduced motion. It hides 300 ms after the last `dragover`, when the drag leaves the view, or on drop.
+
 ## 21. Testing
 - **Unit tests** (`node:test`, no VS Code needed):
   - Network: guard classification and redirects, plus the source scan for network calls.
@@ -785,6 +834,13 @@ Plan card                                    Applied change (in place of the dif
   - Parsing: NDJSON and SSE with split chunks, tool calls in each API style, and tool-call repair and validation.
   - Context: the walker with ignore rules, tree rendering, and history trimming (the token budget follows in Phase 4).
   - Manifest: settings defaults equal the code's defaults, security settings are machine-scoped, every command is registered with the right `when` clauses, and the server entry schema lists every field the code reads.
+    - Both locations show one chat and one Focus view, with `when` clauses that match `automcode.location` and the IDs in the code.
+    - Each move command shows only where it applies, and the Focus views have no welcome content.
+    - `engines.vscode` is at least 1.106, and `@types/vscode` isn't newer.
+  - Drops:
+    - Reading a drop: VS Code's own list first, then the fallbacks. Comments, duplicates and the cap are handled, and text drags are ignored.
+    - The host checks, under Windows and POSIX rules: file URIs, other schemes, UNC, device and stream paths, reserved names, case-insensitive duplicates.
+    - The workspace check with a junction that points outside, the check of the webview's message, and the Focus view's labels.
   - Naming (Phase 4): slug and file collisions.
   - Servers (Phase 3b):
     - Reading the URL: full endpoint URLs, prefixes, refused URLs.
@@ -792,7 +848,7 @@ Plan card                                    Applied change (in place of the dif
     - The implicit allowlist, with https for public hosts.
     - Resolving the default and each mode's model, with the fallback notes.
   - Providers (Phase 3b): probes of full endpoint URLs, a `/api` prefix, a server that needs a key and one without a model list, and loopback discovery with several servers.
-- **Session tests** drive the real session, agent loop and tools against the mock LLM in a temporary project. They cover the Phase 3 acceptance flows: an edit waits for Apply, keeps CRLF and is undone; a rejected edit leaves the file untouched; Auto runs `npm test` but asks for `git push`. They also cover outside access, sensitive files, unsaved editors, questions, the plan card, the guards and every tool format. The Phase 3b flows run against several mock servers:
+- **Session tests** drive the real session, agent loop and tools against the mock LLM in a temporary project. They cover the Phase 3 acceptance flows: an edit waits for Apply, keeps CRLF and is undone; a rejected edit leaves the file untouched; Auto runs `npm test` but asks for `git push`. They also cover outside access, sensitive files, unsaved editors, questions, the plan card, the guards, every tool format and the pin listeners that feed the Focus view. The Phase 3b flows run against several mock servers:
   - Plan on its own server while Build keeps the default.
   - A mode whose server is down falls back and says so once.
   - One entry with an endpoint URL and a model.
@@ -860,7 +916,7 @@ Plan card                                    Applied change (in place of the dif
 - Without native tool support, AutomCode chats without tools unless the text fallback is on.
 - `git show HEAD:file` asks even in Auto, because `HEAD:` looks like a PowerShell drive. The check errs on the safe side.
 
-**Moved to later phases:** slash commands, the context line and the token budget (Phase 4), the PNG icon for the `.vsix` (Phase 5). Drag and drop from the Explorer isn't planned (section 23).
+**Moved to later phases:** slash commands, the context line and the token budget (Phase 4), the PNG icon for the `.vsix` (Phase 5). Drag and drop came after Phase 3b, through the Focus view (see "After Phase 3b" below).
 
 ### Phase 3b status
 **Built:**
@@ -891,12 +947,34 @@ Plan card                                    Applied change (in place of the dif
 
 **Fixed along the way:** the Remote header showed the status dot next to the globe. It now shows only the globe.
 
+### After Phase 3b: drag and drop and the Secondary Side Bar (0.3.2)
+**Built:**
+- The chat and the Focus view in the Secondary Side Bar by default, or in the Primary Side Bar (`automcode.location`). Two move commands, also as a button in the chat's title bar, and Open Chat.
+- The Focus view: the pins as a native list that takes drops from the Explorer, editor tabs and the file manager, with Unpin, Delete and Unpin All.
+- Drops on the chat from the Explorer and editor tabs, with an overlay, where VS Code passes them on. The host pins only paths inside the workspace.
+
+**Acceptance:**
+- **Unit tests:** drop parsing, the host checks and the manifest checks (section 21), all green.
+- **Built extension:** activation and the new paths were driven through a scripted VS Code stub: a drop on the Focus view, drops on the chat inside and outside the workspace, malformed drop messages, Unpin and Delete, and both moves.
+- **Overlay:** checked in a browser in light, dark and at 280 px. A text drag leaves it hidden, and a drop posts every item from VS Code's own list.
+- **Still open:** a run in the F5 window. It should show where the chat appears, how the views split the height, and whether drops on the chat arrive with Shift on Windows.
+
+**Decisions made while building:**
+- **Why a Focus view:** VS Code blocks webviews during drags from its own window (section 23), so a dependable drop target had to be a native view. Tree views receive every dragged item through the stable API.
+- **Empty state:** the Focus view shows a message instead of welcome content. VS Code hides a tree behind welcome content, and welcome content takes no drops.
+- **Two trust levels:** a drop on the Focus view may pin anything on the computer, like Add to Chat, because VS Code delivers the data. A drop on the chat pins only what is inside the workspace, because the webview delivers it.
+- **The engine moved from 1.95 to 1.106.** The `secondarySidebar` container is stable from 1.106, and older versions would put its views into the Explorer.
+
 ## 23. Risks and open points
 - **No real endpoint has been tested yet.** Phases 2 to 3b were built and tested against the mock server; their final acceptance needs a real endpoint, and real models will show how well the prompts and guards hold up.
 - **Default model:** with `automcode.model` empty, AutomCode uses the first local model a server lists. On Ollama that can be an embedding model. Phase 5 should skip models without chat support (Ollama's `completion` capability).
 - **Small models** may still struggle with tool calling. The mitigations are in section 9; the text fallback is the escape hatch.
 - **Switching models** (Phase 3b) throws away the server's prompt cache. On a single GPU the server may also unload one model to load the other, which takes a while for large models. The model therefore changes only with the mode, never inside a Build loop, and two modes on one GPU work best with models that fit into memory together.
-- **Explorer drag and drop** into webviews is unreliable in current VS Code, so it isn't built. `@` and the context menus are the ways to pin.
+- **Drops on the chat depend on VS Code.**
+  - **The block:** VS Code 1.151 turns off pointer events on every webview while a drag from its own window is in progress. Only a `drag` or `dragover` event with Shift held turns them back on.
+  - **Reports:** since VS Code 1.140, users on Windows and Linux report that such drops don't arrive even with Shift.
+  - **Fallback:** the Focus view doesn't depend on this, so it is the dependable drop target. The overlay on the chat helps where drops do arrive.
+- **The Secondary Side Bar can be closed.** Then the chat isn't visible until you press Ctrl+Alt+B or run Open Chat. The README says so.
 - **PowerShell syntax from small models:** commands are passed with `-EncodedCommand`, so there is no quoting layer in between, but a model may still write Unix syntax (`&&`, `export`, `rm -rf`). Such commands fail or ask; they never run by themselves, because the shape rule and the deny list catch them.
 - **`npm run …` as a safe command** is only as safe as the project's scripts.
 - **Open:** publish to the VS Code Marketplace or Open VSX later, or ship only a local `.vsix`. The local `.vsix` is the default, and either choice leaves Phases 2–5 unchanged.

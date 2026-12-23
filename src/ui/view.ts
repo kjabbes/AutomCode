@@ -1,6 +1,8 @@
 import * as vscode from 'vscode';
 import { ChatSession, SessionEvents } from '../chat/session';
 import { readAppearance } from '../settings';
+import type { DroppedItems } from '../shared/dropData';
+import { asDroppedItems } from './drops';
 import { renderHtml } from './html';
 import { HostToView, Mode, Pin, ServerStatus, ThreadItem, ViewToHost } from './protocol';
 
@@ -14,6 +16,8 @@ export interface ViewActions {
   openFile(path: string): Promise<void>;
   pickFiles(): Promise<void>;
   showFocus(): Promise<void>;
+  /** files and folders dropped on the chat, as the webview read them: not yet checked */
+  drop(items: DroppedItems): Promise<void>;
   /** after a card decision, e.g. to close the diff editor of that change */
   decided(id: string): void;
 }
@@ -26,10 +30,14 @@ function asMode(value: unknown): Mode {
 
 const str = (v: unknown): string | undefined => (typeof v === 'string' ? v : undefined);
 
-/** The sidebar chat. Forwards session events to the webview and webview actions to the session. */
+/**
+ * The chat. Forwards session events to the webview and webview actions to the session. One provider
+ * serves both chat views: package.json shows the one for the Primary or the Secondary Side Bar,
+ * following automcode.location, and a view that was open before a move may still be alive.
+ */
 export class ChatView implements vscode.WebviewViewProvider, SessionEvents {
-  static readonly viewId = 'automcode.chat';
-  private view?: vscode.WebviewView;
+  static readonly viewIds = { primarySideBar: 'automcode.chat', secondarySideBar: 'automcode.chatSecondary' } as const;
+  private readonly views = new Map<string, vscode.WebviewView>();
 
   constructor(
     private readonly extensionUri: vscode.Uri,
@@ -38,16 +46,21 @@ export class ChatView implements vscode.WebviewViewProvider, SessionEvents {
   ) {}
 
   resolveWebviewView(view: vscode.WebviewView): void {
-    this.view = view;
+    this.views.set(view.viewType, view);
     view.webview.options = {
       enableScripts: true,
       localResourceRoots: [vscode.Uri.joinPath(this.extensionUri, 'dist'), vscode.Uri.joinPath(this.extensionUri, 'media')],
     };
     view.webview.html = renderHtml(view.webview, this.extensionUri, readAppearance());
-    view.webview.onDidReceiveMessage((m: ViewToHost) => this.handle(m));
+    view.webview.onDidReceiveMessage((m: ViewToHost) => this.handle(m, view));
     view.onDidDispose(() => {
-      this.view = undefined;
+      if (this.views.get(view.viewType) === view) this.views.delete(view.viewType);
     });
+  }
+
+  /** True when the chat view with this ID is on screen. */
+  isShown(viewId: string): boolean {
+    return this.views.get(viewId)?.visible === true;
   }
 
   postAppearance(): void {
@@ -55,14 +68,14 @@ export class ChatView implements vscode.WebviewViewProvider, SessionEvents {
   }
 
   private post(message: HostToView): void {
-    if (this.view) void this.view.webview.postMessage(message);
+    for (const view of this.views.values()) void view.webview.postMessage(message);
   }
 
-  private handle(m: ViewToHost): void {
+  private handle(m: ViewToHost, from: vscode.WebviewView): void {
     if (!m || typeof m !== 'object') return;
     switch (m.type) {
       case 'ready':
-        this.post({
+        void from.webview.postMessage({
           type: 'snapshot',
           status: this.session.status,
           items: this.session.items,
@@ -71,7 +84,7 @@ export class ChatView implements vscode.WebviewViewProvider, SessionEvents {
           pins: this.session.pinList,
           auto: this.session.auto,
           toolsNotes: this.session.toolsNotes(),
-        });
+        } satisfies HostToView);
         break;
       case 'send':
         if (typeof m.text === 'string') void this.session.send(m.text, asMode(m.mode));
@@ -133,6 +146,11 @@ export class ChatView implements vscode.WebviewViewProvider, SessionEvents {
       case 'showFocus':
         void this.actions.showFocus();
         break;
+      case 'drop': {
+        const items = asDroppedItems(m.uris, m.paths);
+        if (items) void this.actions.drop(items);
+        break;
+      }
     }
   }
 

@@ -6,6 +6,7 @@ This research was done in December 2026, before any AutomCode code was written. 
 - **Linked statements.** A link after a statement means the page or source file was read during this research.
 - ***(unverified)*** means the statement comes from prior knowledge or from a search-result snippet only. Check it before code depends on it.
 - **File paths in other projects** are as found on their default branch in December 2026, and may move.
+- **Added later:** the drag-and-drop and Secondary Side Bar points in section 9 were checked after Phase 3b, while building those features.
 - **Known gaps:**
   - Cline's current diff and edit code wasn't located after its restructuring into an SDK.
   - Kilo Code's source wasn't read.
@@ -184,9 +185,26 @@ This research was done in December 2026, before any AutomCode code was written. 
   - The guide starts from `default-src 'none'` and allows `webview.cspSource`; the official sample adds a script nonce.
   - Without `localResourceRoots`, a webview may load files from the extension folder and the open workspace. ([webview guide](https://code.visualstudio.com/api/extension-guides/webview), [sample](https://github.com/microsoft/vscode-extension-samples/tree/main/webview-view-sample))
 - **Diff:** `vscode.diff(left, right, title)` shows one file, and `vscode.changes` shows several. ([commands](https://code.visualstudio.com/api/references/commands)) Documents from a `TextDocumentContentProvider` are read-only. ([virtual documents](https://code.visualstudio.com/api/extension-guides/virtual-documents))
-- **Drag and drop from the Explorer into a webview** is undocumented.
-  - Claude Code tells users to hold Shift, and reports of failed drops trace back to a regression in VS Code 1.140 that is still present in 1.151. ([issue #25128](https://github.com/anthropics/claude-code/issues/25128))
-  - The MIME types that arrive were not verified.
+- **Drag and drop from the Explorer into a webview** is undocumented. The points below were read in the code that VS Code 1.151.1 ships: the webview host page `out/vs/workbench/contrib/webview/browser/pre/index.html` and the workbench bundle.
+  - **The block:** while a drag that started in the workbench window is in progress, VS Code turns off pointer events on every webview. A `drag` or `dragover` event with Shift held turns them back on, so a webview gets such a drop only while Shift is held.
+  - **Reports:** Claude Code tells users to hold Shift. Reports that drops fail on Windows and Linux even so trace back to a regression in VS Code 1.140 that is still present in 1.151. ([issue #25128](https://github.com/anthropics/claude-code/issues/25128))
+  - **The host page** steps in only for drags whose items are all files, which come from the operating system. It reports them to the workbench, which opens the files in an editor. Drags from the Explorer carry strings and pass through to the webview's own handlers.
+  - **The data of a drag from the Explorer or an editor tab:**
+    - `application/vnd.code.uri-list`: every item, folders included.
+    - `text/uri-list`: only the first item.
+    - `resourceurls`: a JSON array of URIs, files only.
+    - `codefiles`: a JSON array of paths, set by the Explorer and by tree views.
+    - Also `codeeditors`, `downloadurl` and `text/plain` (the paths as text).
+    - The type names arrive in lower case.
+- **Tree views take drops dependably:**
+  - **What arrives:** a `TreeDragAndDropController` with `dropMimeTypes: ['text/uri-list']` gets every dragged item. For Explorer and tab drags VS Code builds `text/uri-list` from its own list; for files from the operating system it builds it from their paths. A drop may land on empty space, with the target `undefined`.
+  - **Welcome content takes no drops:** while a view shows `viewsWelcome` content, VS Code hides the tree (`.pane-body.welcome > :not(.welcome-view) { display: none }`), and the welcome area has no drop handler. Welcome content shows only while the tree is empty and has no `message`, so an empty tree with a message stays a drop target.
+- **Secondary Side Bar:**
+  - **Since 1.106:** the 1.106 release notes list view containers in the Secondary Side Bar (`contributes.viewsContainers.secondarySidebar`) under Extension Authoring. In 1.104 they were behind the proposed API `contribSecondarySideBar`. ([1.106](https://code.visualstudio.com/updates/v1_106), [1.104](https://code.visualstudio.com/updates/v1_104))
+  - **Older versions** put the views of an unknown view container into the Explorer, as the 1.151.1 warning text says. So an extension that uses this container needs an engine of at least 1.106.
+  - **`initialSize`** on a view sets its share of the container's height. VS Code respects it only when the same extension owns both the view and the container.
+  - **Toggle:** Ctrl+Alt+B (Cmd+Alt+B on macOS) runs `workbench.action.toggleAuxiliaryBar`.
+  - The last three points were read in the 1.151.1 build.
 - **Explorer context menu:** the handler receives the clicked URI plus an array of all selected URIs. ([contribution points](https://code.visualstudio.com/api/references/contribution-points))
 - **.gitignore support:** `findFiles2` with `useIgnoreFiles` is still a proposed API ([proposal](https://github.com/microsoft/vscode/blob/main/src/vscode-dts/vscode.proposed.findFiles2.d.ts)), and proposed APIs can't be used by a normally installed extension. Stable `findFiles` ignores `.gitignore`. *(unverified)* AutomCode therefore needs its own ignore-aware file walker.
 - **Terminal output:**

@@ -7,9 +7,13 @@ import { pruneCheckpoints } from './edits/checkpoints';
 import { ApiKeyStore } from './keys';
 import { createGuardedFetch } from './net/guard';
 import { allowedHostsFor } from './providers/servers';
-import { readSettings, readWorkspace } from './settings';
+import { ChatLocation, readLocation, readSettings, readWorkspace } from './settings';
+import type { DroppedItems } from './shared/dropData';
 import type { HostHooks } from './tools/execute';
 import { DiffDocs } from './ui/diffDocs';
+import { byWorkspace, localPaths } from './ui/drops';
+import { FocusTree, NOT_LOCAL } from './ui/focusView';
+import type { Pin } from './ui/protocol';
 import { addServer, clearApiKey, selectModel, ServerCommandDeps, setApiKey } from './ui/serverCommands';
 import { ChatView } from './ui/view';
 
@@ -36,8 +40,43 @@ export function activate(context: vscode.ExtensionContext): void {
     await vscode.commands.executeCommand('workbench.action.openSettings', '@ext:kjabbes.automcode');
   };
   const servers: ServerCommandDeps = { session, keys, openSettings };
+  /** Shows the chat where automcode.location puts it. Right after a move, VS Code may not show that view yet. */
   const focusView = async (): Promise<void> => {
-    await vscode.commands.executeCommand(`${ChatView.viewId}.focus`);
+    const id = ChatView.viewIds[readLocation()];
+    for (let attempt = 0; attempt < 6; attempt++) {
+      await Promise.resolve(vscode.commands.executeCommand(`${id}.focus`)).catch(() => undefined);
+      if (view.isShown(id)) return;
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+  };
+
+  const moveChat = async (to: ChatLocation): Promise<void> => {
+    if (readLocation() !== to) {
+      const c = vscode.workspace.getConfiguration('automcode');
+      // a workspace value wins over the user setting, so change the one that counts
+      const target = c.inspect('location')?.workspaceValue !== undefined ? vscode.ConfigurationTarget.Workspace : vscode.ConfigurationTarget.Global;
+      await c.update('location', to, target);
+    }
+    await focusView();
+  };
+
+  /** Dropped on the chat: the webview read the drop, so only paths inside the workspace are pinned (see drops.ts). */
+  const dropOnChat = async (items: DroppedItems): Promise<void> => {
+    const { paths, refused } = localPaths(items);
+    if (paths.length === 0) {
+      if (refused > 0) void vscode.window.showInformationMessage(NOT_LOCAL);
+      return;
+    }
+    const roots = readWorkspace().roots;
+    const { inside, outside } = roots.length > 0 ? await byWorkspace(paths, roots) : { inside: [], outside: paths };
+    if (inside.length > 0) await session.addPins(inside);
+    if (outside.length > 0) {
+      const one = outside.length === 1;
+      const them = one ? 'it' : 'them';
+      const what = one ? path.basename(outside[0]) : `${outside.length} items`;
+      const why = roots.length > 0 ? `${what} ${one ? 'is' : 'are'} outside the workspace, so the chat didn't pin ${them}.` : `No folder is open, so the chat didn't pin ${what}.`;
+      void vscode.window.showInformationMessage(`${why} To pin ${them} anyway, drop ${them} on the Focus view or use Add to Chat.`);
+    }
   };
 
   const openDiff = async (id: string): Promise<void> => {
@@ -83,18 +122,32 @@ export function activate(context: vscode.ExtensionContext): void {
     openFile,
     pickFiles: () => pickFiles(session),
     showFocus: () => showFocus(session),
+    drop: dropOnChat,
     decided: (id) => void diffs.close(id),
   });
   session.attach(view);
+  const focusTree = new FocusTree(session, () => readWorkspace().roots);
 
   context.subscriptions.push(
     log,
     diffs.register(),
-    vscode.window.registerWebviewViewProvider(ChatView.viewId, view),
+    focusTree,
+    vscode.window.registerWebviewViewProvider(ChatView.viewIds.primarySideBar, view),
+    vscode.window.registerWebviewViewProvider(ChatView.viewIds.secondarySideBar, view),
+    vscode.commands.registerCommand('automcode.openChat', focusView),
+    vscode.commands.registerCommand('automcode.moveToSecondarySideBar', () => moveChat('secondarySideBar')),
+    vscode.commands.registerCommand('automcode.moveToPrimarySideBar', () => moveChat('primarySideBar')),
     vscode.commands.registerCommand('automcode.newChat', async () => {
       session.newChat();
       await focusView();
     }),
+    vscode.commands.registerCommand('automcode.pickFiles', () => pickFiles(session)),
+    vscode.commands.registerCommand('automcode.unpin', (pin?: Pin, selected?: readonly Pin[]) => {
+      // inline button or context menu: the item, or the selection it belongs to; Delete key: the selection
+      const targets = pin ? (selected?.some((s) => s.path === pin.path) ? selected : [pin]) : focusTree.selection;
+      for (const p of targets) if (typeof p?.path === 'string') session.removePin(p.path);
+    }),
+    vscode.commands.registerCommand('automcode.clearPins', () => session.clearPins()),
     vscode.commands.registerCommand('automcode.selectModel', () => selectModel(servers)),
     vscode.commands.registerCommand('automcode.findServer', () => session.findServer()),
     vscode.commands.registerCommand('automcode.addServer', () => addServer(servers)),
@@ -122,7 +175,10 @@ export function activate(context: vscode.ExtensionContext): void {
       if (e.affectsConfiguration('automcode.agent.textToolFallback')) session.refreshToolsNotes();
       if (e.affectsConfiguration('automcode.appearance')) view.postAppearance();
     }),
-    vscode.workspace.onDidChangeWorkspaceFolders(() => session.refreshToolsNotes()),
+    vscode.workspace.onDidChangeWorkspaceFolders(() => {
+      session.refreshToolsNotes();
+      focusTree.refresh();
+    }),
     vscode.workspace.onDidGrantWorkspaceTrust(() => session.refreshToolsNotes()),
   );
 

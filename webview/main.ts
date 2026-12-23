@@ -1,5 +1,6 @@
 import type { Appearance, HostToView, Mode, Pin, ServerStatus, ViewToHost } from '../src/ui/protocol';
 import { Composer } from './components/composer';
+import { createDropZone } from './components/dropZone';
 import { createHeader } from './components/header';
 import { Thread } from './components/thread';
 import { createWelcome } from './components/welcome';
@@ -86,8 +87,11 @@ const welcome = createWelcome({
   onSelectModel: () => post({ type: 'selectModel' }),
 });
 
+const dropZone = createDropZone((items) => post({ type: 'drop', uris: items.uris, paths: items.paths }));
+
 scroller.append(welcome.el, thread.el);
 document.getElementById('app')?.append(header.el, scroller, composer.el);
+document.body.append(dropZone);
 
 composer.setMode(ui.mode, false);
 composer.setDraft(ui.draft);

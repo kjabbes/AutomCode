@@ -2,7 +2,7 @@
   "name": "automcode",
   "displayName": "AutomCode",
   "description": "Local-first coding agent for VS Code. Runs against your own LLM server, no telemetry.",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "publisher": "kjabbes",
   "license": "MIT",
   "repository": {
@@ -10,7 +10,7 @@
     "url": "https://github.com/kjabbes/AutomCode.git"
   },
   "engines": {
-    "vscode": "^1.95.0"
+    "vscode": "^1.106.0"
   },
   "categories": [
     "AI",
@@ -40,6 +40,13 @@
           "title": "AutomCode",
           "icon": "media/automcode.svg"
         }
+      ],
+      "secondarySidebar": [
+        {
+          "id": "automcode-secondary",
+          "title": "AutomCode",
+          "icon": "media/automcode.svg"
+        }
       ]
     },
     "views": {
@@ -47,11 +54,69 @@
         {
           "type": "webview",
           "id": "automcode.chat",
-          "name": "Chat"
+          "name": "Chat",
+          "when": "config.automcode.location == primarySideBar",
+          "initialSize": 5
+        },
+        {
+          "id": "automcode.focus",
+          "name": "Focus",
+          "when": "config.automcode.location == primarySideBar",
+          "initialSize": 1
+        }
+      ],
+      "automcode-secondary": [
+        {
+          "type": "webview",
+          "id": "automcode.chatSecondary",
+          "name": "Chat",
+          "when": "config.automcode.location != primarySideBar",
+          "initialSize": 5
+        },
+        {
+          "id": "automcode.focusSecondary",
+          "name": "Focus",
+          "when": "config.automcode.location != primarySideBar",
+          "initialSize": 1
         }
       ]
     },
     "commands": [
+      {
+        "command": "automcode.openChat",
+        "title": "Open Chat",
+        "category": "AutomCode"
+      },
+      {
+        "command": "automcode.moveToSecondarySideBar",
+        "title": "Move Chat to Secondary Side Bar",
+        "category": "AutomCode",
+        "icon": "$(layout-sidebar-right)"
+      },
+      {
+        "command": "automcode.moveToPrimarySideBar",
+        "title": "Move Chat to Primary Side Bar",
+        "category": "AutomCode",
+        "icon": "$(layout-sidebar-left)"
+      },
+      {
+        "command": "automcode.pickFiles",
+        "title": "Pin Files or Folders…",
+        "category": "AutomCode",
+        "icon": "$(add)"
+      },
+      {
+        "command": "automcode.unpin",
+        "title": "Unpin",
+        "category": "AutomCode",
+        "icon": "$(close)"
+      },
+      {
+        "command": "automcode.clearPins",
+        "title": "Unpin All",
+        "category": "AutomCode",
+        "icon": "$(clear-all)"
+      },
       {
         "command": "automcode.newChat",
         "title": "New Chat",
@@ -106,6 +171,40 @@
       }
     ],
     "menus": {
+      "view/title": [
+        {
+          "command": "automcode.moveToSecondarySideBar",
+          "when": "view == automcode.chat",
+          "group": "navigation@9"
+        },
+        {
+          "command": "automcode.moveToPrimarySideBar",
+          "when": "view == automcode.chatSecondary",
+          "group": "navigation@9"
+        },
+        {
+          "command": "automcode.pickFiles",
+          "when": "view == automcode.focus || view == automcode.focusSecondary",
+          "group": "navigation@1"
+        },
+        {
+          "command": "automcode.clearPins",
+          "when": "(view == automcode.focus || view == automcode.focusSecondary) && automcode.hasPins",
+          "group": "navigation@2"
+        }
+      ],
+      "view/item/context": [
+        {
+          "command": "automcode.unpin",
+          "when": "viewItem == automcode.pin",
+          "group": "inline"
+        },
+        {
+          "command": "automcode.unpin",
+          "when": "viewItem == automcode.pin",
+          "group": "automcode@1"
+        }
+      ],
       "explorer/context": [
         {
           "command": "automcode.addToChat",
@@ -150,12 +249,49 @@
         {
           "command": "automcode.addToChat",
           "when": "resourceScheme == file"
+        },
+        {
+          "command": "automcode.moveToSecondarySideBar",
+          "when": "config.automcode.location == primarySideBar"
+        },
+        {
+          "command": "automcode.moveToPrimarySideBar",
+          "when": "config.automcode.location != primarySideBar"
+        },
+        {
+          "command": "automcode.unpin",
+          "when": "false"
+        },
+        {
+          "command": "automcode.clearPins",
+          "when": "automcode.hasPins"
         }
       ]
     },
+    "keybindings": [
+      {
+        "command": "automcode.unpin",
+        "key": "delete",
+        "mac": "cmd+backspace",
+        "when": "(focusedView == automcode.focus || focusedView == automcode.focusSecondary) && listFocus && !inputFocus"
+      }
+    ],
     "configuration": {
       "title": "AutomCode",
       "properties": {
+        "automcode.location": {
+          "type": "string",
+          "enum": [
+            "secondarySideBar",
+            "primarySideBar"
+          ],
+          "enumDescriptions": [
+            "On the right, in the Secondary Side Bar: Ctrl+Alt+B (Cmd+Alt+B on macOS) shows and hides it.",
+            "On the left, in the Primary Side Bar, with its own icon in the Activity Bar."
+          ],
+          "default": "secondarySideBar",
+          "markdownDescription": "Where the chat and the Focus view live. **AutomCode: Move Chat to Primary Side Bar** and **… to Secondary Side Bar** change this, as do the buttons in the chat's title bar."
+        },
         "automcode.servers": {
           "type": "array",
           "default": [],
