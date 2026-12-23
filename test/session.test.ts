@@ -461,9 +461,11 @@ test('New chat switches Auto off and keeps the pins', async () => {
 
 const PACKAGE = JSON.stringify({ name: 'demo', version: '1.0.0', private: true, scripts: { test: 'node -e "console.log(\'tests ok\')"' } });
 
-test('Auto runs npm test but asks for git push', async () => {
+test('Auto runs a command the user lists, but asks for git push', async () => {
   const root = await project({ 'package.json': PACKAGE });
-  const { session, asked } = await makeSession({ root, decide: choose('command', 'reject') });
+  // npm test is not in the default list: it runs the project's own code, so the user lists it
+  const safeCommands = [...DEFAULT_SAFE_COMMANDS, 'npm test'];
+  const { session, asked } = await makeSession({ root, settings: { safeCommands }, decide: choose('command', 'reject') });
   session.setAuto(true);
   await session.send('run npm test\nrun git push origin main', 'build');
   const [npmTest, push] = toolRows(session).filter((t) => t.tool === 'run_command');
@@ -475,6 +477,15 @@ test('Auto runs npm test but asks for git push', async () => {
   assert.equal(card?.type === 'command' && card.command, 'git push origin main');
   assert.match(card?.type === 'command' ? card.reason : '', /"git push" always asks/);
   assert.equal(push.state, 'rejected');
+});
+
+test("Auto asks for npm test by default, since it runs the project's own code", async () => {
+  const root = await project({ 'package.json': PACKAGE });
+  const { session, asked } = await makeSession({ root, decide: choose('command', 'reject') });
+  session.setAuto(true);
+  await session.send('run npm test', 'build');
+  assert.equal(asked.length, 1, 'a card for npm test');
+  assert.equal(toolRows(session)[0].state, 'rejected');
 });
 
 test('Manual asks before every command, even a safe one', async () => {
@@ -607,6 +618,50 @@ test('search skips files that may hold secrets', async () => {
   const reply = lastReply(session);
   assert.match(reply, /src\/db\.js:1/);
   assert.doesNotMatch(allBodies(), /hunter2-very-secret/);
+});
+
+test('a secret in a search hit is masked before its file and line are shown', async () => {
+  const root = await project({ 'src/settings.json': '{\n  "password": "hunter22xy",\n  "name": "ann"\n}\n' });
+  const { session } = await makeSession({ root });
+  await session.send('search password', 'ask');
+  assert.match(allBodies(), /settings\.json:2/, 'the hit reached the model');
+  assert.doesNotMatch(allBodies(), /hunter22xy/);
+  assert.match(allBodies(), /settings\.json:2: [^\n]*«masked»/);
+});
+
+test('search matches the masked text, so a query cannot learn a secret from which lines match', async () => {
+  const root = await project({ 'config/app.env': 'API_KEY=abcdef123456\n' });
+  const { session } = await makeSession({ root });
+  await session.send('search API_KEY=abcdef12', 'ask');
+  assert.equal(toolRows(session)[0].meta, 'no matches', 'the secret prefix matches nothing');
+  await session.send('search API_KEY', 'ask');
+  assert.match(allBodies(), /app\.env:1: API_KEY=«masked»/);
+  // the user's own query contains a prefix, so check the whole value, which the model is never sent
+  assert.doesNotMatch(allBodies(), /abcdef123456/);
+});
+
+test('a private key found by search shows its body masked: a query for the body matches nothing', async () => {
+  const pem = '-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7\n-----END PRIVATE KEY-----\nsee the key above\n';
+  const root = await project({ 'docs/deploy.md': pem });
+  const { session } = await makeSession({ root });
+  await session.send('search MIIEvQ', 'ask');
+  assert.equal(toolRows(session)[0].meta, 'no matches');
+  await session.send('search key above', 'ask');
+  assert.match(allBodies(), /deploy\.md:4: see the key above/);
+  assert.doesNotMatch(allBodies(), /MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7/);
+});
+
+test('an undo in a workspace that is no longer trusted changes nothing', async () => {
+  const root = await project({ 'src/app.js': ORIGINAL });
+  const file = path.join(root, 'src', 'app.js');
+  const { session, workspace } = await makeSession({ root, decide: choose('edit', 'apply') });
+  await session.send('edit src/app.js', 'build');
+  const edit = toolRows(session).find((t) => t.tool === 'replace_in_file');
+  assert.equal(edit?.undo, 'available');
+  workspace.trusted = false;
+  await session.undo(edit?.id ?? '');
+  assert.equal(await readFile(file, 'utf8'), EDITED, 'the file keeps the edit');
+  assert.equal(toolRows(session).find((t) => t.id === edit?.id)?.state, 'done', 'the row is not undone');
 });
 
 /** The 8.3 short name Windows gave a file (a name without spaces), or undefined where there is none. */

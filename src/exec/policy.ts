@@ -10,6 +10,11 @@ export interface CommandPolicy {
   denied: readonly string[];
 }
 
+/**
+ * Commands Auto runs by itself. Build and test commands run the project's own code (its scripts,
+ * its tests, its build steps) with the full environment, so they are not here: add one to
+ * automcode.auto.safeCommands to let Auto run it without asking.
+ */
 export const DEFAULT_SAFE_COMMANDS = [
   'git status',
   'git diff',
@@ -23,14 +28,6 @@ export const DEFAULT_SAFE_COMMANDS = [
   'Get-Content',
   'type',
   'Select-String',
-  'npm test',
-  'npm run test',
-  'npm run lint',
-  'npm run build',
-  'npm run typecheck',
-  'npx tsc --noEmit',
-  'dotnet build',
-  'dotnet test',
   'node --version',
   'npm --version',
   'python --version',
@@ -166,8 +163,18 @@ function containsSequence(tokens: string[], entry: string[]): boolean {
   return false;
 }
 
-/** Shell syntax that can chain, redirect, substitute or expand: never run without asking. */
-const SHAPE = /[;|<>`&$\r\n{}]|@\(/;
+/**
+ * Shell syntax that can chain, redirect, group, substitute or expand: never run without asking.
+ * Parentheses and commas are here because `(rm x)` or `dir (Remove-Item x)` would otherwise hide a
+ * denied word inside one token, where the word check can't see it.
+ */
+const SHAPE = /[;|<>`&$\r\n{}(),]|@\(/;
+
+/** Anything outside tab and printable ASCII. */
+const NON_ASCII = /[^\t\x20-\x7E]/;
+
+/** `node --version` and the like: such an entry matches only the whole command. */
+const isVersionCheck = (entry: string[]): boolean => /^(--version|-V)$/.test(entry[entry.length - 1] ?? '');
 
 /**
  * Safe means all of: no chaining or redirection, starts with an allowed entry, matches no
@@ -191,8 +198,22 @@ export function classifyCommand(command: string, policy: CommandPolicy, opts: Pa
     const what = shape[0] === '\n' || shape[0] === '\r' ? 'a line break' : `"${shape[0]}"`;
     return { safe: false, reason: `Needs your OK: contains ${what}, which can chain, redirect or expand commands.` };
   }
+  // PowerShell reads curly quotes and dashes as quotes and parameter prefixes, and the word split below
+  // can't see them: “..\outside\x” is a path outside the focus, and –Path is a parameter. Plain ASCII only.
+  if (NON_ASCII.test(cmd)) {
+    return { safe: false, reason: 'Needs your OK: contains a character outside plain ASCII. PowerShell reads curly quotes and dashes as quotes and parameters.' };
+  }
   const tokens = tokenize(cmd);
-  const allowed = policy.safe.map(words).filter((e) => startsWith(tokens, e));
+  // git diff --output=x (and the like) writes a file: no command may do that without a card
+  if (tokens.some((t) => /^--output(=|$)/.test(t))) return { safe: false, reason: 'Needs your OK: --output writes a file.' };
+  // git -O<file> reads an order file, which can be outside the focus
+  if (/^git$/i.test(tokens[0] ?? '') && tokens.some((t) => /^-O/.test(t))) return { safe: false, reason: 'Needs your OK: -O reads an order file.' };
+  const matched = policy.safe.map(words).filter((e) => startsWith(tokens, e));
+  // a version check takes no other argument: `node --version --run script` would run a script
+  const allowed = matched.filter((e) => !isVersionCheck(e) || tokens.length === e.length);
+  if (allowed.length === 0 && matched.some(isVersionCheck)) {
+    return { safe: false, reason: `Needs your OK: "${matched.find(isVersionCheck)?.join(' ')}" takes no other argument.` };
+  }
   for (const deny of policy.denied.map(words)) {
     if (!containsSequence(tokens, deny)) continue;
     const extended = allowed.some((a) => a.length > deny.length && startsWith(a, deny));
@@ -215,15 +236,19 @@ export function classifyCommand(command: string, policy: CommandPolicy, opts: Pa
       return { safe: false, reason: `Needs your OK: ${value} is outside the focus.` };
     }
     if (isSensitiveFile(value)) return { safe: false, reason: `Needs your OK: ${value} may contain secrets.` };
-    // the checks above see the name as typed: an 8.3 short name such as CREDEN~1.JSO, or a link,
-    // names another file on disk
+    // The checks above see the name as typed. An argument that names an existing file or folder is
+    // judged by its real place on disk too: a short name (CREDEN~1.JSO), a link, or a bare name
+    // such as notes.txt that sits outside a narrower focus
     const abs = path.resolve(opts.base, value);
     const real = opts.realPath?.(abs);
     if (!real) continue;
-    if (path.relative(abs, real) !== '' && !opts.inside(real)) return { safe: false, reason: `Needs your OK: ${value} leads to ${real}, outside the focus.` };
+    if (!opts.inside(real)) {
+      const leads = path.relative(abs, real) !== '' ? ` leads to ${real}` : '';
+      return { safe: false, reason: leads ? `Needs your OK: ${value}${leads}, outside the focus.` : `Needs your OK: ${value} is outside the focus.` };
+    }
     if (isSensitiveFile(real)) return { safe: false, reason: `Needs your OK: ${value} is ${path.basename(real)}, which may contain secrets.` };
   }
-  return { safe: true, reason: 'Safe: on the list of read-only, build and test commands.' };
+  return { safe: true, reason: 'Safe: on the list of commands Auto may run by itself.' };
 }
 
 /**
@@ -231,10 +256,7 @@ export function classifyCommand(command: string, policy: CommandPolicy, opts: Pa
  * command (shape, denied entries, paths inside the focus). Anything else is refused without a card.
  */
 export function classifyDiagCommand(command: string, opts: PathCheck): Verdict {
-  // git diff --output=<file> writes a file, and Diag never writes
-  if (tokenize(command).some((t) => /^--output(=|$)/.test(t))) {
-    return { safe: false, reason: 'Needs your OK: --output writes a file.' };
-  }
+  // classifyCommand refuses --output for every mode, so a Diag command can't write a file either
   const verdict = classifyCommand(command, { safe: DIAG_COMMANDS, denied: DEFAULT_DENIED_COMMANDS }, opts);
   return verdict.safe ? { safe: true, reason: 'Read-only: on the Diag list of commands that only read.' } : verdict;
 }

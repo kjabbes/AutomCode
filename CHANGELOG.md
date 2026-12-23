@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased (0.6.0, in progress)
+Security review and fixes; the Skills work follows in the same release.
+- **Commands in Auto:** a character outside plain ASCII asks, because PowerShell reads curly quotes and dashes as quotes and parameters. Parentheses and commas count as shell syntax, so `dir (rm …)` asks. `--output` and `git -O` ask. `node --version --run x` asks: a version check takes no other argument. A bare file name outside a narrower focus asks, as a link does.
+- **Build and test commands** (`npm test`, `npm run build`, `dotnet test`, `npx tsc --noEmit`) are no longer in the default Auto list: they run the project's own code. List them in `automcode.auto.safeCommands` to let Auto run them.
+- **Masking:** a key counts as secret when its name ends in a secret word, so `token_type` and `tokenizer` stay readable. JSON members, `DB_PASS`, indexed keys, `Authorization` schemes, `Bearer` tokens, secrets in a URL's query string, Stripe and npm tokens, PGP blocks and trailing comments are masked. Search matches the masked text, and a private key's body is masked in the hits.
+- **Untrusted workspace:** no tool runs there, `read_link` included. Undo, the `.gitignore` card and pin sizing no longer touch the disk there.
+- **API keys over plain http:** a warning once per server.
+- **Node 22 or later** (`engines.node`, `@types/node`). A CI workflow runs the tests on Windows with Node 22 and 24, and the build on Ubuntu.
+- **Colours:** the status colours pass on every surface, hover included.
+- **Network check** reads tokens, not lines, and also fails if a file other than `src/exec/run.ts` starts a child process.
+
 ## 0.5.0
 Hardening and packaging (Phase 5).
 - **Server off.** A message sent while no server answers says where AutomCode looked and what to do; Send no longer stays greyed out. The next message or **Retry** looks for the server again, so one started after VS Code is found without **Find LLM Server**. When a reply fails because its server went away, the header shows it at once.

@@ -20,7 +20,7 @@ import { countLines, decodeText, encodeText, findPlaceholders, toLf } from '../e
 import { classifyCommand, classifyDiagCommand, CommandPolicy, DIAG_COMMANDS, PathCheck, Verdict } from '../exec/policy';
 import { runCommand } from '../exec/run';
 import { classifyHost, NetFetch } from '../net/guard';
-import { isSensitiveFile, maskSecrets } from '../secrets/filter';
+import { isSensitiveFile, maskSecrets, maskSecretsKeepingLines } from '../secrets/filter';
 import type { Approval, ToolItem } from '../ui/protocol';
 import { LineMatcher, literalMatcher, SlowPatternError, WorkerMatcher } from './lineMatch';
 
@@ -60,6 +60,8 @@ export interface LinkAccess {
 export interface ToolEnv {
   /** project root: relative paths and commands start here */
   base: string;
+  /** false in an untrusted workspace: executeTool then runs nothing, whichever tool was asked for */
+  trusted: boolean;
   workspaceRoots: readonly string[];
   focus: Focus;
   auto: boolean;
@@ -135,7 +137,8 @@ export function toolTitle(call: ValidCall, base: string): { title: string; path?
     case 'read_link':
       return { title: `Read ${linkAddressTitle(call.args.url)}` };
     case 'run_command': {
-      const c = call.args.command.replace(/\s+/g, ' ');
+      // the row is on screen: a secret the model typed into the command is masked here too
+      const c = maskSecrets(call.args.command.replace(/\s+/g, ' ')).text;
       return { title: `Run ${c.length > 80 ? `${c.slice(0, 77)}…` : c}` };
     }
   }
@@ -258,6 +261,7 @@ async function searchCodeTool(args: ToolArgs['search_code'], env: ToolEnv): Prom
   }
   const hits: string[] = [];
   let more = 0;
+  let maskedHits = 0;
   let skippedSensitive = 0;
   const deadline = Date.now() + 15_000;
   // a pattern from the model runs in a worker, so one that backtracks forever can't hang VS Code
@@ -271,14 +275,19 @@ async function searchCodeTool(args: ToolArgs['search_code'], env: ToolEnv): Prom
     if (!st || !st.isFile() || st.size > MAX_SEARCH_FILE_BYTES) return;
     const buf = await readFile(abs).catch(() => undefined);
     if (!buf || isBinaryBuffer(buf)) return;
-    const text = toLf(buf.toString('utf8'));
+    const original = toLf(buf.toString('utf8'));
+    // The search runs on the masked text: a query can't learn a secret from which lines match, and
+    // the line numbers still point at the right lines.
+    const text = maskSecretsKeepingLines(original);
     const found = await matcher.match(text, env.signal);
     if (found.length === 0) return;
     const lines = text.split('\n');
+    const originals = original.split('\n');
     const rel = displayPath(abs, env.base);
     for (const i of found) {
       if (hits.length < MAX_HITS) {
         const line = lines[i].trim();
+        if (line !== originals[i].trim()) maskedHits++;
         hits.push(`${rel}:${i + 1}: ${line.length > 200 ? `${line.slice(0, 197)}…` : line}`);
       } else {
         more++;
@@ -312,7 +321,7 @@ async function searchCodeTool(args: ToolArgs['search_code'], env: ToolEnv): Prom
   } finally {
     matcher.dispose();
   }
-  const masked = maskSecrets(hits.join('\n'));
+  const masked = { text: hits.join('\n'), count: maskedHits };
   let content = hits.length ? masked.text : `No matches for "${args.query}".`;
   if (more) content += `\n[${MAX_HITS} of ${MAX_HITS + more} hits shown. Narrow the query or the path.]`;
   if (skippedSensitive) content += `\n[${plural(skippedSensitive, 'file')} that may hold secrets ${skippedSensitive === 1 ? 'was' : 'were'} not searched.]`;
@@ -466,7 +475,8 @@ async function runCommandTool(args: ToolArgs['run_command'], env: ToolEnv): Prom
   }
   const runsByItself = env.auto && env.autoScope === 'editsAndSafeCommands' && verdict.safe;
   if (!runsByItself) {
-    const d = await env.ask({ type: 'command', command: args.command, cwd: displayPath(env.base, path.dirname(env.base)), reason: verdict.reason });
+    // the card shows the command with secrets masked; the user approves the command that runs
+    const d = await env.ask({ type: 'command', command: maskSecrets(args.command).text, cwd: displayPath(env.base, path.dirname(env.base)), reason: verdict.reason });
     if (d.choice === 'stop') return stopped();
     if (d.choice !== 'run') return { content: "The user didn't run this command.", state: 'rejected', meta: 'not run', endTurn: true };
   }
@@ -627,6 +637,8 @@ function pageAnswer(page: LoadedPage, args: ToolArgs['read_link']): ToolOutcome 
 
 export async function executeTool(call: ValidCall, env: ToolEnv): Promise<ToolOutcome> {
   if (env.signal.aborted) return stopped();
+  // the one place every tool passes, including the links read before an answer
+  if (!env.trusted) return fail("This workspace isn't trusted, so AutomCode's tools are off. Trust the workspace to let it read and change files.", 'not trusted');
   switch (call.name) {
     case 'read_file':
       return readFileTool(call.args, env);

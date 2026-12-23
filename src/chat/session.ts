@@ -734,6 +734,11 @@ export class ChatSession {
   }
 
   async undo(id: string): Promise<void> {
+    // an undo writes a file: the trust given at the start of the chat doesn't outlast a later distrust
+    if (!this.deps.workspace().trusted) {
+      this.notice("This workspace isn't trusted, so AutomCode can't change files. Trust the workspace to undo.");
+      return;
+    }
     const item = this._items.find((i): i is ToolItem => i.id === id && i.kind === 'tool');
     const checkpoint = this.checkpointOf.get(id);
     if (!item || !checkpoint || item.undo !== 'available') return;
@@ -840,6 +845,8 @@ export class ChatSession {
 
   private async estimatePins(): Promise<void> {
     const ws = this.deps.workspace();
+    // the size of a pinned folder is read from its listing and ignore files: not in an untrusted workspace
+    if (!ws.trusted) return;
     for (const p of this.pins) {
       const info = this.pinInfo.get(p);
       if (!info || info.tokens !== undefined) continue;
@@ -1224,6 +1231,7 @@ export class ChatSession {
     const ws = this.deps.workspace();
     return {
       base: this.base(),
+      trusted: ws.trusted,
       workspaceRoots: ws.roots,
       focus: await Focus.create(this.focusRoots()),
       auto: this._auto,
@@ -1613,6 +1621,7 @@ export class ChatSession {
   /** After the first turn: offers to keep the transcripts' folder out of git, once per folder and window. */
   private async offerGitignore(): Promise<void> {
     const place = this.recordPlace;
+    if (!this.deps.workspace().trusted) return;
     if (!place || (place.place !== 'focus' && place.place !== 'workspace') || this.gitignoreAsked.has(place.dir)) return;
     this.gitignoreAsked.add(place.dir);
     const offer = await gitignoreOffer(place.dir).catch(() => undefined);
@@ -1631,6 +1640,10 @@ export class ChatSession {
           this.update(card);
         };
         if (d.choice !== 'add') return close();
+        if (!this.deps.workspace().trusted) {
+          this.notice("This workspace isn't trusted, so AutomCode won't change .gitignore.");
+          return close();
+        }
         appendLine(offer.file, offer.line, this.deps.workspace().newFileEol).then(close, (e: unknown) => {
           card.state = 'closed';
           card.choice = 'later';

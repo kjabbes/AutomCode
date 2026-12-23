@@ -104,7 +104,7 @@ The model works inside the **focus**: the files and folders you pin. Pin them wi
 ### Manual and Auto
 Every new chat starts in **Manual**: each edit, delete and command waits for you in a card.
 
-**Auto**, the toggle in the composer's footer, lets AutomCode apply edits inside the focus and run safe commands by itself, such as `npm test` or `git status` (see `automcode.auto.safeCommands`). These always ask, even in Auto:
+**Auto**, the toggle in the composer's footer, lets AutomCode apply edits inside the focus and run safe commands by itself, such as `git status` (see `automcode.auto.safeCommands`). Build and test commands such as `npm test` ask in Auto too, because they run the project's own code; add one to `automcode.auto.safeCommands` to let Auto run it. These always ask, even in Auto:
 - `git push`, `git reset`, installs, deletes, network and system commands (`automcode.auto.deniedCommands`)
 - commands that chain, redirect or use wildcards
 - changes outside the focus
@@ -162,7 +162,7 @@ All settings start with `automcode.`. The most used:
 | `timeoutSec` | `120` | Seconds to wait for the next piece of a reply. |
 | `network.allowedHosts` | `[]` | More hosts AutomCode may contact. |
 | `auto.scope` | `editsAndSafeCommands` | What Auto may do without asking. |
-| `auto.safeCommands` | `npm test`, `git status`, … | Commands Auto runs by itself. |
+| `auto.safeCommands` | `git status`, `git diff`, `dir`, … | Commands Auto runs by itself. Build and test commands are not on it; add them if Auto should run them. |
 | `auto.deniedCommands` | `git push`, `npm install`, … | Commands that always ask. |
 | `exec.shell` | `powershell` | The shell for commands on Windows. |
 | `agent.maxIterations` | `25` | Model calls per request before AutomCode asks whether to go on. |

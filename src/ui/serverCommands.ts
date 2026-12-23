@@ -1,7 +1,7 @@
 import * as vscode from 'vscode';
 import type { ChatSession, ServerSummary } from '../chat/session';
 import type { ApiKeyStore } from '../keys';
-import { checkUrl, createGuardedFetch } from '../net/guard';
+import { checkUrl, classifyHost, createGuardedFetch } from '../net/guard';
 import { createProvider, probeServer, ProbeOutcome, ProbeTarget } from '../providers/discovery';
 import { allowedHostsFor, MODES, parseServerUrl, readServers, resolveRef, ServerView } from '../providers/servers';
 import type { ModelInfo } from '../providers/types';
@@ -118,7 +118,24 @@ async function setDefault(list: ServerSummary[], server: ServerSummary, model: s
   await c.update('model', value, target);
 }
 
-async function askKey(name: string, host: string): Promise<string | undefined> {
+const warnedPlainHttp = new Set<string>();
+
+/**
+ * A key sent over plain http can be read by anyone on the network who sees the traffic, so the user
+ * hears it once per server, before typing the key. The key is still accepted: LAN servers often
+ * have no https (section 8). Loopback never leaves the PC, so it gets no warning.
+ */
+function warnPlainHttp(baseUrl: string): void {
+  const url = new URL(baseUrl);
+  if (url.protocol !== 'http:' || classifyHost(url.hostname) === 'loopback' || warnedPlainHttp.has(url.host)) return;
+  warnedPlainHttp.add(url.host);
+  void vscode.window.showWarningMessage(
+    `The key for ${url.host} goes over plain http, so anyone on that network who can see the traffic can read it. Use https, or keep the server on this PC.`,
+  );
+}
+
+async function askKey(name: string, host: string, baseUrl: string): Promise<string | undefined> {
+  warnPlainHttp(baseUrl);
   const key = await vscode.window.showInputBox({
     title: `AutomCode: API key for ${name === host ? host : `${name} (${host})`}`,
     prompt: "Kept in VS Code's secret storage and sent only to this server.",
@@ -149,7 +166,7 @@ export async function setApiKey(d: ServerCommandDeps, preferred?: ServerSummary)
       target = pick.server;
     }
   }
-  const key = await askKey(target.name, target.host);
+  const key = await askKey(target.name, target.host, target.baseUrl);
   if (!key) return;
   await d.keys.set(target.baseUrl, key);
   await d.session.findServer();
@@ -210,7 +227,7 @@ export async function addServer(d: ServerCommandDeps): Promise<void> {
   let probe: ProbeOutcome = await connecting(host, () => probeServer(net, target, { key }));
   let newKey = false;
   if (probe.needsKey) {
-    const entered = await askKey(host, host);
+    const entered = await askKey(host, host, location.baseUrl);
     if (!entered) return;
     key = entered;
     probe = await connecting(host, () => probeServer(net, target, { key }));

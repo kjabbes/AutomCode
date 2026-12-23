@@ -15,7 +15,8 @@
   },
   "homepage": "https://github.com/kjabbes/AutomCode#readme",
   "engines": {
-    "vscode": "^1.106.0"
+    "vscode": "^1.106.0",
+    "node": ">=22"
   },
   "categories": [
     "AI",
@@ -536,20 +537,12 @@
             "Get-Content",
             "type",
             "Select-String",
-            "npm test",
-            "npm run test",
-            "npm run lint",
-            "npm run build",
-            "npm run typecheck",
-            "npx tsc --noEmit",
-            "dotnet build",
-            "dotnet test",
             "node --version",
             "npm --version",
             "python --version"
           ],
           "scope": "machine",
-          "markdownDescription": "Commands Auto may run without asking, matched word by word from the start: `npm test` also allows `npm test -- --watch`. A command still asks if it chains or redirects (`;`, `|`, `&&`, `>`, `$(…)`), uses a wildcard (`*`, `?`, `[ ]`) that may match a secret file, names a path outside the focus, contains a URL or matches `#automcode.auto.deniedCommands#`. `npm run …` is only as safe as the project's own scripts."
+          "markdownDescription": "Commands Auto may run without asking, matched word by word from the start: `git status` also allows `git status --short`. A command still asks if it chains, redirects or groups (`;`, `|`, `&&`, `>`, `$(…)`, parentheses, commas), writes a file with `--output`, uses a wildcard (`*`, `?`, `[ ]`) that may match a secret file, names a path outside the focus, contains a URL or matches `#automcode.auto.deniedCommands#`. Build and test commands such as `npm test`, `npm run build` or `dotnet test` run the project's own code, so they ask unless you add them here."
         },
         "automcode.auto.deniedCommands": {
           "type": "array",
@@ -657,7 +650,7 @@
     "vscode:prepublish": "npm run check-types && node esbuild.mjs --production"
   },
   "devDependencies": {
-    "@types/node": "^20.19.43",
+    "@types/node": "^22.20.8",
     "@types/vscode": "~1.95.0",
     "esbuild": "^0.28.2",
     "typescript": "^7.1.2"

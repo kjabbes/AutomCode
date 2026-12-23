@@ -39,16 +39,20 @@ function solid(t, name) {
 }
 
 const TEXT_SURFACES = ['bg', 'surface-1', 'surface-2'];
+// every surface text can sit on, hover included; the status colours were only checked on two
+const TEXT_AND_HOVER = [...TEXT_SURFACES, 'surface-hover'];
 const CHECKS = [
-  ['text', [...TEXT_SURFACES, 'surface-hover'], 7, 'body text'],
-  ['text-muted', TEXT_SURFACES, 4.5, 'muted text'],
+  ['text', TEXT_AND_HOVER, 7, 'body text'],
+  ['text-muted', TEXT_AND_HOVER, 4.5, 'muted text'],
+  // 3:1 is the design target for meta text. It is below the 4.5:1 that WCAG asks for small text,
+  // so the open accessibility item in ARCHITECTURE.md (section 19.1) stays open until it is decided
   ['text-faint', TEXT_SURFACES, 3, 'meta text'],
-  ['accent-text', TEXT_SURFACES, 4.5, 'links'],
+  ['accent-text', TEXT_AND_HOVER, 4.5, 'links'],
   ['accent', TEXT_SURFACES, 3, 'accent icons and lines'],
   ['on-accent', ['accent', 'accent-hover'], 4.5, 'text on accent buttons'],
-  ['success', ['bg', 'surface-1'], 4.5, 'status text'],
-  ['danger', ['bg', 'surface-1'], 4.5, 'status text'],
-  ['warn', ['bg', 'surface-1'], 4.5, 'status text'],
+  ['success', TEXT_AND_HOVER, 4.5, 'status text'],
+  ['danger', TEXT_AND_HOVER, 4.5, 'status text'],
+  ['warn', TEXT_AND_HOVER, 4.5, 'status text'],
   ['seg-active-text', ['seg-active'], 7, 'active mode'],
   ...['keyword', 'string', 'number', 'comment', 'function', 'type', 'attr', 'meta'].map((s) => [`syn-${s}`, ['surface-1'], 4.5, 'code']),
   ['text', ['diff-add-bg@bg', 'diff-del-bg@bg'], 7, 'changed lines in the diff preview'],
