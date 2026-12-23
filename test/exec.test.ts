@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { realpathSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -217,7 +218,9 @@ test('a command runs in the given folder with UTF-8 output', async () => {
   const r = await run('node -e "console.log(process.cwd()); console.log(\'grüße ✓\')"', { cwd: dir });
   assert.equal(r.exitCode, 0, r.output);
   const [cwd, text] = r.output.trim().split('\n');
-  assert.equal(path.resolve(cwd).toLowerCase(), path.resolve(dir).toLowerCase());
+  // a temp folder can be named by its 8.3 short name (RUNNER~1) on one side and the long name on the other:
+  // compare the real paths, which name each folder once
+  assert.equal(realpathSync.native(cwd).toLowerCase(), realpathSync.native(dir).toLowerCase());
   assert.equal(text, 'grüße ✓');
 });
 
