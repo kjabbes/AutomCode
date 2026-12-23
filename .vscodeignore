@@ -1,0 +1,16 @@
+.vscode/**
+.github/**
+node_modules/**
+src/**
+webview/**
+test/**
+out/**
+scripts/**
+**/*.map
+**/*.ts
+tsconfig.json
+esbuild.mjs
+RESEARCH.md
+ARCHITECTURE.md
+.gitattributes
+.gitignore

@@ -1,0 +1,7 @@
+{
+  "search.exclude": {
+    "dist": true,
+    "out": true
+  },
+  "files.eol": "\n"
+}

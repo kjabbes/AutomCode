@@ -1,0 +1,160 @@
+/*
+ * Design tokens. AutomCode's own values, inspired by a calm, warm, editorial look.
+ * Contrast targets are checked by scripts/contrast.mjs (npm test).
+ */
+:root {
+  /* spacing: 8-px grid with a 4-px half step */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 24px;
+  --space-6: 32px;
+
+  /* radius */
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
+  --radius-pill: 999px;
+
+  /* fonts: local system fonts only */
+  --font-sans: "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif;
+  --font-serif: "Sitka Text", Georgia, Cambria, "Times New Roman", serif;
+  --font-mono: var(--vscode-editor-font-family, "Cascadia Code", "Cascadia Mono", Consolas, monospace);
+  --font-reading: var(--font-sans);
+
+  /* type scale */
+  --text-small: 12px;
+  --text-ui: 13px;
+  --lh-ui: 1.4;
+  --text-body: 13.5px;
+  --lh-body: 1.6;
+  --text-code: 12.5px;
+  --lh-code: 1.5;
+  --text-title: 18px;
+
+  /* motion */
+  --dur-fast: 120ms;
+  --dur: 200ms;
+  --ease: cubic-bezier(0.2, 0, 0, 1);
+  --pulse: 1.4s;
+
+  /* icons */
+  --icon-size: 16px;
+}
+
+/* Claude-inspired look, light (also the default) */
+body[data-look="claude"] {
+  --bg: #F6F3EC;
+  --surface-1: #EEE9DE;
+  --surface-2: #FBFAF6;
+  --surface-hover: #E6E0D2;
+  --border: rgba(40, 35, 25, 0.10);
+  --border-strong: rgba(40, 35, 25, 0.16);
+  --text: #2B2A27;
+  --text-muted: #625E56;
+  --text-faint: #7F7A70;
+  --accent: #B05A3B;
+  --accent-hover: #9E5034;
+  --on-accent: #FFFFFF;
+  --accent-text: #97492D;
+  --accent-soft: rgba(176, 90, 59, 0.12);
+  --success: #526D4C;
+  --danger: #A4483B;
+  --warn: #7F5F1D;
+  --diff-add-bg: rgba(82, 109, 76, 0.12);
+  --diff-del-bg: rgba(164, 72, 59, 0.12);
+  --shadow-raised: 0 1px 2px rgba(40, 35, 25, 0.06), 0 6px 20px rgba(40, 35, 25, 0.06);
+  --focus-ring: 0 0 0 2px var(--accent);
+  --seg-active: #FDFCF9;
+  --seg-active-text: #2B2A27;
+  --seg-shadow: 0 1px 2px rgba(40, 35, 25, 0.14);
+  /* syntax */
+  --syn-keyword: #7A4C9A;
+  --syn-string: #4F6B37;
+  --syn-number: #8A5A14;
+  --syn-comment: #625E56;
+  --syn-function: #2D5D7E;
+  --syn-type: #7B5A1C;
+  --syn-attr: #97492D;
+  --syn-meta: #625E56;
+}
+
+/* Claude-inspired look, dark */
+body.vscode-dark[data-look="claude"] {
+  --bg: #1F1E1C;
+  --surface-1: #2A2926;
+  --surface-2: #302F2B;
+  --surface-hover: #393833;
+  --border: rgba(240, 234, 222, 0.08);
+  --border-strong: rgba(240, 234, 222, 0.14);
+  --text: #ECE8DF;
+  --text-muted: #A8A397;
+  --text-faint: #8A867C;
+  --accent: #CF7A56;
+  --accent-hover: #D98A68;
+  --on-accent: #1F1E1C;
+  --accent-text: #DB8A66;
+  --accent-soft: rgba(207, 122, 86, 0.16);
+  --success: #8FA889;
+  --danger: #D57B6C;
+  --warn: #C9A15B;
+  --diff-add-bg: rgba(143, 168, 137, 0.14);
+  --diff-del-bg: rgba(213, 123, 108, 0.14);
+  --shadow-raised: 0 1px 2px rgba(0, 0, 0, 0.25), 0 6px 20px rgba(0, 0, 0, 0.18);
+  --focus-ring: 0 0 0 2px var(--accent);
+  --seg-active: #45433D;
+  --seg-active-text: #ECE8DF;
+  --seg-shadow: none;
+  /* syntax */
+  --syn-keyword: #C3A6D8;
+  --syn-string: #A9C18F;
+  --syn-number: #D9AE73;
+  --syn-comment: #9A958A;
+  --syn-function: #93B7CF;
+  --syn-type: #D7B98A;
+  --syn-attr: #DB8A66;
+  --syn-meta: #A8A397;
+}
+
+/* Follow the VS Code theme; always used for high-contrast themes */
+body[data-look="vscode"],
+body.vscode-high-contrast[data-look],
+body.vscode-high-contrast-light[data-look] {
+  --bg: var(--vscode-sideBar-background);
+  --surface-1: var(--vscode-editorWidget-background);
+  --surface-2: var(--vscode-input-background);
+  --surface-hover: var(--vscode-list-hoverBackground);
+  --border: var(--vscode-widget-border, var(--vscode-panel-border));
+  --border-strong: var(--vscode-contrastBorder, var(--vscode-widget-border, var(--vscode-panel-border)));
+  --text: var(--vscode-foreground);
+  --text-muted: var(--vscode-descriptionForeground);
+  --text-faint: var(--vscode-disabledForeground);
+  --accent: var(--vscode-button-background);
+  --accent-hover: var(--vscode-button-hoverBackground);
+  --on-accent: var(--vscode-button-foreground);
+  --accent-text: var(--vscode-textLink-foreground);
+  --accent-soft: var(--vscode-toolbar-hoverBackground);
+  --success: var(--vscode-testing-iconPassed);
+  --danger: var(--vscode-errorForeground);
+  --warn: var(--vscode-editorWarning-foreground);
+  --diff-add-bg: var(--vscode-diffEditor-insertedTextBackground);
+  --diff-del-bg: var(--vscode-diffEditor-removedTextBackground);
+  --shadow-raised: none;
+  --focus-ring: 0 0 0 1px var(--vscode-focusBorder);
+  --seg-active: var(--vscode-list-activeSelectionBackground, var(--vscode-button-secondaryBackground));
+  --seg-active-text: var(--vscode-list-activeSelectionForeground, var(--vscode-foreground));
+  --seg-shadow: none;
+  --syn-keyword: var(--vscode-symbolIcon-keywordForeground, var(--vscode-foreground));
+  --syn-string: var(--vscode-debugTokenExpression-string, var(--vscode-foreground));
+  --syn-number: var(--vscode-debugTokenExpression-number, var(--vscode-foreground));
+  --syn-comment: var(--vscode-descriptionForeground);
+  --syn-function: var(--vscode-symbolIcon-functionForeground, var(--vscode-foreground));
+  --syn-type: var(--vscode-symbolIcon-classForeground, var(--vscode-foreground));
+  --syn-attr: var(--vscode-symbolIcon-propertyForeground, var(--vscode-foreground));
+  --syn-meta: var(--vscode-descriptionForeground);
+}
+
+body[data-font="serif"] {
+  --font-reading: var(--font-serif);
+}

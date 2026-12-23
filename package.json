@@ -1,0 +1,188 @@
+{
+  "name": "automcode",
+  "displayName": "AutomCode",
+  "description": "Local-first coding agent for VS Code. Runs against your own LLM server, no telemetry.",
+  "version": "0.2.0",
+  "publisher": "kjabbes",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/kjabbes/AutomCode.git"
+  },
+  "engines": {
+    "vscode": "^1.95.0"
+  },
+  "categories": [
+    "AI",
+    "Chat"
+  ],
+  "keywords": [
+    "ollama",
+    "lm studio",
+    "llama.cpp",
+    "local llm",
+    "coding agent",
+    "privacy"
+  ],
+  "main": "./dist/extension.js",
+  "activationEvents": [],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": "limited",
+      "description": "In untrusted workspaces AutomCode chats, but tools that read or change files stay off."
+    }
+  },
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "automcode",
+          "title": "AutomCode",
+          "icon": "media/automcode.svg"
+        }
+      ]
+    },
+    "views": {
+      "automcode": [
+        {
+          "type": "webview",
+          "id": "automcode.chat",
+          "name": "Chat"
+        }
+      ]
+    },
+    "commands": [
+      {
+        "command": "automcode.newChat",
+        "title": "New Chat",
+        "category": "AutomCode"
+      },
+      {
+        "command": "automcode.selectModel",
+        "title": "Select Model",
+        "category": "AutomCode"
+      },
+      {
+        "command": "automcode.findServer",
+        "title": "Find LLM Server",
+        "category": "AutomCode"
+      },
+      {
+        "command": "automcode.setApiKey",
+        "title": "Set API Key",
+        "category": "AutomCode"
+      },
+      {
+        "command": "automcode.clearApiKey",
+        "title": "Clear API Key",
+        "category": "AutomCode"
+      }
+    ],
+    "configuration": {
+      "title": "AutomCode",
+      "properties": {
+        "automcode.server.url": {
+          "type": "string",
+          "default": "",
+          "scope": "machine",
+          "markdownDescription": "Base URL of your LLM server, e.g. `http://127.0.0.1:11434`. Leave empty to search localhost ports 11434, 1234, 9931 and 8080. A host that isn't localhost must also be listed in `#automcode.network.allowedHosts#`."
+        },
+        "automcode.server.apiStyle": {
+          "type": "string",
+          "enum": [
+            "auto",
+            "ollama",
+            "openai",
+            "anthropic"
+          ],
+          "enumDescriptions": [
+            "Detect the API from the server's answers.",
+            "Ollama's native API (/api/chat).",
+            "OpenAI-compatible API (/v1/chat/completions): LM Studio, llama.cpp, vLLM and others.",
+            "Anthropic Messages API (/v1/messages)."
+          ],
+          "default": "auto",
+          "scope": "machine",
+          "description": "Which API the server speaks."
+        },
+        "automcode.model": {
+          "type": "string",
+          "default": "",
+          "description": "Model to use. Leave empty to use the first model the server lists."
+        },
+        "automcode.contextWindow": {
+          "type": "number",
+          "default": 32768,
+          "minimum": 2048,
+          "markdownDescription": "Context size to request, in tokens. Sent as `num_ctx` to Ollama; other servers set it when they load the model."
+        },
+        "automcode.temperature": {
+          "type": "number",
+          "default": 0.2,
+          "minimum": 0,
+          "maximum": 2,
+          "description": "Sampling temperature. Lower is more focused."
+        },
+        "automcode.timeoutSec": {
+          "type": "number",
+          "default": 120,
+          "minimum": 10,
+          "description": "Seconds to wait for the next piece of a reply before giving up. Loading a large model can take a while."
+        },
+        "automcode.network.allowedHosts": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "scope": "machine",
+          "markdownDescription": "Hosts other than localhost that AutomCode may contact, e.g. `192.168.1.20:11434` or `llm.example.com`. LAN hosts may use http. Public hosts need https and show a **Remote** marker. Only your user settings can change this list, never a workspace."
+        },
+        "automcode.appearance.theme": {
+          "type": "string",
+          "enum": [
+            "claude",
+            "vscode"
+          ],
+          "enumDescriptions": [
+            "Calm, warm palette with one terracotta accent. Light or dark follows VS Code.",
+            "Use the colours of your VS Code theme."
+          ],
+          "default": "claude",
+          "description": "Look of the chat view. High-contrast themes always use VS Code colours."
+        },
+        "automcode.appearance.font": {
+          "type": "string",
+          "enum": [
+            "sans",
+            "serif"
+          ],
+          "enumDescriptions": [
+            "Segoe UI for everything.",
+            "A serif font for assistant replies; controls stay sans."
+          ],
+          "default": "sans",
+          "description": "Font for assistant replies."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "build": "npm run check-types && node esbuild.mjs",
+    "watch": "node esbuild.mjs --watch",
+    "check-types": "tsc -p tsconfig.json && tsc -p webview/tsconfig.json",
+    "test": "node esbuild.mjs --tests && node --test \"out/test/**/*.test.mjs\" && node scripts/check-network.mjs && node scripts/contrast.mjs",
+    "mock": "node scripts/mock-llm.mjs",
+    "vscode:prepublish": "npm run check-types && node esbuild.mjs --production"
+  },
+  "devDependencies": {
+    "@types/node": "^20.19.43",
+    "@types/vscode": "~1.95.0",
+    "esbuild": "^0.28.2",
+    "typescript": "^7.1.2"
+  },
+  "dependencies": {
+    "highlight.js": "^11.13.0",
+    "marked": "^18.4.4"
+  }
+}

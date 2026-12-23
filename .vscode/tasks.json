@@ -1,0 +1,47 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "watch",
+      "type": "npm",
+      "script": "watch",
+      "isBackground": true,
+      "group": { "kind": "build", "isDefault": true },
+      "presentation": { "reveal": "never", "group": "dev" },
+      "problemMatcher": {
+        "owner": "esbuild",
+        "fileLocation": "relative",
+        "pattern": [
+          { "regexp": "^✘ \\[ERROR\\] (.*)$", "message": 1 },
+          { "regexp": "^\\s+(.*):(\\d+):(\\d+):$", "file": 1, "line": 2, "column": 3 }
+        ],
+        "background": {
+          "activatesByDefault": true,
+          "beginsPattern": "^\\[watch\\] build started",
+          "endsPattern": "^\\[watch\\] build finished"
+        }
+      }
+    },
+    {
+      "label": "mock-llm",
+      "type": "shell",
+      "command": "node scripts/mock-llm.mjs",
+      "isBackground": true,
+      "presentation": { "reveal": "silent", "group": "dev" },
+      "problemMatcher": {
+        "owner": "mock-llm",
+        "pattern": { "regexp": "^__never__$" },
+        "background": {
+          "activatesByDefault": true,
+          "beginsPattern": "^mock-llm starting",
+          "endsPattern": "^mock-llm (listening|already running)"
+        }
+      }
+    },
+    {
+      "label": "watch + mock-llm",
+      "dependsOn": ["watch", "mock-llm"],
+      "problemMatcher": []
+    }
+  ]
+}

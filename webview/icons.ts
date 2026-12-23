@@ -1,0 +1,55 @@
+/**
+ * Thin line icons, drawn as inline SVG (24×24 view box, 1.5 px stroke, round caps).
+ * Built with createElementNS, so no markup strings and nothing loaded from outside.
+ */
+
+const circle = (cx: number, cy: number, r: number): string =>
+  `M${cx - r} ${cy}a${r} ${r} 0 1 0 ${2 * r} 0a${r} ${r} 0 1 0 ${-2 * r} 0`;
+
+const PATHS = {
+  arrowUp: ['M12 19V5.5', 'M6.5 11 12 5.5l5.5 5.5'],
+  plus: ['M12 5v14', 'M5 12h14'],
+  chevronDown: ['m7.5 10 4.5 4.5 4.5-4.5'],
+  globe: [circle(12, 12, 9), 'M3 12h18', 'M12 3c2.4 2.6 3.7 5.6 3.7 9s-1.3 6.4-3.7 9', 'M12 3c-2.4 2.6-3.7 5.6-3.7 9s1.3 6.4 3.7 9'],
+  at: [circle(12, 12, 3.5), 'M15.5 12v1.3a2.4 2.4 0 0 0 4.8 0V12a8.3 8.3 0 1 0-3.3 6.6'],
+  help: [circle(12, 12, 9), 'M9.6 9.5a2.5 2.5 0 0 1 4.8.8c0 1.7-2.4 2.2-2.4 3.8', 'M12 17.3h.01'],
+  list: ['M9.5 6.5h10.5', 'M9.5 12h10.5', 'M9.5 17.5h10.5', 'M4.5 6.5h.01', 'M4.5 12h.01', 'M4.5 17.5h.01'],
+  code: ['m8.5 7.5-5 4.5 5 4.5', 'm15.5 7.5 5 4.5-5 4.5', 'm13.5 5-3 14'],
+  alert: ['M10.3 4.9 2.9 17.9a2 2 0 0 0 1.7 3h14.8a2 2 0 0 0 1.7-3L13.7 4.9a2 2 0 0 0-3.4 0z', 'M12 10v3.5', 'M12 17h.01'],
+  refresh: ['M19.5 12a7.5 7.5 0 1 1-2.2-5.3L19.5 9', 'M19.5 4.5V9H15'],
+  settings: ['M4 7h9', 'M17 7h3', circle(15, 7, 2), 'M4 17h3', 'M11 17h9', circle(9, 17, 2)],
+  model: ['M12 3.5 19.5 7.8v8.4L12 20.5l-7.5-4.3V7.8z', 'M4.5 7.8 12 12l7.5-4.2', 'M12 12v8.5'],
+} as const;
+
+const FILLED = {
+  stop: 'M8.5 7h7a1.5 1.5 0 0 1 1.5 1.5v7a1.5 1.5 0 0 1-1.5 1.5h-7A1.5 1.5 0 0 1 7 15.5v-7A1.5 1.5 0 0 1 8.5 7z',
+} as const;
+
+export type IconName = keyof typeof PATHS | keyof typeof FILLED;
+
+const SVG_NS = 'http://www.w3.org/2000/svg';
+
+export function icon(name: IconName, className = ''): SVGSVGElement {
+  const svg = document.createElementNS(SVG_NS, 'svg');
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('aria-hidden', 'true');
+  svg.setAttribute('class', `svg-icon ${className}`.trim());
+  if (name in FILLED) {
+    const path = document.createElementNS(SVG_NS, 'path');
+    path.setAttribute('d', FILLED[name as keyof typeof FILLED]);
+    path.setAttribute('fill', 'currentColor');
+    svg.append(path);
+    return svg;
+  }
+  svg.setAttribute('fill', 'none');
+  svg.setAttribute('stroke', 'currentColor');
+  svg.setAttribute('stroke-width', '1.5');
+  svg.setAttribute('stroke-linecap', 'round');
+  svg.setAttribute('stroke-linejoin', 'round');
+  for (const d of PATHS[name as keyof typeof PATHS]) {
+    const path = document.createElementNS(SVG_NS, 'path');
+    path.setAttribute('d', d);
+    svg.append(path);
+  }
+  return svg;
+}

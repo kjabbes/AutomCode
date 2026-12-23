@@ -129,7 +129,7 @@ type StreamEvent =
   | { type: 'done'; reason: 'stop' | 'length' | 'tool_calls' | 'aborted' | 'error'; message?: string };
 ```
 ### Discovery
-- **When it runs:** at startup and whenever the user clicks the status.
+- **When it runs:** at startup, when a server or network setting changes, after an API key is set or cleared, and when the user clicks the status while no server is found. With a server connected, the status opens the model picker instead.
 - **Configured URL:** if `server.url` is set, only that URL is probed.
 - **Otherwise:** loopback ports 11434, 1234, 9931 and 8080 are probed in parallel, with a 1.5 s timeout each.
 - **Style detection, in this order:**
@@ -376,6 +376,8 @@ type StreamEvent =
 | `agent.maxIterations` | `25` | Model calls per user turn |
 | `agent.textToolFallback` | `false` | Text tool format for models without native tools |
 
+**Machine scope:** `server.url`, `server.apiStyle` and `network.allowedHosts` are declared with `"scope": "machine"`, so only user settings count. A workspace's `.vscode/settings.json` can't point AutomCode at another server or widen the allowlist.
+
 **Commands:**
 - AutomCode: New Chat
 - AutomCode: Add to Chat (Explorer and editor context menus)
@@ -614,7 +616,11 @@ body.vscode-high-contrast-light {
 │ ╰──────────────────────────────────────────╯ │
 └──────────────────────────────────────────────┘
 ```
-**When no server is found,** the quick actions are replaced by a short card. It says what was probed and offers a "Retry" button, an "Open settings" link for `server.url`, and a one-line hint about `OLLAMA_NO_CLOUD=1`.
+**When no server is found,** the quick actions are replaced by a short card. It lists the addresses that were probed and offers a "Search again" button, a "Settings" button for `server.url`, and a one-line hint about `OLLAMA_NO_CLOUD=1`.
+
+**When the server has no usable model,** a "No model to use" card offers "Choose model" and "Search again". If the server offers cloud models, a quiet line under the quick actions says how many were hidden.
+
+**Phase 2** shows three quick actions: Explain code (Ask), Plan a feature (Plan) and Write code (Build). Each prefills the composer and selects its mode. "Pin project folder" arrives with Phase 3, and "Open last transcript" with Phase 4.
 
 ### 20.3 Cards
 ```
@@ -649,11 +655,13 @@ Plan card                                    Applied change (in place of the dif
   - Parsing: NDJSON and SSE with split chunks, and tool-call repair and validation.
   - Context: token budget and trimming.
 - **Mock LLM** (`scripts/mock-llm.mjs`):
-  - Speaks Ollama native and OpenAI SSE on loopback.
-  - Scripted scenarios: plain text, a tool call, malformed JSON, a repetition loop, a slow stream (for the Stop test), a cloud-model entry (must be refused) and server down.
+  - Speaks Ollama native, OpenAI SSE and Anthropic Messages SSE on loopback (`npm run mock`, port 11434).
+  - A word in the last user message picks the scenario. Phase 2 has: `slow` (for the Stop test), `stall` (idle timeout), `fail` (connection dropped), `error` (HTTP 500), `flaky` (fails once, then works on Retry) and `think` (a `<think>` block). The model list includes a cloud model, which must be refused.
+  - Phase 3 adds a tool call, malformed tool JSON and a repetition loop.
   - Development and tests run against it until a real endpoint is available.
 - **Contrast:** `scripts/contrast.mjs` checks every token pair against the targets in section 19.1.
-- **F5:** `.vscode/launch.json` "Run AutomCode" with the esbuild watch task as preLaunchTask.
+- **Network scan:** `scripts/check-network.mjs` fails if any file in `src/` or `webview/` other than `net/guard.ts` opens a connection.
+- **F5:** `.vscode/launch.json` has "Run AutomCode (mock server)", which starts the esbuild watch and the mock LLM first, and "Run AutomCode" for a real server. Both disable other extensions in the test window.
 - **Manual acceptance:** a checklist per phase, run in the F5 window, in light and dark, on a small test project.
 
 ## 22. Phases and acceptance
@@ -664,6 +672,17 @@ Plan card                                    Applied change (in place of the dif
 | 3 | Pinning and chips, tree-first context, the 8 tools, tool rows, diff view, checkpoints and Undo, Manual ↔ Auto with the command policy, question and plan cards | A safe change in a test project: diff, apply, undo; Auto runs `npm test` but asks for `git push` |
 | 4 | Transcript writer with the secret filter, the fixed-folder setting, the Transcript and Handoff actions, the context line and `/compact` | A complete transcript and a condensed handoff in the right place, with secrets masked |
 | 5 | Hardening: server off, bad tool JSON, large folders, Windows paths, contrast check, `.vsix` packaging, install and usage guide | All tests green; the `.vsix` installs into a clean VS Code profile |
+
+### Phase 2 status
+**Built:** the guard, all three provider styles, discovery, the chat session with Stop and Retry, the three modes (as a system-prompt line, with no tools yet), the design system in light, dark and the VS Code mapping, and the mock LLM.
+
+**Visible but inactive until Phase 3:**
+- The `@` button is disabled; its tooltip says that pinning comes in Phase 3.
+- The Manual/Auto toggle only stores its state, because nothing needs approval yet.
+
+**Simpler than the final design:**
+- The model picker lists every local model, because tool support only matters once tools exist.
+- The Ollama context check (smaller context than requested, partial GPU offload) writes to the AutomCode output channel. The sidebar shows it with the context line in Phase 4.
 
 ## 23. Risks and open points
 - **The endpoint and model aren't chosen yet.** Phase 2 development runs against the mock server; acceptance needs a real endpoint.
