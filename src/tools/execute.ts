@@ -2,10 +2,12 @@ import { realpathSync } from 'node:fs';
 import type { Stats } from 'node:fs';
 import { mkdir, open, readFile, stat, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import type { ToolArgs, ValidCall } from '../agent/validate';
-import type { ChatFolder } from '../diag/folder';
-import { squeeze, squeezeWideTables } from '../diag/output';
-import { rateScript } from '../diag/rate';
+import { purposeOf, type ToolArgs, type ValidCall } from '../agent/validate';
+import type { ChatFolder, SavedScript } from '../diag/folder';
+import { missingCommands, missingNames } from '../diag/lookup';
+import { foundNothing, shortErrors, squeeze, squeezeWideTables, unshown } from '../diag/output';
+import { rateScript, ScriptPlace, UNCHECKED } from '../diag/rate';
+import { commandsLike, commandsOf, Computer, knownComputer, parseSystem, systemCheck, systemLabel, systemText } from '../diag/system';
 import { findOperation, findSchema, operationText, outlineText, schemaProblem, schemaText } from '../api/render';
 import { cut } from '../api/schema';
 import type { LoadedApi } from '../api/types';
@@ -16,13 +18,15 @@ import { pageFind, pageOverview, pagePart, pageSection, pageTitle, partCount } f
 import type { LoadedPage } from '../page/page';
 import { canonical, displayPath, Focus, IS_WINDOWS, isInside, pathProblem, samePath } from '../context/paths';
 import { isEverything, Place } from '../context/place';
+import { charsThatFit, weight } from '../context/tokens';
 import { isBinaryBuffer, renderTree, walk } from '../context/tree';
 import { CheckpointStore, readIfExists } from '../edits/checkpoints';
 import { DiffSummary, summarizeDiff } from '../edits/diff';
 import { applyEdits } from '../edits/matcher';
 import { countLines, decodeText, encodeText, findMaskedLines, findPlaceholders, TextFormat, toLf } from '../edits/text';
 import { classifyCommand, classifyDiagCommand, CommandPolicy, PathCheck, Verdict } from '../exec/policy';
-import { runCommand, systemVariables } from '../exec/run';
+import { computerIn, connectionProblem, runThere, There, Via } from '../exec/remote';
+import { runCommand, RunResult, systemVariables } from '../exec/run';
 import { classifyHost, createGuardedFetch, isAllowlisted } from '../net/guard';
 import { isSensitiveFile, MASK, maskKeyBlocks, maskSecrets, maskSecretsKeepingLines } from '../secrets/filter';
 import { bodyForModel, escapeTags, loadSkill, MAX_FILE, parseSkill, SkillMeta } from '../skills/skills';
@@ -47,7 +51,7 @@ export interface Decision {
 }
 
 export interface ToolEnv {
-  /** about a quarter of the model's context, in characters: no single result may fill it */
+  /** about a quarter of the model's context, in characters of prose (see weight): no single result may fill it */
   resultChars: number;
   /** where the chat works: what a path means, and where commands run */
   place: Place;
@@ -64,10 +68,20 @@ export interface ToolEnv {
   policy: CommandPolicy;
   /** AutomCode's own folder: a change in it always asks, because its instructions are there */
   home: string;
-  /** Diag mode: nothing is changed, and only the commands of classifyDiagCommand run */
+  /** Diag mode: nothing is changed. A command runs if it is on the list of classifyDiagCommand, or if the check of scripts finds that it only reads */
   readOnly: boolean;
   /** Diag mode: the chat's own folder in the cache. Scripts run there, and the tools that read may look into it */
   scratch?: ChatFolder;
+  /** Diag mode: the computers whose system this chat knows, by name in small letters, this PC under ''. check_system adds to it */
+  computers: Map<string, Computer>;
+  /** Diag mode: the commands for this PC that the model was given, a line for each task */
+  commands: string;
+  /** Diag mode: the scripts that went back to the model in this chat, because of names that don't exist */
+  doubted: Set<string>;
+  /** Diag mode: the computers that the user said no to in this turn, in small letters */
+  refused: Set<string>;
+  /** what starts in place of ssh, with its first arguments: tests have a stand-in */
+  ssh?: readonly string[];
   /** the links read in this chat, by address: read_link adds to it */
   links: Map<string, LoadedLink>;
   /** hosts allowed for this chat only ("Allow for this chat"); read_link adds to it */
@@ -99,6 +113,8 @@ export interface ToolOutcome {
   /** a line below the row, for what must be seen without opening it */
   notice?: string;
   masked?: number;
+  /** a script that ran and found nothing */
+  empty?: boolean;
   /** set when the change can be undone */
   checkpoint?: string;
   /** the user turned down a change: the turn ends after this call */
@@ -121,6 +137,9 @@ const MAX_COUNTED_HITS = 1000;
 const MAX_SEARCH_ENTRIES = 20_000;
 const SEARCH_TIMEOUT_MS = 15_000;
 const COMMAND_TIMEOUT_MS = 10 * 60 * 1000;
+/** The system check takes a second here. Another computer has to be reached first. */
+const CHECK_TIMEOUT_MS = 30_000;
+const CHECK_THERE_TIMEOUT_MS = 60_000;
 /** A running command shows this much of the end of its output. */
 const LIVE_CHARS = 8000;
 /** A row keeps this much of the output. */
@@ -175,8 +194,14 @@ export function toolTitle(call: ValidCall, place: Place): { title: string; path?
       const where = 'abs' in cwd ? place.label(cwd.abs) : folder;
       return { title: `Run ${titleText(command)}${where === '.' ? '' : ` in ${where}`}` };
     }
-    case 'run_diag_script':
-      return { title: `Script: ${titleText(call.args.purpose)}` };
+    case 'run_diag_script': {
+      const at = computerIn(call.args.computer);
+      return { title: `Script${'name' in at && at.name ? ` on ${at.name}` : ''}: ${titleText(call.args.purpose)}` };
+    }
+    case 'check_system': {
+      const at = computerIn(call.args.computer);
+      return { title: `System check: ${'problem' in at ? titleText(call.args.computer ?? '') : (at.name ?? 'this PC')}` };
+    }
   }
 }
 
@@ -315,7 +340,7 @@ async function readFileTool(args: ToolArgs['read_file'], env: ToolEnv): Promise<
   const slice: string[] = [];
   let used = 0;
   for (const l of lines.slice(offset - 1, offset - 1 + limit)) {
-    const size = Math.min(l.length, MAX_LINE_CHARS) + 1;
+    const size = weight(l.slice(0, MAX_LINE_CHARS)) + 1;
     if (slice.length > 0 && used + size > env.resultChars) break;
     slice.push(l);
     used += size;
@@ -654,27 +679,27 @@ async function runCommandTool(args: ToolArgs['run_command'], env: ToolEnv): Prom
   if (typeof cwd !== 'string') return cwd;
   const { place } = env;
   if (!(await statOrUndefined(cwd))?.isDirectory()) return fail(`${place.show(cwd)} isn't a folder, so the command didn't run.`, 'not found');
+  const temporary = place.projects.length === 0 && samePath(cwd, place.main);
+  // VS Code's trust is for the workspace. Elsewhere, even git status can start a program that the folder's own settings name
+  const foreign = !temporary && !place.inWorkspace(cwd);
+  const folder = temporary ? "this chat's temporary folder" : foreign ? cwd : place.name(cwd);
   const where: PathCheck = { base: cwd, inside: (p) => env.focus.containsLexically(p), realPath: realPathOrUndefined };
   let verdict: Verdict;
   if (env.readOnly) {
-    // Diag refuses without a card: the user can't approve a change here
     verdict = classifyDiagCommand(args.command, where);
+    // models often send a pipe here, so what only reads goes the way of a script. The rest is refused without a card
     if (!verdict.safe) {
-      const why = verdict.reason.replace(/^Needs your OK: /, '');
-      return fail(`In Diag, run_command only runs read-only commands, one per call. This one isn't allowed: ${why} For a check that only reads, use run_diag_script.`, 'not in Diag');
+      const refused = verdict.reason.replace(/^Needs your OK: /, '');
+      return runDiagScriptTool({ purpose: purposeOf(args.command), script: args.command }, env, { refused, cwd, folder, foreign });
     }
   } else {
     verdict = classifyCommand(args.command, env.policy, where);
   }
-  const temporary = place.projects.length === 0 && samePath(cwd, place.main);
-  // VS Code's trust is for the workspace. Elsewhere, even git status can start a program that the folder's own settings name
-  const foreign = !temporary && !place.inWorkspace(cwd);
   if (foreign && verdict.safe) verdict = { safe: false, reason: 'Needs your OK: the folder is outside the workspace.' };
   const runsByItself = env.auto && env.autoScope === 'editsAndSafeCommands' && verdict.safe;
   if (!runsByItself) {
     // the card shows the command with secrets masked; the user approves the command that runs
-    const shown = temporary ? "this chat's temporary folder" : foreign ? cwd : place.name(cwd);
-    const d = await env.ask({ type: 'command', command: maskSecrets(args.command).text, cwd: shown, reason: verdict.reason });
+    const d = await env.ask({ type: 'command', command: maskSecrets(args.command).text, cwd: folder, reason: verdict.reason });
     if (d.choice === 'stop') return stopped();
     if (d.choice !== 'run') return { content: "The user didn't run this command.", state: 'rejected', meta: 'not run', endTurn: true };
   }
@@ -693,9 +718,10 @@ async function runCommandTool(args: ToolArgs['run_command'], env: ToolEnv): Prom
   if (res.error) return fail(res.error);
   // masked first, then cut to the result budget: the model gets the end, and no secret half-masked
   const masked = maskSecrets(squeezeWideTables(res.output.trimEnd()));
-  const output = masked.text.slice(-env.resultChars) || '(no output)';
+  const room = charsThatFit(masked.text, env.resultChars, true);
+  const output = masked.text.slice(masked.text.length - room) || '(no output)';
   const details = masked.text.slice(-DETAIL_CHARS) || '(no output)';
-  const note = res.truncated || masked.text.length > env.resultChars ? ' (only the end of the output is shown)' : '';
+  const note = res.truncated || masked.text.length > room ? ' (only the end of the output is shown)' : '';
   if (res.stopped) return { content: `Stopped by the user. Output so far:\n${output}`, state: 'stopped', meta: 'stopped', details, masked: masked.count };
   if (res.timedOut) {
     return { content: `The command didn't finish within ${COMMAND_TIMEOUT_MS / 60000} minutes and was stopped. Output so far${note}:\n${output}`, state: 'error', meta: 'timed out', details, masked: masked.count };
@@ -724,10 +750,16 @@ function liveOutput(env: ToolEnv, details: (output: string) => string): { add(te
 /** PowerShell and sh each quote a path in their own way; PowerShell also takes the curly quotes for a quote. */
 const quoted = (file: string): string => (IS_WINDOWS ? `& '${file.replace(/['\u2018-\u201b]/g, '$&$&')}'` : `sh '${file.replace(/'/g, "'\\''")}'`);
 
-/** For the model: PowerShell says nothing when a script filters by a property that doesn't exist, and models invent some. */
-const NOTHING_FOUND = IS_WINDOWS
-  ? "(no output: nothing matched, or the script filters by a property that doesn't exist. Format-List * on one object shows the real ones.)"
-  : '(no output)';
+/**
+ * For the model. PowerShell says nothing when a script filters by a property that doesn't exist, and models
+ * invent some. Those of this PC were looked up before; of another computer nothing is known.
+ */
+const noOutput = (there: boolean): string =>
+  `(no output: nothing matched${there ? ", or the script filters by a property that doesn't exist. Format-List * on one object shows the real ones" : ''})`;
+
+/** For the model: an output without the values would be filled with made-up ones. */
+const objectShown = (name: string): string =>
+  `\n[The output shows objects such as ${name} in place of values. Don't guess the values: read them in the script with a calculated column, as in @{n='DNS';e={$_.DNSServer.ServerAddresses}}.]`;
 
 /** The start of a long output, up to the end of a line, and a note about the rest. */
 function startOf(text: string, maxChars: number, rest: (nextLine: number) => string): string {
@@ -738,74 +770,223 @@ function startOf(text: string, maxChars: number, rest: (nextLine: number) => str
   return `${shown}\n[Not complete: only lines 1-${lines} of ${countLines(text)} are shown. ${rest(lines + 1)}]`;
 }
 
+/** A script and what it printed, for its row. */
+const withOutput = (script: string, output: string, title = 'Output'): string => `${script}\n\n── ${title} ──\n${output}`;
+
+interface ScriptRun {
+  /** another computer; without it, the script runs on this PC */
+  there?: There;
+  /** a PowerShell script, else one for sh */
+  windows: boolean;
+  /** where it starts on this PC */
+  cwd: string;
+  timeoutMs: number;
+  /** nobody approved it */
+  alone?: boolean;
+}
+
 /**
- * run_diag_script: a script that examines this PC (ARCHITECTURE.md, section 11). It is rated first. In Auto
- * a script that only reads runs by itself; every other one waits for the user, who sees all of it. What
- * runs is a file with exactly the rated text; a script the user turned down leaves none.
+ * Runs a saved script as the user, on this PC or on another computer, and keeps its output next to it. The
+ * output is masked first and cut later: no secret ends up half-masked in the file or in the result.
  */
-async function runDiagScriptTool({ purpose, script }: ToolArgs['run_diag_script'], env: ToolEnv): Promise<ToolOutcome> {
+async function runScript(script: string, saved: SavedScript, { there, windows, cwd, timeoutMs, alone }: ScriptRun, scratch: ChatFolder, env: ToolEnv): Promise<{ res: RunResult; text: string; masked: number; empty: boolean }> {
+  const live = liveOutput(env, (output) => withOutput(script, output));
+  const opts = { cwd, shell: env.shell, timeoutMs, signal: env.signal, maxChars: MAX_SCRIPT_OUTPUT, onOutput: live.add };
+  const res = there
+    ? await runThere(there, { script, file: saved.file, windows }, opts, env.ssh)
+    : // Write-Host prints at once, while PowerShell holds a table back to measure its columns: without 6>&1,
+      // which puts both into one stream, the headings would come before all tables
+      await runCommand(`${quoted(saved.file)}${IS_WINDOWS ? ' 6>&1' : ''}`, { ...opts, readable: true, env: alone ? systemVariables() : undefined });
+  live.end();
+  const printed = squeeze(res.output.trimEnd());
+  const masked = maskSecrets(windows ? shortErrors(printed) : printed);
+  if (!res.error) {
+    const bytes = Buffer.from(masked.text, 'utf8');
+    await scratch.create(); // the script may have removed it
+    await writeFile(saved.output, bytes.length > MAX_SCRIPT_OUTPUT ? bytes.subarray(0, MAX_SCRIPT_OUTPUT) : bytes, { mode: 0o600 });
+  }
+  return { res, text: masked.text, masked: masked.count, empty: foundNothing(printed) };
+}
+
+/** What Diag can still do for a computer that it can't reach. */
+const byHand = (name: string): string =>
+  `Write one read-only script for it in a code block that starts with the line "# Remote: ${name}", and ask the user to run it there and paste the output back. If you don't know which system it runs, ask that first.`;
+
+/**
+ * check_system: which system a computer runs, once per chat (ARCHITECTURE.md, section 11). The right commands
+ * depend on it, so Diag starts with this PC, and a script for another computer waits for the check. Another
+ * computer is contacted only after the user has chosen how, on a card.
+ */
+async function checkSystemTool({ computer }: ToolArgs['check_system'], env: ToolEnv): Promise<ToolOutcome> {
+  const { scratch } = env;
+  if (!scratch) return fail('Only Diag mode checks a system.', 'not in this mode');
+  const at = computerIn(computer);
+  if ('problem' in at) return fail(at.problem, 'not a name');
+  const { name } = at;
+  const known = knownComputer(env.computers, name);
+  if (known) return { content: systemText(known), state: 'done', meta: systemLabel(known.system) };
+
+  let there: There | undefined;
+  if (name) {
+    // PowerShell remoting signs in as the Windows user, so it can't take another one
+    const ways: Via[] = IS_WINDOWS && !name.includes('@') ? ['ssh', 'winrm'] : ['ssh'];
+    // a no counts for the whole turn: small models ask for the same computer again and again
+    const d = env.refused.has(name.toLowerCase()) ? { choice: 'deny' } : await env.ask({ type: 'connect', computer: name, ways });
+    if (d.choice === 'stop') return stopped();
+    const via = ways.find((w) => w === d.choice);
+    if (!via) {
+      env.refused.add(name.toLowerCase());
+      return { content: `The user didn't allow a connection to ${name}. To examine this PC, leave computer out. For ${name}: ${byHand(name)}`, state: 'rejected', meta: 'not connected' };
+    }
+    there = { name, via };
+  }
+  env.update({ meta: there ? 'connecting…' : 'checking…' });
+  const timeoutMs = there ? CHECK_THERE_TIMEOUT_MS : CHECK_TIMEOUT_MS;
+  let details = '';
+  // over SSH nothing is known yet: a Windows computer has no sh, so PowerShell is the second try
+  for (const windows of !there ? [IS_WINDOWS] : there.via === 'ssh' ? [false, true] : [true]) {
+    const script = systemCheck(windows);
+    const saved = await scratch.saveCheck(name ?? 'this PC', script, windows);
+    env.update({ path: saved.file });
+    const { res, text } = await runScript(script, saved, { there, windows, cwd: scratch.dir, timeoutMs, alone: true }, scratch, env);
+    details = withOutput(script, text || '(no output)');
+    if (res.stopped) return { ...stopped(), details };
+    const problem = res.timedOut ? `It didn't answer within ${timeoutMs / 1000} seconds.` : there ? connectionProblem(there, res) : res.error;
+    if (problem) {
+      const why = name ? `AutomCode couldn't connect to ${name}. ${problem}` : problem;
+      return { ...fail(name ? `${why} ${byHand(name)}` : why, name ? 'not connected' : 'error'), details: `${why}\n\n${details}` };
+    }
+    const system = parseSystem(res.output);
+    if (system) {
+      const found: Computer = { there, system };
+      env.computers.set((name ?? '').toLowerCase(), found);
+      return { content: systemText(found), state: 'done', meta: systemLabel(system), details };
+    }
+  }
+  return { ...fail(`The check couldn't tell which system ${name ?? 'this PC'} runs.${name ? ` ${byHand(name)}` : ''}`, 'unknown system'), details };
+}
+
+/** A call of run_command that isn't on Diag's list of commands. */
+interface OtherCommand {
+  /** why it isn't */
+  refused: string;
+  /** the folder it runs in, and its name for the card */
+  cwd: string;
+  folder: string;
+  /** that is outside the workspace, where every command asks */
+  foreign: boolean;
+}
+
+/**
+ * run_diag_script: a script that examines a computer (ARCHITECTURE.md, section 11), this PC unless it names
+ * another one. It is rated first. In Auto a script that only reads runs by itself on this PC; every other
+ * one waits for the user, who sees all of it. What runs is a file with exactly the rated text; a script the
+ * user turned down leaves none. A `command` runs here too, in its own folder, but only if it reads and
+ * nothing else.
+ */
+async function runDiagScriptTool({ purpose, script, computer }: ToolArgs['run_diag_script'], env: ToolEnv, command?: OtherCommand): Promise<ToolOutcome> {
   const { scratch } = env;
   if (!scratch) return fail('Scripts only run in Diag mode.', 'not in this mode');
   env.update({ meta: 'checking…', details: script });
-  const rating = await rateScript(script, { base: scratch.dir, realPath: realPathOrUndefined }, { shell: env.shell, signal: env.signal });
+  const at = computerIn(computer);
+  if ('problem' in at) return { ...fail(at.problem, 'not a name'), details: script };
+  const target = at.name ? knownComputer(env.computers, at.name) : undefined;
+  if (at.name && !target) {
+    // the script was written without knowing the system, so it waits: the model gets the commands that fit
+    env.update({ title: `System check: ${at.name}`, details: undefined });
+    const check = await checkSystemTool({ computer: at.name }, env);
+    return check.state === 'done' ? { ...check, content: `Your script didn't run yet, because the system had to be checked first. ${check.content}` } : check;
+  }
+  const there = target?.there;
+  const windows = target ? target.system.family === 'windows' : IS_WINDOWS;
+  const cwd = command?.cwd ?? scratch.dir;
+  // nothing is known about the files of another computer, so a path there is judged by its name alone
+  const paths: ScriptPlace = there ? { base: 'C:\\', realPath: () => undefined } : { base: cwd, realPath: realPathOrUndefined };
+  // a command belongs to the project, so the focus counts for it. A script looks at the whole PC, and so does a command without a project
+  if (command && env.place.projects.length > 0) paths.inside = (p) => env.focus.containsLexically(p);
+  const how = { shell: env.shell, signal: env.signal };
+  const rating = windows ? await rateScript(script, paths, how) : UNCHECKED;
   if (env.signal.aborted) return { ...stopped(), details: script };
+  if (command && rating.verdict !== 'readonly') {
+    return fail(`In Diag, run_command only runs read-only commands, one per call. This one isn't allowed: ${command.refused} For a check that only reads, use run_diag_script.`, 'not in Diag');
+  }
   // PowerShell would refuse it too, so there is nothing to ask the user: the model corrects it
-  if (rating.broken) return { ...fail(`Nothing ran: the script has a syntax error. ${rating.problem} Correct it and call run_diag_script again.`, 'syntax error'), details: `${rating.problem}\n\n${script}` };
-  const alone = env.auto && env.autoScope === 'editsAndSafeCommands' && rating.verdict === 'readonly';
+  if (rating.broken) {
+    const like = commandsLike(script, commandsOf(target, env.commands));
+    const how = like ? ` These commands work, so take the one that fits as it is:\n${like}` : '';
+    return { ...fail(`Nothing ran: the script has a syntax error. ${rating.problem} Correct it and call run_diag_script again.${how}`, 'syntax error'), details: `${rating.problem}\n\n${script}` };
+  }
+  // the same for names that this PC doesn't have; those of another computer aren't known here
+  const back = (why: string, meta: string): ToolOutcome => ({ ...fail(`Nothing ran. ${why} Correct the script and call run_diag_script again.`, meta), details: `${why}\n\n${script}` });
+  const missing = there ? [] : await missingCommands(rating.unfamiliar ?? [], how);
+  if (missing.length > 0) {
+    return back(missing.map((m) => `This PC has no command ${m.name}.${m.similar.length ? ` It has ${m.similar.join(', ')}.` : ''}`).join(' '), 'unknown command');
+  }
+  // the same for parameters, variables and properties. PowerShell shows a variable or a property that doesn't exist
+  // as empty, and calculates with it as 0. A script comes back once: when the model sends the same one again, it
+  // runs, because the names could be right after all
+  if (rating.verdict === 'readonly' && !env.doubted.has(script)) {
+    const unset = (rating.unset ?? []).map((v) => (/^_\w/.test(v) ? `$${v} is empty: a dot is missing in $_.${v.slice(1)}.` : `The script reads $${v}, but never sets it.`));
+    const gaps = (there ? [] : await missingNames(script, how)).map(({ command, names, known }) =>
+      command
+        ? `${command} has no parameter ${names.join(', ')}. It has ${known.join(', ')}.`
+        : `The script reads ${names.join(', ')}, which these objects don't have. They have ${known.join(', ')}.`,
+    );
+    if (unset.length + gaps.length > 0) {
+      env.doubted.add(script);
+      return back([...unset, ...gaps].join(' '), 'unknown name');
+    }
+  }
+  if (env.signal.aborted) return { ...stopped(), details: script };
+  const { outside = [] } = rating;
+  // after a Deny too: a script can reach that folder in more ways than the check of it sees
+  const asks = there !== undefined || command?.foreign || outside.length > 0 || env.denied.length > 0;
+  const alone = !asks && env.auto && env.autoScope === 'editsAndSafeCommands' && rating.verdict === 'readonly';
   if (!alone) {
     // not masked: the user approves what runs, and a part that looks like a secret could be the harmful one
-    const d = await env.ask({ type: 'script', purpose, script, changing: rating.changing, unknown: rating.unknown, problem: rating.problem });
+    const { changing, unknown, problem } = rating;
+    const folder = command && (command.foreign ? `${command.folder} (outside the workspace)` : command.folder);
+    const d = await env.ask({ type: 'script', purpose, script, changing, unknown, problem, ...(there && { computer: there.name }), ...(folder && { folder, outside }) });
     if (d.choice === 'stop') return { ...stopped(), details: script };
     if (d.choice !== 'run') return { content: "The user didn't run this script.", state: 'rejected', meta: 'not run', details: script, endTurn: true };
   }
 
-  const saved = await scratch.save(purpose, script);
-  const withScript = (output: string, title = 'Output'): string => `${script}\n\n── ${title} ──\n${output}`;
-  const live = liveOutput(env, (output) => withScript(output));
-  env.update({ meta: 'running…', path: saved.file });
-  // Write-Host prints at once, while PowerShell holds a table back to measure its columns: without 6>&1,
-  // which puts both into one stream, the headings would come before all tables
-  const res = await runCommand(`${quoted(saved.file)}${IS_WINDOWS ? ' 6>&1' : ''}`, {
-    cwd: scratch.dir,
-    shell: env.shell,
-    timeoutMs: COMMAND_TIMEOUT_MS,
-    signal: env.signal,
-    maxChars: MAX_SCRIPT_OUTPUT,
-    readable: true,
-    env: alone ? systemVariables() : undefined,
-    onOutput: live.add,
-  });
-  live.end();
+  const saved = await scratch.save(purpose, script, windows);
+  env.update({ meta: there ? `running on ${there.name}…` : 'running…', path: saved.file });
+  const { res, ...out } = await runScript(script, saved, { there, windows, cwd, timeoutMs: COMMAND_TIMEOUT_MS, alone }, scratch, env);
   const ran = alone ? 'auto' : 'asked';
+  const lost = there && !res.stopped && !res.timedOut ? connectionProblem(there, res) : undefined;
+  if (lost) {
+    const why = `The connection to ${there?.name} failed. ${lost}`;
+    return { ...fail(why, 'not connected'), details: `${why}\n\n${withOutput(script, out.text)}`, ran };
+  }
   if (res.error) return { ...fail(res.error), ran };
-  if (res.exitCode !== 0 && /PSSecurityException|about_Execution_Policies/.test(res.output) && res.output.includes(path.basename(saved.file))) {
+  if (!there && res.exitCode !== 0 && /PSSecurityException|about_Execution_Policies/.test(res.output) && res.output.includes(path.basename(saved.file))) {
     const why = "Windows didn't run the script: a policy on this PC allows only signed scripts. AutomCode doesn't work around it.";
     return { ...fail(`${why} Tell the user. Single commands such as Get-Service still work with run_command.`, 'blocked by a policy'), details: `${why}\n\n${script}`, ran };
   }
 
-  // masked first, then cut: no secret ends up half-masked in the file or in the result
-  const masked = maskSecrets(squeeze(res.output.trimEnd()));
-  const bytes = Buffer.from(masked.text, 'utf8');
-  await scratch.create(); // the script may have removed it
-  await writeFile(saved.output, bytes.length > MAX_SCRIPT_OUTPUT ? bytes.subarray(0, MAX_SCRIPT_OUTPUT) : bytes, { mode: 0o600 });
   const note = res.truncated ? ' (the output was longer than 1 MB, so its start is missing)' : '';
   // room for the exit code and the notes, so the session doesn't cut the result a second time
-  const output = masked.text
+  const object = windows ? unshown(out.text) : undefined;
+  const hint = object ? objectShown(object) : '';
+  const output = out.text
     ? startOf(
-        masked.text,
-        Math.max(200, env.resultChars - 500),
-        (next) => `Filter more in the script and run it again, or read on: read_file with path "${path.basename(saved.output)}" and offset ${next}, or search_code with that path.`,
-      )
-    : NOTHING_FOUND;
-  const shown = startOf(masked.text, DETAIL_CHARS, () => `All of it is in ${saved.output}`);
-  const result = { masked: masked.count, ran } as const;
-  if (res.stopped) return { ...result, content: `Stopped by the user${note}. Output so far:\n${output}`, state: 'stopped', meta: 'stopped', details: withScript(shown) };
+        out.text,
+        charsThatFit(out.text, Math.max(200, env.resultChars - 500 - hint.length)),
+        (next) => `The rest can change the answer, so don't answer yet: filter more in the script and run it again, or read on: read_file with path "${path.basename(saved.output)}" and offset ${next}, or search_code with that path.`,
+      ) + hint
+    : windows ? noOutput(there !== undefined) : '(no output)';
+  const shown = startOf(out.text, DETAIL_CHARS, () => `All of it is in ${saved.output}`);
+  const result = { masked: out.masked, ran } as const;
+  if (res.stopped) return { ...result, content: `Stopped by the user${note}. Output so far:\n${output}`, state: 'stopped', meta: 'stopped', details: withOutput(script, shown) };
   if (res.timedOut) {
     const why = `The script didn't finish within ${COMMAND_TIMEOUT_MS / 60000} minutes and was stopped.`;
-    return { ...result, content: `${why} Output so far${note}:\n${output}`, state: 'error', meta: 'timed out', details: `${why}\n\n${withScript(shown)}` };
+    return { ...result, content: `${why} Output so far${note}:\n${output}`, state: 'error', meta: 'timed out', details: `${why}\n\n${withOutput(script, shown)}` };
   }
   const exit = res.exitCode ?? 'unknown';
-  return { ...result, content: `Exit code ${exit}${note}\n${output}`, state: 'done', meta: `exit ${exit}`, details: withScript(shown, `Output, exit code ${exit}`) };
+  const where = there ? ` on ${there.name}` : '';
+  return { ...result, empty: out.empty, content: `Exit code ${exit}${where}${note}\n${output}`, state: 'done', meta: `exit ${exit}`, details: withOutput(script, shown, `Output${where}, exit code ${exit}`) };
 }
 
 /**
@@ -990,6 +1171,8 @@ export async function executeTool(call: ValidCall, env: ToolEnv): Promise<ToolOu
       return runCommandTool(call.args, env);
     case 'run_diag_script':
       return runDiagScriptTool(call.args, env);
+    case 'check_system':
+      return checkSystemTool(call.args, env);
     case 'read_link':
       return readLinkTool(call.args, env);
     case 'read_skill':

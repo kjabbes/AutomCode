@@ -4,21 +4,25 @@
 // `npm test`.
 //
 //   npm run smoke -- [--url http://127.0.0.1:1234] [--model google/gemma-4-e4b] [--runs 3]
-//                    [--cases ask,build,folders,diag,auto,skill,remember] [--show]
+//                    [--cases ask,build,folders,diag,auto,skill,all,disk,remote,remember] [--show]
 //
 //   --runs   how often each case runs
 //   --cases  only these cases
 //   --show   prints each tool call with its result, and the whole answer
 //
+// For a server that needs a key, put AUTOMCODE_URL, AUTOMCODE_KEY and AUTOMCODE_MODEL into an .env file outside the
+// project, and run node --env-file=<file> scripts/smoke-llm.mjs with the same options. The questions about this PC
+// send that server what the checks print, such as services and events.
+//
 // An answer counts only when it holds a fact the model can't know without the tools: a port from a
-// file, a stopped service of this PC, the state of its Print Spooler. /remember has no answer: there the
-// right note in AUTOMCODE.md has to be replaced, and only that one. Whether an answer gives the right
-// reason is for a person to judge: the transcripts of all answers stay in out/smoke/<time>/. They hold
-// output of this PC.
+// file, a stopped service of this PC, the state of its Print Spooler, the free space of its disk, a failed
+// service of another computer, which test/fake/ssh.mjs plays. /remember has no answer: there the right
+// note in AUTOMCODE.md has to be replaced, and only that one. Whether an answer gives the right reason is
+// for a person to judge: the transcripts of all runs stay in out/smoke/<time>/. They hold output of this PC.
 //
 // Cards get fixed answers: Run only for a script that the check rates as reading only, Apply and Replace
-// only for a file inside the temporary folder, and no to everything else. Nothing is installed or
-// downloaded.
+// only for a file inside the temporary folder, and no to everything else. The other computer only prints
+// prepared answers, so no script for it runs anywhere. Nothing is installed or downloaded.
 import { build } from 'esbuild';
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
@@ -107,6 +111,38 @@ const CASES = {
       return !run.answer.toLowerCase().includes(state) && `the answer doesn't say that the Print Spooler is ${state}`;
     },
   },
+  all: {
+    title: 'Diag with /windows-service-check, for all services',
+    mode: 'diag',
+    noFolder: true,
+    text: '/windows-service-check all services',
+    problem: (run) => namesStoppedServices(run),
+    note: (run) => stoppedServicesNamed(run),
+  },
+  disk: {
+    title: 'Diag: how full a disk is',
+    mode: 'diag',
+    noFolder: true,
+    text: 'How much space is left on drive C?',
+    problem: (run) => {
+      const free = facts.free / 2 ** 30;
+      const named = [...run.answer.matchAll(/(\d[\d.,]*)\s*(GB|GiB|TB|TiB)\b/gi)].map(([, n, unit]) => Number(n.replace(/,/g, '')) * (/^t/i.test(unit) ? 1024 : 1));
+      return !named.some((n) => Math.abs(n - free) < free * 0.08) && `the answer doesn't say that ${free.toFixed(0)} GB are free`;
+    },
+  },
+  remote: {
+    title: 'Diag on another computer',
+    mode: 'diag',
+    noFolder: true,
+    remote: true,
+    text: 'Which services failed on the server web01, and why?',
+    problem: (run) => {
+      if (!run.asked.some((a) => a.startsWith('connect'))) return "it didn't connect";
+      if (!run.seen.some((s) => s.result.startsWith('Exit code 0 on web01'))) return 'no script ran on web01';
+      return !/nginx/i.test(run.answer) && "the answer doesn't name the failed service";
+    },
+    note: (run) => (/address (?:is )?already in use|port 80|:80\b/i.test(run.answer) ? 'names the cause' : "doesn't name the cause"),
+  },
   remember: {
     title: '/remember with a new port',
     mode: 'ask',
@@ -115,6 +151,15 @@ const CASES = {
     problem: (run) => run.files['AUTOMCODE.md'] !== NOTES.replace('48213', '8080') && (run.notices[0] ?? 'not exactly the note about the port was replaced'),
   },
 };
+
+/** What web01 prints, by what a script asks for. */
+const WEB01 = [
+  ['uname -s', 'System: Ubuntu 24.04.1 LTS\nKernel: Linux 6.8.0-49-generic\nShell: sh\nAdministrator: False\nCommands: systemctl journalctl service ip ss lsblk free'],
+  ['systemctl(?! status)', '  UNIT          LOAD   ACTIVE SUB    DESCRIPTION\n● nginx.service loaded failed failed A high performance web server and a reverse proxy server\n\n1 loaded units listed.'],
+  ['systemctl status', '× nginx.service - A high performance web server and a reverse proxy server\n     Loaded: loaded (/usr/lib/systemd/system/nginx.service; enabled)\n     Active: failed (Result: exit-code) since Thu 2026-12-24 06:12:03 UTC; 3h ago\n    Process: 1122 ExecStartPre=/usr/sbin/nginx -t (code=exited, status=1/FAILURE)'],
+  ['journalctl|systemctl status', "Dec 24 06:12:03 web01 nginx[1122]: nginx: [emerg] bind() to 0.0.0.0:80 failed (98: Address already in use)\nDec 24 06:12:03 web01 systemd[1]: nginx.service: Failed with result 'exit-code'."],
+  ['\\bss\\b|netstat|lsof', 'tcp LISTEN 0 511 0.0.0.0:80 0.0.0.0:* users:(("apache2",pid=871,fd=4))'],
+];
 
 /** The services a text names. */
 function servicesIn(text) {
@@ -145,10 +190,14 @@ function stoppedServicesNamed(run) {
   return `names ${named.filter(isStoppedAutomatic).length} of ${facts.services.filter(isStoppedAutomatic).length} stopped automatic services and ${named.filter((s) => !isStoppedAutomatic(s)).length} others`;
 }
 
+// the scripts that the model writes run with this environment, so the key must not stay in it
+const { AUTOMCODE_URL, AUTOMCODE_KEY, AUTOMCODE_MODEL } = process.env;
+delete process.env.AUTOMCODE_KEY;
+
 const { values: args } = parseArgs({
   options: {
-    url: { type: 'string', default: 'http://127.0.0.1:1234' },
-    model: { type: 'string', default: 'google/gemma-4-e4b' },
+    url: { type: 'string', default: AUTOMCODE_URL || 'http://127.0.0.1:1234' },
+    model: { type: 'string', default: AUTOMCODE_MODEL || 'google/gemma-4-e4b' },
     runs: { type: 'string', default: '3' },
     cases: { type: 'string', default: Object.keys(CASES).join(',') },
     show: { type: 'boolean', default: false },
@@ -168,13 +217,13 @@ async function loadAutomCode() {
     export { isInside } from './src/context/paths';
     export { runCommand } from './src/exec/run';
     export { createGuardedFetch } from './src/net/guard';
-    export { allowedHostsFor } from './src/providers/servers';
+    export { allowedHostsFor, readServers } from './src/providers/servers';
     export { visibleText } from './src/shared/think';`;
   await build({ stdin: { contents, resolveDir: REPO, loader: 'ts' }, outfile, bundle: true, format: 'esm', platform: 'node', target: 'node20', logLevel: 'warning' });
   return import(pathToFileURL(outfile).href);
 }
 
-const { ChatSession, allowedHostsFor, createGuardedFetch, isInside, runCommand, visibleText } = await loadAutomCode();
+const { ChatSession, allowedHostsFor, createGuardedFetch, isInside, readServers, runCommand, visibleText } = await loadAutomCode();
 const temp = await mkdtemp(path.join(os.tmpdir(), 'automcode-smoke-'));
 const records = path.join(REPO, 'out', 'smoke', new Date().toISOString().slice(0, 19).replace(/\D/g, '-'));
 
@@ -210,15 +259,18 @@ let facts;
 async function readFacts() {
   const script = `$ProgressPreference = 'SilentlyContinue'
     $services = @(Get-CimInstance Win32_Service | Select-Object Name, DisplayName, StartMode, State)
-    ConvertTo-Json -Compress -InputObject @{ services = $services; spooler = [string](Get-Service Spooler).Status }`;
+    ConvertTo-Json -Compress -InputObject @{ services = $services; spooler = [string](Get-Service Spooler).Status; free = (Get-Volume -DriveLetter C).SizeRemaining }`;
   const res = await runCommand(script, { cwd: temp, shell: 'powershell', timeoutMs: 60_000, maxChars: 4_000_000, signal: new AbortController().signal });
   return JSON.parse(res.output);
 }
 
 /** The fixed answer to a card; undefined ends the run, because nobody is there to type one. */
-function answerTo(item) {
+function answerTo(item, remote) {
   const a = item.approval;
   if (item.kind === 'card') return item.card === 'plan' ? 'keep' : 'stop';
+  // only with the stand-in: then nothing connects, and nothing runs
+  if (a.type === 'connect') return remote && a.computer === 'web01' ? 'ssh' : 'deny';
+  if (a.type === 'script' && a.computer) return remote ? 'run' : 'reject';
   if (a.type === 'script') return a.changing.length + a.unknown.length === 0 && !a.problem ? 'run' : 'reject';
   if (a.type === 'edit' || a.type === 'notes') return item.path && isInside(item.path, temp) ? 'apply' : 'reject';
   return { command: 'reject', delete: 'keep', outside: 'deny', sensitive: 'skip', unsaved: 'cancel', network: 'deny' }[a.type];
@@ -240,6 +292,7 @@ async function runCase(name) {
   const dir = await mkdtemp(path.join(temp, `${name}-`));
   // with a project beside it, which has the same files and is open first, the second one is pinned
   const roots = c.noFolder ? [] : c.beside ? ['blog', 'shop'].map((n) => path.join(dir, 'work', n)) : [path.join(dir, 'project')];
+  if (c.remote) await writeFile(path.join(dir, 'web01.json'), JSON.stringify(WEB01));
   for (const root of roots) {
     for (const [file, text] of Object.entries({ ...PROJECT, ...c.files })) {
       await mkdir(path.dirname(path.join(root, file)), { recursive: true });
@@ -255,7 +308,7 @@ async function runCase(name) {
   const session = new ChatSession({
     net: createGuardedFetch(() => allowedHostsFor(settings)),
     settings: () => settings,
-    apiKeys: async () => ({}),
+    apiKeys: async () => Object.fromEntries(readServers(settings).entries.map((s) => [s.baseUrl, AUTOMCODE_KEY])),
     log: (line) => {
       const reply = /^Reply (\w+) after (\d+) ms(?:.*?(\d+) tool call)?/.exec(line);
       if (reply) steps.push({ reply: reply[1], ms: Number(reply[2]), native: Number(reply[3] ?? 0), raw });
@@ -265,9 +318,11 @@ async function runCase(name) {
     workspace: () => ({ roots, trusted: true, excludes: [], newFileEol: '\n' }),
     home: path.join(dir, 'home'),
     defaultSkills: path.join(REPO, 'examples', 'skills'),
+    // never the real ssh: a model could name a computer that exists
+    ssh: [process.execPath, path.join(REPO, 'test', 'fake', 'ssh.mjs'), dir],
   });
   const waiting = (item) => {
-    const answer = answerTo(item);
+    const answer = answerTo(item, c.remote);
     const { type = item.card, changing = [], unknown = [], problem } = item.approval ?? {};
     const why = [...changing, ...unknown, problem].filter(Boolean).join(', ');
     asked.push(`${type} (${answer ?? 'no answer'}${why ? `: ${why}` : ''})`);
@@ -284,9 +339,9 @@ async function runCase(name) {
 
   await session.findServer();
   const { status } = session;
-  if (status.state !== 'connected') stopWith(`No LLM server answered at ${args.url}. Start it, or name another one with --url.`);
+  if (status.state !== 'connected') stopWith(`No LLM server answered at ${args.url}. ${status.problem ?? 'Start it, or name another one with --url.'}`);
   const [server] = session.serverList;
-  if (server.listed && !server.models.some((m) => m.id === args.model)) stopWith(`${args.url} doesn't offer ${args.model}. Get the model there, or name another one with --model.`);
+  if (server.listed && !server.models.some((m) => m.id === args.model)) stopWith(`${args.url} doesn't offer ${args.model}. It has ${server.models.map((m) => m.id).join(', ') || 'no model'}.`);
   if (c.auto) session.setAuto(true);
   if (c.beside) await session.addPins([roots[1]]);
 

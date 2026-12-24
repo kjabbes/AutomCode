@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { after, before, test } from 'node:test';
 import { MOCK_APPROACH, MOCK_SUMMARY, startMockServer } from '../scripts/mock-llm.mjs';
-import { defaultModeText, modeFile } from '../src/agent/prompts';
+import { defaultModeText, modeFile, withCommands } from '../src/agent/prompts';
 import { ChatSession, SessionHooks, SessionSettings, WorkspaceInfo } from '../src/chat/session';
 import { SUMMARY_MARK } from '../src/context/compact';
 import { DEFAULT_DENIED_COMMANDS, DEFAULT_SAFE_COMMANDS } from '../src/exec/policy';
@@ -934,7 +934,8 @@ test('the same call three times in a row pauses the turn', async () => {
   const root = await project({ 'package.json': PACKAGE });
   const { session } = await makeSession({ root, decide: choose('pause', 'stop') });
   await session.send('loop', 'ask');
-  assert.equal(toolRows(session).length, 3);
+  assert.deepEqual(toolRows(session).map((r) => [r.state, r.meta === 'read twice already']), [['done', false], ['done', false], ['error', true]]);
+  assert.match(toolRows(session)[2].details ?? '', /^You got this result twice already/);
   const pause = session.items.find((i): i is CardItem => i.kind === 'card');
   assert.match(pause?.text ?? '', /same tool call three times/);
   assert.equal(pause?.choice, 'stop');
@@ -990,13 +991,13 @@ test('Diag cannot write, even when the model tries', async () => {
   const root = await project();
   const { session } = await makeSession({ root });
   await session.send('sneaky', 'diag');
-  const row = toolRows(session)[0];
-  assert.equal(row.state, 'error');
-  assert.match(row.details ?? '', /isn't available in this mode/);
+  const row = toolRows(session).at(-1);
+  assert.equal(row?.state, 'error');
+  assert.match(row?.details ?? '', /isn't available in this mode/);
   assert.equal(await exists(path.join(root, 'sneaky.txt')), false);
   assert.deepEqual(
     (lastBody().tools as { function: { name: string } }[]).map((t) => t.function.name).sort(),
-    ['ask_user', 'list_files', 'read_file', 'read_link', 'run_command', 'run_diag_script', 'search_code'],
+    ['ask_user', 'check_system', 'list_files', 'read_file', 'read_link', 'run_command', 'run_diag_script', 'search_code'],
   );
 });
 
@@ -1005,7 +1006,7 @@ test('Diag asks before a read-only command, and refuses a build or test command 
   const { session, asked } = await makeSession({ root, decide: choose('command', 'run') });
   await session.send('run node --version', 'diag');
   assert.equal(cardOf(asked[0])?.type, 'command');
-  assert.match(toolRows(session)[0].details ?? '', /^v\d+\./m);
+  assert.match(toolRows(session).at(-1)?.details ?? '', /^v\d+\./m);
 
   const cards = asked.length;
   await session.send('run npm test', 'diag');
@@ -1021,7 +1022,7 @@ test('Diag in Auto runs a read-only command by itself, and still refuses one tha
   session.setAuto(true);
   await session.send('run node --version', 'diag');
   assert.equal(asked.length, 0, 'a read-only command runs without a card in Auto');
-  assert.match(toolRows(session)[0].details ?? '', /^v\d+\./m);
+  assert.match(toolRows(session).at(-1)?.details ?? '', /^v\d+\./m);
 
   await session.send('run git diff --output=changes.patch', 'diag');
   assert.equal(asked.length, 0);
@@ -1475,6 +1476,35 @@ test('a call cut off at the output limit is answered with how to write in parts'
   assert.deepEqual([row?.state, row?.meta], ['error', 'cut off']);
   assert.match(row?.details ?? '', /Write large files in parts/);
   assert.ok(replies(session).some((r) => r.note === 'The reply stopped at the length limit.'), 'the length note stays visible');
+  // LM Studio answers 500 when the broken arguments come back to it, and so does the mock
+  assert.deepEqual([replies(session).at(-1)?.status, replies(session).at(-1)?.error], ['done', undefined]);
+  await session.send('hello', 'build');
+  assert.equal(replies(session).at(-1)?.status, 'done', 'the chat goes on');
+});
+
+test('after a list without end, the model hears which one, not only that its call was too long', async () => {
+  const root = await project();
+  const { session } = await makeSession({ root, settings: { apiStyle: 'openai', serverUrl: `${mock.url}/v1` } });
+  await session.send('cut script', 'diag');
+  const LISTED = /^Not run: the (?:script|command) went on listing values without end: "Where-Object \{\$_\.Id -in 1001,1002,1003,1004,1005(?:,1006)?…"\. Leave that filter out[.,]/;
+  const script = toolRows(session).at(-1);
+  assert.deepEqual([script?.state, script?.meta], ['error', 'cut off']);
+  const fitting = defaultModeText('diag').commands?.split('\n').filter((l) => l.includes('Get-WinEvent -FilterHashtable')) ?? [];
+  assert.match(script?.details ?? '', LISTED);
+  if (process.platform === 'win32') assert.equal(script?.details?.split('\n').slice(1).join('\n'), fitting.join('\n'), 'with the commands that fit');
+  assert.ok(replies(session).some((r) => r.note === 'The model listed values without end, so AutomCode ended the reply.'));
+  // Build has none
+  await session.send('cut command', 'build');
+  assert.match(toolRows(session).at(-1)?.details ?? '', LISTED);
+  assert.match(toolRows(session).at(-1)?.details ?? '', /Never list values from memory: use a range, or filter by level, name, state or time\.$/);
+});
+
+test('an OpenAI-style server gets a call with broken arguments back as valid JSON', async () => {
+  const root = await project({ 'package.json': PACKAGE });
+  const { session } = await makeSession({ root, settings: { apiStyle: 'openai', serverUrl: `${mock.url}/v1` } });
+  await session.send('badjson', 'ask');
+  assert.deepEqual(toolRows(session).map((r) => r.state), ['error', 'done']);
+  assert.equal(replies(session).at(-1)?.status, 'done');
 });
 
 test('a chat template without a system role gets the instructions in the first user message', async () => {
@@ -1825,6 +1855,35 @@ test('in one long turn, older tool results shrink to one line when the context f
   assert.ok(/Read one\.txt · 31 lines · output removed to save space/.test(last), 'their summary line stays');
 });
 
+test('when the latest two results leave no room for the answer, the longer one gives up its end', async () => {
+  const root = await project({ 'long.txt': `long-start\n${`${'x'.repeat(99)}\n`.repeat(60)}`, 'short.txt': `short-start\n${`${'y'.repeat(99)}\n`.repeat(8)}short-end\n` });
+  const { session, settings } = await makeSession({ root, settings: { contextWindow: 100_000 } });
+  await session.send('hello', 'ask');
+  settings.contextWindow = Math.floor(((session.context?.used ?? 0) + 600) / 0.85);
+  const from = mock.stats.bodies.length;
+  await session.send('read long.txt\nread short.txt', 'ask');
+  const last = JSON.stringify(mock.stats.bodies.slice(from).at(-1));
+  assert.ok(/long-start/.test(last) && /short-start/.test(last) && /short-end/.test(last), 'both are still there');
+  assert.equal(last.match(/\\n\[The rest of this output was removed to leave room for the answer\.\]/g)?.length, 1, 'once, however often it was cut');
+  assert.ok(/x\\n\[The rest of this output/.test(last), 'the longer one gave way');
+  assert.ok((session.context?.used ?? 0) < settings.contextWindow * 0.95, 'the answer has room');
+});
+
+test('in Diag, the longest output of a turn gives way first, so the one that holds the answer can be an old one', async () => {
+  const text = (name: string, lines: number): string => `${name}-start\n${`${'x'.repeat(99)}\n`.repeat(lines)}${name}-end\n`;
+  const root = await project({ 'one.txt': text('one', 8), 'two.txt': text('two', 60), 'three.txt': text('three', 8), 'four.txt': text('four', 8) });
+  const { session, settings } = await makeSession({ root, settings: { contextWindow: 100_000 } });
+  await session.send('hello', 'diag');
+  await session.send('read one.txt', 'diag');
+  settings.contextWindow = Math.floor(((session.context?.used ?? 0) + 1200) / 0.85);
+  const from = mock.stats.bodies.length;
+  await session.send('read one.txt\nread two.txt\nread three.txt\nread four.txt', 'diag');
+  const last = JSON.stringify(mock.stats.bodies.slice(from).at(-1));
+  assert.ok(['one', 'three', 'four'].every((n) => last.includes(`${n}-start`) && last.includes(`${n}-end`)), 'the short ones are whole');
+  assert.ok(last.includes('two-start') && !last.includes('two-end'), 'the long one gave way');
+  assert.ok(last.includes('Read one.txt · 10 lines · output removed to save space'), 'after the output of an earlier question');
+});
+
 test('automcode.models.summary picks the model that writes summaries', async () => {
   const root = await project();
   const { session } = await makeSession({ root, settings: { servers: [{ url: mock.url }, { url: mockB.url, name: 'gpu' }], summaryModel: 'gpu' } });
@@ -2094,13 +2153,13 @@ test('/plan, /build and the others send the text behind them in that mode', asyn
   assert.deepEqual(modes, ['diag']);
   assert.deepEqual(session.items[0].kind === 'user' && [session.items[0].text, session.items[0].mode], ['what is wrong\n\nwith a.txt?', 'diag']);
   assert.match(system(), /Mode: Diag\./);
-  assert.equal(lastUser(), 'what is wrong\n\nwith a.txt?');
+  assert.equal(lastUser(), withCommands(defaultModeText('diag').commands ?? '', 'what is wrong\n\nwith a.txt?'));
 
-  // the text of a mode is in the system prompt only, so nothing of Diag holds back Build
+  // the text of a mode is in its own requests only, so nothing of Diag holds back Build
   await session.send('/build edit a.txt', 'diag');
   assert.deepEqual(modes, ['diag', 'build']);
   assert.match(system(), /Mode: Build\./);
-  assert.doesNotMatch(bodyText(lastBody()), /Mode: Diag|never change anything|read-only/i);
+  assert.doesNotMatch(bodyText(lastBody()), /Mode: Diag|never change anything|read-only|Commands that work on this PC/i);
   assert.deepEqual(asked.map((a) => cardOf(a)?.type), ['edit'], 'and the change waited for its card');
 });
 
@@ -2120,7 +2179,8 @@ test('a mode and a skill work together: /diag /name', async () => {
   const { session, modes } = await makeSession({ root: await project(), defaultSkills: await project({ 'git-review/SKILL.md': GIT_SKILL }) });
   await session.send('/diag /git-review the last change', 'ask');
   assert.deepEqual(modes, ['diag']);
-  assert.match(lastUser(), /^<active_skill name="git-review"[\s\S]*<\/active_skill>\n\n\/git-review the last change$/);
+  assert.match(lastUser(), /\n\n<active_skill name="git-review"[\s\S]*<\/active_skill>\n\n\/git-review the last change$/);
+  assert.ok(lastUser()?.startsWith(withCommands(defaultModeText('diag').commands ?? '', '')), "the skill is closer to the question than Diag's own commands");
 });
 
 test('a skill cannot give tools or approve anything, whatever its file says', async () => {
@@ -2267,6 +2327,27 @@ test('a mode follows its file in the skills folder, from the next message on, an
   assert.ok(systemOf(lastBody()).startsWith(defaultModeText('ask').tools));
   await session.listSkills();
   assert.equal(await readFile(file, 'utf8'), modeFile('ask'));
+});
+
+test("in Diag, the commands stand in front of the latest question, and they are the user's own if the file has some", async () => {
+  const { session, home } = await makeSession({ root: await project() });
+  const questions = (): string[] => (lastBody()?.messages ?? []).filter((m: { role: string }) => m.role === 'user').map((m: { content: string }) => m.content);
+  const { commands = '' } = defaultModeText('diag');
+  await session.send('hello', 'diag');
+  assert.deepEqual(questions(), [withCommands(commands, 'hello')]);
+  assert.doesNotMatch(systemOf(lastBody()), /- Services: /);
+  await session.send('hello again', 'diag');
+  assert.deepEqual(questions(), ['hello', withCommands(commands, 'hello again')], 'once, so an old question takes no room for them');
+  assert.ok((session.context?.used ?? 0) > commands.length / 4, 'the context line counts them');
+  await session.send('hello', 'ask');
+  assert.deepEqual(questions(), ['hello', 'hello again', 'hello']);
+
+  const file = path.join(skillsFolder(home), 'diag', 'SKILL.md');
+  await mkdir(path.dirname(file), { recursive: true });
+  await writeFile(file, modeFile('diag').replace(commands, '- Disks: Get-MyDisks'));
+  await session.send('hello', 'diag');
+  assert.equal(questions().at(-1), withCommands('- Disks: Get-MyDisks', 'hello'));
+  assert.ok(session.items.every((i) => i.kind !== 'user' || !i.text.includes('Get-MyDisks')), 'the chat shows what was typed');
 });
 
 test('a mode whose file cannot be used keeps the original instructions, and the chat says so once', async () => {

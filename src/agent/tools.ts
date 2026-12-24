@@ -134,8 +134,18 @@ export const TOOL_SPECS: Record<ToolName, ToolSpec> = {
           type: 'string',
           description: IS_WINDOWS ? 'The complete script. Print long values, such as event messages, with Format-List. Write paths in full' : 'The complete script',
         },
+        computer: { type: 'string', description: 'Only for another computer, after check_system: its name. The script is then written for its system. Leave it out for this PC' },
       },
       required: ['purpose', 'script'],
+    },
+  },
+  check_system: {
+    name: 'check_system',
+    description: 'Connect to another computer that the user named, and find out which system it runs. Always do this before you write a script for it. This PC is checked already.',
+    parameters: {
+      type: 'object',
+      properties: { computer: { type: 'string', description: 'Its name as the user gave it: a host name, an address, or user@host' } },
+      required: ['computer'],
     },
   },
 };
@@ -157,17 +167,18 @@ export function specsFor(names: readonly ToolName[], folders: readonly string[] 
   return names.map((n) => (folders.length > 0 ? withNames(TOOL_SPECS[n], folders) : TOOL_SPECS[n]));
 }
 
-const READ_TOOLS: ToolName[] = ['read_file', 'list_files', 'search_code', 'ask_user', 'read_link', 'read_skill'];
+export const READ_TOOLS: ToolName[] = ['read_file', 'list_files', 'search_code', 'ask_user', 'read_link', 'read_skill'];
 const BUILD_TOOLS: ToolName[] = [...READ_TOOLS, 'replace_in_file', 'write_file', 'delete_file', 'run_command'];
 
 /**
  * Ask and Plan only read; Build can change files and run commands. Diag reads, runs single commands from
  * the fixed read-only list in exec/policy.ts (classifyDiagCommand), and is the only mode with
- * run_diag_script, where the user decides about everything but reading. It never gets the write tools.
+ * run_diag_script, where the user decides about everything but reading, and the only one that reaches
+ * another computer. It never gets the write tools.
  */
 export function toolsFor(mode: Mode): ToolName[] {
   if (mode === 'build') return BUILD_TOOLS;
-  if (mode === 'diag') return [...READ_TOOLS, 'run_command', 'run_diag_script'];
+  if (mode === 'diag') return [...READ_TOOLS, 'run_command', 'run_diag_script', 'check_system'];
   return READ_TOOLS;
 }
 

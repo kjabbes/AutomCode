@@ -3,9 +3,11 @@ import { finish, joinUrl, requestJson, streamLines } from './http';
 import { eventJson, notStreamed, readSse } from './stream';
 import {
   apiUrl,
+  argsObject,
   ChatMessage,
   ChatRequest,
   countOf,
+  endlessList,
   Endpoint,
   errorTextOf,
   isCloudModelName,
@@ -56,7 +58,8 @@ function toOpenAiMessages(messages: ChatMessage[]): unknown[] {
         tool_calls: m.toolCalls.map((c) => ({
           id: c.id,
           type: 'function',
-          function: { name: c.name, arguments: typeof c.args === 'string' ? c.args : JSON.stringify(c.args ?? {}) },
+          // always valid JSON: LM Studio answers 500 to a call with broken arguments, and to every request after it
+          function: { name: c.name, arguments: JSON.stringify(argsObject(c.args)) },
         })),
       };
     }
@@ -118,8 +121,10 @@ export async function lmStudioLoaded(
 
 /** Collects streamed tool-call pieces by index; arguments arrive as text fragments. */
 class ToolCallCollector {
-  private readonly calls: { id?: string; name: string; args: string }[] = [];
+  private readonly calls: { id?: string; name: string; args: string; looked: number }[] = [];
   private readonly byIndex = new Map<number, number>();
+  /** a script or a command that lists values without end; a file may hold such a list */
+  endless = false;
 
   /** One piece, shaped like OpenAiToolDelta; each field is checked. Without an index, its place in the list counts. */
   add(delta: Record<string, unknown>, position: number): void {
@@ -129,7 +134,7 @@ class ToolCallCollector {
     // a new id on a known index means the server reuses indexes: start another call
     if (slot !== undefined && id && this.calls[slot].id && this.calls[slot].id !== id) slot = undefined;
     if (slot === undefined) {
-      slot = this.calls.push({ name: '', args: '' }) - 1;
+      slot = this.calls.push({ name: '', args: '', looked: 0 }) - 1;
       this.byIndex.set(index, slot);
     }
     const call = this.calls[slot];
@@ -140,6 +145,10 @@ class ToolCallCollector {
     const args = fn?.arguments;
     if (typeof args === 'string') call.args += args;
     else if (args && typeof args === 'object') call.args = JSON.stringify(args);
+    if (/^run_/.test(call.name) && call.args.length - call.looked > 200) {
+      call.looked = call.args.length;
+      this.endless = endlessList(call.args.slice(-6000)) !== undefined;
+    }
   }
 
   *events(): Generator<StreamEvent> {
@@ -246,6 +255,7 @@ export class OpenAiProvider implements Provider {
         const piece = objectOf(tc);
         if (piece) calls.add(piece, position);
       }
+      if (calls.endless) break; // this closes the connection, and the server stops
       if (choice?.finish_reason === 'length') reason = 'length';
       const usage = objectOf(chunk.usage);
       if (usage) yield { type: 'usage', input: countOf(usage.prompt_tokens), output: countOf(usage.completion_tokens) };
@@ -256,6 +266,7 @@ export class OpenAiProvider implements Provider {
       called++;
       yield ev;
     }
-    yield { type: 'done', reason: reason === 'length' ? 'length' : called > 0 ? 'tool_calls' : 'stop' };
+    if (calls.endless) yield { type: 'done', reason: 'length', message: 'The model listed values without end, so AutomCode ended the reply.' };
+    else yield { type: 'done', reason: reason === 'length' ? 'length' : called > 0 ? 'tool_calls' : 'stop' };
   }
 }

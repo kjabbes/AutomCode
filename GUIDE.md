@@ -105,7 +105,7 @@ Choose the mode in the composer's footer before you send, or type it: `/plan add
 | **Ask** | Read, list and search files, read links, ask you questions. It changes nothing. |
 | **Plan** | The same as Ask. A plan ends with a **Build this plan** card. |
 | **Build** | Everything: edit, create and delete files, run commands. |
-| **Diag** | Find problems: security issues, overengineering, the cause of a fault on this PC. It changes no file, and runs its checks on this PC after your OK (see [Diag](#diag-find-problems)). |
+| **Diag** | Find problems: security issues, overengineering, the cause of a fault on this PC or on another computer. It changes no file, and runs its checks after your OK (see [Diag](#diag-find-problems)). |
 
 What a mode may do is fixed in AutomCode, and no text can change it. What the model is told in a mode is a text file: type `/skills` and click the mode to read or change it (see [Skills](#skills)).
 
@@ -171,22 +171,33 @@ Put an `AUTOMCODE.md` in the project root or in a pinned folder to tell the mode
 ### Diag: find problems
 Choose **Diag** and name what to look at: a file, a folder, or a fault ("the login fails after a restart", "which automatic services are stopped, and why?"). Diag reads the code, looks for security issues, overengineering and the cause of the fault, and lists what it found with the evidence and the fix as text. It never edits a file.
 
-**Checks on this PC.** Diag examines the PC itself, also without an open folder. The model writes a script (PowerShell on Windows, `sh` elsewhere), AutomCode runs it, and the model answers from its output or writes the next one.
+**First, which system is this?** Before its first answer in a chat, Diag runs a small script of its own. It finds out the system and its version, the shell, and whether you are an administrator, and shows as **System check: this PC**. With your question, the model gets commands that fit, one for each kind of task: PowerShell on Windows, `sh` on macOS and Linux. You can change them: type `/skills`, click `diag` and edit **Commands for this PC**.
+
+**Checks on this PC.** Diag examines the PC itself, also without an open folder. The model writes a script, AutomCode runs it, and the model answers from its output or writes the next one.
 1. The card shows what the script is for, the whole script, and what the check found in it: commands that change something, and parts that AutomCode doesn't know.
 2. **Run** starts it on this PC with the rights VS Code has. AutomCode never asks for more, so a check that needs an administrator is named as a gap. **Reject** ends the answer, and nothing runs.
-3. The row then holds the script and its output. The model gets the output with secrets masked.
+3. The row then holds the script and its output. The model gets the output with secrets masked, and a long one shortened to fit its context. All of it is in a file next to the script.
 
 **Scripts in Auto.** A script runs without a card only when the check rates it as reading only:
 - The check takes the script apart with PowerShell's own parser and compares every part with a fixed list of harmless commands, such as `Get-Service`, `Get-WinEvent`, `Get-CimInstance`, `Where-Object` and `Format-List`.
 - Everything else asks: commands that change something, other programs, network commands, other computers, most .NET calls, files that may hold secrets.
+- After you denied access to a folder, every script asks until your next message, because it could read that folder too.
 - Outside Windows every script asks, because there is no such parser for `sh`. With `automcode.auto.scope` set to `edits` every script asks as well.
 - **The check can miss something.** It judges the text of a script and can't know what a command does in every case. Where that matters, stay in Manual and read the script before you run it.
 
-**Single commands** that only read, such as `git status` or `Get-Process`, need no script. They ask in Manual and run by themselves in Auto.
+**Names that don't exist.** Models invent commands, such as `Get-WinService`, parameters and properties, or read a variable that nothing set. PowerShell shows such a property or variable as empty, without an error. On Windows, AutomCode looks these names up before you get a card. A script with a wrong one goes back to the model with the names that do exist, and nothing runs.
+
+**Single commands** that only read, such as `git status` or `Get-Process`, need no script. They ask in Manual and run by themselves in Auto, unless they read outside the focus.
 
 **Where the scripts are.** Each chat keeps its scripts and their outputs in a folder of its own, in `cache\scripts` of [AutomCode's folder](#where-automcode-keeps-its-files). They run there, and AutomCode deletes them after seven days.
 
-**Other computers.** AutomCode never connects to them. It writes a script that starts with `# Remote: <host>`: run it there and paste the output back into the chat.
+**Other computers.** Name one in your question: "which services failed on web01, and why?"
+1. A card asks how to connect: with **SSH**, or from Windows also with **PowerShell remoting**. Nothing is contacted before you choose.
+2. AutomCode signs in as you, with your SSH key or your Windows account. It never asks for a password, so `ssh web01` has to work in a terminal without one.
+3. The system check runs there too, and the model writes its script for that system: Windows, Linux or macOS.
+4. Every script for another computer asks first, in Auto too. It leaves no file there. The script and its output are kept on this PC, like all others.
+
+If you choose **Don't connect**, or the connection fails, the model writes a script for you to run there, and you paste the output back into the chat. After a **Don't connect**, AutomCode doesn't ask about that computer again before your next message.
 
 ### Skills
 A skill holds instructions for one kind of task. Type **/**, pick the skill and write your request behind its name: `/windows-service-check why did the Print Spooler stop?` A notice names the skill that was used.
@@ -199,7 +210,7 @@ A skill holds instructions for one kind of task. Type **/**, pick the skill and 
 
 | Skill | What it does |
 |---|---|
-| `/windows-service-check` | Finds out why a Windows service stopped or doesn't start. Use it in Diag, which can look at this PC. |
+| `/windows-service-check` | Finds out why a Windows service stopped or doesn't start. Without a name it looks at all services that should be running. Use it in Diag, which can run the checks. |
 
 **Your own skills** are folders with a `SKILL.md` file (the [Agent Skills](https://agentskills.io) layout):
 1. Type `/skills` and click **Open the skills folder**. It is `%LOCALAPPDATA%\.automcode\skills`, and the default skills and the modes are in it too.
@@ -216,7 +227,7 @@ A skill holds instructions for one kind of task. Type **/**, pick the skill and 
 3. Type **/**. Your skill stands in the menu, without a reload.
 
 **To read or change one,** type `/skills` and click its name. The `SKILL.md` opens in the editor, of a default skill and a mode too, and a change counts from your next message on.
-- **A mode** has two texts in its file: one for a model with tools, one for when it can't use any. What the mode may do stays as it is, whatever you write.
+- **A mode** has two texts in its file: one for a model with tools, one for when it can't use any. The file of Diag also has the commands for this PC. What the mode may do stays as it is, whatever you write.
 - **An update** renews the default files you didn't change, and leaves the ones you did.
 - **To get an original back,** delete its folder. AutomCode writes it again.
 
@@ -278,6 +289,7 @@ All its files are in one folder, and none are in your projects. On Windows it is
 ## 7. Privacy and safety
 - **No telemetry.** AutomCode has no analytics, crash reporting, update checks or cloud fallback. There is no such code, so there is nothing to switch off.
 - **Network guard.** AutomCode connects only to `localhost`, to the servers you set up, to hosts in `automcode.network.allowedHosts`, and to a link you pass on in the chat after you allow its host. Redirects to another host are refused. Everything else is blocked.
+- **Other computers.** In Diag, AutomCode can start your system's own `ssh` or PowerShell remoting, only for a computer that you allowed on a card in this chat, and every script for it asks first.
 - **Secrets.** `.env` files, keys, certificates and credential files reach the model only after you say yes, also when they are named another way, such as by a Windows short name. Values that look like keys or passwords are masked in everything the model sees and in transcripts, handoff documents and saved chats.
 - **The chat view** loads nothing from the internet: no fonts, scripts or images.
 - **VS Code itself** has online features of its own, such as its telemetry (`telemetry.telemetryLevel`) and the settings tagged `@tag:usesOnlineServices`. AutomCode doesn't change them.
@@ -296,7 +308,8 @@ The **AutomCode** output channel (**View › Output**, then AutomCode) logs each
 | A reply stops with "No reply from *host* for …" | A large model can take a while to load. Raise `automcode.timeoutSec`; the first piece may take three times as long. After five minutes of silence the connection ends in any case, so load the model on the server first if it needs longer. |
 | The model forgets the start of a long file or chat | The context is too small. Raise `automcode.contextWindow` (sent to Ollama as `num_ctx`) or the context in your server's settings, or use `/compact`. |
 | "*model* has no native tool support, so it calls the tools in text form" | Nothing to do. If the model gets the text form wrong often, pick a model with tool calls. |
-| "Not run: your reply hit the output limit …" | The model wrote more than the server lets it in one reply. It usually retries in parts; a larger output limit in the server's settings helps. |
+| "Not run: your reply hit the output limit …" | The model wrote more than the server lets it in one reply, or the context was full. It usually retries with less; a larger output limit or context in the server's settings helps. |
+| "The model listed values without end, so AutomCode ended the reply." | Nothing to do. Small models sometimes write a filter such as `1001,1002,1003,…`, or the same few filters again and again, and can't stop. AutomCode ends such a script early and tells the model to leave the filter out. |
 | "The regular expression took longer than 2 s on one file" | The model searched with a pattern that backtracks without end. It usually retries with a simpler one. |
 | "… ends in a dot or a space, which Windows drops" | Windows would open a different file than the name says, so AutomCode refuses the path. The model retries with the plain name. |
 | "The skills folder … doesn't exist", "… can't be read" or "… has no usable skill" | This is the second folder, from `automcode.skills.folder`. Correct the setting or empty it; the skills in AutomCode's own folder work without it. |
@@ -307,6 +320,8 @@ The **AutomCode** output channel (**View › Output**, then AutomCode) logs each
 | "Couldn't undo the change to …: its copy from before the change is gone" | The cache was deleted since. Git or VS Code's Timeline may still have the earlier version. |
 | "… changed in the meantime, so nothing was written" | The file changed on disk while its card was open. The model reads it again and makes the change anew. |
 | "Windows didn't run the script: a policy on this PC allows only signed scripts" | The administrator of this PC allows only signed scripts, and AutomCode doesn't work around that. Single commands such as `Get-Service` still work in Diag. |
+| "AutomCode couldn't connect to …" | The message says why. With SSH, `ssh <name>` has to work in a terminal without a password, and you have to confirm the key of a new server there once. PowerShell remoting has to be turned on there (`Enable-PSRemoting`). |
+| A row says "read twice already" | An output is longer than the model can keep, so it read the parts in turns. AutomCode tells it to search instead. A larger context in your server's settings helps most. |
 | "AutomCode couldn't check the script" | It holds characters that don't show, or loads code from elsewhere, or the check took too long. Outside Windows no script can be checked. Read it before you run it, or ask for a simpler one. |
 | A Diag answer doesn't fit what you see | Open the script's row. Does the script measure what you asked, and does the answer fit the output? Small models get both wrong at times: ask for one thing at a time, or give Diag a larger model. |
 | The chat doesn't pin a file you drop on it | Hold **Shift** while you drop, or drop it on the Focus view instead. |

@@ -30,7 +30,9 @@
 //   badjson          a broken call, then a good one loop            the same call again and again
 //   announce         says "I'll…" without a call    sneaky          write_file, even in Ask mode
 //   cut              a write_file cut off at the output limit: broken arguments, and the reply ends as 'length'
+//   cut script       the same with a run_diag_script that lists numbers without end; cut command: a run_command
 //   script <script>  run_diag_script; also as JSON on one line: script {"purpose": "…", "script": "line 1\nline 2"}
+//   system <name>    check_system: another computer; a script for it has "computer": "<name>" in its JSON
 //   block <script>   shows the script in a code block instead of calling the tool, as weak models do
 //   skill <name> [path]   read_skill: the text of a skill, or one of its files
 // api <link>                 read_link (the overview)     apiop <link> <operation>   read_link with operation
@@ -230,7 +232,7 @@ function tokens(text) {
 
 // ---------- the scripted agent ----------
 
-const VERBS = ['read', 'edit', 'create', 'delete', 'run', 'runin', 'list', 'search', 'regex', 'searchfile', 'ask', 'outside', 'secret', 'badjson', 'cut', 'loop', 'announce', 'sneaky', 'api', 'apiop', 'apischema', 'page', 'pagepart', 'pagesection', 'pagefind', 'script', 'block', 'skill'];
+const VERBS = ['read', 'edit', 'create', 'delete', 'run', 'runin', 'list', 'search', 'regex', 'searchfile', 'ask', 'outside', 'secret', 'badjson', 'cut', 'loop', 'announce', 'sneaky', 'api', 'apiop', 'apischema', 'page', 'pagepart', 'pagesection', 'pagefind', 'script', 'system', 'block', 'skill'];
 const DIRECTIVE = new RegExp(`^(${VERBS.join('|')})\\b[ \\t]*(.*)$`, 'i');
 const NUDGE = 'Go ahead: use the tools to do it now.';
 const TEXT_TOOL_MARKER = '```tool';
@@ -254,6 +256,9 @@ function parseScript(text) {
 const blockText = (content) =>
   typeof content === 'string' ? content : Array.isArray(content) ? content.map((b) => (typeof b === 'string' ? b : (b?.text ?? ''))).join('') : '';
 
+/** What the user typed, without the commands that Diag puts in front of it. */
+const typed = (text) => text.replace(/^\[Commands that work on this PC[\s\S]*?\]\n\n/, '');
+
 /** Every message as { role, text, results } in a form that doesn't depend on the API style. */
 function normalize(messages, style, textMode) {
   return messages
@@ -267,13 +272,13 @@ function normalize(messages, style, textMode) {
           .filter((b) => b.type === 'text')
           .map((b) => b.text)
           .join('\n');
-        return { role: 'user', text, results };
+        return { role: 'user', text: typed(text), results };
       }
       const content = String(m.content ?? '');
       if (textMode && content.startsWith('[Result of ')) {
         return { role: 'user', text: '', results: content.split(RESULT_HEADER).slice(1).map((r) => r.replace(/\n\n$/, '')) };
       }
-      return { role: 'user', text: content, results: [] };
+      return { role: 'user', text: typed(content), results: [] };
     });
 }
 
@@ -376,9 +381,13 @@ function agentStep(view, mode, available) {
         plan.push(() => ({ calls: [{ name: 'read_file', args: {}, raw: '{"path": ' }] }));
         plan.push(() => call('read_file', { path: 'package.json' }));
         break;
-      case 'cut':
-        plan.push(() => ({ calls: [{ name: 'write_file', args: {}, raw: '{"path": "notes/long.md", "content": "The first part of a long file' }], cut: true }));
+      case 'cut': {
+        const list = Array.from({ length: 300 }, (_, n) => 1001 + n).join(',');
+        const raw = a.arg ? `{"${a.arg}": "Get-WinEvent -LogName System -MaxEvents 100 | Where-Object {$_.Id -in ${list}` : '{"path": "notes/long.md", "content": "The first part of a long file';
+        const name = { script: 'run_diag_script', command: 'run_command' }[a.arg] ?? 'write_file';
+        plan.push(() => ({ calls: [{ name, args: {}, raw }], cut: true }));
         break;
+      }
       case 'loop':
         return results.length < 30 ? call('read_file', { path: 'package.json' }) : { text: 'Giving up.' };
       case 'announce':
@@ -411,6 +420,9 @@ function agentStep(view, mode, available) {
       }
       case 'script':
         plan.push(() => call('run_diag_script', scriptArgs(a.arg)));
+        break;
+      case 'system':
+        plan.push(() => call('check_system', a.arg ? { computer: a.arg } : {}));
         break;
       case 'block':
         plan.push(() => ({ text: `This script looks into it:\n\n${FENCE}${SCRIPT_LANGUAGE}\n${scriptArgs(a.arg).script}\n${FENCE}\n\nRun it and paste the output here.` }));
@@ -470,6 +482,15 @@ function readBody(req) {
 function sendJson(res, status, body) {
   res.writeHead(status, { 'content-type': 'application/json' });
   res.end(JSON.stringify(body));
+}
+
+function isJson(text) {
+  try {
+    JSON.parse(text);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -710,6 +731,12 @@ export async function startMockServer({
         return sendJson(res, 400, { error: { message: `Unrecognized request argument supplied: ${unknown}` } });
       }
       const messages = body.messages ?? [];
+      if (messages.some((m) => m.tool_calls?.some((c) => !isJson(c.function?.arguments)))) {
+        // LM Studio crashes on a call in the conversation whose arguments aren't JSON
+        stats.bodies.push(body);
+        res.writeHead(500, { 'content-type': 'text/html' });
+        return res.end('<!DOCTYPE html>\n<html lang="en"><body><pre>Internal Server Error</pre></body></html>');
+      }
       const system = messages.find((m) => m.role === 'system')?.content ?? '';
       const reply = plan(res, body, 'openai', system, messages);
       if (!reply) return;

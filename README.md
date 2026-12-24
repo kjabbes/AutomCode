@@ -6,14 +6,14 @@ It works with any chat model. A model without native tool calls gets the tools i
 
 ![On the left, a change waits for your OK. On the right, the menu behind "/" shows the modes, commands and skills.](media/screenshot.png)
 
-**Status:** version 0.7.0. All features below are built and covered by more than 600 tests against a test server. Few real models have been tried so far, among them `google/gemma-4-e4b` in LM Studio. There is no download yet, so you [build the package yourself](#get-started).
+**Status:** version 0.7.0. All features below are built and covered by more than 700 tests against a test server. Few real models have been tried so far, among them `google/gemma-4-e4b` in LM Studio. There is no download yet, so you [build the package yourself](#get-started).
 
 **On this page:** [What it does](#what-it-does) · [Get started](#get-started) · [Modes and commands](#modes-and-commands) · [Skills](#skills) · [Settings](#settings) · [Files](#files) · [Privacy](#privacy) · [Development](#development) · [Documents](#documents)
 
 ## What it does
 - **Changes code.** It reads, searches, edits, creates and deletes files, and runs commands. Each edit shows a diff with **Apply**, **Open diff** and **Reject**. Each applied change can be undone, but not what a command did.
 - **Plans first, if you like.** A plan ends with a **Build this plan** card.
-- **Finds faults on this PC.** Diag writes short scripts that read services, event logs, disks or settings, runs them here after your OK, and answers from their output. For another computer, it writes a script that you run there.
+- **Finds faults on this PC, and on others.** Diag first checks which system it is on. Then it writes short scripts with the commands of that system, such as for services, event logs or disks, runs them after your OK, and answers from their output. It can do the same on [another computer](GUIDE.md#diag-find-problems) with Windows, Linux or macOS, over SSH or PowerShell remoting and with your own login.
 - **Stays in the focus.** That is every open folder until you pin one: drag it onto the Focus view under the chat, or use **Add to Chat** in the Explorer. Anything outside needs your OK. A pinned file gives the model its text.
 - **Uses your models.** Ollama, LM Studio, llama.cpp, vLLM and other servers with an OpenAI-compatible or Anthropic-compatible API. Each mode can have a model of its own.
 - **Follows your instructions.** A [skill](#skills) holds the steps for one kind of task. An `AUTOMCODE.md` in the project root tells the model what it should always know, such as the build command, the code style or folders to leave alone. [`/remember`](#project-notes) adds a note to it and corrects the older ones.
@@ -57,7 +57,7 @@ Type `/` in the empty text field. The menu has the modes, the commands and the [
 | `/ask` | Questions and explanations | Read and search files, read links, ask you questions |
 | `/plan` | A step-by-step plan before any code | The same as Ask |
 | `/build` | Changes | Also edit, create and delete files, and run commands |
-| `/diag` | Faults in code or on this PC | Read files, and run checks on this PC. It never edits a file |
+| `/diag` | Faults in code, on this PC or on another computer | Read files, and run checks that only read. It never edits a file |
 
 `/plan add a login` switches to Plan and sends "add a login". The buttons below the text field switch the mode too.
 
@@ -80,6 +80,7 @@ Even in Auto, it asks before:
 - `git push`, installs, network and system commands
 - changes outside the focus or in AutomCode's own folder, and commands in a folder outside the workspace
 - replacing more than one older note after `/remember`
+- connecting to another computer, and every script for it
 - anything with files that may hold secrets
 
 ### Project notes
@@ -141,10 +142,11 @@ name: windows-service-check
 description: Find out why a Windows service stopped or doesn't start. Use when the user mentions a stopped service or a failed service start.
 ---
 # Windows service check
-1. Ask for the service name if it is missing.
-2. Read the service's state, start type and account.
-3. Read the Service Control Manager events of the last 24 hours in the System log.
-4. Name the cause with its evidence, then the fix as text. Don't restart the service.
+1. If the user names no service, or asks for all, list the automatic services that aren't running. An ExitCode other than 0 and 1077 is a problem.
+2. For a named service, and for each one with a problem, read its state, start type, account and ExitCode.
+3. Read the errors of the Service Control Manager from the last 7 days in the System log. For several services, read them all at once, without a filter by name.
+4. If the named service is running and the log has no error about it, say so and stop there.
+5. Name the cause in the words of Windows: the meaning of the ExitCode, or the error in the log. If they don't explain it, say so instead of guessing. Then give the fix as text. For several services, use a table of the stopped ones: name, ExitCode, cause. Don't restart any service.
 ```
 
 1. Type `/skills` and click **Open the skills folder**.
@@ -262,6 +264,7 @@ If you uninstall AutomCode, the folder stays. Delete it if you don't need your c
 - **Network guard.** Every request goes through one guarded function. It lets AutomCode reach this PC, the servers you set up, the hosts you add to `automcode.network.allowedHosts`, and a link you paste, once you allow its host. Everything else is blocked. Public hosts need HTTPS, and while one is in use the header shows "Remote".
 - **No cloud models.** Some local servers also offer models that run in their provider's cloud. AutomCode refuses them.
 - **Secrets stay out.** `.env` files, keys and certificates reach the model only after you say yes. Values that look like keys or passwords are masked in everything the model sees, and in transcripts, handoffs and saved chats.
+- **Other computers only after your OK.** For a computer you name in Diag, AutomCode starts your system's own `ssh` or PowerShell remoting. It never asks for a password, and shows you every script first.
 - **Isolated chat view.** The chat page has no network access at all: no CDNs, web fonts or remote scripts.
 
 AutomCode can't answer for what happens outside it. VS Code and other extensions have online features of their own, and so may your LLM server. A command you approve can do whatever your shell can.
@@ -304,6 +307,7 @@ Or one instruction per line. The test server then calls the tools the way a real
 | `list`, `search <text>` | Lists the files, or searches the code. |
 | `ask` | Asks you a question with two options. |
 | `script Get-Service Spooler` | In Diag: runs the script on this PC. The card shows what the check found; in Auto a script that only reads runs by itself. Try `script Restart-Service Spooler` and reject it. |
+| `system <name>` | In Diag: asks to connect to a computer of yours, and then checks which system it runs. |
 | `outside`, `secret` | Tries to read `../outside.txt`, a file next to the project, or `.env`. Create the file first to see the card. |
 | `badjson`, `loop`, `announce` | Sends a broken call, repeats a call, or only promises work, to try the guards. |
 
@@ -315,7 +319,7 @@ After three messages, `/compact` summarises the first one (the test server sends
 
 ### Test it
 - `npm test` runs the unit and integration tests, the network-call scan and the colour contrast check.
-- `npm run smoke -- --url http://127.0.0.1:1234 --model <name>` tries AutomCode with a model on your own server: six tasks and a note for `/remember`, three times each, in a temporary project. It takes some minutes and prints how often each one worked.
+- `npm run smoke -- --url http://127.0.0.1:1234 --model <name>` tries AutomCode with a model on your own server: nine tasks and a note for `/remember`, three times each, in a temporary project. It takes some minutes and prints how often each one worked. For a server that needs a key, put `AUTOMCODE_URL`, `AUTOMCODE_KEY` and `AUTOMCODE_MODEL` into an `.env` file outside the project and run `node --env-file=<file> scripts/smoke-llm.mjs`. The questions about this PC send that server what the checks print.
 
 ### Add a default skill
 Put its folder into `examples/skills`. Nothing else has to change: the tests check it, and AutomCode copies it into the user's skills folder.

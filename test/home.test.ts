@@ -102,7 +102,9 @@ test("a mode's file holds word for word what the model is told, and names the to
     const tools = toolsFor(mode);
     const native = systemPrompt({ mode, format: 'native', tools });
     assert.ok(file.includes(`\n# With tools\n\n${native}\n`), mode);
-    assert.ok(file.endsWith(`\n# Without tools\n\n${systemPrompt({ mode, format: 'none', tools: [] })}\n`), mode);
+    const { commands } = defaultModeText(mode);
+    assert.equal(Boolean(commands), mode === 'diag');
+    assert.ok(file.endsWith(`\n# Without tools\n\n${systemPrompt({ mode, format: 'none', tools: [] })}\n${commands ? `\n# Commands for this PC\n\n${commands}\n` : ''}`), mode);
     assert.equal(systemPrompt({ mode, format: 'text', tools }), `${native}\n\n${textToolPrompt(tools)}`, 'a model without tool calls also gets the way to write them');
     assert.ok(file.includes(`\n# ${tools.join(', ')},\n`), mode);
   }
@@ -119,6 +121,8 @@ test("a mode's file can hold one text for both cases, and says why when it can't
   assert.deepEqual(await read('Plan it.\r\n\r\nIn steps.\r\n'), { tools: 'Plan it.\n\nIn steps.', none: 'Plan it.\n\nIn steps.' });
   assert.deepEqual(await read('\n## with tools\nA\n\n# Steps\nB\n\n## Without Tools\n\nC\n'), { tools: 'A\n\n# Steps\nB', none: 'C' });
   assert.deepEqual(await read('# With tools\n\nA\n\n# Without tools\n'), { tools: 'A', none: 'A' });
+  assert.deepEqual(await read('# Commands for this PC\n- Disks: df -h\n\n# With tools\nA'), { tools: 'A', none: 'A', commands: '- Disks: df -h' }, 'in any order');
+  assert.deepEqual(await read('A\n\n# Commands for this PC\n'), { tools: 'A', none: 'A' }, 'no commands');
   assert.deepEqual(await read('# With tools\n\n# Without tools\n\n'), { problem: 'no text below the frontmatter' });
   assert.deepEqual(await read('A', 'name: build\ndescription: x'), { problem: 'name "build" is not the folder name "plan"' });
   assert.deepEqual(await read('A', 'name: plan'), { problem: 'no description' });

@@ -1,46 +1,18 @@
 import assert from 'node:assert/strict';
-import { access, lstat, mkdir, mkdtemp, readdir, readFile, rm, symlink, utimes, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, readdir, readFile, rm, symlink, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { after, before, test } from 'node:test';
-import { startMockServer } from '../scripts/mock-llm.mjs';
-import { systemPrompt } from '../src/agent/prompts';
+import { test } from 'node:test';
+import { defaultModeText } from '../src/agent/prompts';
 import { diagScriptIn } from '../src/agent/toolText';
 import { validateCall } from '../src/agent/validate';
-import { ChatSession, SessionSettings, WorkspaceInfo } from '../src/chat/session';
-import { IS_WINDOWS } from '../src/context/paths';
+import { IS_WINDOWS, isInside } from '../src/context/paths';
 import { ChatFolder, pruneChatFolders } from '../src/diag/folder';
 import { squeeze, squeezeWideTables } from '../src/diag/output';
 import { rateScripts, Rating } from '../src/diag/rate';
-import { DEFAULT_DENIED_COMMANDS, DEFAULT_SAFE_COMMANDS } from '../src/exec/policy';
-import { scriptsFolder } from '../src/home';
-import { createGuardedFetch } from '../src/net/guard';
-import { MASK } from '../src/secrets/filter';
-import type { Approval, AssistantItem, Mode, ToolItem } from '../src/ui/protocol';
-
-/** PowerShell scripts only run on Windows, like the other command tests. */
-const WINDOWS = { skip: !IS_WINDOWS };
-const temps: string[] = [];
-let mock: Awaited<ReturnType<typeof startMockServer>>;
-
-before(async () => {
-  mock = await startMockServer({ port: 0, quiet: true, tokenDelayMs: 0 });
-});
-after(async () => {
-  await mock.close();
-  await Promise.all(temps.map((d) => rm(d, { recursive: true, force: true })));
-});
-
-async function tempDir(name: string): Promise<string> {
-  const dir = await mkdtemp(path.join(tmpdir(), `automcode-diag-${name}-`));
-  temps.push(dir);
-  return dir;
-}
-
-const exists = (p: string): Promise<boolean> => access(p).then(
-  () => true,
-  () => false,
-);
+import { COMMANDS } from '../src/diag/system';
+import type { ToolName } from '../src/ui/protocol';
+import { exists, tempDir, WINDOWS } from './diag-chat';
 
 // ---------- the check: what a script would do ----------
 
@@ -73,6 +45,7 @@ test('scripts that only read and shape text are rated read-only', WINDOWS, async
     '$log = "C:\\Windows\\WindowsUpdate.log"; if (Test-Path $log) { Get-Content $log -Tail 50 | Select-String "err.*" }',
     'Get-NetTCPConnection -State Listen 2>$null | Sort-Object LocalPort | Select-Object LocalPort, OwningProcess',
     'Get-ScheduledTask | Where-Object State -ne Disabled | Get-ScheduledTaskInfo | Where-Object LastTaskResult -ne 0',
+    'Get-PSDrive | Select-Object -First 1 | Format-List *',
     'switch ((Get-Service Spooler).Status) { "Running" { "ok" } default { "not running" } }',
     '"a\\b" -split "\\\\" -replace "\\\\[^\\\\]+$", ""',
     // harmless in spite of their verbs
@@ -249,7 +222,7 @@ test('only well-known CIM classes are read-only: Win32_Product repairs every pro
 
 test('a script the parser refuses, or that can look different from what runs, is unknown and says why', WINDOWS, async () => {
   const ratings = await expectAll('unknown', ['if (', 'Get-Date\u202e', 'using namespace System.IO\nGet-Date', '#Requires -RunAsAdministrator\nGet-Date', 'configuration X { }']);
-  assert.match(ratings[0].problem ?? '', /PowerShell can't read line 1: \S/);
+  assert.match(ratings[0].problem ?? '', /PowerShell can't read line 1 at "if \(": \S/);
   assert.deepEqual(ratings.map((r) => Boolean(r.broken)), [true, false, false, false, false], 'only a syntax error means that it cannot run');
   assert.match(ratings[1].problem ?? '', /doesn't show \(U\+202E\)/);
   assert.match(ratings[2].problem ?? '', /"using"/);
@@ -258,10 +231,52 @@ test('a script the parser refuses, or that can look different from what runs, is
   await expectAll('readonly', ['# Query the services using CIM\nGet-CimInstance Win32_Service']);
 });
 
-test('the examples in the prompt run in Auto without a card', WINDOWS, async () => {
-  const examples = systemPrompt({ mode: 'diag', format: 'native', tools: [] }).match(/Get-\w+ .*? \| Format-List [\w, ]+/g) ?? [];
-  assert.equal(examples.length, 2);
-  await expectAll('readonly', examples);
+test('a syntax error is named with its place, also in one long line', WINDOWS, async () => {
+  const long = "Get-Process | Sort-Object WorkingSet64 -Descending | Select-Object -First 10 | Format-Table Name, Id, @{n='CPU';e={[int]$_.CPU]}";
+  const ratings = await expectAll('unknown', [long, "Get-Date\n  Write-Output 'no end\nGet-Service\n", 'Get-Date\nforeach ($s in 1..3) {\n  $s\n']);
+  assert.match(ratings[0].problem ?? '', /line 1 at "….*@\{n='CPU';e=\{\[int\]\$_\.CPU\]": .*'\]'/);
+  assert.match(ratings[1].problem ?? '', /line 2 at "Write-Output 'no end": /);
+  assert.match(ratings[2].problem ?? '', /line 2 at "foreach \(\$s in 1\.\.3\) \{": /);
+  assert.ok(ratings.every((r) => r.broken && (r.problem?.length ?? 0) < 250));
+});
+
+test('the commands that the model gets run in Auto without a card', WINDOWS, async () => {
+  const examples = Object.values(COMMANDS.windows);
+  const given = defaultModeText('diag').commands?.split('\n') ?? [];
+  examples.forEach((example, i) => assert.ok(given[i].endsWith(`: ${example}`), example));
+  for (const r of await expectAll('readonly', examples)) assert.deepEqual(r.unset, []);
+});
+
+test('a variable that nothing sets is found, and no other one', WINDOWS, async () => {
+  const scripts: [string, string[]][] = [
+    ["Get-Process | Select-Object -First 10 ProcessName, @{n='MB';e={[int]($_WorkingSet/1MB)}}", ['_WorkingSet']],
+    ['foreach ($s in $services) { $s.Name }', ['services']],
+    ['$limit = 5; "$limt of $limit"', ['limt']],
+    // every way to set one, and those that PowerShell has
+    ['$a, $b = 1, 2; [int]$c = 3; $d += 4; $e++; foreach ($f in 1..3) { $f }; for ($g = 0; $g -lt 3; $g++) { $g }; "$a $b $c $d $e"', []],
+    ['$script:h = 1; $h; 1..3 | ForEach-Object { $sum += $_ }; $SUM', []],
+    ['$ErrorActionPreference = "Stop"; $WarningPreference; $PSVersionTable; $PID; $IsWindows; $?; $null; $true; $Error; $HOME; $OFS', []],
+    ['try { 1 } catch { $_; $PSItem }; "x" -match "x"; $Matches; \'$notOne\'; "^a$|b"', []],
+    // it asks anyway
+    ['Stop-Service $name', []],
+  ];
+  const ratings = await rateScripts(scripts.map(([s]) => s), { base: 'C:\\work', realPath: () => undefined }, { shell: 'powershell', signal: new AbortController().signal });
+  scripts.forEach(([s, unset], i) => assert.deepEqual(ratings[i].unset, unset, s));
+});
+
+test('the paths a command names outside the focus are listed, and nothing that only looks like one', WINDOWS, async () => {
+  const scripts: [string, string[]][] = [
+    ["Get-Content notes.txt | Select-String 'C:\\d'; Get-ChildItem; Get-ChildItem C:\\work\\src -Filter *.ts", []],
+    ["Get-Service | Where-Object { $_.Name -match '\\d+' }; Get-Volume -DriveLetter D", []],
+    ['Get-Content ..\\notes.txt | Select-Object -First 1', ['..\\notes.txt']],
+    ["$file = 'C:\\other\\a.log'; Get-Content $file -Tail 5", ['C:\\other\\a.log']],
+    ['Get-ChildItem src, D:\\, ~ -Recurse | Measure-Object', ['D:\\', '~']],
+    ['Get-Item link.txt', ['link.txt']],
+  ];
+  const where = { base: 'C:\\work', realPath: (p: string) => (p.endsWith('link.txt') ? 'C:\\other\\real.txt' : undefined) };
+  const opts = { shell: 'powershell', signal: new AbortController().signal } as const;
+  const [ratings, free] = await Promise.all([{ ...where, inside: (p: string) => isInside(p, 'C:\\work') }, where].map((p) => rateScripts(scripts.map(([s]) => s), p, opts)));
+  scripts.forEach(([s, outside], i) => assert.deepEqual([ratings[i].verdict, ratings[i].outside, free[i].outside], ['readonly', outside, []], s));
 });
 
 test('no answer from the parser means unknown', async () => {
@@ -284,6 +299,24 @@ test('the call takes the script from the names models use for it, without a code
   assert.deepEqual(of({ script: '\n# Stopped services\nGet-Service' }), { purpose: 'Stopped services', script: '\n# Stopped services\nGet-Service' });
   assert.deepEqual(of({ script: '#Requires -Version 5\nGet-Service' }), { purpose: 'Check this PC', script: '#Requires -Version 5\nGet-Service' });
   assert.equal(of({ purpose: 'x' }), 'run_diag_script needs "script".');
+});
+
+test('a script inside powershell -Command "…" is taken out: the check sees what runs', WINDOWS, () => {
+  const of = (command: string, tool = 'run_command', others: ToolName[] = ['run_diag_script']) => {
+    const v = validateCall(tool, { command }, ['run_command', ...others]);
+    return v.ok && (v.call.name === 'run_command' ? v.call.args.command : v.call.name === 'run_diag_script' && v.call.args.script);
+  };
+  for (const [command, script] of [
+    ['powershell -Command "Get-Process | Sort-Object CPU"', 'Get-Process | Sort-Object CPU'],
+    ['powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "Get-Service | ? { $_.Status -eq \\"Stopped\\" }"', 'Get-Service | ? { $_.Status -eq "Stopped" }'],
+    ['PowerShell -c "Get-Item `"C:\\a b`" | % { `$_.Name }"', 'Get-Item "C:\\a b" | % { $_.Name }'],
+    ["pwsh -NoLogo 'Get-Item ''C:\\a b'''", "Get-Item 'C:\\a b'"],
+  ]) {
+    assert.deepEqual([of(command), of(command, 'run_diag_script')], [script, script]);
+    assert.equal(of(command, 'run_command', []), command, 'the other modes run what the model wrote');
+  }
+  // anything around it, or another way in, stays as it is
+  for (const command of ['powershell -File x.ps1', 'powershell -EncodedCommand AAAA', 'powershell -Command "Get-Date" | Out-File x.txt', 'powershell -Command "a"; powershell -Command "b"', 'Get-Date']) assert.equal(of(command), command);
 });
 
 test('one code block in the language of this PC stands for the call', () => {
@@ -390,328 +423,4 @@ test('chat folders older than a week are deleted, and nothing else', async () =>
   assert.deepEqual((await readdir(root)).sort(), [id(2), id(3), id(4), 'notes'].sort());
   assert.deepEqual(await readdir(precious), ['keep.txt'], 'links are not followed');
   await pruneChatFolders(path.join(tmp, 'missing'));
-});
-
-// ---------- in a chat ----------
-
-interface ChatOptions {
-  root?: string;
-  trusted?: boolean;
-  auto?: boolean;
-  settings?: Partial<SessionSettings>;
-  /** AutomCode's own folder; a new one when missing */
-  home?: string;
-  /** answers the cards; undefined leaves one open */
-  decide?(card: Approval, session: ChatSession): string | undefined;
-}
-
-async function chat(o: ChatOptions = {}) {
-  const settings: SessionSettings = {
-    servers: [], serverUrl: mock.url, apiStyle: 'auto', model: '', models: {}, contextWindow: 8192, temperature: 0.2, timeoutSec: 30, allowedHosts: [],
-    autoScope: 'editsAndSafeCommands', safeCommands: DEFAULT_SAFE_COMMANDS, deniedCommands: DEFAULT_DENIED_COMMANDS, shell: 'powershell', maxIterations: 25,
-    transcriptsFolder: '', skillsFolder: '', summaryModel: '', hiddenModels: [], ...o.settings,
-  };
-  const workspace: WorkspaceInfo = { roots: o.root ? [o.root] : [], trusted: o.trusted ?? true, excludes: [], newFileEol: '\n' };
-  const cards: Approval[] = [];
-  const home = o.home ?? (await tempDir('chat'));
-  const scripts = scriptsFolder(home);
-  const session = new ChatSession({
-    net: createGuardedFetch(() => [new URL(mock.url).host]),
-    settings: () => settings,
-    apiKeys: async () => ({}),
-    log: () => undefined,
-    workspace: () => workspace,
-    home,
-  });
-  session.attach((e) => {
-    if (e.type !== 'itemUpdate' || e.item.kind !== 'tool' || e.item.state !== 'waiting' || !e.item.approval) return;
-    const { id, approval } = e.item;
-    cards.push(approval);
-    const choice = o.decide?.(approval, session);
-    if (choice) setTimeout(() => session.decide(id, choice), 0);
-  });
-  await session.findServer();
-  session.setAuto(o.auto ?? false);
-  /** the files of this chat's folder, by name */
-  const files = async (): Promise<string[]> => {
-    const dirs = await readdir(scripts).catch(() => []);
-    return (await Promise.all(dirs.map(async (d) => (await readdir(path.join(scripts, d))).map((f) => path.join(scripts, d, f))))).flat();
-  };
-  return { session, cards, settings, workspace, scripts, files };
-}
-
-const RUN = (): string => 'run';
-const rows = (s: ChatSession): ToolItem[] => s.items.filter((i): i is ToolItem => i.kind === 'tool');
-const replies = (s: ChatSession): AssistantItem[] => s.items.filter((i): i is AssistantItem => i.kind === 'assistant');
-const script = (text: string, purpose = 'Look at this PC'): string => `script ${JSON.stringify({ purpose, script: text })}`;
-const block = (text: string): string => `block ${JSON.stringify({ script: text })}`;
-/** Everything the model was sent in the latest request. */
-const sent = (): string => JSON.stringify(mock.stats.bodies.at(-1));
-const offered = (): string[] => ((mock.stats.bodies.at(-1)?.tools ?? []) as { function: { name: string } }[]).map((t) => t.function.name);
-
-test('with no folder open, Diag examines this PC: card, run, answer from the output', WINDOWS, async () => {
-  const text = '$n = 40 + 2\nWrite-Output "answer: $n"';
-  for (const model of ['mock-coder:7b', 'mock-notools:1b']) {
-    const { session, cards, files } = await chat({ decide: RUN, settings: { model } });
-    assert.equal(session.toolsNote('ask')?.startsWith('No folder is open'), true, 'the other modes keep their rule');
-    await session.send(script(text, 'Works out the answer'), 'diag');
-    assert.deepEqual(cards, [{ type: 'script', purpose: 'Works out the answer', script: text, changing: [], unknown: [], problem: undefined }], model);
-    const [row] = rows(session);
-    assert.equal(row.title, 'Script: Works out the answer');
-    assert.equal(row.state, 'done');
-    assert.equal(row.meta, 'exit 0');
-    assert.ok(row.details?.startsWith(text) && row.details.includes('answer: 42'), 'the row shows the script and the output');
-    assert.match(sent(), /Exit code 0\\nanswer: 42/, model);
-    assert.match(replies(session).at(-1)?.text ?? '', /^Done\./, model);
-    assert.deepEqual((await files()).map((f) => path.basename(f)).sort(), ['01-works-out-the-answer.out.txt', '01-works-out-the-answer.ps1'], model);
-  }
-});
-
-test('a script in a code block is offered like a call, and leaves the bubble', WINDOWS, async () => {
-  const { session, cards } = await chat({ decide: RUN });
-  await session.send(block('Write-Output "from the block"'), 'diag');
-  assert.equal(cards[0]?.type === 'script' && cards[0].script, 'Write-Output "from the block"');
-  assert.match(sent(), /from the block/);
-  assert.equal(replies(session)[0].text, 'This script looks into it:\n\n\n\nRun it and paste the output here.');
-  assert.match(replies(session).at(-1)?.text ?? '', /^Done\./);
-
-  // the same script again stays text: it already ran in this chat
-  await session.send(block('Write-Output  "from the block"'), 'diag');
-  assert.equal(cards.length, 1);
-  assert.match(replies(session).at(-1)?.text ?? '', /```powershell/);
-  session.newChat();
-  await session.send(block('Write-Output "from the block"'), 'diag');
-  assert.equal(cards.length, 2, 'a new chat knows nothing of it');
-});
-
-test('a block for a remote system, a block with a fix, and a block outside Diag stay text', WINDOWS, async () => {
-  for (const [text, mode] of [['# Remote: srv1\nGet-Service', 'diag'], ['Start-Service Spooler', 'diag'], ['Start-Service <name>', 'diag'], ['Get-Date', 'ask'], ['Get-Date', 'build']] as [string, Mode][]) {
-    const { session, cards } = await chat({ root: await tempDir('project'), decide: RUN });
-    await session.send(block(text), mode);
-    assert.deepEqual([cards.length, rows(session).length], [0, 0], text);
-    assert.match(replies(session)[0].text, /```powershell/, text);
-  }
-});
-
-test('Auto runs a script that only reads without a card, and the transcript says so', WINDOWS, async () => {
-  const { session, cards } = await chat({ auto: true });
-  await session.send(script("Get-Service | Where-Object { $_.Status -eq 'Running' } | Select-Object -First 1 | Out-String", 'Finds a running service'), 'diag');
-  assert.equal(cards.length, 0);
-  const [row] = rows(session);
-  assert.equal(row.meta, 'exit 0');
-  assert.match(row.details ?? '', /^Get-Service \| Where-Object/);
-  assert.ok(row.path?.endsWith('01-finds-a-running-service.ps1'));
-  const transcript = await readFile((await session.transcriptFile()) ?? '', 'utf8');
-  assert.match(transcript, /- Script: Finds a running service · exit 0 · ran in Auto/);
-});
-
-test('Auto asks for a script that changes something, and for one it does not know', WINDOWS, async () => {
-  const { session, cards, files } = await chat({ auto: true, decide: () => 'reject' });
-  await session.send(script('Stop-Service Spooler -WhatIf'), 'diag');
-  await session.send(script('(Get-Service Spooler).Stop()'), 'diag');
-  await session.send(script('using namespace System.IO\nGet-Date'), 'diag');
-  assert.deepEqual(
-    cards.map((c) => (c.type === 'script' ? [c.changing, c.unknown, Boolean(c.problem)] : c.type)),
-    [[['Stop-Service'], [], false], [[], ['(Get-Service Spooler).Stop()'], false], [[], [], true]],
-  );
-  assert.deepEqual(await files(), [], 'a rejected script leaves no file');
-});
-
-test('a script with a syntax error goes back to the model: no card, and nothing runs', WINDOWS, async () => {
-  for (const auto of [false, true]) {
-    const { session, cards, files } = await chat({ auto, decide: RUN });
-    await session.send(script("Get-Date\nGet-WinEvent -FilterHashtable @{ LogName = 'System'; ID = 1; ID = 2 }"), 'diag');
-    const [row] = rows(session);
-    assert.deepEqual([cards.length, row.state, row.meta], [0, 'error', 'syntax error']);
-    assert.match(row.details ?? '', /^PowerShell can't read line 2: .*'ID'.*\n\nGet-Date\n/);
-    assert.match(sent(), /Nothing ran: the script has a syntax error\. PowerShell can't read line 2: .* Correct it and call run_diag_script again\./);
-    assert.match(replies(session).at(-1)?.text ?? '', /^Done\./, 'the model goes on');
-    assert.deepEqual(await files(), []);
-  }
-});
-
-test('with auto.scope "edits" every script asks', WINDOWS, async () => {
-  const { session, cards } = await chat({ auto: true, settings: { autoScope: 'edits' }, decide: RUN });
-  await session.send(script('Get-Date'), 'diag');
-  assert.equal(cards.length, 1);
-  const transcript = await readFile((await session.transcriptFile()) ?? '', 'utf8');
-  assert.doesNotMatch(transcript, /ran in Auto/);
-  assert.match(transcript, /Script "Look at this PC" → Run/);
-});
-
-test('Reject ends the turn: nothing ran, no file, and the script stays readable', WINDOWS, async () => {
-  const { session, files } = await chat({ decide: () => 'reject' });
-  const before = mock.stats.bodies.length;
-  await session.send(script('Get-Date'), 'diag');
-  assert.equal(mock.stats.bodies.length, before + 1, 'the model is not asked again');
-  const [row] = rows(session);
-  assert.equal(row.state, 'rejected');
-  assert.equal(row.details, 'Get-Date');
-  assert.deepEqual(await files(), []);
-});
-
-test('Stop ends a running script', WINDOWS, async () => {
-  const { session } = await chat({ decide: RUN });
-  const turn = session.send(script('Write-Output "started"\nStart-Sleep 60\nWrite-Output "finished"'), 'diag');
-  const until = Date.now() + 10_000;
-  while (!rows(session)[0]?.details?.includes('── Output ──\nstarted')) {
-    assert.ok(Date.now() < until, 'the output shows up while the script runs');
-    await new Promise((r) => setTimeout(r, 20));
-  }
-  const stopped = Date.now();
-  session.stop();
-  await turn;
-  assert.ok(Date.now() - stopped < 5000);
-  const [row] = rows(session);
-  assert.equal(row.state, 'stopped');
-  assert.ok(row.details?.includes('started') && !row.details.includes('\nfinished'));
-});
-
-test('umlauts survive in script and output, in a folder with a space and an apostrophe', WINDOWS, async () => {
-  const home = path.join(await tempDir('names'), "Jörg O'Neil’s files", '.automcode');
-  const { session, files } = await chat({ home, decide: RUN });
-  await session.send(script("Write-Output 'Größe: 5 €, 名前'"), 'diag');
-  assert.match(sent(), /Exit code 0\\nGröße: 5 €, 名前/);
-  const output = (await files()).find((f) => f.endsWith('.out.txt')) ?? '';
-  assert.equal(await readFile(output, 'utf8'), 'Größe: 5 €, 名前');
-});
-
-test('a small table at the end of a script is printed too', WINDOWS, async () => {
-  const { session } = await chat({ decide: RUN });
-  // PowerShell holds the first rows back to measure the columns: a script that ends at once would lose them
-  await session.send(script("[pscustomobject]@{ Colour = 'blue'; Size = 42 }"), 'diag');
-  assert.match(sent(), /Exit code 0\\n\\nColour Size\\n-+ -+\\nblue\s+42/);
-  await session.send(script("[pscustomobject]@{ Colour = 'red'; Size = 43 }\ncmd /c 'exit 5'"), 'diag');
-  assert.match(sent(), /Exit code 5\\n\\nColour Size\\n-+ -+\\nred\s+43/);
-});
-
-test('a script that finds nothing tells the model what else it can mean', WINDOWS, async () => {
-  const { session } = await chat({ auto: true });
-  // no error: PowerShell takes a property that doesn't exist for an empty one
-  await session.send(script("Get-PSDrive | Where-Object { $_.NoSuchProperty -eq 'Fixed' }"), 'diag');
-  assert.match(sent(), /Exit code 0\\n\(no output: nothing matched, or the script filters by a property that doesn't exist\./);
-  assert.match(rows(session)[0].details ?? '', /──\n\(no output\)$/, 'the user reads it without the hint');
-  await expectAll('readonly', ['Get-PSDrive | Select-Object -First 1 | Format-List *']);
-});
-
-test('each heading comes right before its table', WINDOWS, async () => {
-  const { session } = await chat({ decide: RUN });
-  const table = (name: string): string => `Write-Host '--- ${name} ---'\n[pscustomobject]@{ Name = 'row of ${name}'; Size = 1 }`;
-  await session.send(script(`${table('One')}\n${table('Two')}\nWrite-Host 'End'`), 'diag');
-  assert.match(sent(), /--- One ---\\n(?:(?!--- Two).)*row of One(?:(?!--- Two).)*\\n--- Two ---\\n(?:(?!End).)*row of Two(?:(?!End).)*\\nEnd/);
-});
-
-test('a wide table reaches the model with all its columns, and without its padding', WINDOWS, async () => {
-  const { session } = await chat({ decide: RUN });
-  // in a window of 120 characters, PowerShell cuts the text or leaves out the last column
-  await session.send(script("1..2 | ForEach-Object { [pscustomobject]@{ Name = 'n' + $_; Text = 'x' * 150; Last = 'end' } } | Format-Table"), 'diag');
-  assert.match(sent(), new RegExp(String.raw`n1 {3}x{150} end\\nn2 {3}x{150} end`));
-});
-
-test('secrets are masked in the result, in the row and in the file, but not in the card', WINDOWS, async () => {
-  const secret = 'correct-horse-battery-staple-42';
-  const { session, cards, files } = await chat({ decide: RUN });
-  await session.send(script(`Write-Output "API_KEY=${secret.slice(0, 12)}$('${secret.slice(12)}')"`), 'diag');
-  const output = (await files()).find((f) => f.endsWith('.out.txt')) ?? '';
-  assert.equal(await readFile(output, 'utf8'), `API_KEY=${MASK}`);
-  const [row] = rows(session);
-  assert.equal(row.masked, 1);
-  assert.ok(row.details?.endsWith(`API_KEY=${MASK}`));
-  assert.ok(!sent().includes(secret));
-  assert.ok(cards[0]?.type === 'script' && cards[0].script.includes(secret.slice(0, 12)), 'the user approves what runs');
-});
-
-test('a script that nobody approved gets only the variables of Windows itself', WINDOWS, async () => {
-  process.env.AUTOMCODE_TEST_VALUE = 'only-for-the-parent';
-  try {
-    // no drive and no type: a process as JSON lists the environment variables too
-    const look = 'Get-Process -Id $PID | ConvertTo-Json -Depth 4 -WarningAction SilentlyContinue | Out-String | Select-String "only-for-the-parent", "SYSTEMROOT" -AllMatches | ForEach-Object { $_.Matches.Value }';
-    const auto = await chat({ auto: true });
-    await auto.session.send(script(look), 'diag');
-    assert.equal(auto.cards.length, 0);
-    assert.match(rows(auto.session)[0].details ?? '', /──\nSYSTEMROOT/i);
-    assert.doesNotMatch((rows(auto.session)[0].details ?? '').split('──\n').at(-1) ?? '', /only-for-the-parent/);
-    // an approved script sees what the user's own programs see
-    const asked = await chat({ decide: RUN });
-    await asked.session.send(script('$env:AUTOMCODE_TEST_VALUE'), 'diag');
-    assert.match(rows(asked.session)[0].details ?? '', /──\nonly-for-the-parent$/);
-  } finally {
-    delete process.env.AUTOMCODE_TEST_VALUE;
-  }
-});
-
-test('a long output is cut at a line, and the model reads on in the file without a card', WINDOWS, async () => {
-  const root = await tempDir('project');
-  const { session, cards, files } = await chat({ root, auto: true });
-  await session.send([script('1..3000 | ForEach-Object { "line $_ of the output" }', 'Counts'), 'read 01-counts.out.txt', 'searchfile 01-counts.out.txt line 2999 '].join('\n'), 'diag');
-  assert.deepEqual(cards, []);
-  const results = mock.stats.bodies.at(-1)?.messages.filter((m: { role: string }) => m.role === 'tool').map((m: { content: string }) => m.content) as string[];
-  const [, last, total, next] = /\n\[Not complete: only lines 1-(\d+) of (\d+) are shown\. .*read_file with path "01-counts\.out\.txt" and offset (\d+)/.exec(results[0]) ?? [];
-  assert.equal(total, '3000');
-  assert.equal(Number(next), Number(last) + 1);
-  assert.ok(results[0].includes(`\nline ${last} of the output\n[Not complete`), 'cut at the end of a line');
-  assert.ok(results[0].length <= 8192, 'the session has nothing left to cut');
-  assert.match(results[1], /^01-counts\.out\.txt \(lines 1-\d+ of 3000\)/);
-  assert.match(results[2], /line 2999 of the output/);
-  assert.equal(rows(session)[1].path, (await files()).find((f) => f.endsWith('.out.txt')), 'the row opens the real file');
-});
-
-test("the read tools reach only this chat's folder, and no other mode does", WINDOWS, async () => {
-  const root = await tempDir('project');
-  const { session, cards, files, scripts } = await chat({ root, decide: (c) => (c.type === 'script' ? 'run' : 'deny') });
-  await session.send(script('Get-Date'), 'diag');
-  const mine = (await files()).find((f) => f.endsWith('.out.txt')) ?? '';
-  const other = path.join(scripts, '00000009-0000-4000-8000-000000000000');
-  await mkdir(other);
-  await writeFile(path.join(other, 'x.txt'), 'of another chat');
-  cards.length = 0;
-  await session.send(`read ${mine}\nlist ${path.dirname(mine)}\nread ${path.join(other, 'x.txt')}`, 'diag');
-  assert.deepEqual(cards.map((c) => c.type), ['outside'], 'only the folder of another chat asks');
-  assert.equal(rows(session).at(-1)?.state, 'rejected');
-  cards.length = 0;
-  await session.send(`read ${mine}`, 'ask');
-  assert.deepEqual(cards.map((c) => c.type), ['outside']);
-});
-
-test('an untrusted workspace turns every tool off, in Diag too, and Build never gets the scripts', async () => {
-  const root = await tempDir('project');
-  for (const roots of [root, undefined]) {
-    const { session, cards, files } = await chat({ root: roots, trusted: false, auto: true });
-    assert.match(session.toolsNote('diag') ?? '', /isn't trusted/);
-    await session.send(script('Get-Date'), 'diag');
-    await session.send(block('Get-Date'), 'diag');
-    assert.deepEqual([rows(session).length, cards.length, offered().length], [0, 0, 0]);
-    assert.deepEqual(await files(), []);
-  }
-  const { session } = await chat({ root });
-  await session.send(script('Get-Date'), 'build');
-  assert.ok(offered().includes('run_command') && !offered().includes('run_diag_script'));
-  assert.equal(rows(session).length, 0);
-});
-
-test('a policy that allows only signed scripts is reported, not worked around', WINDOWS, async () => {
-  const { session, files } = await chat({ decide: RUN });
-  // what PowerShell prints then; the policy itself can't be set for a test
-  await session.send(script('"File $PSCommandPath cannot be loaded. It is not digitally signed. See about_Execution_Policies."; exit 1'), 'diag');
-  const [row] = rows(session);
-  assert.equal(row.state, 'error');
-  assert.equal(row.meta, 'blocked by a policy');
-  assert.match(row.details ?? '', /^Windows didn't run the script: a policy on this PC allows only signed scripts\./);
-  assert.match(sent(), /doesn't work around it\. Tell the user/);
-  assert.equal((await files()).length, 1, 'it was not tried in another way');
-});
-
-test('a script that fails gives its exit code and its errors as text', WINDOWS, async () => {
-  const { session } = await chat({ decide: RUN });
-  await session.send(script('Get-Item C:\\does-not-exist-here\nWrite-Output "after"\nexit 3'), 'diag');
-  const details = rows(session)[0].details ?? '';
-  assert.equal(rows(session)[0].meta, 'exit 3');
-  assert.match(details, /does-not-exist-here[\s\S]*after$/);
-  assert.doesNotMatch(details, /CLIXML|_x000D_/);
-});
-
-test('a Diag reply that only announces work gets the nudge', async () => {
-  const { session } = await chat({ root: await tempDir('project') });
-  await session.send('announce', 'diag');
-  assert.deepEqual(rows(session).map((r) => r.tool), ['list_files']);
 });

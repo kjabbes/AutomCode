@@ -48,21 +48,31 @@ export class ChatFolder {
     return isInside(await canonical(p), await canonical(this.dir));
   }
 
-  /** Writes a script as `01-<slug>.ps1` (`.sh` outside Windows), with the next free number. */
-  async save(purpose: string, script: string): Promise<SavedScript> {
+  /** Writes a script as `01-<slug>.ps1` for Windows, else as `.sh`, with the next free number. */
+  async save(purpose: string, script: string, windows = IS_WINDOWS): Promise<SavedScript> {
     await this.create();
     const slug = slugify(purpose, 'script');
     for (;;) {
-      const stem = path.join(this.dir, `${String(++this.count).padStart(2, '0')}-${slug}`);
-      const file = stem + (IS_WINDOWS ? '.ps1' : '.sh');
       try {
-        // without the BOM, Windows PowerShell 5.1 reads the file as ANSI, which breaks umlauts
-        await writeFile(file, (IS_WINDOWS ? '\uFEFF' : '') + script, { flag: 'wx', mode: 0o600 });
-        return { file, output: `${stem}.out.txt` };
+        return await this.write(`${String(++this.count).padStart(2, '0')}-${slug}`, script, windows, 'wx');
       } catch (e) {
         if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e;
       }
     }
+  }
+
+  /** Writes the system check of a computer as `system-<computer>`. The next check of the same one replaces it. */
+  async saveCheck(computer: string, script: string, windows: boolean): Promise<SavedScript> {
+    await this.create();
+    return this.write(`system-${slugify(computer, 'computer')}`, script, windows, 'w');
+  }
+
+  private async write(name: string, script: string, windows: boolean, flag: 'w' | 'wx'): Promise<SavedScript> {
+    const stem = path.join(this.dir, name);
+    const file = stem + (windows ? '.ps1' : '.sh');
+    // without the BOM, Windows PowerShell 5.1 reads the file as ANSI, which breaks umlauts
+    await writeFile(file, (windows ? '\uFEFF' : '') + script, { flag, mode: 0o600 });
+    return { file, output: `${stem}.out.txt` };
   }
 }
 

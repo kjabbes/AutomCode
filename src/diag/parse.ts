@@ -57,6 +57,8 @@ foreach ($line in [Console]::In.ReadToEnd().Split($newline)) {
     [void]$out.Append('error')
     Put 'message' $errors[0].Message
     Put 'line' $errors[0].Extent.StartLineNumber
+    Put 'start' $errors[0].Extent.StartOffset
+    Put 'end' $errors[0].Extent.EndOffset
     [void]$out.Append($newline).Append('end').Append($newline)
     continue
   }
@@ -140,6 +142,13 @@ function readNode(line: string): ScriptNode {
   return node;
 }
 
+/** An error with the text in front of it: "line 1" says little about a script that is one long line. */
+function placeOf(script: string, start: number, end: number): string {
+  const before = script.slice(0, start).split('\n').at(-1)?.trimStart() ?? '';
+  const text = `${before.length > 50 ? `…${before.slice(-50)}` : before}${script.slice(start, end).split('\n')[0].slice(0, 20)}`;
+  return text ? ` at "${text}"` : '';
+}
+
 /**
  * Parses PowerShell scripts without running them. `undefined` when PowerShell can't be started, or
  * doesn't answer: then nothing is known about the scripts.
@@ -161,8 +170,8 @@ export async function parsePowerShell(scripts: readonly string[], opts: Pick<Run
         nodes = [];
         problem = undefined;
       } else if (line.startsWith('error ')) {
-        const { message, line: at } = readNode(line).props;
-        problem = `PowerShell can't read line ${at}: ${message}`;
+        const { props, start, end } = readNode(line);
+        problem = `PowerShell can't read line ${props.line}${placeOf(sent[parsed.length], start, end)}: ${props.message}`;
       } else if (line !== '') {
         nodes.push(readNode(line));
       }

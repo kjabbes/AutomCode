@@ -97,7 +97,7 @@ export type StreamEvent =
   | { type: 'text'; delta: string }
   | { type: 'tool_call'; call: ToolCall }
   | { type: 'usage'; input?: number; output?: number }
-  /** `code` says why an 'error' happened: 'unreachable' when the server didn't answer at all */
+  /** `code` says why an 'error' happened: 'unreachable' when the server didn't answer at all. A 'length' with a `message`: AutomCode ended the reply itself */
   | { type: 'done'; reason: DoneReason; message?: string; code?: ProviderErrorCode };
 
 export interface Provider {
@@ -176,7 +176,7 @@ export function errorTextOf(v: unknown): string {
   return text?.trim() ? text : 'The server reported an error.';
 }
 
-/** Tool arguments as an object, for APIs that want one (Ollama, Anthropic). */
+/** Tool arguments as an object, the way every server can read them in the conversation. */
 export function argsObject(args: unknown): Record<string, unknown> {
   if (typeof args === 'object' && args !== null && !Array.isArray(args)) return args as Record<string, unknown>;
   if (typeof args === 'string') {
@@ -203,6 +203,38 @@ export function thinkMarkers(): { reasoning(): StreamEvent[]; close(): StreamEve
     return [{ type: 'text', delta: next ? '<think>' : '</think>' }];
   };
   return { reasoning: () => mark(true), close: () => mark(false) };
+}
+
+/** So many values in a row aren't meant any more. */
+const ENDLESS = 50;
+/** Nor are so many rounds of a longer text, when each is the same to the letter. */
+const ROUNDS = 5;
+const LONG = 20;
+/** As much of a list as the model needs to recognise it. */
+const SHOWN_CHARS = 160;
+
+/**
+ * Small models can go on listing values without end, and only the output limit stops them, minutes later: as in
+ * -in 1001,1002,1003, or in a circle of the same few filters. Numbers aside, the text then ends with the same
+ * characters over and over. Returns how that list begins, to show it to the model, or undefined when the text
+ * doesn't end in one.
+ */
+export function endlessList(text: string): string | undefined {
+  // one sign for each number and for each run of the same character: a line of dashes isn't a list
+  const parts = [...text.matchAll(/\d+|(\D)\1*/g)];
+  const signs = parts.map((p) => p[1] ?? '#').join('');
+  for (let length = 2; length * 2 <= signs.length; length++) {
+    const value = signs.slice(-length);
+    let first = signs.length - length;
+    while (first >= length && signs.startsWith(value, first - length)) first -= length;
+    const last = text.slice(parts[signs.length - length].index);
+    if (signs.length - first < length * ENDLESS && !(length >= LONG && text.endsWith(last.repeat(ROUNDS)))) continue;
+    const start = parts[first].index;
+    // from the filter it belongs to: the text may still be JSON, with \n for a new line
+    const before = text.slice(Math.max(0, start - 60), start).replace(/^.*(?:[|;\n]|\\n)\s*/s, '');
+    return (before + text.slice(start, parts[first + 5 * length]?.index)).slice(0, SHOWN_CHARS).replace(/[\s,;]+$/, '');
+  }
+  return undefined;
 }
 
 /** Parses streamed argument text; keeps the raw text when it isn't valid JSON. */

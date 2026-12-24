@@ -32,11 +32,12 @@ const TOOL_ICONS: Record<RowTool, IconName> = {
   run_command: 'terminal',
   run_diag_script: 'terminal',
   remember: 'bookmark',
+  check_system: 'computer',
   unknown: 'alert',
 };
 
 /** Rows whose file can be opened from the row. */
-const OPENS_FILE = new Set<RowTool>(['read_file', 'replace_in_file', 'write_file', 'run_diag_script', 'remember']);
+const OPENS_FILE = new Set<RowTool>(['read_file', 'replace_in_file', 'write_file', 'run_diag_script', 'check_system', 'remember']);
 
 const STATE_WORDS: Partial<Record<ToolItem['state'], string>> = {
   waiting: 'waiting for you',
@@ -277,7 +278,7 @@ export class Thread {
     // a mode with its own model names it, so a plan from another model is easy to tell apart
     if (m.routed && m.model) foot.append(h('span', { class: 'meta', title: `Written by ${m.model}${m.server ? ` on ${m.server}` : ''}` }, m.server ? `${m.model} · ${m.server}` : m.model));
     if (m.status === 'stopped') foot.append(h('span', { class: 'meta' }, 'Stopped'));
-    if (m.status === 'done' && !text.trim()) foot.append(h('span', { class: 'meta' }, 'The model sent an empty reply.'));
+    if (m.status === 'done' && !text.trim() && !m.note) foot.append(h('span', { class: 'meta' }, 'The model sent an empty reply.'));
     if (m.note) foot.append(h('span', { class: 'meta' }, m.note));
     if (m.status === 'error') {
       foot.append(
@@ -323,7 +324,7 @@ export class Thread {
     p.actions.replaceChildren();
     const done = t.state !== 'waiting' && t.state !== 'running';
     if (t.path && OPENS_FILE.has(t.tool) && t.state !== 'error' && (t.tool === 'read_file' || done)) {
-      const label = t.tool === 'run_diag_script' ? 'Open the script' : t.tool === 'remember' ? 'Open the notes' : `Open ${t.title.replace(/^\S+\s/, '')}`;
+      const label = t.tool === 'run_diag_script' || t.tool === 'check_system' ? 'Open the script' : t.tool === 'remember' ? 'Open the notes' : `Open ${t.title.replace(/^\S+\s/, '')}`;
       p.actions.append(this.rowButton('file', label, () => this.actions.onOpenFile(t.path as string)));
     }
     if (t.diff && t.state !== 'error') {
@@ -394,14 +395,27 @@ export class Thread {
         break;
       case 'script':
         card.append(
-          head('Run this script on this PC?', plural(a.script.split('\n').length, 'line')),
+          head(`Run this script on ${a.computer ?? 'this PC'}?`, plural(a.script.split('\n').length, 'line')),
           note(a.purpose),
           h('pre', { class: 'approval-cmd script', role: 'group', 'aria-label': 'The script', tabindex: 0 }, h('code', null, a.script)),
           ...scriptFindings(a),
-          note('It runs on this PC with your rights.'),
+          note(a.computer ? `It runs on ${a.computer}, with the rights you have there.` : `It runs on this PC${a.folder ? `, in ${a.folder},` : ''} with your rights.`),
           row(this.choice(t.id, 'Run', 'run', true), this.choice(t.id, 'Reject', 'reject')),
         );
         break;
+      case 'connect': {
+        const both = a.ways.length > 1;
+        card.append(
+          head(`Connect to ${a.computer}?`),
+          note('AutomCode signs in there as you and runs a short check that only reads: which system is it? Every script after that asks you first.'),
+          note(`${both ? 'SSH uses your own key, PowerShell remoting your Windows account.' : 'SSH uses your own key.'} AutomCode never asks for a password.`),
+          row(
+            ...a.ways.map((way) => this.choice(t.id, way === 'winrm' ? 'PowerShell remoting' : both ? 'SSH' : 'Connect with SSH', way, way === 'ssh')),
+            this.choice(t.id, "Don't connect", 'deny'),
+          ),
+        );
+        break;
+      }
       case 'outside':
         card.append(
           head('Allow access outside the focus?'),
@@ -563,7 +577,8 @@ function scriptFindings(a: Extract<Approval, { type: 'script' }>): HTMLElement[]
   const list = (title: string, items: readonly string[]): HTMLElement[] => findings(title, items.map((i) => h('code', null, i)));
   if (a.problem) return [h('p', { class: 'approval-note' }, `AutomCode couldn't check the script. ${a.problem}`)];
   const found = [...list('Changes something', a.changing), ...list("AutomCode doesn't know what this does", a.unknown)];
-  return found.length ? found : [h('p', { class: 'approval-note' }, 'The check found only commands that read. It can miss something, so read the script.')];
+  if (found.length === 0) found.push(h('p', { class: 'approval-note' }, 'The check found only commands that read. It can miss something, so read the script.'));
+  return [...found, ...list('Outside the focus', a.outside ?? [])];
 }
 
 function diffPreview(lines: DiffLine[]): HTMLElement {

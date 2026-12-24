@@ -4,3 +4,5 @@ out/
 *.vsix
 .vscode-test/
 .automcode/
+# API keys
+.env*

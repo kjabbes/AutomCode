@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { ConvMessage } from '../src/agent/loop';
 import { compactionCut, SUMMARY_MARK, summaryInput, summaryMessage } from '../src/context/compact';
-import { messageChars, promptChars, TokenMeter } from '../src/context/tokens';
+import { charsThatFit, messageChars, promptChars, TokenMeter, weight } from '../src/context/tokens';
 import { MASK } from '../src/secrets/filter';
 
 // ---------- tokens ----------
@@ -34,9 +34,35 @@ test('a request counts the system prompt, the messages, their tool calls and the
   assert.equal(messageChars({ role: 'user', content: 'hello' }), 17);
   assert.equal(messageChars({ role: 'assistant', content: '', toolCalls: [call] }), 12 + 9 + JSON.stringify(call.args).length + 24);
   assert.equal(messageChars({ role: 'tool', callId: 'c1', name: 'read_file', content: 'x'.repeat(10) }), 10 + 12 + 9 + 24);
+  assert.equal(messageChars({ role: 'tool', callId: 'c1', name: 'read_file', content: '1'.repeat(10) }), 40 + 12 + 9 + 24, 'a result counts by its weight');
   const tools = [{ name: 'read_file', description: 'Reads a file.', parameters: { type: 'object' } }];
   assert.equal(promptChars('system', [{ role: 'user', content: 'hello' }], tools), 6 + 17 + JSON.stringify(tools).length);
   assert.equal(promptChars('system', []), 6);
+});
+
+test('numbers and signs take more room than letters, as in the token counts of a real model', () => {
+  const prose = 'The service stopped because another program uses its port. '.repeat(20);
+  const table = Array.from({ length: 40 }, (_, i) => `svchost   ${10_000 + i * 37}   ${200 + i}   ${(i * 1.37).toFixed(4)}`).join('\n');
+  const ids = Array.from({ length: 40 }, (_, i) => `{2593F8B9-4EAF-457C-B68A-50F6B8EA${1000 + i}}`).join('\n');
+  const perToken = (text: string): number => text.length / (weight(text) / 4);
+  assert.equal(perToken(prose), 4);
+  assert.ok(perToken(table) > 1.2 && perToken(table) < 2.2, String(perToken(table)));
+  assert.ok(perToken(ids) > 1 && perToken(ids) < 1.7, String(perToken(ids)));
+  assert.equal(weight(''), 0);
+});
+
+test('a text is cut where its weight fills the room, from its start or its end', () => {
+  const prose = 'word '.repeat(400);
+  const numbers = '1234567890\n'.repeat(200);
+  assert.equal(charsThatFit(prose, 1000), 1000, 'never more than the room');
+  assert.equal(charsThatFit('short', 1000), 5);
+  assert.equal(charsThatFit('', 1000), 0);
+  for (const [text, atEnd] of [[numbers + prose, false], [prose + numbers, true]] as const) {
+    const n = charsThatFit(text, 1000, atEnd);
+    assert.ok(n > 200 && n < 300, String(n));
+    assert.ok(weight(atEnd ? text.slice(-n) : text.slice(0, n)) <= 1000);
+  }
+  assert.equal(charsThatFit(numbers + prose, 1000, true), 1000, 'only the part that is shown counts');
 });
 
 // ---------- compaction ----------

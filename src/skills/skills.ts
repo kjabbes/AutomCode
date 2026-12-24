@@ -168,13 +168,22 @@ export async function scanSkills(folder: string, modes = false): Promise<SkillSc
   return { folder: 'read', skills: skills.sort((a, b) => a.name.localeCompare(b.name)), problems: problems.sort((a, b) => a.localeCompare(b)) };
 }
 
-/** The two parts of a mode's file. A part that is empty or missing is the same as the other one. */
+/**
+ * The parts of a mode's file. Of the first two, one that is empty or missing is the same as the other one,
+ * and text above the first heading belongs to "With tools".
+ */
 function modeText(body: string): ModeText | undefined {
-  const second = /^#+[ \t]+without tools[ \t]*$/im.exec(body);
-  const first = body.slice(0, second?.index).replace(/^\s*#+[ \t]+with tools[ \t]*(?:\n|$)/i, '');
-  const tools = textForModel(first);
-  const none = second ? textForModel(body.slice(second.index + second[0].length)) : '';
-  return tools || none ? { tools: tools || none, none: none || tools } : undefined;
+  const part = { 'with tools': '', 'without tools': '', 'commands for this pc': '' };
+  let name: keyof typeof part = 'with tools';
+  let from = 0;
+  for (const m of body.matchAll(/^#+[ \t]+(with tools|without tools|commands for this pc)[ \t]*$/gim)) {
+    part[name] += body.slice(from, m.index);
+    name = m[1].toLowerCase() as keyof typeof part;
+    from = m.index + m[0].length;
+  }
+  part[name] += body.slice(from);
+  const [tools, none, commands] = Object.values(part).map((text) => textForModel(text));
+  return tools || none ? { tools: tools || none, none: none || tools, ...(commands ? { commands } : {}) } : undefined;
 }
 
 /** A mode's instructions in the skills folder, or why they can't be used. Undefined when it has no file. */

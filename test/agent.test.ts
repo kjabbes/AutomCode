@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { callSignature, ConvMessage, ModelReply, runTurn, ToolRun, TurnHost } from '../src/agent/loop';
-import { announcesWork, looksLikePlan, APPLY_NUDGE, NUDGE, systemPrompt } from '../src/agent/prompts';
+import { announcesWork, ANSWER_NUDGE, defaultModeText, looksLikePlan, APPLY_NUDGE, NUDGE, systemPrompt } from '../src/agent/prompts';
 import { CHANGING_TOOLS, specsFor, TOOL_SPECS, toolsFor } from '../src/agent/tools';
 import { parseTextToolCalls, textToolPrompt, TEXT_TOOL_MARKER, toTextConversation } from '../src/agent/toolText';
 import { normalizeToolName, parseLenient, validateCall } from '../src/agent/validate';
@@ -15,13 +15,13 @@ test('Ask and Plan only get tools that change nothing', () => {
   for (const mode of ['ask', 'plan'] as const) {
     assert.deepEqual(toolsFor(mode).filter((t) => CHANGING_TOOLS.has(t)), [], mode);
   }
-  assert.deepEqual([...toolsFor('build'), 'run_diag_script'].sort(), Object.keys(TOOL_SPECS).sort(), 'Build gets every tool except the scripts of Diag');
-  assert.equal(Object.keys(TOOL_SPECS).length, 11);
+  assert.deepEqual([...toolsFor('build'), 'run_diag_script', 'check_system'].sort(), Object.keys(TOOL_SPECS).sort(), 'Build gets every tool except the two of Diag');
+  assert.equal(Object.keys(TOOL_SPECS).length, 12);
 });
 
-test('Diag reads, and runs read-only commands and scripts; it never gets a write tool, and only Diag gets the scripts', () => {
-  assert.deepEqual([...toolsFor('diag')].sort(), ['ask_user', 'list_files', 'read_file', 'read_link', 'read_skill', 'run_command', 'run_diag_script', 'search_code']);
-  for (const mode of ['ask', 'plan', 'build'] as const) assert.ok(!toolsFor(mode).includes('run_diag_script'), mode);
+test('Diag reads, and runs read-only commands and scripts; it never gets a write tool, and only Diag gets the scripts and other computers', () => {
+  assert.deepEqual([...toolsFor('diag')].sort(), ['ask_user', 'check_system', 'list_files', 'read_file', 'read_link', 'read_skill', 'run_command', 'run_diag_script', 'search_code']);
+  for (const mode of ['ask', 'plan', 'build'] as const) assert.ok(!toolsFor(mode).includes('run_diag_script') && !toolsFor(mode).includes('check_system'), mode);
 });
 
 test('where paths start with a folder\'s name, the tools say so, and a command can choose among several folders', () => {
@@ -45,15 +45,18 @@ test('read_link is offered in every mode, and it changes nothing', () => {
   assert.equal(CHANGING_TOOLS.has('read_link'), false);
 });
 
-test('the Diag prompt says that the model reaches this PC, looks before it asks, and leaves remote systems to the user', () => {
+test('the Diag prompt says that the model reaches this PC, looks before it asks, checks another computer first, and answers readably', () => {
   const native = systemPrompt({ mode: 'diag', format: 'native', tools: toolsFor('diag') });
   assert.match(native, /Mode: Diag\./);
   assert.match(native, /examine this PC yourself: run_diag_script/);
   assert.match(native, /Look before you ask/);
   assert.match(native, /Never say that you have no access to this system/);
   assert.match(native, /Diag is read-only/);
-  assert.match(native, /"# Remote: <host>"/);
-  assert.ok(native.length < 4000, `the prompt stays short (${native.length})`);
+  assert.match(native, /For another computer, call check_system with its name first/);
+  assert.match(native, /First the result in one or two sentences\. Then, if there are several items, a table/);
+  const { commands = '' } = defaultModeText('diag');
+  assert.ok(native.length + commands.length < 5100, `with the commands, which go in front of the question, the prompt stays short (${native.length} + ${commands.length})`);
+  assert.ok(!native.includes(commands.split('\n')[0]));
   // the text format also takes the script as it is, which weak models get right more often
   assert.match(systemPrompt({ mode: 'diag', format: 'text', tools: toolsFor('diag') }), /you can write only the script, in one ```\w+ block/);
   assert.doesNotMatch(systemPrompt({ mode: 'ask', format: 'text', tools: toolsFor('ask') }), /run_diag_script/);
@@ -232,6 +235,8 @@ async function loop(s: Script) {
   const remembered: ConvMessage[] = [];
   const pauses: string[] = [];
   const ran: string[] = [];
+  /** the calls that got a hint instead of the same result a third time */
+  const again: string[] = [];
   let modelCalls = 0;
   let planCards = 0;
   const host: TurnHost = {
@@ -240,8 +245,9 @@ async function loop(s: Script) {
     maxIterations: s.maxIterations ?? 25,
     toolsOn: () => true,
     callModel: async () => s.replies[Math.min(modelCalls++, s.replies.length - 1)],
-    runTool: async (call) => {
+    runTool: async (call, twice) => {
       ran.push(call.name);
+      if (twice) again.push(`${ran.length}: ${call.name}`);
       return { content: 'ok', summary: call.name, failed: false, endTurn: false, ...s.run?.(call) };
     },
     remember: (m) => remembered.push(m),
@@ -252,7 +258,7 @@ async function loop(s: Script) {
     planCard: () => planCards++,
   };
   await runTurn(host);
-  return { remembered, pauses, ran, modelCalls, planCards };
+  return { remembered, pauses, ran, again, modelCalls, planCards };
 }
 
 const reply = (text: string, ...calls: [string, unknown][]): ModelReply => ({
@@ -268,10 +274,46 @@ test('the loop runs tools until the model answers', async () => {
   assert.deepEqual(r.pauses, []);
 });
 
+test('a reply without a word gets one reminder, with and without tools', async () => {
+  const r = await loop({ mode: 'ask', replies: [reply('', ['read_file', { path: 'a' }]), reply(' \n'), reply('Done.')] });
+  assert.deepEqual([r.modelCalls, r.remembered.at(-1)?.content], [3, ANSWER_NUDGE]);
+  assert.equal((await loop({ mode: 'ask', replies: [reply('')] })).modelCalls, 2, 'only one');
+});
+
 test('the same call three times in a row pauses', async () => {
   const r = await loop({ replies: [reply('', ['read_file', { path: 'a' }])] });
   assert.equal(r.ran.length, 3);
   assert.match(r.pauses[0], /same tool call three times/);
+});
+
+test('two parts read in turns: the third time, each gets a hint; after another step, reading counts anew', async () => {
+  const [a, b] = [reply('', ['read_file', { path: 'out.txt' }]), reply('', ['readFile', { path: 'out.txt', offset: 199 }])];
+  const step = reply('', ['run_diag_script', { purpose: 'x', script: 'Get-Date' }]);
+  const r = await loop({ mode: 'diag', replies: [a, b, a, b, a, b, step, a, b, reply('Done.')] });
+  assert.deepEqual(r.again, ['5: read_file', '6: readFile']);
+  assert.deepEqual(r.pauses, []);
+});
+
+test('after the second check in a row that found nothing, the model hears that it may answer', async () => {
+  const check = (n: number): ModelReply => reply('', ['run_diag_script', { purpose: 'x', script: `Get-Thing ${n}` }]);
+  const found = [true, false, false, false, true, false];
+  let n = 0;
+  const r = await loop({ mode: 'diag', replies: [...found.map((_, i) => check(i)), reply('Done.')], run: () => ({ content: 'Exit code 0', empty: !found[n++] }) });
+  const said = r.remembered.filter((m) => m.role === 'tool').map((m) => /\n\[(\d) checks in a row found nothing\. If the outputs above answer the question, answer now/.exec(m.content)?.[1]);
+  assert.deepEqual(said, [undefined, undefined, '2', '3', undefined, undefined]);
+});
+
+test('from the third check on, Diag reminds the model that it may answer', async () => {
+  const check = (n: number): ModelReply => reply('', ['run_diag_script', { purpose: 'x', script: `Get-Thing ${n}` }]);
+  const hints = async (mode: 'diag' | 'build', runs: { failed?: boolean }[]): Promise<(string | undefined)[]> => {
+    let n = 0;
+    const read = reply('', ['read_file', { path: 'a' }]);
+    const r = await loop({ mode, replies: [read, ...runs.map((_, i) => check(i)), reply('Done.')], run: () => ({ content: 'Exit code 0', ...(n++ ? runs[n - 2] : {}) }) });
+    return r.remembered.filter((m) => m.role === 'tool').map((m) => /\n\[(\d) checks so far\. If the outputs above answer the question, answer now, and say what stays open\.\]$/.exec(m.content)?.[1]);
+  };
+  assert.deepEqual(await hints('diag', [{}, {}, {}, {}]), [undefined, undefined, undefined, '3', '4'], 'reading a file is no check');
+  assert.deepEqual(await hints('diag', [{}, { failed: true }, {}, {}]), [undefined, undefined, undefined, undefined, '3'], 'nor is one that failed');
+  assert.deepEqual(await hints('build', [{}, {}, {}, {}]), [undefined, undefined, undefined, undefined, undefined]);
 });
 
 test('argument order, spacing and an alias do not hide a repetition', () => {

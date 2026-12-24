@@ -893,7 +893,8 @@
 
 .tool-meta {
   display: block;
-  flex: 0 1000 auto;
+  /* so far above the title's 1, because a title that loses even a fraction of a pixel ends in "…" */
+  flex: 0 1000000 auto;
   min-width: 0;
   overflow: hidden;
   font-size: var(--text-small);
