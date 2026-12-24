@@ -132,8 +132,8 @@ export function runOwnPowerShell(code: string, input: string, opts: Pick<RunOpti
 
 /**
  * Runs one command in a fresh shell, without the terminal (shell integration is missing for
- * Windows PowerShell 5.1). On Windows the command is passed with -EncodedCommand, so no quoting
- * can go wrong; the execution policy allows local scripts like npm.ps1 for this process only.
+ * Windows PowerShell 5.1). On Windows the command is one argument, which Node quotes, or with
+ * -EncodedCommand when it needn't be `readable`; the execution policy allows local scripts like npm.ps1 for this process only.
  */
 export function runCommand(command: string, opts: RunOptions): Promise<RunResult> {
   const maxChars = opts.maxChars ?? 64 * 1024;

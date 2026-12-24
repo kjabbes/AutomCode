@@ -4,7 +4,7 @@ import { mkdir, open, readFile, stat, unlink, writeFile } from 'node:fs/promises
 import path from 'node:path';
 import type { ToolArgs, ValidCall } from '../agent/validate';
 import type { ChatFolder } from '../diag/folder';
-import { squeeze } from '../diag/output';
+import { squeeze, squeezeWideTables } from '../diag/output';
 import { rateScript } from '../diag/rate';
 import { findOperation, findSchema, operationText, outlineText, schemaProblem, schemaText } from '../api/render';
 import { cut } from '../api/schema';
@@ -122,6 +122,8 @@ const LIVE_CHARS = 8000;
 const DETAIL_CHARS = 20_000;
 /** The output of a script that is kept in its file, in bytes. */
 const MAX_SCRIPT_OUTPUT = 1024 * 1024;
+/** The end of a command's output that is kept while it runs, in characters: far more than the model gets, because padding goes first. */
+const MAX_COMMAND_OUTPUT = 512 * 1024;
 
 const fail = (content: string, meta = 'error'): ToolOutcome => ({ content: `Error: ${content}`, state: 'error', meta, details: content, failed: true });
 const stopped = (): ToolOutcome => ({ content: 'Stopped: the user pressed Stop.', state: 'stopped', meta: 'stopped' });
@@ -593,13 +595,14 @@ async function runCommandTool(args: ToolArgs['run_command'], env: ToolEnv): Prom
     shell: env.shell,
     timeoutMs: COMMAND_TIMEOUT_MS,
     signal: env.signal,
-    readable: env.readOnly,
+    maxChars: MAX_COMMAND_OUTPUT,
+    readable: true,
     onOutput: live.add,
   });
   live.end();
   if (res.error) return fail(res.error);
   // masked first, then cut to the result budget: the model gets the end, and no secret half-masked
-  const masked = maskSecrets(res.output.trimEnd());
+  const masked = maskSecrets(squeezeWideTables(res.output.trimEnd()));
   const output = masked.text.slice(-env.resultChars) || '(no output)';
   const details = masked.text.slice(-DETAIL_CHARS) || '(no output)';
   const note = res.truncated || masked.text.length > env.resultChars ? ' (only the end of the output is shown)' : '';

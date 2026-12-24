@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+**Commands in Build on Windows**
+- **No lost output.** A short table at the end of a command, such as `Get-Service Spooler | Select-Object Status, StartType`, came back as "(no output)". Now it is printed.
+- **Errors are text** and stand where they happened. Before, they came as XML after everything else.
+- **Wide tables keep their columns.** PowerShell left out what came after the 120th character; now there is room for 400. The padding this adds is taken out before the model gets the output. A table that a command writes to a file with `>` gets longer lines too.
+- Exit codes are the same as before.
+
 ## 0.7.0
 Diag examines this PC by itself, skills are called with `/`, and a model can be assigned to a mode or hidden.
 

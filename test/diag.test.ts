@@ -10,7 +10,7 @@ import { validateCall } from '../src/agent/validate';
 import { ChatSession, SessionSettings, WorkspaceInfo } from '../src/chat/session';
 import { IS_WINDOWS } from '../src/context/paths';
 import { ChatFolder, pruneChatFolders } from '../src/diag/folder';
-import { squeeze } from '../src/diag/output';
+import { squeeze, squeezeWideTables } from '../src/diag/output';
 import { rateScripts, Rating } from '../src/diag/rate';
 import { DEFAULT_DENIED_COMMANDS, DEFAULT_SAFE_COMMANDS } from '../src/exec/policy';
 import { createGuardedFetch } from '../src/net/guard';
@@ -324,6 +324,14 @@ test('a chat folder numbers its scripts, and holds nothing that a link in it lea
   // a cleaner may remove the folder while the chat is open
   await rm(chat.dir, { recursive: true });
   assert.equal(await exists((await chat.save('again', 'x')).file), true);
+});
+
+test('in the output of a command, only a table wider than the window loses its padding', () => {
+  const table = (width: number): string => ['Name', '----', 'a.txt'].map((c, i) => `${['Mode', '----', 'd---'][i]}      ${c.padEnd(width)}`).join('\n');
+  assert.equal(squeezeWideTables(`x   \n\n${table(380)}\n\ny   `), 'x   \n\nMode  Name\n----  ----\nd---  a.txt\n\ny   ');
+  const wide = ' '.repeat(150);
+  // a narrow table, code, a diff, and a heading underlined in Markdown
+  for (const same of [table(80), `a = 1;${wide}// b   \n  c   `, `-old${wide}\n+old`, `Title\n-----\ntext${wide}x   `, '']) assert.equal(squeezeWideTables(same), same);
 });
 
 test('the padding of a printed table shrinks, and its columns stay lined up', () => {
