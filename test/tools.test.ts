@@ -5,6 +5,7 @@ import path from 'node:path';
 import { after, test } from 'node:test';
 import type { ValidCall } from '../src/agent/validate';
 import { Focus } from '../src/context/paths';
+import { Place } from '../src/context/place';
 import { CheckpointStore } from '../src/edits/checkpoints';
 import { MASK } from '../src/secrets/filter';
 import { Decision, executeTool, ToolEnv } from '../src/tools/execute';
@@ -31,13 +32,14 @@ async function project(files: Record<string, string>): Promise<string> {
 async function toolEnv(root: string, answer: (card: Approval) => string | Promise<string>, over: Partial<ToolEnv> = {}) {
   const asked: string[] = [];
   const storage = await project({});
+  const place = new Place({ pins: [], roots: [root] });
   const env: ToolEnv = {
     resultChars: 40_000,
-    base: root,
+    place,
     trusted: true,
     skills: [],
-    workspaceRoots: [root],
     focus: await Focus.create([root]),
+    denied: [],
     auto: false,
     autoScope: 'editsAndSafeCommands',
     policy: { safe: [], denied: [] },
@@ -61,7 +63,7 @@ async function toolEnv(root: string, answer: (card: Approval) => string | Promis
       return { choice: await answer(card) };
     },
     update: () => undefined,
-    addToFocus: async () => Focus.create([root]),
+    addToFocus: async () => ({ place, focus: await Focus.create([root]) }),
     rememberDiff: () => undefined,
     ...over,
   };

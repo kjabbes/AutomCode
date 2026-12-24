@@ -23,6 +23,7 @@
 //   read <path>      read_file                      edit <path>     read_file, then replace_in_file
 //   create <path>    write_file (a new file)        delete <path>   delete_file
 //   run <command>    run_command                    list [path]     list_files
+//   runin <folder> <command>   run_command in one of the folders
 //   search <text>    search_code                    ask             ask_user with two options
 //   regex <pattern>  search_code with regex true    searchfile <path> <text>   search_code in one path
 //   outside          read_file ../outside.txt       secret          read_file .env
@@ -231,7 +232,7 @@ function tokens(text) {
 
 // ---------- the scripted agent ----------
 
-const VERBS = ['read', 'edit', 'create', 'delete', 'run', 'list', 'search', 'regex', 'searchfile', 'ask', 'outside', 'secret', 'badjson', 'cut', 'loop', 'announce', 'sneaky', 'api', 'apiop', 'apischema', 'page', 'pagepart', 'pagesection', 'pagefind', 'script', 'system', 'block', 'skill'];
+const VERBS = ['read', 'edit', 'create', 'delete', 'run', 'runin', 'list', 'search', 'regex', 'searchfile', 'ask', 'outside', 'secret', 'badjson', 'cut', 'loop', 'announce', 'sneaky', 'api', 'apiop', 'apischema', 'page', 'pagepart', 'pagesection', 'pagefind', 'script', 'system', 'block', 'skill'];
 const DIRECTIVE = new RegExp(`^(${VERBS.join('|')})\\b[ \\t]*(.*)$`, 'i');
 const NUDGE = 'Go ahead: use the tools to do it now.';
 const TEXT_TOOL_MARKER = '```tool';
@@ -347,6 +348,11 @@ function agentStep(view, mode, available) {
       case 'run':
         plan.push(() => call('run_command', { command: a.arg || 'node --version' }));
         break;
+      case 'runin': {
+        const [folder, ...words] = a.arg.split(' ');
+        plan.push(() => call('run_command', { command: words.join(' '), folder }));
+        break;
+      }
       case 'list':
         plan.push(() => call('list_files', { path: a.arg || '.', depth: 2 }));
         break;

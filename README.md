@@ -6,7 +6,7 @@ It works with any chat model. A model without native tool calls gets the tools i
 
 ![On the left, a change waits for your OK. On the right, the menu behind "/" shows the modes, commands and skills.](media/screenshot.png)
 
-**Status:** version 0.7.0. All features below are built and covered by more than 600 tests against a test server. Few real models have been tried so far, among them `google/gemma-4-e4b` in LM Studio. There is no download yet, so you [build the package yourself](#get-started).
+**Status:** version 0.7.0. All features below are built and covered by more than 700 tests against a test server. Few real models have been tried so far, among them `google/gemma-4-e4b` in LM Studio. There is no download yet, so you [build the package yourself](#get-started).
 
 **On this page:** [What it does](#what-it-does) · [Get started](#get-started) · [Modes and commands](#modes-and-commands) · [Skills](#skills) · [Settings](#settings) · [Files](#files) · [Privacy](#privacy) · [Development](#development) · [Documents](#documents)
 
@@ -14,7 +14,7 @@ It works with any chat model. A model without native tool calls gets the tools i
 - **Changes code.** It reads, searches, edits, creates and deletes files, and runs commands. Each edit shows a diff with **Apply**, **Open diff** and **Reject**. Each applied change can be undone, but not what a command did.
 - **Plans first, if you like.** A plan ends with a **Build this plan** card.
 - **Finds faults on this PC, and on others.** Diag first checks which system it is on. Then it writes short scripts with the commands of that system, such as for services, event logs or disks, runs them after your OK, and answers from their output. It can do the same on [another computer](GUIDE.md#diag-find-problems) with Windows, Linux or macOS, over SSH or PowerShell remoting and with your own login.
-- **Stays in the focus.** That is the whole project until you pin files or folders: drag them onto the Focus view under the chat, or use **Add to Chat** in the Explorer or an editor tab. Anything outside needs your OK.
+- **Stays in the focus.** That is every open folder until you pin one: drag it onto the Focus view under the chat, or use **Add to Chat** in the Explorer. Anything outside needs your OK. A pinned file gives the model its text.
 - **Uses your models.** Ollama, LM Studio, llama.cpp, vLLM and other servers with an OpenAI-compatible or Anthropic-compatible API. Each mode can have a model of its own.
 - **Follows your instructions.** A [skill](#skills) holds the steps for one kind of task. An `AUTOMCODE.md` in the project root tells the model what it should always know, such as the build command, the code style or folders to leave alone. [`/remember`](#project-notes) adds a note to it and corrects the older ones.
 - **Reads links you paste:** web pages, text documents and API descriptions (OpenAPI or Swagger JSON). It asks before it contacts a new host, and never calls an API itself. PDFs and images aren't read.
@@ -78,7 +78,7 @@ Every new chat starts in **Manual**: each edit, delete, command and script waits
 Even in Auto, it asks before:
 - commands that run your project's own code, such as `npm test`, unless you [add them to the list](#auto)
 - `git push`, installs, network and system commands
-- changes outside the focus, or in AutomCode's own folder
+- changes outside the focus or in AutomCode's own folder, and commands in a folder outside the workspace
 - replacing more than one older note after `/remember`
 - connecting to another computer, and every script for it
 - anything with files that may hold secrets
@@ -303,12 +303,12 @@ Or one instruction per line. The test server then calls the tools the way a real
 | `read src/app.ts` | Reads the file. |
 | `edit src/app.ts` | Reads the file, then adds a comment to its first line: try Apply, Open diff and Undo. |
 | `create notes.md`, `delete notes.md` | Creates a new file, or deletes one. |
-| `run npm test` | Runs the command. In Auto it asks first, since it runs the project's own code; `run git push` asks too. |
+| `run npm test`, `runin web npm test` | Runs the command; with several folders open, `runin` names the one to run it in. In Auto it asks first, since it runs the project's own code; `run git push` asks too. |
 | `list`, `search <text>` | Lists the files, or searches the code. |
 | `ask` | Asks you a question with two options. |
 | `script Get-Service Spooler` | In Diag: runs the script on this PC. The card shows what the check found; in Auto a script that only reads runs by itself. Try `script Restart-Service Spooler` and reject it. |
 | `system <name>` | In Diag: asks to connect to a computer of yours, and then checks which system it runs. |
-| `outside`, `secret` | Tries to read a file outside the focus, or `.env`. |
+| `outside`, `secret` | Tries to read `../outside.txt`, a file next to the project, or `.env`. Create the file first to see the card. |
 | `badjson`, `loop`, `announce` | Sends a broken call, repeats a call, or only promises work, to try the guards. |
 
 Edits and deletes need Build mode. Commands run in Build, and a few that only read also in Diag (for example `run node --version`). The model `mock-notools:1b` has no tool support, so you can see how such a model gets the tools in text form.
@@ -319,7 +319,7 @@ After three messages, `/compact` summarises the first one (the test server sends
 
 ### Test it
 - `npm test` runs the unit and integration tests, the network-call scan and the colour contrast check.
-- `npm run smoke -- --url http://127.0.0.1:1234 --model <name>` tries AutomCode with a model on your own server: eight questions and a note for `/remember`, three times each, in a temporary project. It takes some minutes and prints how often each one worked. For a server that needs a key, put `AUTOMCODE_URL`, `AUTOMCODE_KEY` and `AUTOMCODE_MODEL` into an `.env` file outside the project and run `node --env-file=<file> scripts/smoke-llm.mjs`. The questions about this PC send that server what the checks print.
+- `npm run smoke -- --url http://127.0.0.1:1234 --model <name>` tries AutomCode with a model on your own server: nine tasks and a note for `/remember`, three times each, in a temporary project. It takes some minutes and prints how often each one worked. For a server that needs a key, put `AUTOMCODE_URL`, `AUTOMCODE_KEY` and `AUTOMCODE_MODEL` into an `.env` file outside the project and run `node --env-file=<file> scripts/smoke-llm.mjs`. The questions about this PC send that server what the checks print.
 
 ### Add a default skill
 Put its folder into `examples/skills`. Nothing else has to change: the tests check it, and AutomCode copies it into the user's skills folder.

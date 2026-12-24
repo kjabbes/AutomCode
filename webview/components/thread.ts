@@ -399,7 +399,7 @@ export class Thread {
           note(a.purpose),
           h('pre', { class: 'approval-cmd script', role: 'group', 'aria-label': 'The script', tabindex: 0 }, h('code', null, a.script)),
           ...scriptFindings(a),
-          note(a.computer ? `It runs on ${a.computer}, with the rights you have there.` : 'It runs on this PC with your rights.'),
+          note(a.computer ? `It runs on ${a.computer}, with the rights you have there.` : `It runs on this PC${a.folder ? `, in ${a.folder},` : ''} with your rights.`),
           row(this.choice(t.id, 'Run', 'run', true), this.choice(t.id, 'Reject', 'reject')),
         );
         break;
@@ -418,9 +418,18 @@ export class Thread {
       }
       case 'outside':
         card.append(
-          head(`Allow access to ${a.path}?`),
-          note(a.outsideWorkspace ? 'It is outside the workspace.' : "It isn't in the pinned files and folders."),
-          row(this.choice(t.id, 'Allow once', 'once', true), this.choice(t.id, 'Add to focus', 'add'), this.choice(t.id, 'Deny', 'deny')),
+          head('Allow access outside the focus?'),
+          h('pre', { class: 'approval-cmd' }, h('code', null, a.full)),
+          note(
+            [a.works && `The chat works in ${a.works}.`, a.outsideWorkspace && 'This is outside the workspace.', a.deny && `Deny covers all of ${a.deny} until your next message.`]
+              .filter(Boolean)
+              .join(' '),
+          ),
+          row(
+            this.choice(t.id, 'Allow once', 'once', true),
+            ...(a.add ? [this.addButton(t.id, a.add)] : []),
+            this.choice(t.id, 'Deny', 'deny'),
+          ),
         );
         break;
       case 'sensitive':
@@ -471,6 +480,14 @@ export class Thread {
         break;
     }
     return card;
+  }
+
+  /** "Add web/ to focus": a long name is cut, the words around it stay. */
+  private addButton(id: string, name: string): HTMLButtonElement {
+    const btn = this.choice(id, '', 'add');
+    btn.title = `Add ${name} to focus`;
+    btn.append('Add ', h('span', { class: 'pin-name' }, name), ' to focus');
+    return btn;
   }
 
   private questionCard(id: string, a: Extract<Approval, { type: 'question' }>): HTMLElement {
@@ -560,7 +577,8 @@ function scriptFindings(a: Extract<Approval, { type: 'script' }>): HTMLElement[]
   const list = (title: string, items: readonly string[]): HTMLElement[] => findings(title, items.map((i) => h('code', null, i)));
   if (a.problem) return [h('p', { class: 'approval-note' }, `AutomCode couldn't check the script. ${a.problem}`)];
   const found = [...list('Changes something', a.changing), ...list("AutomCode doesn't know what this does", a.unknown)];
-  return found.length ? found : [h('p', { class: 'approval-note' }, 'The check found only commands that read. It can miss something, so read the script.')];
+  if (found.length === 0) found.push(h('p', { class: 'approval-note' }, 'The check found only commands that read. It can miss something, so read the script.'));
+  return [...found, ...list('Outside the focus', a.outside ?? [])];
 }
 
 function diffPreview(lines: DiffLine[]): HTMLElement {

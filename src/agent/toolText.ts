@@ -1,7 +1,7 @@
 import { IS_WINDOWS } from '../context/paths';
-import type { ChatMessage } from '../providers/types';
+import type { ChatMessage, ToolSpec } from '../providers/types';
 import type { ToolName } from '../ui/protocol';
-import { TOOL_SPECS } from './tools';
+import { specsFor, TOOL_SPECS } from './tools';
 import { normalizeToolName, parseLenient } from './validate';
 
 /**
@@ -14,21 +14,22 @@ import { normalizeToolName, parseLenient } from './validate';
  */
 export const TEXT_TOOL_MARKER = '```tool';
 
-function signature(name: ToolName): string {
-  const params = TOOL_SPECS[name].parameters as { properties?: Record<string, unknown>; required?: string[] };
+function signature({ name, parameters }: ToolSpec): string {
+  const params = parameters as { properties?: Record<string, unknown>; required?: string[] };
   const req = new Set(params.required ?? []);
   const args = Object.keys(params.properties ?? {}).map((p) => (req.has(p) ? p : `${p}?`));
   return `${name}(${args.join(', ')})`;
 }
 
-export function textToolPrompt(names: readonly ToolName[]): string {
+/** `folders`: as for specsFor. */
+export function textToolPrompt(names: readonly ToolName[], folders: readonly string[] = []): string {
   return [
     'You can use these tools:',
-    ...names.map((n) => `- ${signature(n)}: ${TOOL_SPECS[n].description}`),
+    ...specsFor(names, folders).map((t) => `- ${signature(t)}: ${t.description}`),
     '',
     'To use a tool, end your reply with exactly one block like this and nothing after it:',
     `${TEXT_TOOL_MARKER}`,
-    '{"name": "read_file", "arguments": {"path": "src/app.ts"}}',
+    `{"name": "read_file", "arguments": {"path": "${folders.length > 0 ? `${folders[0]}/` : ''}src/app.ts"}}`,
     '```',
     'replace_in_file takes "edits": [{"search": "...", "replace": "..."}]. The result comes back in the next message.',
     ...(names.includes('run_diag_script') ? [`Instead of calling run_diag_script you can write only the script, in one \`\`\`${IS_WINDOWS ? 'powershell' : 'sh'} block.`] : []),

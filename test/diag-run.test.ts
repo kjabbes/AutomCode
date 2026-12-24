@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { test } from 'node:test';
 import type { Mode } from '../src/ui/protocol';
@@ -112,6 +112,69 @@ test('a pipe that comes as a command goes the way of a script, in the project; t
   assert.equal(rows(session)[3].title, 'Run Get-Content notes.txt | Select-Object -First 1');
   const transcript = await readFile((await session.transcriptFile()) ?? '', 'utf8');
   assert.match(transcript, /- Run Get-Content notes\.txt \| Select-Object -Last 1 · exit 0 · ran in Auto/);
+});
+
+test('a pipe runs where a command would: in the pinned project, and outside the workspace only after a card', WINDOWS, async () => {
+  const dir = await tempDir('folders');
+  const [blog, shop, other] = ['blog', 'shop', 'other'].map((name) => path.join(dir, name));
+  for (const folder of [blog, shop, other]) {
+    await mkdir(folder);
+    await writeFile(path.join(folder, 'notes.txt'), `from ${path.basename(folder)}\n`);
+  }
+  const pipe = 'Get-Content notes.txt | Select-Object -First 1';
+  const { session, cards, workspace } = await chat({ root: blog, auto: true, decide: RUN });
+  const folders = (): (string | undefined)[] => cards.map((c) => (c.type === 'script' ? c.folder : c.type));
+  workspace.roots = [blog, shop];
+  await session.addPins([shop]);
+  await session.send(`run ${pipe}`, 'diag');
+  assert.deepEqual([rows(session)[0].title, folders()], [`Run ${pipe} in shop`, []]);
+  assert.match(sent(), /Exit code 0\\nfrom shop/);
+
+  await session.addPins([other]);
+  await session.send(`runin other ${pipe}`, 'diag');
+  assert.deepEqual([rows(session)[1].title, folders()], [`Run ${pipe} in other`, [`${other} (outside the workspace)`]], 'also in Auto');
+  assert.match(sent(), /Exit code 0\\nfrom other/);
+  session.setAuto(false);
+  await session.send(`run ${pipe}`, 'diag');
+  assert.equal(folders()[1], 'shop', 'the card names the folder');
+
+  const alone = await chat({ decide: RUN });
+  await alone.session.send('run Get-ChildItem | Select-Object -First 1', 'diag');
+  assert.deepEqual(alone.cards.map((c) => c.type === 'script' && c.folder), ["this chat's temporary folder"]);
+});
+
+/** A project with a file next to it. */
+async function besideProject(): Promise<{ root: string; file: string }> {
+  const dir = await tempDir('beside');
+  const root = path.join(dir, 'project');
+  const file = path.join(dir, 'outside.txt');
+  await mkdir(root);
+  await writeFile(file, 'from outside\n');
+  return { root, file };
+}
+
+test('in Auto a command asks before it reads outside the focus; a script, and a chat without a project, look at the whole PC', WINDOWS, async () => {
+  const { root, file } = await besideProject();
+  const { session, cards } = await chat({ root, auto: true, decide: () => 'reject' });
+  await session.send('run Get-Content ../outside.txt', 'diag');
+  await session.send('run Get-ChildItem .. | Select-Object -First 1', 'diag');
+  assert.deepEqual(cards.map((c) => c.type === 'script' && c.outside), [['../outside.txt'], ['..']]);
+  assert.doesNotMatch(sent(), /from outside/);
+  await session.send(script(`Get-Content '${file}'`), 'diag');
+  assert.match(sent(), /Exit code 0\\nfrom outside/);
+  const alone = await chat({ auto: true });
+  await alone.session.send(`run Get-Content '${file}' | Select-Object -First 1`, 'diag');
+  assert.match(sent(), /Exit code 0\\nfrom outside/);
+  assert.deepEqual([cards.length, alone.cards.length], [2, 0]);
+});
+
+test('after a Deny every script asks until the next message, because it could read that folder too', WINDOWS, async () => {
+  const { root } = await besideProject();
+  const { session, cards } = await chat({ root, auto: true, decide: (card) => (card.type === 'outside' ? 'deny' : 'reject') });
+  await session.send(`outside\n${script('Get-Date')}`, 'diag');
+  assert.deepEqual(cards.map((c) => c.type), ['outside', 'script']);
+  await session.send(script('Get-Date'), 'diag');
+  assert.equal(cards.length, 2, 'the next message ends that');
 });
 
 test('with auto.scope "edits" every script asks', WINDOWS, async () => {

@@ -25,6 +25,8 @@ export interface Rating {
   unfamiliar?: string[];
   /** variables that a script which only reads uses and nothing sets, without their $ */
   unset?: string[];
+  /** the paths it names outside the focus */
+  outside?: string[];
 }
 
 /** The rating of a script that isn't PowerShell. */
@@ -35,6 +37,8 @@ export interface ScriptPlace {
   base: string;
   /** the real path of an existing file: a link or a short name can lead to a file with secrets */
   realPath(p: string): string | undefined;
+  /** true when a path lies in the focus. Missing when none counts: a script looks at the whole PC */
+  inside?(p: string): boolean;
 }
 
 const lower = (names: readonly string[]): Set<string> => new Set(names.map((n) => n.toLowerCase()));
@@ -204,6 +208,7 @@ interface Value {
 class Check {
   readonly changing = new Set<string>();
   readonly unknown = new Set<string>();
+  readonly outside = new Set<string>();
   /** what the script assigns to each variable: the value of a plain `=`, or undefined for every other way */
   private readonly writes = new Map<string, (ScriptNode | undefined)[]>();
   /** nodes that are reported as a whole, such as a function: what is inside isn't listed as unknown again */
@@ -491,13 +496,24 @@ class Check {
     for (const p of paths) {
       const why = this.pathProblem(p, content);
       if (why) this.ask(n, `${command} ${p}`, why);
+      else if (this.isOutside(p)) this.outside.add(p);
     }
+  }
+
+  private absolute(p: string): string {
+    return path.resolve(this.place.base, p.replace(/^~(?=$|[\\/])/, () => os.homedir()));
+  }
+
+  private isOutside(p: string): boolean {
+    const { place } = this;
+    const abs = this.absolute(p);
+    return place.inside !== undefined && !(place.inside(abs) && place.inside(place.realPath(abs) ?? abs));
   }
 
   private pathProblem(p: string, content: boolean): string | undefined {
     if (/^[\\/]{2}/.test(p)) return 'a network path';
     if (p.includes('::') || /^[^\\/:]{2,}:/.test(p)) return 'a PowerShell drive';
-    const real = this.place.realPath(path.resolve(this.place.base, p.replace(/^~(?=$|[\\/])/, () => os.homedir())));
+    const real = this.place.realPath(this.absolute(p));
     if (isSensitiveFile(p) || (real && isSensitiveFile(real))) return 'may hold secrets';
     // the wildcard rule of the command check: `.en*` reads .env
     if (content && /[*?[\]]/.test(p)) return 'a wildcard can match files with secrets';
@@ -550,7 +566,7 @@ export function rateParsed(script: string, parsed: Parsed, place: ScriptPlace): 
   const changing = [...check.changing];
   const unknown = [...check.unknown];
   const verdict = changing.length > 0 ? 'changing' : unknown.length > 0 ? 'unknown' : 'readonly';
-  return { verdict, changing, unknown, unfamiliar: check.unfamiliar(), unset: verdict === 'readonly' ? check.unset() : [] };
+  return { verdict, changing, unknown, unfamiliar: check.unfamiliar(), unset: verdict === 'readonly' ? check.unset() : [], outside: [...check.outside] };
 }
 
 /** Rates scripts without running them; outside Windows, and when the check itself fails, all are unknown. */

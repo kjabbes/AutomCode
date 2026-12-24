@@ -6,7 +6,7 @@ import { test } from 'node:test';
 import { defaultModeText } from '../src/agent/prompts';
 import { diagScriptIn } from '../src/agent/toolText';
 import { validateCall } from '../src/agent/validate';
-import { IS_WINDOWS } from '../src/context/paths';
+import { IS_WINDOWS, isInside } from '../src/context/paths';
 import { ChatFolder, pruneChatFolders } from '../src/diag/folder';
 import { squeeze, squeezeWideTables } from '../src/diag/output';
 import { rateScripts, Rating } from '../src/diag/rate';
@@ -262,6 +262,21 @@ test('a variable that nothing sets is found, and no other one', WINDOWS, async (
   ];
   const ratings = await rateScripts(scripts.map(([s]) => s), { base: 'C:\\work', realPath: () => undefined }, { shell: 'powershell', signal: new AbortController().signal });
   scripts.forEach(([s, unset], i) => assert.deepEqual(ratings[i].unset, unset, s));
+});
+
+test('the paths a command names outside the focus are listed, and nothing that only looks like one', WINDOWS, async () => {
+  const scripts: [string, string[]][] = [
+    ["Get-Content notes.txt | Select-String 'C:\\d'; Get-ChildItem; Get-ChildItem C:\\work\\src -Filter *.ts", []],
+    ["Get-Service | Where-Object { $_.Name -match '\\d+' }; Get-Volume -DriveLetter D", []],
+    ['Get-Content ..\\notes.txt | Select-Object -First 1', ['..\\notes.txt']],
+    ["$file = 'C:\\other\\a.log'; Get-Content $file -Tail 5", ['C:\\other\\a.log']],
+    ['Get-ChildItem src, D:\\, ~ -Recurse | Measure-Object', ['D:\\', '~']],
+    ['Get-Item link.txt', ['link.txt']],
+  ];
+  const where = { base: 'C:\\work', realPath: (p: string) => (p.endsWith('link.txt') ? 'C:\\other\\real.txt' : undefined) };
+  const opts = { shell: 'powershell', signal: new AbortController().signal } as const;
+  const [ratings, free] = await Promise.all([{ ...where, inside: (p: string) => isInside(p, 'C:\\work') }, where].map((p) => rateScripts(scripts.map(([s]) => s), p, opts)));
+  scripts.forEach(([s, outside], i) => assert.deepEqual([ratings[i].verdict, ratings[i].outside, free[i].outside], ['readonly', outside, []], s));
 });
 
 test('no answer from the parser means unknown', async () => {

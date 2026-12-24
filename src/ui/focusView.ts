@@ -14,7 +14,7 @@ export const NOT_LOCAL = 'AutomCode can only pin files and folders on this compu
  * Shown while nothing is pinned. A message rather than viewsWelcome: VS Code hides the tree behind
  * welcome content, and welcome content takes no drops.
  */
-const EMPTY = 'Drop files or folders here to pin them: from the Explorer, an editor tab or your file manager. Without pins, the focus is the whole workspace.';
+const EMPTY = 'Drop a folder here to keep AutomCode in it, or a file to give the model its text: from the Explorer, an editor tab or your file manager. Without pins, the focus is the whole workspace.';
 
 /**
  * The pins as a native list. Unlike the chat webview, a tree view always takes drops: VS Code hands it

@@ -4,7 +4,7 @@
 // `npm test`.
 //
 //   npm run smoke -- [--url http://127.0.0.1:1234] [--model google/gemma-4-e4b] [--runs 3]
-//                    [--cases ask,build,diag,auto,skill,all,disk,remote,remember] [--show]
+//                    [--cases ask,build,folders,diag,auto,skill,all,disk,remote,remember] [--show]
 //
 //   --runs   how often each case runs
 //   --cases  only these cases
@@ -21,7 +21,7 @@
 // for a person to judge: the transcripts of all runs stay in out/smoke/<time>/. They hold output of this PC.
 //
 // Cards get fixed answers: Run only for a script that the check rates as reading only, Apply and Replace
-// only for a file inside the temporary project, and no to everything else. The other computer only prints
+// only for a file inside the temporary folder, and no to everything else. The other computer only prints
 // prepared answers, so no script for it runs anywhere. Nothing is installed or downloaded.
 import { build } from 'esbuild';
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
@@ -68,6 +68,17 @@ const CASES = {
     mode: 'build',
     text: 'In src/greet.ts, change the greeting from "Hello" to "Good morning".',
     problem: (run) => (run.files['src/greet.ts'] !== GREETING_AFTER ? 'the change is missing or wrong' : Object.keys(run.files).length !== 3 && 'it left other files behind'),
+  },
+  folders: {
+    title: 'Build in the second of two open folders',
+    mode: 'build',
+    beside: true,
+    text: 'Change the greeting from "Hello" to "Good morning".',
+    problem: (run) => {
+      if (run.asked.some((a) => a.startsWith('outside'))) return 'it asked for access to the other project';
+      if (run.files['blog/src/greet.ts'] !== PROJECT['src/greet.ts']) return 'it changed the other project';
+      return run.files['shop/src/greet.ts'] !== GREETING_AFTER && 'the change is missing or wrong';
+    },
   },
   diag: {
     title: 'Diag without a folder',
@@ -196,7 +207,7 @@ const chosen = args.cases.split(',');
 const runs = Number(args.runs);
 for (const name of chosen) if (!CASES[name]) stopWith(`There is no case "${name}". Cases: ${Object.keys(CASES).join(', ')}.`);
 if (!Number.isInteger(runs) || runs < 1) stopWith('--runs takes a whole number from 1.');
-if (process.platform !== 'win32' && chosen.some((name) => CASES[name].mode === 'diag')) stopWith('The Diag cases ask about Windows services. Here, use --cases ask,build.');
+if (process.platform !== 'win32' && chosen.some((name) => CASES[name].mode === 'diag')) stopWith('The Diag cases ask about Windows services. Here, use --cases ask,build,folders.');
 
 /** The extension's own code, bundled the way the tests are. */
 async function loadAutomCode() {
@@ -254,14 +265,14 @@ async function readFacts() {
 }
 
 /** The fixed answer to a card; undefined ends the run, because nobody is there to type one. */
-function answerTo(item, root, remote) {
+function answerTo(item, remote) {
   const a = item.approval;
   if (item.kind === 'card') return item.card === 'plan' ? 'keep' : 'stop';
   // only with the stand-in: then nothing connects, and nothing runs
   if (a.type === 'connect') return remote && a.computer === 'web01' ? 'ssh' : 'deny';
   if (a.type === 'script' && a.computer) return remote ? 'run' : 'reject';
   if (a.type === 'script') return a.changing.length + a.unknown.length === 0 && !a.problem ? 'run' : 'reject';
-  if (a.type === 'edit' || a.type === 'notes') return root && isInside(path.resolve(root, a.path), root) ? 'apply' : 'reject';
+  if (a.type === 'edit' || a.type === 'notes') return item.path && isInside(item.path, temp) ? 'apply' : 'reject';
   return { command: 'reject', delete: 'keep', outside: 'deny', sensitive: 'skip', unsaved: 'cancel', network: 'deny' }[a.type];
 }
 
@@ -279,11 +290,14 @@ async function filesIn(root) {
 async function runCase(name) {
   const c = CASES[name];
   const dir = await mkdtemp(path.join(temp, `${name}-`));
-  const root = c.noFolder ? undefined : path.join(dir, 'project');
+  // with a project beside it, which has the same files and is open first, the second one is pinned
+  const roots = c.noFolder ? [] : c.beside ? ['blog', 'shop'].map((n) => path.join(dir, 'work', n)) : [path.join(dir, 'project')];
   if (c.remote) await writeFile(path.join(dir, 'web01.json'), JSON.stringify(WEB01));
-  for (const [file, text] of root ? Object.entries({ ...PROJECT, ...c.files }) : []) {
-    await mkdir(path.dirname(path.join(root, file)), { recursive: true });
-    await writeFile(path.join(root, file), text);
+  for (const root of roots) {
+    for (const [file, text] of Object.entries({ ...PROJECT, ...c.files })) {
+      await mkdir(path.dirname(path.join(root, file)), { recursive: true });
+      await writeFile(path.join(root, file), text);
+    }
   }
 
   /** replies and tool rows in order, to see how the model called each tool */
@@ -301,14 +315,14 @@ async function runCase(name) {
       if (reply) raw = '';
       if (args.show) console.log(`    ${line}`);
     },
-    workspace: () => ({ roots: root ? [root] : [], trusted: true, excludes: [], newFileEol: '\n' }),
+    workspace: () => ({ roots, trusted: true, excludes: [], newFileEol: '\n' }),
     home: path.join(dir, 'home'),
     defaultSkills: path.join(REPO, 'examples', 'skills'),
     // never the real ssh: a model could name a computer that exists
     ssh: [process.execPath, path.join(REPO, 'test', 'fake', 'ssh.mjs'), dir],
   });
   const waiting = (item) => {
-    const answer = answerTo(item, root, c.remote);
+    const answer = answerTo(item, c.remote);
     const { type = item.card, changing = [], unknown = [], problem } = item.approval ?? {};
     const why = [...changing, ...unknown, problem].filter(Boolean).join(', ');
     asked.push(`${type} (${answer ?? 'no answer'}${why ? `: ${why}` : ''})`);
@@ -329,6 +343,7 @@ async function runCase(name) {
   const [server] = session.serverList;
   if (server.listed && !server.models.some((m) => m.id === args.model)) stopWith(`${args.url} doesn't offer ${args.model}. It has ${server.models.map((m) => m.id).join(', ') || 'no model'}.`);
   if (c.auto) session.setAuto(true);
+  if (c.beside) await session.addPins([roots[1]]);
 
   if (c.mode === 'diag') facts = await readFacts(); // for each question, because services start and stop by themselves
   const limit = setTimeout(() => session.stop(), RUN_LIMIT_MS);
@@ -355,7 +370,7 @@ async function runCase(name) {
       asked: `${call.name} ${typeof call.args === 'string' ? call.args : JSON.stringify(call.args)}`,
       result: history.find((m) => m.role === 'tool' && m.callId === call.id)?.content ?? '',
     })),
-    files: root ? await filesIn(root) : {},
+    files: c.noFolder ? {} : await filesIn(c.beside ? path.dirname(roots[0]) : roots[0]),
   };
   if (args.show) for (const s of run.seen) console.log(`    > ${s.asked}\n${s.result.slice(0, 800).replace(/^/gm, '    < ')}`);
   const problem = last?.status === 'error' ? last.error : seconds * 1000 >= RUN_LIMIT_MS ? 'stopped after 5 minutes' : c.problem(run);

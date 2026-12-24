@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
 import { Focus, isInside } from '../src/context/paths';
+import { Place } from '../src/context/place';
 import { CheckpointStore } from '../src/edits/checkpoints';
 import { classifyCommand, classifyDiagCommand, DEFAULT_DENIED_COMMANDS, DEFAULT_SAFE_COMMANDS, DIAG_COMMANDS, DIAG_SYSTEM_COMMANDS, tokenize } from '../src/exec/policy';
 import type { ValidCall } from '../src/agent/validate';
@@ -423,11 +424,11 @@ async function toolEnv(hooks: HostHooks = {}): Promise<{ dir: string; env: ToolE
   temps.push(dir);
   const asked: Approval[] = [];
   const env = {
-    base: dir,
+    place: new Place({ pins: [], roots: [dir] }),
     trusted: true,
     skills: [],
-    workspaceRoots: [dir],
     focus: await Focus.create([dir]),
+    denied: [],
     auto: true,
     autoScope: 'editsAndSafeCommands',
     policy,

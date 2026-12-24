@@ -22,6 +22,10 @@ This research was done in December 2026, before any AutomCode code was written. 
   - The agent researches and writes a plan. Edit tools stay blocked until the plan is approved, but shell commands run during planning can still change files.
   - The approval offers three choices: approve with auto-accepted edits, approve with manual edits, or keep planning.
   - In VS Code the plan opens as a Markdown document that can take inline comments. ([permission modes](https://code.claude.com/docs/en/permission-modes), [VS Code guide](https://code.claude.com/docs/en/vs-code-guide))
+- **Working directories** (added while building the work with several folders):
+  - A session has one primary working directory, where it was started. `--add-dir`, `/add-dir` or a setting adds more. Files there are read without a prompt, and edits follow the permission mode. What is outside prompts.
+  - `/cd` moves the session to another directory and keeps the conversation. ([permissions](https://code.claude.com/docs/en/permissions))
+  - `CLAUDE.md` files from added directories aren't loaded by default. ([memory](https://code.claude.com/docs/en/memory))
 - **Project memory:**
   - `CLAUDE.md` files from managed, user and project scope are concatenated rather than overriding each other, and are read from the top folder down to the working folder.
   - `@path` imports are supported. The recommended size is under 200 lines. ([memory](https://code.claude.com/docs/en/memory))
@@ -41,6 +45,7 @@ This research was done in December 2026, before any AutomCode code was written. 
   - The docs warn that saving the diff can accept the edit by accident. ([VS Code guide](https://code.claude.com/docs/en/vs-code-guide))
 
 **Takeaways for AutomCode:**
+- Folders say where a chat works, and it knows where that is. Everything outside asks.
 - Plan first, then build, with a three-way plan approval.
 - Collapsed one-line tool rows.
 - A context indicator with one-click compaction.

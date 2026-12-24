@@ -10,7 +10,7 @@ export interface ToolArgs {
   replace_in_file: { path: string; edits: EditBlock[] };
   write_file: { path: string; content: string };
   delete_file: { path: string };
-  run_command: { command: string };
+  run_command: { command: string; folder?: string };
   run_diag_script: { purpose: string; script: string; computer?: string };
   check_system: { computer?: string };
   read_link: { url?: string; operation?: string; schema?: string; filter?: string; part?: number; section?: string; find?: string };
@@ -427,7 +427,9 @@ export function validateCall(rawName: string, rawArgs: unknown, allowed: readonl
       const command = given && allowed.includes('run_diag_script') ? unwrapped(given) : given;
       const error = required(command, 'command', tool);
       if (error) return { ok: false, name, error };
-      return { ok: true, call: { name: tool, args: { command: command as string } } };
+      // renameKeys has turned "folder" into "path"
+      const folder = [a.path, a.cwd, a.workdir, a.working_directory].map(asString).find((f) => f?.trim());
+      return { ok: true, call: { name: tool, args: { command: command as string, ...(folder && { folder }) } } };
     }
     case 'run_diag_script': {
       // renameKeys has turned "script" into "command", and "code" into "content"
