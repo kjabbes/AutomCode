@@ -22,7 +22,7 @@ AutomCode is a coding agent for VS Code that runs against an LLM server you cont
 - **Only to [build it yourself](#build-it-yourself):** Node.js 22 or later and git.
 
 ## 2. Install
-AutomCode is on the [VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=visualgate.automcode). The current version is 0.8.0.
+AutomCode is on the [VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=visualgate.automcode). The current version is 0.8.1.
 - **In VS Code:** open the Extensions view (**Ctrl+Shift+X**), search for **AutomCode** and click **Install**. The extension ID is `visualgate.automcode`.
 - **On the command line:** `code --install-extension visualgate.automcode`
 

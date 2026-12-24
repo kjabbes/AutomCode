@@ -1,7 +1,10 @@
 # Changelog
 
-## Unreleased
+## 0.8.1
+Only texts have changed.
+
 - The menu behind `/` says that Diag also finds problems on another computer.
+- The README says more exactly what waits for your OK, how long changes can be undone, and which models have been tried.
 
 ## 0.8.0
 Diag finds out which system it is on before it runs anything, and examines other computers too. Earlier chats can be opened again, `/remember` keeps the project's notes up to date, and with several folders open, the chat works in the ones you pinned.

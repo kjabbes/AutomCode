@@ -6,7 +6,7 @@ It works with any chat model. A model without native tool calls gets the tools i
 
 ![On the left, a change waits for your OK. On the right, the menu behind "/" shows the modes, commands and skills.](media/screenshot.png)
 
-**Status:** the current version is 0.8.0, published on the [VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=visualgate.automcode). All features below are built and covered by more than 700 tests against a test server. Three real models have been tried so far, among them `google/gemma-4-e4b` in LM Studio, all over the OpenAI-compatible API. Ollama's and Anthropic's own APIs have only been tried with the test server.
+**Status:** the current version is 0.8.1, published on the [VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=visualgate.automcode). All features below are built and covered by more than 700 tests against a test server. Three real models have been tried so far, among them `google/gemma-4-e4b` in LM Studio, all over the OpenAI-compatible API. Ollama's and Anthropic's own APIs have only been tried with the test server.
 
 **On this page:** [What it does](#what-it-does) · [Get started](#get-started) · [Modes and commands](#modes-and-commands) · [Skills](#skills) · [Settings](#settings) · [Files](#files) · [Privacy](#privacy) · [Development](#development) · [Documents](#documents)
 
