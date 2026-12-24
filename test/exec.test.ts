@@ -329,6 +329,47 @@ test("the command's own exit code is reported", windowsOnly, async () => {
   assert.match(failed.output, /does-not-exist-automcode/);
 });
 
+test('readable output keeps every exit code', windowsOnly, async () => {
+  const cases: [command: string, exitCode: number, output: RegExp][] = [
+    ['Write-Output ok', 0, /^ok\n$/],
+    ['Get-Item C:\\does-not-exist-automcode', 1, /does-not-exist-automcode/],
+    ['Get-Item C:\\does-not-exist-automcode; Write-Output after', 0, /does-not-exist-automcode[\s\S]*\nafter\n$/],
+    ['cmd /c exit 3', 3, /^$/],
+    ['cmd /c exit 3; Write-Output after', 3, /^after\n$/],
+    ['cmd /c exit 4 # a comment at the end', 4, /^$/],
+    ['Write-Output before; exit 5', 5, /^before\n$/],
+    ['Write-Output before; throw "boom"', 1, /^before\nboom\n/],
+    ['if (1 { "x"', 1, /Missing closing '\)'/],
+  ];
+  await Promise.all(
+    cases.map(async ([command, exitCode, output]) => {
+      const [plain, readable] = await Promise.all([run(command), run(command, { readable: true })]);
+      assert.equal(plain.exitCode, exitCode, `${command}: ${plain.output}`);
+      assert.equal(readable.exitCode, exitCode, `${command}: ${readable.output}`);
+      assert.match(readable.output, output, command);
+      assert.doesNotMatch(readable.output, /CLIXML/, command);
+    }),
+  );
+});
+
+test('quotes, umlauts and line breaks reach PowerShell unchanged with readable output', windowsOnly, async () => {
+  const cases: [command: string, output: string][] = [
+    [`Write-Output "a ""b"" c" 'd "e" f'`, 'a "b" c\nd "e" f\n'],
+    // a backslash in front of a quote, and at the end, is where the quoting of an argument goes wrong
+    [`Write-Output "C:\\dir\\" 'x\\\\"y\\\\\\"' "end\\\\"`, 'C:\\dir\\\nx\\\\"y\\\\\\"\nend\\\\\n'],
+    ["Write-Output 'äöü ÄÖÜ ß é ✓ 日本 😀'", 'äöü ÄÖÜ ß é ✓ 日本 😀\n'],
+    ["Write-Output '%PATH% ^& | < >'", '%PATH% ^& | < >\n'],
+    ['$a = 1\r\n$b = @"\r\nline "one"\r\n\r\n  line $a\r\n"@\r\n$b\r\nforeach ($i in 1..2) {\r\n  "i=$i"\r\n}\r\n# done', 'line "one"\n\n  line 1\ni=1\ni=2\n'],
+  ];
+  await Promise.all(
+    cases.map(async ([command, output]) => {
+      const r = await run(command, { readable: true });
+      assert.equal(r.output, output, command);
+      assert.equal(r.exitCode, 0, command);
+    }),
+  );
+});
+
 test('Stop kills the command and its children quickly', async () => {
   const controller = new AbortController();
   const started = Date.now();
@@ -424,6 +465,35 @@ test('the result budget ends a read where the model can read on, and keeps the e
   assert.match(ran.content, /row 400$/);
   assert.doesNotMatch(ran.content, /row 1\r?\n/);
   assert.ok(ran.content.length < 1100, `${ran.content.length} characters`);
+});
+
+test('a command in Build returns its tables whole, without their padding, and its errors as text', windowsOnly, async () => {
+  const { dir, env } = await toolEnv();
+  env.resultChars = 48_000;
+  env.ask = async () => ({ choice: 'run' });
+  const ran = async (command: string): Promise<string> => {
+    const out = await executeTool({ name: 'run_command', args: { command } }, env);
+    assert.equal(out.state, 'done', out.content);
+    return out.content;
+  };
+  const code = `Name${' '.repeat(150)}// far right   \n  x = 1;   // y`;
+  await writeFile(path.join(dir, 'wide.txt'), code);
+  await writeFile(path.join(dir, 'a.txt'), '');
+  const [short, wide, listing, failed, file] = await Promise.all([
+    ran('[pscustomobject]@{ Status = "Running"; StartType = "Automatic" } | Select-Object Status, StartType'),
+    ran("[pscustomobject]@{ A = 'a' * 70; B = 'b' * 70; C = 'c' * 70 } | Format-Table"),
+    ran('Get-ChildItem'),
+    ran('Get-Item C:\\does-not-exist-automcode; Write-Output after'),
+    ran('Get-Content wide.txt; Write-Output end'),
+  ]);
+  assert.match(short, /^Exit code 0\n[\s\S]*Running\s+Automatic/);
+  assert.match(wide, /a{70} +b{70} +c{70}/);
+  assert.match(listing, /a\.txt/);
+  assert.ok(listing.split('\n').every((l) => l.length <= 120), listing);
+  assert.match(failed, /Cannot find path|does-not-exist-automcode/);
+  assert.match(failed, /\nafter$/);
+  assert.doesNotMatch(failed, /CLIXML|_x000D_/);
+  assert.equal(file, `Exit code 0\n${code}\nend`, 'the spaces of a file stay');
 });
 
 test('read_file cuts a line longer than 2,000 characters, and masks before it cuts', async () => {
