@@ -1,12 +1,5 @@
 # Changelog
 
-## Unreleased
-**Commands in Build on Windows**
-- **No lost output.** A short table at the end of a command, such as `Get-Service Spooler | Select-Object Status, StartType`, came back as "(no output)". Now it is printed.
-- **Errors are text** and stand where they happened. Before, they came as XML after everything else.
-- **Wide tables keep their columns.** PowerShell left out what came after the 120th character; now there is room for 400. The padding this adds is taken out before the model gets the output. A table that a command writes to a file with `>` gets longer lines too.
-- Exit codes are the same as before.
-
 ## 0.7.0
 Diag examines this PC by itself, skills are called with `/`, and a model can be assigned to a mode or hidden.
 
@@ -27,6 +20,12 @@ Diag examines this PC by itself, skills are called with `/`, and a model can be 
 - **`/skills on`** lets the AI pick skills by itself, and **`/skills off`** stops that. `/skills` shows the folder, the skills, and what was skipped and why.
 - The `@` button, the Skills switch and skills that stay for a whole chat are gone. Files are pinned as before.
 - The chat says what is wrong with a skills folder: not set, not found, not readable, or without a usable skill. A `SKILL.md` may have comments behind its values.
+
+**Commands in Build on Windows**
+- **No lost output.** A short table at the end of a command, such as `Get-Service Spooler | Select-Object Status, StartType`, came back as "(no output)". Now it is printed.
+- **Errors are text** and stand where they happened. Before, they came as XML after everything else.
+- **Wide tables keep their columns.** PowerShell left out what came after the 120th character; now there is room for 400. The padding this adds is taken out before the model gets the output. A table that a command writes to a file with `>` gets longer lines too.
+- Exit codes are the same as before.
 
 **Also**
 - A new icon, white on `#524932`.
