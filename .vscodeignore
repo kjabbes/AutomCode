@@ -7,8 +7,10 @@ test/**
 out/**
 scripts/**
 examples/**
-# the built-in skills
+# the default skills
 !examples/skills/**
+# the README's picture: VS Code loads it from GitHub
+media/screenshot.png
 **/*.map
 **/*.ts
 tsconfig.json

@@ -11,6 +11,7 @@ Modes and skills are in one `/` menu, and everything AutomCode writes is in one 
 - In Auto, a change in AutomCode's own folder always asks. Its copies for Undo count as files that may hold secrets.
 - **No automatic skills any more.** `/skills on`, `/skills off` and their row in the menu are gone, and so is the extra request that let the AI pick. Only `/name` uses a skill.
 - The names of the modes are taken: in a second folder, a skill called `ask`, `plan`, `build` or `diag` is skipped, and `/skills` says so.
+- The README has a new structure, with everything about skills in one place, and a new picture.
 
 ## 0.7.0
 Diag examines this PC by itself, skills are called with `/`, and a model can be assigned to a mode or hidden.
