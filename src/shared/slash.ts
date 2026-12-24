@@ -10,7 +10,7 @@ export const MODE_HINT: Record<Mode, string> = {
   ask: 'Questions and explanations. AutomCode reads, but changes nothing.',
   plan: 'A step-by-step plan before any code',
   build: 'Change files and run commands',
-  diag: 'Find problems in code or on this PC. Reads files and runs checks; a script that could change something always asks.',
+  diag: 'Find problems in code, on this PC or on another computer. Reads files and runs checks; a script that could change something always asks.',
 };
 
 const MODE_ICON = { ask: 'help', plan: 'list', build: 'edit', diag: 'search' } as const;
