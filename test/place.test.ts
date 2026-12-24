@@ -58,7 +58,7 @@ test('pinned folders say where the chat works, pinned files only when there are 
 test('with one project, paths are relative to it, and its own name in front counts when it leads somewhere', () => {
   const p = place(['web/src'], ['web']);
   assert.equal(p.named, false);
-  for (const raw of ['src/app.ts', './src/app.ts', 'web/src/app.ts', at('web/src/app.ts')]) assert.equal(meant(p, raw), 'web/src/app.ts', raw);
+  for (const raw of ['src/app.ts', './src/app.ts', 'web/src/app.ts', './web/src/app.ts', 'src/../src/app.ts', at('web/src/app.ts')]) assert.equal(meant(p, raw), 'web/src/app.ts', raw);
   assert.equal(meant(p, '.'), 'web');
   assert.equal(meant(p, 'web'), 'web');
   assert.equal(meant(p, 'web/src/new.ts', true), 'web/src/new.ts');
@@ -77,7 +77,7 @@ test('a path that starts with / or \\ is meant from the project', WINDOWS, () =>
 
 test('another workspace folder is reached by its name, unless the project has one of that name', () => {
   const p = place(['web'], ['web', 'blog']);
-  assert.equal(meant(p, 'blog/post.md'), 'blog/post.md');
+  for (const raw of ['blog/post.md', './blog/post.md', 'blog/src/../post.md']) assert.equal(meant(p, raw), 'blog/post.md', raw);
   assert.equal(meant(p, 'src/app.ts'), 'web/src/app.ts');
   assert.deepEqual([p.show(at('blog/post.md')), p.show(at('web/src/app.ts'))], ['blog/post.md', 'src/app.ts']);
   assert.equal(p.label(at('web/src/app.ts')), 'web/src/app.ts', 'the user sees the name with several folders open');

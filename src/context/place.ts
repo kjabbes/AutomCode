@@ -109,7 +109,7 @@ export class Place {
    */
   resolve(raw: string, creating = false): { abs: string } | { problem: string } {
     // "/src/app.ts" is meant from the project: on Windows, no full path looks like that
-    const given = IS_WINDOWS ? raw.replace(/^[\\/](?![\\/])/, '') || '.' : raw;
+    const given = path.normalize(IS_WINDOWS ? raw.replace(/^[\\/](?![\\/])/, '') : raw);
     if (path.isAbsolute(given)) return { abs: path.resolve(given) };
     const start = this.startOf(given);
     if (!this.named) {
@@ -126,13 +126,13 @@ export class Place {
     const fits = this.worked.filter((f) => existsSync(path.resolve(f, given)));
     if (fits.length === 1 && !creating) return { abs: path.resolve(fits[0], given) };
     const why = creating ? '' : fits.length > 0 ? `${raw} is in several folders. ` : `None of your folders has ${raw}. `;
-    const rest = slashes(path.normalize(given));
+    const rest = slashes(given);
     return { problem: `${why}Start the path with the folder's name: ${(fits.length > 1 ? fits : this.projects).map((f) => `${this.names.get(f) ?? slashes(f)}/${rest}`).join(' or ')}.` };
   }
 
   /** The folder whose name a path starts with, and the rest of the path. The longest name wins. */
   private startOf(given: string): { folder: string; rest: string } | undefined {
-    const parts = partsOf(this.named ? path.normalize(given) : given);
+    const parts = partsOf(given);
     let best: { folder: string; rest: string; length: number } | undefined;
     for (const [folder, name] of this.names) {
       const { length } = name.split('/');
