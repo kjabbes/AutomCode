@@ -6,10 +6,11 @@ import path from 'node:path';
 import { after, afterEach, before, test } from 'node:test';
 import type { ExtensionContext } from 'vscode';
 import { startMockServer } from '../scripts/mock-llm.mjs';
-import { modeDocument } from '../src/agent/prompts';
+import { modeFile } from '../src/agent/prompts';
 import { activate, deactivate } from '../src/extension';
+import { homeFolder, projectFolder, skillsFolder } from '../src/home';
 import type { HostToView } from '../src/ui/protocol';
-import { config, contentProviders, events, quickPicks, registered, reset, ui, Uri, webviews, webviewView, workspace } from './fake/vscode';
+import { config, events, quickPicks, registered, reset, ui, Uri, webviews, webviewView, workspace } from './fake/vscode';
 
 // The extension as VS Code starts it: its commands, its views and what a change in VS Code sets off.
 
@@ -51,6 +52,8 @@ async function until(check: () => boolean): Promise<void> {
 /** Starts the extension on the mock server in a window with `root`, and opens the chat. */
 async function start(root: string, trusted = true) {
   reset(root);
+  // homeFolder() follows it: the tests must never write into the real folder of this user
+  process.env.LOCALAPPDATA = await folder({});
   workspace.isTrusted = trusted;
   // a configured server, so the search never asks a real one on this PC
   config.user['automcode.server.url'] = mock.url;
@@ -86,7 +89,7 @@ test('a message from the chat page is answered, and closing the window finishes 
   page.receive({ type: 'send', text: 'hello there', mode: 'ask' });
   await until(() => posted.some((m) => m.type === 'busy' && !m.busy));
   await deactivate();
-  const dir = path.join(root, '.automcode', 'transcripts');
+  const dir = path.join(projectFolder(homeFolder(), root), 'transcripts');
   const [file] = await readdir(dir);
   assert.match(await readFile(path.join(dir, file), 'utf8'), /hello there[\s\S]*mock reply/);
 });
@@ -170,29 +173,27 @@ test('the file picker says when a big folder is not listed whole', async () => {
   picker.hide();
 });
 
-test('the slash menu has the built-in skills, then also those of the folder that was chosen; the file picker lists none', async () => {
+test('the default files are there from the start, and the slash menu has the default skills and those of another folder; the file picker lists none', async () => {
   const skills = await folder({ 'git-review/SKILL.md': '---\nname: git-review\ndescription: Reviews a git diff.\n---\nCheck the diff.\n' });
   const { page, last, run } = await start(await folder({ 'src/app.ts': '' }));
-  const names = () => last('skills')?.skills.list.map((s) => s.name);
-  page.receive({ type: 'listSkills' });
-  await until(() => last('skills') !== undefined);
-  assert.equal(last('skills')?.skills.folder, 'unset');
+  const names = () => last('skills')?.skills.map((s) => s.name);
+  await until(() => names()?.length === 1);
   assert.deepEqual(names(), ['windows-service-check']);
+  const own = skillsFolder(homeFolder());
+  assert.deepEqual((await readdir(own)).sort(), ['.defaults.json', 'ask', 'build', 'diag', 'plan', 'windows-service-check']);
 
-  // the dialog was closed: nothing changes
-  page.receive({ type: 'chooseSkillsFolder' });
-  await until(() => ui.dialogs === 1);
-  assert.equal(config.user['automcode.skills.folder'], undefined);
-  assert.equal(last('itemAdd'), undefined);
-
-  ui.folder = skills;
-  page.receive({ type: 'chooseSkillsFolder' });
-  await until(() => last('itemAdd') !== undefined);
-  assert.equal(config.user['automcode.skills.folder'], skills);
-  assert.equal(last('skills')?.skills.folder, 'read');
+  config.user['automcode.skills.folder'] = skills;
+  page.receive({ type: 'listSkills' });
+  await until(() => names()?.length === 2);
   assert.deepEqual(names(), ['git-review', 'windows-service-check']);
-  const item = last('itemAdd')?.item;
-  assert.ok(item?.kind === 'notice' && item.entries?.some((e) => e.name === 'git-review'), 'the chat shows what the folder holds');
+
+  // the button of /skills shows what is in the folder, also after it was deleted
+  await rm(own, { recursive: true });
+  page.receive({ type: 'openSkillsFolder' });
+  const shown = () => ui.ran.filter(([what]) => what === 'revealFileInOS');
+  await until(() => shown().length === 1);
+  assert.equal((shown()[0][1] as Uri).fsPath, path.join(own, 'ask'));
+  assert.equal((await readdir(own)).length, 6);
 
   void run('automcode.pickFiles');
   await until(() => quickPicks[0]?.busy === false);
@@ -200,10 +201,11 @@ test('the slash menu has the built-in skills, then also those of the folder that
   quickPicks[0].hide();
 });
 
-test('a name in /skills opens your SKILL.md as a file, and a mode or a built-in skill as a read-only text', async () => {
+test('a name in /skills opens its SKILL.md, of a mode, a default skill or one of another folder', async () => {
   const skills = await folder({ 'git-review/SKILL.md': '---\nname: git-review\ndescription: Reviews a git diff.\n---\nCheck the diff.\n' });
   const { page } = await start(await folder({}));
   config.user['automcode.skills.folder'] = skills;
+  const own = skillsFolder(homeFolder());
   const opened = () => ui.ran.filter(([what]) => what === 'showTextDocument').map(([, where]) => where);
   const open = async (name: string): Promise<void> => {
     const before = opened().length + ui.messages.length;
@@ -213,10 +215,9 @@ test('a name in /skills opens your SKILL.md as a file, and a mode or a built-in 
   await open('git-review');
   await open('diag');
   await open('windows-service-check');
-  assert.deepEqual(opened(), [path.join(skills, 'git-review', 'SKILL.md'), '/diag.md', '/windows-service-check.md']);
-  const text = (name: string) => contentProviders.get('automcode-instructions')?.provideTextDocumentContent(Uri.from({ scheme: 'automcode-instructions', path: `/${name}.md` }));
-  assert.equal(await text('diag'), modeDocument('diag'));
-  assert.equal(await text('windows-service-check'), readFileSync('examples/skills/windows-service-check/SKILL.md', 'utf8'));
+  assert.deepEqual(opened(), [skills, own, own].map((dir, n) => path.join(dir, ['git-review', 'diag', 'windows-service-check'][n], 'SKILL.md')));
+  assert.equal(await readFile(path.join(own, 'diag', 'SKILL.md'), 'utf8'), modeFile('diag'));
+  assert.equal(await readFile(path.join(own, 'windows-service-check', 'SKILL.md'), 'utf8'), readFileSync('examples/skills/windows-service-check/SKILL.md', 'utf8'));
   // the page can name nothing else
   await open('../../package.json');
   assert.equal(opened().length, 3);

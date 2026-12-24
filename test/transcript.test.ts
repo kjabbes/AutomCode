@@ -3,9 +3,10 @@ import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promis
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
+import { projectFolder } from '../src/home';
 import { MASK } from '../src/secrets/filter';
 import { conversationText, renderHandoff } from '../src/transcript/handoff';
-import { handoffDir, prepareRoot, recordRoot, transcriptsDir } from '../src/transcript/location';
+import { handoffDir, RecordRoot, recordRoot, transcriptsDir } from '../src/transcript/location';
 import { closeFences, RecordMeta, renderTranscript, SessionRecord } from '../src/transcript/record';
 import { claimFile, clock, day, fileStamp, slugify } from '../src/transcript/slug';
 import { RecordFile, writeAtomic } from '../src/transcript/writer';
@@ -72,47 +73,22 @@ test('a taken name gets -2, -3, and the folder is created', async () => {
 
 // ---------- where they go ----------
 
-test('transcripts go to the setting, the focus, the workspace or VS Code storage, in that order', () => {
+test('transcripts go to the folder from the settings, else to the project of the first pin in AutomCode\'s own folder', () => {
   const a = path.join(tmpdir(), 'ws-a');
   const b = path.join(tmpdir(), 'ws-b');
-  const storageDir = path.join(tmpdir(), 'storage');
+  const home = path.join(tmpdir(), 'home');
   const outside = path.join(tmpdir(), 'elsewhere', 'x.ts');
   const fixed = path.join(tmpdir(), 'fixed');
-  const base = { folder: '', pins: [] as string[], roots: [a, b], trusted: true, storageDir };
+  const base = { folder: '', pins: [] as string[], roots: [a, b], home };
+  const own = (project?: string): RecordRoot => ({ dir: projectFolder(home, project), place: 'home' });
   assert.deepEqual(recordRoot({ ...base, folder: fixed, pins: [path.join(b, 'src')] }), { dir: fixed, place: 'setting' });
-  assert.deepEqual(recordRoot({ ...base, pins: [outside, path.join(b, 'src')] }), { dir: path.join(b, '.automcode'), place: 'focus' });
-  assert.deepEqual(recordRoot(base), { dir: path.join(a, '.automcode'), place: 'workspace' });
-  assert.deepEqual(recordRoot({ ...base, pins: [outside] }), { dir: path.join(a, '.automcode'), place: 'workspace' });
-  assert.deepEqual(recordRoot({ ...base, folder: 'relative/dir' }), { dir: path.join(a, '.automcode'), place: 'workspace' });
-  assert.deepEqual(recordRoot({ ...base, trusted: false }), { dir: storageDir, place: 'storage' });
-  assert.deepEqual(recordRoot({ ...base, roots: [] }), { dir: storageDir, place: 'storage' });
-  const root = { dir: path.join(a, '.automcode'), place: 'workspace' as const };
-  assert.equal(transcriptsDir(root), path.join(a, '.automcode', 'transcripts'));
-  assert.equal(handoffDir(root), path.join(a, '.automcode', 'handoff'));
-});
-
-// ---------- keeping them out of git ----------
-
-const exists = (p: string): Promise<boolean> => readFile(p).then(() => true, () => false);
-
-test('a new .automcode folder in a project ignores itself in git; other folders get nothing', async () => {
-  const base = await tempDir();
-  const fresh = path.join(base, 'a', '.automcode');
-  await prepareRoot({ dir: fresh, place: 'workspace' });
-  assert.equal(await readFile(path.join(fresh, '.gitignore'), 'utf8'), '*\n');
-  // deleting the file is how to commit the records: it is not written again
-  await rm(path.join(fresh, '.gitignore'));
-  await prepareRoot({ dir: fresh, place: 'workspace' });
-  assert.equal(await exists(path.join(fresh, '.gitignore')), false);
-  const existing = path.join(base, 'b', '.automcode');
-  await mkdir(existing, { recursive: true });
-  await prepareRoot({ dir: existing, place: 'focus' });
-  assert.equal(await exists(path.join(existing, '.gitignore')), false);
-  for (const place of ['setting', 'storage'] as const) {
-    const dir = path.join(base, place);
-    await prepareRoot({ dir, place });
-    assert.equal(await exists(path.join(dir, '.gitignore')), false, place);
-  }
+  assert.deepEqual(recordRoot({ ...base, pins: [outside, path.join(b, 'src')] }), own(b));
+  assert.deepEqual(recordRoot(base), own(a));
+  assert.deepEqual(recordRoot({ ...base, pins: [outside] }), own(a));
+  assert.deepEqual(recordRoot({ ...base, folder: 'relative/dir' }), own(a));
+  assert.deepEqual(recordRoot({ ...base, roots: [] }), own());
+  assert.equal(transcriptsDir(own(a)), path.join(projectFolder(home, a), 'transcripts'));
+  assert.equal(handoffDir(own(a)), path.join(projectFolder(home, a), 'handoff'));
 });
 
 // ---------- writing ----------

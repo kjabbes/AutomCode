@@ -137,9 +137,6 @@ export const ui = {
   input: (_options: Options): string | undefined => undefined,
   /** the button pressed on a message */
   button: (_message: string, _buttons: string[]): string | undefined => undefined,
-  /** the folder picked in the folder dialog, and how often that dialog opened */
-  folder: undefined as string | undefined,
-  dialogs: 0,
   messages: [] as string[],
   /** commands the extension ran, with their arguments */
   ran: [] as unknown[][],
@@ -159,8 +156,6 @@ export function reset(folder?: string): void {
   ui.pick = () => undefined;
   ui.input = () => undefined;
   ui.button = () => undefined;
-  ui.folder = undefined;
-  ui.dialogs = 0;
   ui.messages = [];
   ui.ran = [];
   workspace.workspaceFolders = folder ? [{ uri: Uri.file(folder), name: path.basename(folder), index: 0 }] : undefined;
@@ -228,9 +223,6 @@ export function webviewView(viewType: string) {
   };
   return { view: { viewType, visible: true, webview, onDidDispose: closed.event }, receive: (m: unknown) => received.fire(m), posted };
 }
-type ContentProvider = { provideTextDocumentContent(uri: Uri): unknown };
-/** the providers of virtual documents, by scheme */
-export const contentProviders = new Map<string, ContentProvider>();
 /** the chat views' providers, by view id */
 export const webviews = new Map<string, { resolveWebviewView(view: unknown): void }>();
 
@@ -244,10 +236,6 @@ export const window = {
   showInformationMessage: message,
   showWarningMessage: message,
   showErrorMessage: message,
-  showOpenDialog: async () => {
-    ui.dialogs++;
-    return ui.folder ? [Uri.file(ui.folder)] : undefined;
-  },
   showTextDocument: async (uri: Uri) => void ui.ran.push(['showTextDocument', uri.fsPath]),
   withProgress: async <T>(_options: unknown, task: () => Promise<T>) => task(),
   createQuickPick: () => {
@@ -270,10 +258,7 @@ export const workspace = {
   getConfiguration,
   asRelativePath: (p: string | Uri) => path.basename(typeof p === 'string' ? p : p.fsPath),
   openTextDocument: async (uri: Uri) => ({ uri }),
-  registerTextDocumentContentProvider: (scheme: string, provider: ContentProvider) => {
-    contentProviders.set(scheme, provider);
-    return new Disposable(() => void contentProviders.delete(scheme));
-  },
+  registerTextDocumentContentProvider: () => new Disposable(),
   onDidChangeConfiguration: events.configuration.event,
   onDidChangeWorkspaceFolders: events.folders.event,
   onDidGrantWorkspaceTrust: events.trusted.event,

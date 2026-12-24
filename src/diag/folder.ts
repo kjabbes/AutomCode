@@ -1,17 +1,14 @@
 import { randomUUID } from 'node:crypto';
-import { realpathSync } from 'node:fs';
-import { chmod, lstat, mkdir, readdir, rm, writeFile } from 'node:fs/promises';
+import { chmod, lstat, readdir, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { canonical, IS_WINDOWS, isInside } from '../context/paths';
+import { makeFolder } from '../home';
 import { slugify } from '../transcript/slug';
 
 const KEEP_DAYS = 7;
 const CHAT_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 
-/** All chat folders are in here. Nothing outside it is ever deleted. */
-const rootIn = (tmp: string): string => path.join(tmp, 'automcode');
-
-/** A real folder, not a link to one, and the user's own: outside Windows the temp folder is shared. */
+/** A real folder, not a link to one, and the user's own: Diag reads in here without asking. */
 async function isOwnFolder(dir: string): Promise<boolean> {
   const st = await lstat(dir).catch(() => undefined);
   return st !== undefined && st.isDirectory() && (IS_WINDOWS || st.uid === process.getuid?.());
@@ -25,27 +22,22 @@ export interface SavedScript {
 }
 
 /**
- * The folder of one chat in the temp folder, `<tmp>/automcode/<chat id>/` (ARCHITECTURE.md, section 11).
- * Diag's scripts run in it, and their output is kept next to them. It is created when it is first needed.
+ * The folder of one chat in `cache/scripts` (home.ts; ARCHITECTURE.md, section 11). Diag's scripts run in
+ * it, and their output is kept next to them. It is created when it is first needed.
  */
 export class ChatFolder {
   readonly dir: string;
   private count = 0;
 
-  constructor(tmp: string) {
-    let real = tmp;
-    try {
-      real = realpathSync.native(tmp); // %TEMP% can hold an 8.3 short name
-    } catch {
-      // create() makes it
-    }
-    this.dir = path.join(rootIn(real), randomUUID());
+  /** `scripts` holds the folders of all chats. */
+  constructor(scripts: string) {
+    this.dir = path.join(scripts, randomUUID());
   }
 
-  /** Creates the folder, again if a cleaner removed it. */
+  /** Creates the folder, again if someone cleaned up the cache. */
   async create(): Promise<void> {
     for (const dir of [path.dirname(this.dir), this.dir]) {
-      await mkdir(dir, { recursive: true, mode: 0o700 });
+      await makeFolder(dir);
       if (!(await isOwnFolder(dir))) throw new Error(`${dir} is a link or belongs to someone else, so AutomCode doesn't use it.`);
       if (!IS_WINDOWS) await chmod(dir, 0o700);
     }
@@ -74,12 +66,11 @@ export class ChatFolder {
   }
 }
 
-/** Deletes the folders of chats older than a week. A link is never followed, and anything else in there stays. */
-export async function pruneChatFolders(tmp: string): Promise<void> {
-  const root = rootIn(tmp);
-  if (!(await isOwnFolder(root))) return;
+/** Deletes the folders of chats older than a week in `scripts`. A link is never followed, and anything else in there stays. */
+export async function pruneChatFolders(scripts: string): Promise<void> {
+  if (!(await isOwnFolder(scripts))) return;
   const cutoff = Date.now() - KEEP_DAYS * 24 * 3600 * 1000;
-  const chats = (await readdir(root)).filter((name) => CHAT_ID.test(name)).map((name) => path.join(root, name));
+  const chats = (await readdir(scripts)).filter((name) => CHAT_ID.test(name)).map((name) => path.join(scripts, name));
   await Promise.all(
     chats.map(async (dir) => {
       if ((await isOwnFolder(dir)) && (await lstat(dir)).mtimeMs < cutoff) await rm(dir, { recursive: true, force: true });

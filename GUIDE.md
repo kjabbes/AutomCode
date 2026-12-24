@@ -39,7 +39,7 @@ This writes `automcode-<version>.vsix` into the folder. `npm run package` fetche
 
 Reload VS Code if it asks. The AutomCode icon (a speech bubble with `< >`) appears in the Activity Bar, and the chat opens in the Secondary Side Bar on the right.
 
-**Update:** install the new `.vsix` the same way; it replaces the old version. From 0.6.0 the extension ID is `visualgate.automcode`: if you have `kjabbes.automcode` (0.5.0 or earlier), uninstall it first, then set your API keys again. Your settings stay. **Uninstall:** in the Extensions view, right-click AutomCode › **Uninstall**. AutomCode's transcripts stay where they were written (see [Records](#6-records-transcripts-handoff-and-context)).
+**Update:** install the new `.vsix` the same way; it replaces the old version. From 0.6.0 the extension ID is `visualgate.automcode`: if you have `kjabbes.automcode` (0.5.0 or earlier), uninstall it first, then set your API keys again. Your settings stay. **Uninstall:** in the Extensions view, right-click AutomCode › **Uninstall**. AutomCode's folder with your transcripts and skills stays; delete it if you don't need them any more (see [Where AutomCode keeps its files](#where-automcode-keeps-its-files)).
 
 ## 3. Connect an LLM server
 The header at the top of the chat always shows the state:
@@ -107,7 +107,7 @@ Choose the mode in the composer's footer before you send, or type it: `/plan add
 | **Build** | Everything: edit, create and delete files, run commands. |
 | **Diag** | Find problems: security issues, overengineering, the cause of a fault on this PC. It changes no file, and runs its checks on this PC after your OK (see [Diag](#diag-find-problems)). |
 
-What a mode may do is fixed in AutomCode, and no text can change it. To read what the model is told in a mode, type `/skills` and click the mode.
+What a mode may do is fixed in AutomCode, and no text can change it. What the model is told in a mode is a text file: type `/skills` and click the mode to read or change it (see [Skills](#skills)).
 
 ### Composer
 The footer has the modes on the left, and **Ⓐ** (Auto) and **Send** on the right.
@@ -148,7 +148,7 @@ Choose **Diag** and name what to look at: a file, a folder, or a fault ("the log
 
 **Single commands** that only read, such as `git status` or `Get-Process`, need no script. They ask in Manual and run by themselves in Auto.
 
-**Where the scripts are.** Each chat keeps its scripts and their outputs in a folder of its own, `automcode/<chat>` in the system's temp folder. AutomCode deletes these folders after seven days.
+**Where the scripts are.** Each chat keeps its scripts and their outputs in a folder of its own, in `cache\scripts` of [AutomCode's folder](#where-automcode-keeps-its-files). They run there, and AutomCode deletes them after seven days.
 
 **Other computers.** AutomCode never connects to them. It writes a script that starts with `# Remote: <host>`: run it there and paste the output back into the chat.
 
@@ -159,14 +159,15 @@ A skill holds instructions for one kind of task. Type **/**, pick the skill and 
 - **It applies to the message that starts with its name.** Its text stays in the chat, so follow-up questions still build on it. The name alone works too: the model then does what the skill says.
 - **It runs in the mode you are in,** with that mode's tools and model. `/diag /windows-service-check …` chooses both at once. A skill can't give the model any rights or approve anything.
 
-**Built-in skills** need no setup:
+**Default skills** need no setup:
 
 | Skill | What it does |
 |---|---|
 | `/windows-service-check` | Finds out why a Windows service stopped or doesn't start. Use it in Diag, which can look at this PC. |
 
 **Your own skills** are folders with a `SKILL.md` file (the [Agent Skills](https://agentskills.io) layout):
-1. Make a folder for your skills, with one folder per skill. In each, a `SKILL.md` starts with frontmatter:
+1. Type `/skills` and click **Open the skills folder**. It is `%LOCALAPPDATA%\.automcode\skills`, and the default skills and the modes are in it too.
+2. Add a folder for your skill, with a `SKILL.md` that starts with frontmatter:
    ```markdown
    ---
    name: pdf-helper
@@ -176,13 +177,16 @@ A skill holds instructions for one kind of task. Type **/**, pick the skill and 
    …
    ```
    The `name` must match the folder name: lowercase letters, digits and hyphens. A complete example is in the [README](README.md#build-your-own-skill).
-2. Type **/** in the chat and pick **Choose a skills folder…**. Or set the folder in your user settings: `"automcode.skills.folder": "C:\\skills"`. It is an absolute path, or one that starts with `~`.
+3. Type **/**. Your skill stands in the menu, without a reload.
 
-Your skills then stand in the menu next to the built-in ones. A skill of yours with the name of a built-in one replaces it.
+**To read or change one,** type `/skills` and click its name. The `SKILL.md` opens in the editor, of a default skill and a mode too, and a change counts from your next message on.
+- **A mode** has two texts in its file: one for a model with tools, one for when it can't use any. What the mode may do stays as it is, whatever you write.
+- **An update** renews the default files you didn't change, and leaves the ones you did.
+- **To get an original back,** delete its folder. AutomCode writes it again.
 
-**To read them,** type `/skills`. It lists the modes, your skills and the built-in ones, and a click on a name opens the text. Your own `SKILL.md` opens as a file you can edit. The modes and the built-in skills open read-only: to change a built-in skill, copy its text into a skill of your own with the same name.
+**If a skill isn't offered,** `/skills` also shows what AutomCode skipped, with the reason. The usual ones: the `name` isn't the folder's name, the `description` is missing, or the skill has the name of a mode or a command, such as `plan` or `compact`.
 
-**If a skill isn't offered,** `/skills` also shows what AutomCode skipped in your folder, with the reason. The usual ones: the `name` isn't the folder's name, the `description` is missing, or the skill has the name of a mode or a command, such as `plan` or `compact`. AutomCode reads the folder each time you type **/**, so a new skill shows up without a reload.
+**A second folder,** for example one you share with others, goes into your user settings: `"automcode.skills.folder": "C:\\skills"`. It is an absolute path, or one that starts with `~`. Of two skills with the same name, the one in this folder counts.
 
 The model can read a skill's other files (for example `references/api.md`) with `read_skill`, but never files that may hold secrets, and it never runs a skill's scripts. With a small context, the text of a skill is shortened to fit.
 
@@ -193,7 +197,7 @@ Every new chat starts in **Manual**: each edit, delete, command and script waits
 - `git push`, `git reset`, installs, deletes, network and system commands (`automcode.auto.deniedCommands`)
 - commands that chain, redirect or use wildcards
 - changes outside the focus
-- files that may hold secrets
+- files that may hold secrets, and AutomCode's own folder with its instructions
 
 ### Changes and Undo
 An edit shows a diff card with **Apply**, **Open diff** and **Reject**. **Open diff** shows it in VS Code's diff editor; saving there never applies anything. Each applied change can be undone step by step with **Undo** on the card, `/undo` or **AutomCode: Undo Last Change**. Undo covers AutomCode's file changes, not what a command did. If a file changes on disk while its card is open, AutomCode doesn't write over it: the model reads the file again.
@@ -205,9 +209,31 @@ Commands run in PowerShell on Windows (`automcode.exec.shell`) and `/bin/sh` els
 Paste a link to a web page, a Markdown or text file, or an API description (an OpenAPI or Swagger JSON file). AutomCode asks once for each new host, reads the link with one GET request, and the model then answers from it. It never calls an API itself. PDFs, images and YAML files aren't read, and pages built with JavaScript show little.
 
 ## 6. Records: transcripts, handoff and context
-- **Transcripts.** Each chat is written to a Markdown file as it goes: the conversation, every tool step, your decisions, a table of the changes and the errors. They go to `.automcode/transcripts/` in the workspace folder, or to `automcode.transcripts.folder`. A new `.automcode/` folder gets its own `.gitignore` with `*`, so git leaves it out; delete that file to commit the records. The transcript button in the header opens the current one.
+- **Transcripts.** Each chat is written to a Markdown file as it goes: the conversation, every tool step, your decisions, a table of the changes and the errors. They go to the project's folder in [AutomCode's own](#where-automcode-keeps-its-files), or to `automcode.transcripts.folder`. The transcript button in the header opens the current one.
 - **Handoff.** The Handoff button or `/handoff` writes a document for the next session: goal, plan, what was done, decisions, open points and next steps. **Use as Context** in its title bar starts a new chat with it pinned.
 - **Context line.** The thin line above the composer shows how full the model's context is. From 70 % a **Compact** link appears; from 85 % AutomCode compacts by itself. Compacting replaces older turns with a summary for the model; the chat and the transcript keep everything. A single long request can't be summarised, so there the older tool results shrink to one line each, and the latest two stay whole.
+
+### Where AutomCode keeps its files
+All its files are in one folder, and none are in your projects. On Windows it is `%LOCALAPPDATA%\.automcode`, that is `C:\Users\<you>\AppData\Local\.automcode`; on macOS and Linux `~/.local/share/.automcode`. To get there, type `/skills`, click **Open the skills folder** and go one folder up.
+
+```text
+.automcode\
+├─ skills\                    for all projects
+│  ├─ ask\ plan\ build\ diag\  the instructions of the modes
+│  ├─ windows-service-check\   a default skill
+│  └─ …                        your own skills
+├─ projects\                  one folder per project
+│  └─ web-3f9a1c\             its name, and a code for its path
+│     ├─ transcripts\
+│     └─ handoff\
+└─ cache\                     you can delete it at any time
+   ├─ scripts\                Diag's scripts and what they printed
+   └─ checkpoints\            copies of changed files, for Undo
+```
+
+- **The cache** can go whenever you like: only Undo for earlier changes is lost. AutomCode cleans it up by itself too, the scripts after seven days, the copies for Undo after 14 days or 20 chats.
+- **Settings and API keys** are not in there. VS Code keeps them.
+- **Transcripts from before** stay where they are, in `.automcode/` in the project, or in VS Code's storage for chats without a folder. AutomCode doesn't look there any more: delete the folder, or move its content into the project's new one.
 
 ## 7. Privacy and safety
 - **No telemetry.** AutomCode has no analytics, crash reporting, update checks or cloud fallback. There is no such code, so there is nothing to switch off.
@@ -233,8 +259,10 @@ The **AutomCode** output channel (**View › Output**, then AutomCode) logs each
 | "Not run: your reply hit the output limit …" | The model wrote more than the server lets it in one reply. It usually retries in parts; a larger output limit in the server's settings helps. |
 | "The regular expression took longer than 2 s on one file" | The model searched with a pattern that backtracks without end. It usually retries with a simpler one. |
 | "… ends in a dot or a space, which Windows drops" | Windows would open a different file than the name says, so AutomCode refuses the path. The model retries with the plain name. |
-| "The skills folder … doesn't exist", "… can't be read" or "… has no usable skill" | Only your own skills are missing; the built-in ones work. The list below the message gives the reason for each folder that was skipped, for example a `name` that isn't the folder's name. The button chooses another folder. |
-| "The built-in skill is used instead of yours, …" | Your skill of that name can't be used, for the reason in the message. Repair its `SKILL.md`, and it replaces the built-in one again. |
+| "The skills folder … doesn't exist", "… can't be read" or "… has no usable skill" | This is the second folder, from `automcode.skills.folder`. Correct the setting or empty it; the skills in AutomCode's own folder work without it. |
+| "AutomCode uses the skill in its own folder instead of yours, …" | The skill of that name in the second folder can't be used, for the reason in the message. Repair its `SKILL.md`, and it counts again. |
+| "The instructions of … in your skills folder can't be used" | The file of that mode is broken, for the reason in the message, so AutomCode takes its own text. Type `/skills` and click the mode to repair it, or delete the file to get the original back. |
+| "Couldn't undo the change to …: its copy from before the change is gone" | The cache was deleted since. Git or VS Code's Timeline may still have the earlier version. |
 | "… changed in the meantime, so nothing was written" | The file changed on disk while its card was open. The model reads it again and makes the change anew. |
 | "Windows didn't run the script: a policy on this PC allows only signed scripts" | The administrator of this PC allows only signed scripts, and AutomCode doesn't work around that. Single commands such as `Get-Service` still work in Diag. |
 | "AutomCode couldn't check the script" | It holds characters that don't show, or loads code from elsewhere, or the check took too long. Outside Windows no script can be checked. Read it before you run it, or ask for a simpler one. |
@@ -259,8 +287,8 @@ All settings start with `automcode.`. The most used:
 | `auto.deniedCommands` | `git push`, `npm install`, … | Commands that always ask. |
 | `exec.shell` | `powershell` | The shell for commands on Windows. |
 | `agent.maxIterations` | `25` | Model calls per request before AutomCode asks whether to go on. |
-| `transcripts.folder` | (empty) | A fixed folder for transcripts and handoff documents. |
-| `skills.folder` | (empty) | Optional: a folder with skills of your own, one folder per skill, next to the built-in ones. An absolute path, or one that starts with `~`. |
+| `transcripts.folder` | (empty) | Another folder for transcripts and handoff documents. |
+| `skills.folder` | (empty) | A second folder with skills, one folder per skill. An absolute path, or one that starts with `~`. |
 | `appearance.theme` | `claude` | The chat's look; `vscode` follows your VS Code theme. |
 | `appearance.font` | `sans` | The font for replies; `serif` is the other choice. |
 | `location` | `secondarySideBar` | Where the chat lives. |

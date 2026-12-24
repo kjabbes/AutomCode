@@ -1,15 +1,16 @@
 import { createHash } from 'node:crypto';
 import { lstat, readdir, readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
+import type { ModeText } from '../agent/prompts';
 import { maskSecrets } from '../secrets/filter';
 import { reservedName } from '../shared/slash';
-import type { SkillFolderState } from '../ui/protocol';
+import { Mode, MODES } from '../ui/protocol';
 
 /**
  * Agent Skills (agentskills.io): one folder per skill, with a SKILL.md that has YAML frontmatter
  * (name, description, optional compatibility) and a Markdown body. Which folders are read is in
  * library.ts. Every other field is ignored, so a skill can't ask for tools or approvals, and its scripts
- * are never run.
+ * are never run. The instructions of a mode are such a file too.
  */
 
 export interface SkillMeta {
@@ -69,8 +70,8 @@ export function parseSkill(text: string): { fields: Record<string, string>; body
   return { fields, body: src.slice(m[0].length) };
 }
 
-/** Reads one skill folder. Returns a reason when it is not a usable skill. */
-export async function loadSkill(dir: string, folderName: string): Promise<SkillMeta | { problem: string }> {
+/** Reads one skill folder. Returns a reason when it is not a usable skill. Only a mode's own folder may have its name. */
+export async function loadSkill(dir: string, folderName: string, mode?: Mode): Promise<SkillMeta | { problem: string }> {
   const file = path.join(dir, 'SKILL.md');
   const st = await lstat(file).catch(() => undefined);
   if (st?.isSymbolicLink()) return { problem: `SKILL.md is ${A_LINK}` };
@@ -87,7 +88,7 @@ export async function loadSkill(dir: string, folderName: string): Promise<SkillM
   if (!NAME.test(name) || name.length > 64) return { problem: `name "${oneLine(name, 80)}" is not lowercase letters, digits and hyphens (max 64)` };
   if (name !== folderName) return { problem: `name "${name}" is not the folder name "${folderName}"` };
   const taken = reservedName(name);
-  if (taken) return { problem: `/${name} is a ${taken} of AutomCode, so the skill needs another name` };
+  if (taken && name !== mode) return { problem: `/${name} is a ${taken} of AutomCode, so the skill needs another name` };
   const description = (parsed.fields.description ?? '').trim();
   if (!description) return { problem: 'no description' };
   const compatibility = parsed.fields.compatibility?.trim() || undefined;
@@ -127,7 +128,10 @@ function skillLines(skills: readonly SkillMeta[], maxChars: number): string[] {
   return lines;
 }
 
-/** What the skills folder holds. */
+/** A skills folder: none is set, it isn't there, it can't be read, or it was read. */
+export type SkillFolderState = 'unset' | 'missing' | 'unreadable' | 'read';
+
+/** What a skills folder holds. */
 export interface SkillScan {
   folder: SkillFolderState;
   /** sorted by name */
@@ -136,8 +140,8 @@ export interface SkillScan {
   problems: string[];
 }
 
-/** Every skill in the folder, and why the other folders in it hold none. */
-export async function scanSkills(folder: string): Promise<SkillScan> {
+/** Every skill in the folder, and why the other folders in it hold none. `modes`: the folder has the modes too, which are no skills. */
+export async function scanSkills(folder: string, modes = false): Promise<SkillScan> {
   if (!folder) return { folder: 'unset', skills: [], problems: [] };
   let entries;
   try {
@@ -156,35 +160,59 @@ export async function scanSkills(folder: string): Promise<SkillScan> {
     // the skills folder is the one the user chose, and a link can lead anywhere
     else if (entry.isSymbolicLink()) problems.push(`${entry.name}: ${A_LINK}`);
     if (!entry.isDirectory()) continue;
-    const loaded = await loadSkill(path.join(folder, entry.name), entry.name).catch(() => ({ problem: "SKILL.md can't be read" }));
-    if ('problem' in loaded) problems.push(`${entry.name}: ${loaded.problem}`);
-    else skills.push(loaded);
+    const mode = modes && MODES.find((m) => m === entry.name);
+    const loaded = await (mode ? readMode(folder, mode) : loadSkill(path.join(folder, entry.name), entry.name)).catch(() => ({ problem: "SKILL.md can't be read" }));
+    if (loaded && 'problem' in loaded) problems.push(`${entry.name}: ${loaded.problem}`);
+    else if (loaded && 'hash' in loaded) skills.push(loaded);
   }
   return { folder: 'read', skills: skills.sort((a, b) => a.name.localeCompare(b.name)), problems: problems.sort((a, b) => a.localeCompare(b)) };
 }
 
-/** Why the user's folder has no skill to use, as a clause; undefined when it has one. */
+/** The two parts of a mode's file. A part that is empty or missing is the same as the other one. */
+function modeText(body: string): ModeText | undefined {
+  const second = /^#+[ \t]+without tools[ \t]*$/im.exec(body);
+  const first = body.slice(0, second?.index).replace(/^\s*#+[ \t]+with tools[ \t]*(?:\n|$)/i, '');
+  const tools = textForModel(first);
+  const none = second ? textForModel(body.slice(second.index + second[0].length)) : '';
+  return tools || none ? { tools: tools || none, none: none || tools } : undefined;
+}
+
+/** A mode's instructions in the skills folder, or why they can't be used. Undefined when it has no file. */
+export async function readMode(folder: string, mode: Mode): Promise<ModeText | { problem: string } | undefined> {
+  const dir = path.join(folder, mode);
+  const file = path.join(dir, 'SKILL.md');
+  if ((await lstat(dir).catch(() => undefined))?.isSymbolicLink()) return { problem: A_LINK };
+  if (!(await lstat(file).catch(() => undefined))) return undefined;
+  const loaded = await loadSkill(dir, mode, mode);
+  if ('problem' in loaded) return loaded;
+  const parsed = parseSkill(await readFile(file, 'utf8'));
+  return ('body' in parsed && modeText(parsed.body)) || { problem: 'no text below the frontmatter' };
+}
+
+/** Why a folder has no skill to use, as a clause; undefined when it has one, or when none is set. */
 export function noSkillsReason(folder: string, scan: SkillScan): string | undefined {
-  if (scan.skills.length > 0) return undefined;
-  if (scan.folder === 'unset') return 'no skills folder is set';
+  if (scan.skills.length > 0 || scan.folder === 'unset') return undefined;
   if (scan.folder === 'missing') return `the skills folder ${folder} doesn't exist`;
   if (scan.folder === 'unreadable') return `the skills folder ${folder} can't be read`;
   return `the skills folder ${folder} has no usable skill`;
 }
 
-/** Text of a file or a folder name as Markdown that shows it as it is, on one line. */
-const plain = (text: string): string => text.replace(/\s+/g, ' ').replace(/[\\`*_[\]<>~|&]/g, '\\$&');
+/** Text of a file, or a path, as Markdown that shows it as it is, on one line. */
+export const plain = (text: string): string => text.replace(/\s+/g, ' ').replace(/[\\`*_[\]<>~|&]/g, '\\$&');
 
 /** The most skipped folders the chat names; the output log has them all. */
 const MAX_SKIPPED = 20;
 
-/** What stands in the skills folder besides usable skills, and why, as Markdown. Undefined when nothing was skipped. */
-export function skippedText(scan: SkillScan): string | undefined {
+/**
+ * What stands in a skills folder besides usable skills, and why, as Markdown. Undefined when nothing was
+ * skipped. `folder` is left out when the text before it names the folder.
+ */
+export function skippedText(folder: string | undefined, scan: SkillScan): string | undefined {
   if (scan.problems.length === 0) return undefined;
   const more = scan.problems.length - MAX_SKIPPED;
   const list = scan.problems.slice(0, MAX_SKIPPED).map((p) => `- ${plain(p)}`);
   if (more > 0) list.push(`- and ${more} more (see the AutomCode output log)`);
-  return `Skipped in your skills folder:\n\n${list.join('\n')}`;
+  return `Skipped ${folder === undefined ? 'there' : `in ${plain(folder)}`}:\n\n${list.join('\n')}`;
 }
 
 /** Escapes the tags in text that is skill text (names, descriptions, bodies). */
@@ -210,12 +238,16 @@ export function catalogText(skills: readonly SkillMeta[], maxChars = Infinity, t
   ].join('\n');
 }
 
-/** The masked body of a skill as the model gets it, capped at `maxChars` (16,000 at most). */
-export function bodyForModel(text: string, maxChars = MAX_BODY): string {
+/** Instructions from a file, masked and capped at `maxChars` (16,000 at most). */
+function textForModel(text: string, maxChars = MAX_BODY): string {
   const masked = maskSecrets(text).text.trim();
   const max = Math.min(MAX_BODY, maxChars);
-  const cut = masked.length > max ? `${masked.slice(0, max)}\n[cut to save space]` : masked;
-  return escapeTags(cut);
+  return masked.length > max ? `${masked.slice(0, max)}\n[cut to save space]` : masked;
+}
+
+/** The body of a skill as the model gets it. It goes into a block of tags, which it must not close. */
+export function bodyForModel(text: string, maxChars = MAX_BODY): string {
+  return escapeTags(textForModel(text, maxChars));
 }
 
 /** A skill as a block in the user message, with its name and hash, so the dedupe check can find it. */

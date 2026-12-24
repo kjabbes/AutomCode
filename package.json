@@ -652,13 +652,13 @@
           "type": "string",
           "default": "",
           "scope": "machine",
-          "markdownDescription": "Optional: a folder with skills of your own, as an absolute path or one starting with `~`. It has one folder per skill, each with a `SKILL.md` (the Agent Skills format). A skill here replaces a built-in one of the same name. Scripts in a skill are never run. Type `/` in the chat to use a skill, and `/skills` to read them."
+          "markdownDescription": "A second folder with skills, for example a shared one: an absolute path, or one starting with `~`. Leave it empty for the skills in AutomCode's own folder, which `/skills` in the chat opens. It has one folder per skill, each with a `SKILL.md` (the Agent Skills format). Of two skills with the same name, the one here counts. Scripts in a skill are never run."
         },
         "automcode.transcripts.folder": {
           "type": "string",
           "default": "",
           "scope": "machine",
-          "markdownDescription": "A fixed folder for transcripts and handoff documents: an absolute path, or one starting with `~`. They go to its `transcripts` and `handoff` subfolders. Empty: the `.automcode` folder of the workspace folder you work in, or VS Code's storage when no trusted folder is open. Secrets are masked in both."
+          "markdownDescription": "A fixed folder for transcripts and handoff documents: an absolute path, or one starting with `~`. They go to its `transcripts` and `handoff` subfolders. Empty: AutomCode's own folder, `%LOCALAPPDATA%\\.automcode` (macOS and Linux: `~/.local/share/.automcode`), with one subfolder per project. Secrets are masked in both."
         }
       }
     }

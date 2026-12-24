@@ -1508,11 +1508,6 @@
 }
 
 /* a row that isn't something to type */
-.slash-cmd.plain {
-  font-family: inherit;
-  font-size: inherit;
-}
-
 .slash-hint {
   flex: 1 1 0;
   min-width: 0;
@@ -1534,6 +1529,7 @@
   flex-direction: column;
   gap: 2px;
   min-width: 0;
+  overflow-wrap: break-word;
 }
 
 .notice-details summary {

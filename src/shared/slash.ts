@@ -3,7 +3,7 @@
  * rows of the menu above the composer. Shared by the webview and the extension host.
  */
 import { MODES } from '../ui/protocol';
-import type { Mode, SkillsInfo } from '../ui/protocol';
+import type { Mode, SkillEntry } from '../ui/protocol';
 
 /** What each mode is for. The menu, the footer's tooltips and /skills show it. */
 export const MODE_HINT: Record<Mode, string> = {
@@ -19,7 +19,7 @@ const COMMANDS = [
   { name: 'compact', hint: 'Summarise older turns to free context', icon: 'compact' },
   { name: 'handoff', hint: 'Write a handoff document', icon: 'handoff' },
   { name: 'new', hint: 'Start a new chat', icon: 'plus' },
-  { name: 'skills', hint: 'Show the modes and skills, and read their instructions', icon: 'book' },
+  { name: 'skills', hint: 'Show the modes and skills, and open their instructions', icon: 'book' },
   { name: 'undo', hint: 'Undo the last change', icon: 'undo' },
 ] as const;
 
@@ -28,12 +28,12 @@ export type Command = { name: (typeof COMMANDS)[number]['name'] } | { name: 'mod
 
 export interface SlashRow {
   group: 'Modes' | 'Commands' | 'Skills';
-  /** "/plan", "/compact", "/windows-service-check", "Choose a skills folder…" */
+  /** "/plan", "/compact", "/windows-service-check" */
   label: string;
   hint: string;
-  icon: (typeof MODE_ICON)[Mode] | (typeof COMMANDS)[number]['icon'] | 'folder';
-  /** run: `text` is sent at once; insert: it goes into the field; folder: the host asks for a skills folder */
-  act: 'run' | 'insert' | 'folder';
+  icon: (typeof MODE_ICON)[Mode] | (typeof COMMANDS)[number]['icon'];
+  /** run: `text` is sent at once; insert: it goes into the field */
+  act: 'run' | 'insert';
   text: string;
 }
 
@@ -82,19 +82,16 @@ export function slashWord(field: string): string | undefined {
  * The menu's rows for what stands in the field, in three groups. Modes and commands match from their
  * start; a skill also matches from any word of its name, those that start with the text first.
  */
-export function slashRows(field: string, skills: SkillsInfo): SlashRow[] {
+export function slashRows(field: string, skills: readonly SkillEntry[]): SlashRow[] {
   const typed = slashWord(field);
   if (typed === undefined) return [];
   // Enter switches the mode; Tab leaves a space behind the name, for the text to send in it
   const rows: SlashRow[] = MODES.filter((m) => m.startsWith(typed)).map((m) => ({ group: 'Modes', label: `/${m}`, hint: MODE_HINT[m], icon: MODE_ICON[m], act: 'run', text: `/${m} ` }));
   for (const c of COMMANDS.filter((x) => x.name.startsWith(typed))) rows.push({ group: 'Commands', label: `/${c.name}`, hint: c.hint, icon: c.icon, act: 'run', text: `/${c.name}` });
 
-  const starts = skills.list.filter((s) => s.name.startsWith(typed));
-  const contains = skills.list.filter((s) => !s.name.startsWith(typed) && s.name.includes(`-${typed}`));
+  const starts = skills.filter((s) => s.name.startsWith(typed));
+  const contains = skills.filter((s) => !s.name.startsWith(typed) && s.name.includes(`-${typed}`));
   for (const s of [...starts, ...contains]) rows.push({ group: 'Skills', label: `/${s.name}`, hint: s.description, icon: 'book', act: 'insert', text: `/${s.name} ` });
-  if (skills.folder === 'unset' && 'skills'.startsWith(typed)) {
-    rows.push({ group: 'Skills', label: 'Choose a skills folder…', hint: 'For skills of your own: one folder per skill, each with a SKILL.md', icon: 'folder', act: 'folder', text: '' });
-  }
   return rows;
 }
 

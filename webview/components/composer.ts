@@ -1,5 +1,5 @@
 import { commandIn, MODE_HINT, rowToSelect, SlashRow, slashRows, slashWord } from '../../src/shared/slash';
-import { Mode, MODE_LABEL, MODES, Pin, SkillsInfo } from '../../src/ui/protocol';
+import { Mode, MODE_LABEL, MODES, Pin, SkillEntry } from '../../src/ui/protocol';
 import { h, setHidden } from '../dom';
 import { icon } from '../icons';
 
@@ -10,7 +10,6 @@ export interface ComposerActions {
   onAuto(auto: boolean): void;
   /** the slash menu opened: the skills are read again */
   onListSkills(): void;
-  onChooseSkillsFolder(): void;
   onDraft(text: string): void;
   onUnpin(path: string): void;
   onOpenPin(path: string): void;
@@ -51,7 +50,7 @@ export class Composer {
   private menuItems: { row: SlashRow; el: HTMLElement }[] = [];
   private menuIndex = -1;
   /** what the menu lists as skills; the host sends it when the menu opens */
-  private skills: SkillsInfo = { folder: 'read', list: [] };
+  private skills: SkillEntry[] = [];
   /** "/" was typed and the menu not closed since: a list of skills that arrives now belongs into it */
   private slashTyping = false;
   private mode: Mode = 'ask';
@@ -125,7 +124,7 @@ export class Composer {
   }
 
   /** The skills for the slash menu. An open menu shows the news and keeps its selection. */
-  setSkills(skills: SkillsInfo): void {
+  setSkills(skills: SkillEntry[]): void {
     this.skills = skills;
     if (this.slashTyping) this.showSlash(false);
   }
@@ -205,7 +204,7 @@ export class Composer {
         'div',
         { class: 'slash-item', role: 'option', id: `slash-${i}`, 'aria-selected': 'false', title: `${row.label}\n${row.hint}` },
         icon(row.icon),
-        h('span', { class: row.act === 'folder' ? 'slash-cmd plain' : 'slash-cmd' }, row.label),
+        h('span', { class: 'slash-cmd' }, row.label),
         h('span', { class: 'slash-hint' }, row.hint),
       );
       // keep the focus in the text field, so the menu doesn't close before the click
@@ -255,7 +254,7 @@ export class Composer {
 
   /**
    * Puts the row's text into the field, with the cursor behind it. `run` sends a mode or a
-   * command right away; a skill waits for the user's request. The row without a skills folder asks for one.
+   * command right away; a skill waits for the user's request.
    */
   private pickSlash(i: number, run = true): void {
     const row = this.menuItems[i]?.row;
@@ -263,8 +262,7 @@ export class Composer {
     this.setDraft(row.text);
     this.input.setSelectionRange(row.text.length, row.text.length);
     this.actions.onDraft(row.text);
-    if (row.act === 'folder') this.actions.onChooseSkillsFolder();
-    else if (row.act === 'run' && run && !this.busy) this.submit();
+    if (row.act === 'run' && run && !this.busy) this.submit();
   }
 
   /** Arrow keys move, Enter chooses, Tab completes and Esc closes. True when the key was the menu's. */
