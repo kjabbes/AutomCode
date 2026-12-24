@@ -1,4 +1,5 @@
 import { IS_WINDOWS } from '../context/paths';
+import { listed, type Place } from '../context/place';
 import { MODE_HINT } from '../shared/slash';
 import { Mode, MODE_LABEL, ToolName } from '../ui/protocol';
 import { toolsFor } from './tools';
@@ -18,6 +19,8 @@ export interface PromptContext {
   text?: ModeText;
   format: ToolFormat;
   tools: readonly ToolName[];
+  /** where the chat works */
+  place?: Place;
   /** trees of the pinned folders, contents of pinned files, or the project tree */
   focus?: string;
   /** the links read in this chat (API outlines and pages), already masked */
@@ -41,14 +44,13 @@ const BASE = [
 
 const WITH_TOOLS = [
   'Work through the tools: read files before you describe or change them, and never invent file contents.',
-  'Paths are relative to the project root.',
   'If the goal, the files or the expected behaviour is unclear, call ask_user instead of guessing.',
 ];
 
 const CHANGE_RULES = [
   'To change a file, read it first, then use replace_in_file with search text copied exactly from the file. Keep each search short but unique.',
   'Use write_file only for new files or complete rewrites, and always write the whole content: never placeholders like "// ... rest unchanged".',
-  'run_command runs one command in the project root, in the shell named in <local_environment>. Run one command per call.',
+  'run_command runs one command per call, in the shell named in <local_environment>.',
 ];
 
 /** Diag: the model examines this PC itself, and other systems through the user. Short, as above. */
@@ -137,6 +139,32 @@ ${text.none}
 `;
 }
 
+/**
+ * Where the model works and how it writes a path. This isn't in the mode's text, which the user can change:
+ * it depends on what is open and pinned, and the tools count on it.
+ */
+export function placeText(place: Place, tools: readonly ToolName[]): string {
+  if (place.projects.length === 0) return 'No folder is open, so there are no project files.';
+  const main = place.name(place.main);
+  const folders = place.folders.map((f) => `${place.show(f)}/`);
+  const several = folders.length > 1;
+  const commands = tools.includes('run_command');
+  const say: string[] = [];
+  if (place.named) {
+    const before = place.worked.filter((w) => !place.projects.includes(w)).map((w) => `${place.name(w)}/`);
+    say.push(`You work in ${several ? 'these folders: ' : 'the folder '}${listed(folders)}. Start every path with the folder's name, for example ${main}/README.md.`);
+    if (commands) say.push(`Commands run in ${main}/${place.projects.length > 1 ? ' unless you name another folder' : ''}.`);
+    if (before.length > 0) say.push(`Earlier, this chat worked in ${listed(before)}.`);
+  } else if (folders.includes('./')) {
+    say.push(`You work in the folder ${main}. Every path is relative to this folder${commands ? ', and commands run in it' : ''}.`);
+  } else {
+    say.push(`You work in ${listed(folders)} of the project ${main}. Every path is relative to ${main}${commands ? ', and commands run there' : ''}.`);
+  }
+  // Diag looks at the whole PC
+  if (!tools.includes('run_diag_script')) say.push(`Stay in ${several ? 'these folders' : 'this folder'} unless the user asks for something outside ${several ? 'them' : 'it'}.`);
+  return say.join(' ');
+}
+
 export function systemPrompt(ctx: PromptContext): string {
   const text = ctx.text ?? defaultModeText(ctx.mode);
   const parts: string[] = [];
@@ -145,11 +173,12 @@ export function systemPrompt(ctx: PromptContext): string {
     if (ctx.toolsOff) parts.push(ctx.toolsOff);
   } else {
     parts.push(text.tools);
-    if (ctx.format === 'text') parts.push(textToolPrompt(ctx.tools));
+    if (ctx.format === 'text') parts.push(textToolPrompt(ctx.tools, ctx.place?.prefixes));
   }
   if (ctx.host) parts.push(ctx.host);
   if (ctx.skills) parts.push(ctx.skills);
   if (ctx.links) parts.push(ctx.links);
+  if (ctx.place && ctx.format !== 'none') parts.push(placeText(ctx.place, ctx.tools));
   if (ctx.focus) parts.push(ctx.focus);
   if (ctx.memory) parts.push(`Project notes (AUTOMCODE.md):\n${ctx.memory}`);
   return parts.join('\n\n');

@@ -1,0 +1,180 @@
+import assert from 'node:assert/strict';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { homedir, tmpdir } from 'node:os';
+import path from 'node:path';
+import { after, before, test } from 'node:test';
+import { placeText } from '../src/agent/prompts';
+import { toolsFor } from '../src/agent/tools';
+import { isEverything, Place } from '../src/context/place';
+
+// Where a chat works, and what a path means there. The folders are real: a path without a folder's name
+// counts where it leads to something.
+
+const WINDOWS = { skip: process.platform !== 'win32' && 'Windows paths' };
+let work = '';
+const at = (rel: string): string => path.join(work, rel);
+before(async () => {
+  work = path.join(await mkdtemp(path.join(tmpdir(), 'automcode-place-')), 'work');
+  for (const rel of ['web/src/app.ts', 'web/README.md', 'blog/src/app.ts', 'blog/post.md', 'shop/web/index.ts', 'shop/blog/own.md', 'other/lib/x.ts', 'beside.md']) {
+    await mkdir(path.dirname(at(rel)), { recursive: true });
+    await writeFile(at(rel), 'x');
+  }
+});
+after(() => rm(path.dirname(work), { recursive: true, force: true }));
+
+/** Pins and workspace folders as paths below `work`; a pin with a dot in its name is a file. */
+const place = (pins: string[], roots: string[], earlier: string[] = []): Place =>
+  new Place({ pins: pins.map((p) => ({ path: at(p), kind: path.basename(p).includes('.') ? 'file' : 'folder' })), roots: roots.map(at), earlier: earlier.map(at), scratch: at('scratch') });
+const rel = (abs: string): string => path.relative(work, abs).split(path.sep).join('/');
+const meant = (p: Place, raw: string, creating = false): string => {
+  const r = p.resolve(raw, creating);
+  return 'abs' in r ? rel(r.abs) : r.problem;
+};
+
+test('pinned folders say where the chat works, pinned files only when there are no others', () => {
+  const cases: [pins: string[], roots: string[], projects: string[], folders: string[]][] = [
+    [[], ['web', 'blog'], ['web', 'blog'], ['web', 'blog']],
+    [['blog'], ['web', 'blog'], ['blog'], ['blog']],
+    [['blog/src'], ['web', 'blog'], ['blog'], ['blog/src']],
+    [['blog/src', 'web'], ['web', 'blog'], ['blog', 'web'], ['blog/src', 'web']],
+    [['web/README.md', 'blog'], ['web', 'blog'], ['blog'], ['blog']],
+    [['blog/post.md'], ['web', 'blog'], ['blog'], ['blog']],
+    // a handoff from elsewhere says nothing about the place
+    [['other/lib/x.ts'], ['web', 'blog'], ['web', 'blog'], ['web', 'blog']],
+    // a pinned folder outside the workspace is a project; one in it is no second one
+    [['other'], ['web'], ['other'], ['other']],
+    [['other/lib', 'other', 'web/src'], ['web'], ['other', 'web'], ['other/lib', 'other', 'web/src']],
+    [['other'], [], ['other'], ['other']],
+    [['beside.md'], [], [], []],
+  ];
+  for (const [pins, roots, projects, folders] of cases) {
+    const p = place(pins, roots);
+    assert.deepEqual([p.projects.map(rel), p.folders.map(rel)], [projects, folders], `${pins} in ${roots}`);
+    assert.equal(rel(p.main), projects[0] ?? 'scratch');
+    assert.deepEqual(p.files.map(rel), pins.filter((x) => x.includes('.')));
+  }
+});
+
+test('with one project, paths are relative to it, and its own name in front counts when it leads somewhere', () => {
+  const p = place(['web/src'], ['web']);
+  assert.equal(p.named, false);
+  for (const raw of ['src/app.ts', './src/app.ts', 'web/src/app.ts', at('web/src/app.ts')]) assert.equal(meant(p, raw), 'web/src/app.ts', raw);
+  assert.equal(meant(p, '.'), 'web');
+  assert.equal(meant(p, 'web'), 'web');
+  assert.equal(meant(p, 'web/src/new.ts', true), 'web/src/new.ts');
+  assert.equal(meant(p, 'web/new.ts', true), 'web/web/new.ts', 'this can be a new folder of that name');
+  assert.equal(meant(p, '../beside.md'), 'beside.md');
+  assert.deepEqual([p.show(at('web')), p.show(at('web/src/app.ts')), p.label(at('web/src'))], ['.', 'src/app.ts', 'src']);
+  assert.equal(p.show(at('beside.md')), at('beside.md').split(path.sep).join('/'), 'in full outside it');
+  assert.deepEqual([p.name(p.main), p.name(at('web/src')), p.title, p.prefixes], ['web', 'web/src', 'web/src/', []]);
+});
+
+test('a path that starts with / or \\ is meant from the project', WINDOWS, () => {
+  const p = place([], ['web']);
+  for (const raw of ['/src/app.ts', '\\src\\app.ts', '/web/src/app.ts']) assert.equal(meant(p, raw), 'web/src/app.ts', raw);
+  assert.equal(meant(place(['web', 'blog'], ['web', 'blog']), '/WEB/src/app.ts'), 'web/src/app.ts');
+});
+
+test('another workspace folder is reached by its name, unless the project has one of that name', () => {
+  const p = place(['web'], ['web', 'blog']);
+  assert.equal(meant(p, 'blog/post.md'), 'blog/post.md');
+  assert.equal(meant(p, 'src/app.ts'), 'web/src/app.ts');
+  assert.deepEqual([p.show(at('blog/post.md')), p.show(at('web/src/app.ts'))], ['blog/post.md', 'src/app.ts']);
+  assert.equal(p.label(at('web/src/app.ts')), 'web/src/app.ts', 'the user sees the name with several folders open');
+
+  const shop = place(['shop'], ['shop', 'blog']);
+  assert.equal(meant(shop, 'blog/own.md'), 'shop/blog/own.md');
+  assert.equal(shop.show(at('blog/post.md')), at('blog/post.md').split(path.sep).join('/'), 'its short name would lead into the project');
+});
+
+test('with several projects, a path starts with the name, or it has to fit only one of them', () => {
+  const p = place(['blog', 'web'], ['web', 'blog']);
+  assert.equal(meant(p, 'web/src/app.ts'), 'web/src/app.ts');
+  assert.equal(meant(p, './blog/src/app.ts'), 'blog/src/app.ts');
+  assert.equal(meant(p, 'post.md'), 'blog/post.md');
+  assert.equal(meant(p, 'src/app.ts'), "src/app.ts is in several folders. Start the path with the folder's name: blog/src/app.ts or web/src/app.ts.");
+  assert.equal(meant(p, 'gone.ts'), "None of your folders has gone.ts. Start the path with the folder's name: blog/gone.ts or web/gone.ts.");
+  assert.equal(meant(p, 'post.md', true), "Start the path with the folder's name: blog/post.md or web/post.md.", 'a new file never lands by chance');
+  assert.deepEqual([p.show(at('blog/post.md')), p.show(at('web')), p.prefixes, p.title], ['blog/post.md', 'web', ['blog', 'web'], 'blog/ and web/']);
+});
+
+test('a chat that moved to another project keeps the names, so its older paths still lead to the first', () => {
+  const p = place(['blog'], ['web', 'blog'], ['web']);
+  assert.deepEqual([p.named, p.projects.map(rel), p.prefixes], [true, ['blog'], ['blog']]);
+  assert.equal(meant(p, 'README.md'), 'web/README.md');
+  assert.match(meant(p, 'src/app.ts'), /^src\/app\.ts is in several folders\./);
+  assert.equal(place(['web'], ['web', 'blog'], ['web']).named, false);
+});
+
+test('two folders of the same name get the folder around them in front', () => {
+  const p = place(['web', 'shop/web'], ['web', 'shop/web', 'blog']);
+  assert.deepEqual(p.prefixes, ['work/web', 'shop/web']);
+  assert.equal(meant(p, 'shop/web/index.ts'), 'shop/web/index.ts');
+  assert.equal(meant(p, 'work/web/README.md'), 'web/README.md');
+  assert.equal(p.show(at('blog/post.md')), 'blog/post.md');
+});
+
+test('a path that is shown always leads back to the same file', () => {
+  const roots = ['web', 'blog', 'shop', 'shop/web'];
+  const files = ['web/src/app.ts', 'web/README.md', 'blog/post.md', 'shop/web/index.ts', 'shop/blog/own.md', 'other/lib/x.ts', 'beside.md', 'web', 'blog/src', 'shop', '.'];
+  for (const pins of [[], ['web'], ['shop'], ['shop/web'], ['other'], ['blog/src', 'shop'], ['blog/post.md']]) {
+    for (const open of [roots, ['shop'], ['web', 'shop/web'], []]) {
+      for (const earlier of [[], ['web'], ['shop/blog']]) {
+        const p = place(pins, open, earlier);
+        for (const f of files) assert.equal(meant(p, p.show(at(f))), rel(at(f)), `${f}, pinned: ${pins}, open: ${open}, before: ${earlier}`);
+      }
+    }
+  }
+});
+
+test('"Add to focus" pins the folder something is in, "Deny" covers it or the whole other project', () => {
+  const p = place(['web/src'], ['web', 'blog']);
+  const beyond = (abs: string, isFolder = false): (string | undefined)[] => {
+    const b = p.beyond(abs, isFolder);
+    return [b.add && rel(b.add), rel(b.deny)];
+  };
+  assert.deepEqual(beyond(at('web/README.md')), ['web', 'web']);
+  assert.deepEqual(beyond(at('blog/src/app.ts')), ['blog/src', 'blog']);
+  assert.deepEqual(beyond(at('blog'), true), ['blog', 'blog']);
+  assert.deepEqual(beyond(at('other/lib/x.ts')), ['other/lib', 'other/lib']);
+  // never a folder around the project, the home folder or a whole drive
+  assert.deepEqual(beyond(at('beside.md')), ['beside.md', 'beside.md']);
+  assert.deepEqual(beyond(work, true), [undefined, '']);
+  for (const wide of [homedir(), path.parse(work).root]) {
+    assert.deepEqual(p.beyond(wide, true), { add: undefined, deny: wide });
+    const file = path.join(wide, 'some.txt');
+    assert.deepEqual(p.beyond(file, false), { add: file, deny: file });
+  }
+});
+
+test('the card names a folder as the Focus view does, and outside the workspace only by its own name', () => {
+  const one = place(['web/src'], ['web']);
+  assert.deepEqual([one.short(at('web')), one.short(at('web/docs')), one.short(at('other/lib')), one.short(at('beside.md'), false)], ['web/', 'docs/', 'lib/', 'beside.md']);
+  const two = place(['web/src'], ['web', 'blog']);
+  assert.deepEqual([two.short(at('web/docs')), two.short(at('blog')), two.short(at('blog/post.md'), false)], ['web/docs/', 'blog/', 'blog/post.md']);
+  const drive = path.parse(work).root;
+  assert.equal(one.short(drive), drive.split(path.sep).join('/'));
+});
+
+test('no path, "." and "/" mean everything the chat works in', () => {
+  for (const raw of [undefined, '', ' ', '.', './', '/', '\\']) assert.equal(isEverything(raw), true, `${raw}`);
+  for (const raw of ['..', 'src', './src', '.env']) assert.equal(isEverything(raw), false, raw);
+});
+
+test('the model is told where it works, and how to write a path there', () => {
+  const build = toolsFor('build');
+  assert.equal(placeText(place([], ['web']), build), 'You work in the folder web. Every path is relative to this folder, and commands run in it. Stay in this folder unless the user asks for something outside it.');
+  assert.equal(placeText(place(['web/src'], ['web', 'blog']), toolsFor('ask')), 'You work in src/ of the project web. Every path is relative to web. Stay in this folder unless the user asks for something outside it.');
+  assert.equal(
+    placeText(place([], ['web', 'blog', 'shop']), build),
+    "You work in these folders: web/, blog/ and shop/. Start every path with the folder's name, for example web/README.md. Commands run in web/ unless you name another folder. Stay in these folders unless the user asks for something outside them.",
+  );
+  assert.equal(
+    placeText(place(['blog'], ['web', 'blog'], ['web']), build),
+    "You work in the folder blog/. Start every path with the folder's name, for example blog/README.md. Commands run in blog/. Earlier, this chat worked in web/. Stay in this folder unless the user asks for something outside it.",
+  );
+  assert.equal(placeText(place([], []), toolsFor('diag')), 'No folder is open, so there are no project files.');
+  assert.doesNotMatch(placeText(place([], ['web']), toolsFor('diag')), /Stay in/, 'Diag looks at the whole PC');
+  // nothing of where the folders are on this PC goes to the server
+  for (const p of [place([], ['web', 'blog']), place(['web/src', 'other'], ['web'])]) assert.doesNotMatch(placeText(p, build), /automcode-place-|:[\\/]/);
+});

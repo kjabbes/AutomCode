@@ -36,7 +36,7 @@ export const TOOL_SPECS: Record<ToolName, ToolSpec> = {
     parameters: {
       type: 'object',
       properties: {
-        path: { type: 'string', description: 'Folder, relative to the project root. Default: the root' },
+        path: { type: 'string', description: 'Folder, relative to the project root. Default: every folder you work in' },
         depth: { type: 'integer', description: 'Levels to show, 1 to 4. Default: 2' },
       },
     },
@@ -48,7 +48,7 @@ export const TOOL_SPECS: Record<ToolName, ToolSpec> = {
       type: 'object',
       properties: {
         query: { type: 'string', description: 'Text to find (case-insensitive), or a regular expression if regex is true' },
-        path: { type: 'string', description: 'Folder or file to search in. Default: the whole focus' },
+        path: { type: 'string', description: 'Folder or file to search in, relative to the project root. Default: every folder you work in' },
         regex: { type: 'boolean', description: 'Treat query as a regular expression' },
       },
       required: ['query'],
@@ -139,6 +139,23 @@ export const TOOL_SPECS: Record<ToolName, ToolSpec> = {
     },
   },
 };
+
+/** The same tool where paths start with a folder's name: its path says so, and run_command takes a folder when there are several. */
+function withNames(spec: ToolSpec, folders: readonly string[]): ToolSpec {
+  const parameters = structuredClone(spec.parameters) as { properties: Record<string, { type: string; description?: string; enum?: string[] }> };
+  const { path } = parameters.properties;
+  const from = "starting with the folder's name";
+  if (path) path.description = path.description?.replace('relative to the project root', from) ?? `File path, ${from}`;
+  if (spec.name === 'run_command' && folders.length > 1) {
+    parameters.properties.folder = { type: 'string', enum: [...folders], description: `The folder to run it in. Default: ${folders[0]}` };
+  }
+  return { ...spec, description: spec.description.replace('the project root', folders.length > 1 ? 'a project folder' : folders[0]), parameters };
+}
+
+/** The tools as the model gets them. `folders`: the names of the projects, when paths start with them (context/place.ts). */
+export function specsFor(names: readonly ToolName[], folders: readonly string[] = []): ToolSpec[] {
+  return names.map((n) => (folders.length > 0 ? withNames(TOOL_SPECS[n], folders) : TOOL_SPECS[n]));
+}
 
 const READ_TOOLS: ToolName[] = ['read_file', 'list_files', 'search_code', 'ask_user', 'read_link', 'read_skill'];
 const BUILD_TOOLS: ToolName[] = [...READ_TOOLS, 'replace_in_file', 'write_file', 'delete_file', 'run_command'];

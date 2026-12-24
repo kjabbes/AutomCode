@@ -193,6 +193,7 @@ test('a file that is gone or damaged says so', async () => {
     whole.slice(0, -20),
     whole.replace('"version":1', '"version":2'),
     whole.replace('"notes":[]', '"notes":{}'),
+    whole.replace('"notes":[]', '"notes":[],"worked":{}'),
     // it names a folder in the cache
     whole.replace(ID, '../../projects'),
   ];

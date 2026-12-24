@@ -42,6 +42,8 @@ export interface SavedChat {
   /** what the model hears with the next message */
   notes: string[];
   pins: string[];
+  /** the projects the chat worked in; missing in older chats */
+  worked?: string[];
   /** the copy for Undo of each change, by its row */
   checkpoints: [string, string][];
   /** the skills the chat called */
@@ -156,7 +158,7 @@ export async function readChat(file: string): Promise<SavedChat> {
   } catch {
     // damaged, as below
   }
-  const whole = chat && CHAT_ID.test(chat.id) && [chat.items, chat.conversation, chat.notes, chat.pins, chat.checkpoints, chat.skills, chat.scripts].every(Array.isArray);
+  const whole = chat && CHAT_ID.test(chat.id) && [chat.items, chat.conversation, chat.notes, chat.pins, chat.worked ?? [], chat.checkpoints, chat.skills, chat.scripts].every(Array.isArray);
   if (!chat || !whole) throw new Error('its file is damaged.');
   return { ...chat, items: chat.items.map(atRest), conversation: withResults(chat.conversation) };
 }

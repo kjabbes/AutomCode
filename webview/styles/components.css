@@ -61,6 +61,17 @@
   color: var(--text);
 }
 
+.btn-ghost:has(> .pin-name) {
+  gap: 0;
+  max-width: 100%;
+  white-space: pre;
+}
+
+.pin-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .btn-primary .svg-icon,
 .btn-ghost .svg-icon {
   --icon-size: 14px;

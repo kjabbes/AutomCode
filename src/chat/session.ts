@@ -3,7 +3,7 @@ import { mkdir, readdir, readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { ConvMessage, ModelReply, runTurn, ToolRun, TurnHost } from '../agent/loop';
 import { ModeText, PromptContext, systemPrompt, ToolFormat } from '../agent/prompts';
-import { TOOL_SPECS, toolsFor } from '../agent/tools';
+import { specsFor, toolsFor } from '../agent/tools';
 import { diagScriptIn, ParsedText, parseTextToolCalls, toTextConversation } from '../agent/toolText';
 import { validateCall } from '../agent/validate';
 import { promptOutline } from '../api/render';
@@ -12,7 +12,8 @@ import { linksIn, MAX_LINKS_PER_MESSAGE } from '../link/read';
 import { pagePromptText } from '../page/page';
 import { compactionCut, SUMMARY_SYSTEM, summaryInput, summaryMessage } from '../context/compact';
 import { COMPARE_SYSTEM, comparison, flaggedIn, FlaggedNote, missingPaths, Note, NOTES_FILE, NOTES_LINES, notesFrom, notesIn } from '../context/notes';
-import { displayPath, Focus, folderLabel, isInside, pinLabel, samePath } from '../context/paths';
+import { Focus, folderLabel, isInside, pinLabel, samePath } from '../context/paths';
+import { Place } from '../context/place';
 import { promptChars, TokenMeter } from '../context/tokens';
 import { isBinaryBuffer, renderTree, walk } from '../context/tree';
 import { ChatFolder } from '../diag/folder';
@@ -34,7 +35,7 @@ import { stripThinking, visibleText } from '../shared/think';
 import { Decision, executeTool, HostHooks, MAX_FILE_BYTES, titleText, ToolEnv, ToolOutcome, toolTitle } from '../tools/execute';
 import { rememberNote } from '../tools/remember';
 import { conversationText, HANDOFF_SYSTEM, renderHandoff } from '../transcript/handoff';
-import { chatsDir, handoffDir, prepareRoot, projectOf, RecordRoot, recordRoot, transcriptsDir } from '../transcript/location';
+import { chatsDir, handoffDir, prepareRoot, RecordRoot, recordRoot, transcriptsDir } from '../transcript/location';
 import { renderTranscript, SessionRecord } from '../transcript/record';
 import { claimFile, fileStamp, slugify } from '../transcript/slug';
 import { RecordFile, writeAtomic } from '../transcript/writer';
@@ -228,6 +229,10 @@ export class ChatSession {
   private readonly pinListeners = new Set<(pins: Pin[]) => void>();
   private _auto = false;
   private pins: string[] = [];
+  /** the projects the model was told about in this chat, so an older path in it still leads there */
+  private worked: string[] = [];
+  /** the folders the user denied since the last message */
+  private denied: string[] = [];
   /** the skills this chat called with /name: the model may read them again */
   private calledSkills = new Set<string>();
   /** the skills the model may use in the current turn */
@@ -264,7 +269,8 @@ export class ChatSession {
   private scratch: ChatFolder;
   /** the scripts that ran in this chat: one that comes back in a code block isn't offered again */
   private ranScripts = new Set<string>();
-  private turnCache?: { focus?: string; memory?: string };
+  /** `key` names the place it was made for */
+  private turnCache?: { key: string; focus?: string; memory?: string };
   /** this chat's transcript: from its first message on */
   private record?: SessionRecord;
   private recordFile?: RecordFile;
@@ -598,10 +604,9 @@ export class ChatSession {
   // ---------- tools on or off ----------
 
   private toolsOffReason(mode: Mode): string | undefined {
-    const ws = this.deps.workspace();
     // Diag examines the PC, which needs no folder
-    if (ws.roots.length === 0 && mode !== 'diag') return "No folder is open, so AutomCode can't read or change files. Open a folder to use the tools.";
-    if (!ws.trusted) return "This workspace isn't trusted, so AutomCode's tools are off. Trust the workspace to let it read and change files.";
+    if (this.place().projects.length === 0 && mode !== 'diag') return "No folder is open, so AutomCode can't read or change files. Open a folder to use the tools, or pin one.";
+    if (!this.deps.workspace().trusted) return "This workspace isn't trusted, so AutomCode's tools are off. Trust the workspace to let it read and change files.";
     return undefined;
   }
 
@@ -814,6 +819,8 @@ export class ChatSession {
     this.conversation = [];
     this.notes = [];
     this.pins = [...this.pins];
+    this.worked = [];
+    this.denied = [];
     this.checkpointOf = new Map();
     this.calledSkills = new Set();
     this.ranScripts = new Set();
@@ -868,17 +875,18 @@ export class ChatSession {
     const checkpoint = this.checkpointOf.get(id);
     // the second click of a double click would find the file "changed", by the first
     if (!item || !checkpoint || item.undo !== 'available' || this.undoing.has(id)) return;
-    const rel = item.path ? displayPath(item.path, this.base()) : 'the file';
+    const place = this.place();
+    const label = item.path ? place.label(item.path) : 'the file';
     const { checkpoints, record } = this; // New chat replaces both
     this.undoing.add(id);
     try {
       if (await checkpoints.changedSince(checkpoint)) {
-        const ok = await this.deps.hooks?.confirm?.(`${rel} changed after this step. Undo anyway? The later changes to it are lost.`, 'Undo anyway');
+        const ok = await this.deps.hooks?.confirm?.(`${label} changed after this step. Undo anyway? The later changes to it are lost.`, 'Undo anyway');
         if (!ok) return;
       }
       await checkpoints.restore(checkpoint);
     } catch (e) {
-      this.notice(`Couldn't undo the change to ${rel}: ${messageOf(e)}`);
+      this.notice(`Couldn't undo the change to ${label}: ${messageOf(e)}`);
       return;
     } finally {
       this.undoing.delete(id);
@@ -891,7 +899,7 @@ export class ChatSession {
     if (!this._items.includes(item)) return; // the model of a new chat knows nothing of the change
     this.update(item);
     // a note was no change of the model, and it gets the file anew with each message
-    if (item.tool !== 'remember') this.notes.push(`The user undid your change to ${rel}; it is back to how it was before that step.`);
+    if (item.tool !== 'remember') this.notes.push(`The user undid your change to ${item.path ? place.show(item.path) : label}; it is back to how it was before that step.`);
   }
 
   async undoLast(): Promise<void> {
@@ -905,13 +913,15 @@ export class ChatSession {
 
   // ---------- focus ----------
 
-  /** Relative paths and commands start in the project of the pins, or without one in this chat's folder in the cache. */
-  private base(): string {
-    return projectOf(this.pins, this.deps.workspace().roots) ?? this.scratch.dir;
+  /** Where the chat works, by the pins it has now. */
+  private place(): Place {
+    return new Place({ pins: this.pinList, roots: this.deps.workspace().roots, earlier: this.worked, scratch: this.scratch.dir });
   }
 
-  private focusRoots(): string[] {
-    return this.pins.length > 0 ? [...this.pins] : this.deps.workspace().roots;
+  /** The same for a tool, with what needs no question there. */
+  private async placeAndFocus(): Promise<Pick<ToolEnv, 'place' | 'focus'>> {
+    const place = this.place();
+    return { place, focus: await Focus.create([...place.folders, ...place.files]) };
   }
 
   get pinList(): Pin[] {
@@ -925,6 +935,7 @@ export class ChatSession {
   private emitPins(): void {
     this.turnCache = undefined;
     this.notifyPins();
+    this.refreshToolsNotes(); // without an open folder, a pinned one turns the tools on
   }
 
   private notifyPins(): void {
@@ -966,29 +977,28 @@ export class ChatSession {
     this.emitPins();
   }
 
-  /** "Add to focus": without pins the focus was every workspace folder, so those become pins first. */
-  private async addToFocus(abs: string): Promise<Focus> {
-    if (this.pins.length === 0) await this.addPins(this.deps.workspace().roots);
-    await this.addPins([abs]);
-    return Focus.create(this.focusRoots());
+  /** "Add to focus" only adds: without a pinned folder the focus was the whole project, so that is pinned first. */
+  private async addToFocus(abs: string): Promise<Pick<ToolEnv, 'place' | 'focus'>> {
+    await this.addPins([...this.place().folders, abs]);
+    return this.placeAndFocus();
   }
 
-  /** "Use as Context" on a transcript or handoff: the file joins the focus, which only grows, as with Add to focus. */
+  /** "Use as Context" on a transcript or handoff. */
   async useAsContext(file: string): Promise<void> {
-    await this.addToFocus(path.resolve(file));
+    await this.addPins([file]);
   }
 
   /** Sizes the pins that have no size yet: after pinning, and once the workspace is trusted. */
   async estimatePins(): Promise<void> {
-    const ws = this.deps.workspace();
+    const { trusted, excludes } = this.deps.workspace();
     // the size of a pinned folder is read from its listing and ignore files: not in an untrusted workspace
-    if (!ws.trusted) return;
+    if (!trusted) return;
     for (const p of this.pins) {
       const info = this.pinInfo.get(p);
       if (!info || info.tokens !== undefined) continue;
       try {
         if (info.kind === 'folder') {
-          const tree = renderTree(await walk(p, { maxDepth: 4, maxEntries: 400, ignoreBase: ws.roots.find((r) => isInside(p, r)) ?? p, excludes: ws.excludes }));
+          const tree = renderTree(await walk(p, { ...PINNED_TREE, ignoreBase: this.place().projectOf(p), excludes }));
           info.tokens = Math.ceil(tree.length / 4);
         } else {
           info.tokens = Math.ceil(Math.min((await stat(p)).size, 400 * 120) / 4);
@@ -1000,57 +1010,29 @@ export class ChatSession {
     this.notifyPins();
   }
 
-  /** What the pins add to the system prompt: trees for folders, content for files, within `maxChars`. */
-  private async focusSummary(maxChars: number): Promise<string | undefined> {
-    const ws = this.deps.workspace();
-    const base = this.base();
+  /** What the pins add to the system prompt, within `maxChars`: what the pinned files say, then the trees of the folders. */
+  private async focusSummary(place: Place, maxChars: number): Promise<string | undefined> {
     let left = maxChars;
-    const parts: string[] = [];
-    const add = (s: string): void => {
-      if (left <= 0) return;
-      const t = s.length > left ? `${s.slice(0, left)}\n[… cut to save space]` : s;
-      parts.push(t);
+    const cut = (text: string): string[] => {
+      if (left <= 0) return [];
+      const t = text.length > left ? `${text.slice(0, left)}\n[… cut to save space]` : text;
       left -= t.length;
+      return [t];
     };
-    if (this.pins.length === 0) {
-      if (ws.roots.length === 0) return 'No folder is open, so there are no project files.';
-      for (const root of ws.roots.slice(0, 3)) {
-        const r = await walk(root, { maxDepth: 2, maxEntries: 150, excludes: ws.excludes });
-        const label = displayPath(root, base);
-        add(renderTree(r, label === '.' ? './' : `${label}/`));
-      }
-      return parts.length ? `Project files (paths are relative to the project root):\n${parts.join('\n')}` : undefined;
+    const files: string[] = [];
+    for (const file of place.files) files.push(...cut(await pinnedFile(file, place.show(file))));
+    const trees: string[] = [];
+    const pinned = this.pinList.some((p) => p.kind === 'folder');
+    for (const folder of pinned ? place.folders : place.folders.slice(0, 3)) {
+      const tree = await walk(folder, { ...(pinned ? PINNED_TREE : { maxDepth: 2, maxEntries: 150 }), ignoreBase: place.projectOf(folder), excludes: this.deps.workspace().excludes });
+      trees.push(...cut(renderTree(tree, `${place.show(folder)}/`)));
     }
-    for (const pin of this.pins) {
-      const rel = displayPath(pin, base);
-      if (this.pinInfo.get(pin)?.kind === 'folder') {
-        const r = await walk(pin, { maxDepth: 4, maxEntries: 400, ignoreBase: ws.roots.find((x) => isInside(pin, x)) ?? pin, excludes: ws.excludes });
-        add(renderTree(r, rel === '.' ? './' : `${rel}/`));
-      } else if (isSensitiveFile(pin)) {
-        add(`${rel} (may contain secrets: read it with read_file, and the user decides)`);
-      } else {
-        const size = (await stat(pin).catch(() => undefined))?.size ?? 0;
-        if (size > MAX_FILE_BYTES) {
-          add(`${rel} (${Math.round(size / 1048576)} MB: too large to read; search_code and read_file can't open it either)`);
-          continue;
-        }
-        const buf = await readFile(pin).catch(() => undefined);
-        if (!buf) continue;
-        if (isBinaryBuffer(buf)) {
-          add(`${rel} (binary file)`);
-          continue;
-        }
-        const lines = toLf(buf.toString('utf8')).split('\n');
-        const shown = maskSecrets(lines.slice(0, 400).join('\n')).text;
-        add(`${rel}:\n\`\`\`\n${shown}\n\`\`\`${lines.length > 400 ? `\n[First 400 of ${lines.length} lines; read_file shows the rest.]` : ''}`);
-      }
-    }
-    return `Focus: the user pinned these. Work inside them; anything else needs the user's OK.\n\n${parts.join('\n\n')}`;
+    return [files.length > 0 && `The user pinned:\n\n${files.join('\n\n')}`, trees.length > 0 && `Project files:\n${trees.join('\n')}`].filter(Boolean).join('\n\n') || undefined;
   }
 
   /** The pins and AUTOMCODE.md for the system prompt, within `room` characters. */
-  private async projectContext(room: number): Promise<{ focus?: string; memory?: string }> {
-    const focus = await this.focusSummary(Math.min(40_000, room));
+  private async projectContext(place: Place, room: number): Promise<{ focus?: string; memory?: string }> {
+    const focus = await this.focusSummary(place, Math.min(40_000, room));
     return { focus, memory: await this.projectMemory(room - (focus?.length ?? 0)) };
   }
 
@@ -1062,13 +1044,10 @@ export class ChatSession {
     return masked.length > maxChars ? `${masked.slice(0, maxChars)}\n[… cut to save space]` : masked;
   }
 
-  /**
-   * Where AUTOMCODE.md can be: the pinned folders, then the project. That is the workspace folder of the first
-   * pin, as for the transcript, or a pinned folder outside the workspace, so no other project's notes count.
-   */
+  /** Where AUTOMCODE.md can be: the pinned folders of the first project, then its root. No other project's notes count. */
   private notesFolders(): string[] {
-    const pinned = this.pins.filter((p) => this.pinInfo.get(p)?.kind === 'folder');
-    return [...pinned, projectOf(this.pins, [...this.deps.workspace().roots, ...pinned]) ?? this.base()];
+    const { folders, main } = this.place();
+    return [...folders.filter((f) => isInside(f, main)), main];
   }
 
   /** The first AUTOMCODE.md of these folders; undefined when there is none. */
@@ -1117,8 +1096,8 @@ export class ChatSession {
 
   /** One note on its row, which names the project when there can be a doubt. True when it was saved. */
   private async addNote(note: string, file: string, signal: AbortSignal): Promise<boolean> {
-    const dir = path.dirname(file);
-    const where = samePath(dir, this.base()) && this.deps.workspace().roots.length === 1 ? '' : ` in ${path.basename(dir) || dir}:`;
+    const dir = this.place().label(path.dirname(file));
+    const where = dir === '.' ? '' : ` in ${dir}:`;
     const item: ToolItem = { kind: 'tool', id: randomUUID(), tool: 'remember', title: `Remember${where} ${titleText(note)}`, state: 'running', path: file };
     if (!this._auto) this.record?.askedFor(item.id); // the command is the OK
     const outcome = await this.runRow(item, 'build', signal, async (env) => {
@@ -1158,13 +1137,14 @@ export class ChatSession {
   /** By plain code: does the model get the new notes, and does the file name something that isn't there? The same finding shows once per chat. */
   private async checkNotes(saved: readonly string[], signal: AbortSignal): Promise<void> {
     const route = this.summaryRoute();
-    const { memory } = await this.projectContext(this.contextRoom(route ? this.contextSizeOf(route) : this.deps.settings().contextWindow));
+    const place = this.place();
+    const { memory } = await this.projectContext(place, this.contextRoom(route ? this.contextSizeOf(route) : this.deps.settings().contextWindow));
     const found = await this.readNotes();
     if (!found || this.gone(signal)) return;
     if (!saved.every((n) => memory?.includes(n))) {
       this.noticeOnce(`${NOTES_FILE} is too long: the model gets only its first ${NOTES_LINES} lines, and less with a small context or large pins. What you just added stands behind that, so shorten the file.`);
     }
-    const missing = await missingPaths(notesIn(maskSecretsKeepingLines(found.text)), [path.dirname(found.file), ...this.deps.workspace().roots]);
+    const missing = await missingPaths(notesIn(maskSecretsKeepingLines(found.text)), [path.dirname(found.file), place.projectOf(found.file) ?? place.main]);
     if (missing.length === 0 || this.gone(signal)) return;
     const details = missing.slice(0, 10).map((m) => `- \`${m.path}\`: ${m.note.text}`).join('\n') + (missing.length > 10 ? `\n- and ${missing.length - 10} more` : '');
     if (this._items.some((i) => i.kind === 'notice' && i.details === details)) return;
@@ -1301,9 +1281,9 @@ export class ChatSession {
     return Math.min(64_000, contextSize);
   }
 
-  private async buildSystemPrompt(mode: Mode, format: ToolFormat, route: Route): Promise<string> {
+  private async buildSystemPrompt(mode: Mode, format: ToolFormat, route: Route, place: Place): Promise<string> {
     let room = this.contextRoom(this.contextSizeOf(route));
-    const ctx: PromptContext = { mode, text: this.modeText, format, tools: this.toolsOf(mode) };
+    const ctx: PromptContext = { mode, text: this.modeText, format, tools: this.toolsOf(mode), place };
     const { shell } = this.deps.settings();
     if (this.hostText?.shell !== shell) this.hostText = { shell, text: hostBlock(shell, findTools()) };
     ctx.host = this.hostText.text;
@@ -1312,7 +1292,8 @@ export class ChatSession {
     if (format === 'none') {
       ctx.toolsOff = this.noteFor(mode, route);
     } else {
-      this.turnCache ??= await this.projectContext(room);
+      const key = [place.named, ...place.folders].join('\n');
+      if (this.turnCache?.key !== key) this.turnCache = { key, ...(await this.projectContext(place, room)) };
       ctx.focus = this.turnCache.focus;
       ctx.memory = this.turnCache.memory;
       room -= (ctx.focus?.length ?? 0) + (ctx.memory?.length ?? 0);
@@ -1379,6 +1360,7 @@ export class ChatSession {
     this.controller = controller;
     this.lastMode = mode;
     this.turnCache = undefined;
+    this.denied = [];
     this.emit({ type: 'busy', busy: true });
     let route: Route | undefined;
     try {
@@ -1505,8 +1487,10 @@ export class ChatSession {
     const s = this.deps.settings();
     const format = this.toolFormat(mode, route);
     const names = this.toolsOf(mode);
-    const system = await this.buildSystemPrompt(mode, format, route);
-    const tools = format === 'native' ? names.map((n) => TOOL_SPECS[n]) : undefined;
+    const place = this.place();
+    if (format !== 'none') this.worked.push(...place.projects.filter((p) => !this.worked.some((w) => samePath(w, p))));
+    const system = await this.buildSystemPrompt(mode, format, route, place);
+    const tools = format === 'native' ? specsFor(names, place.prefixes) : undefined;
     if (mayRetry) await this.compactIfFull(route, system, tools, signal);
     if (signal.aborted) return { status: 'stopped', text: '', calls: [] };
     const history = this.history();
@@ -1607,7 +1591,7 @@ export class ChatSession {
       this.deps.log(why);
       this.remove(item.id);
       this.turnCache = undefined; // the pins and AUTOMCODE.md get the smaller budget too
-      await this.compactIfFull(route, await this.buildSystemPrompt(mode, format, route), tools, signal, true);
+      await this.compactIfFull(route, await this.buildSystemPrompt(mode, format, route, place), tools, signal, true);
       return this.callModel(mode, route, signal, false);
     }
 
@@ -1692,7 +1676,7 @@ export class ChatSession {
       this.add(item);
       return { content: `Error: ${v.error}`, summary: `${call.name} · invalid call`, failed: true, endTurn: false };
     }
-    const { title, path: file } = toolTitle(v.call, this.base());
+    const { title, path: file } = toolTitle(v.call, this.place());
     const item: ToolItem = { kind: 'tool', id: randomUUID(), tool: v.call.name, title, state: 'running', path: file };
     const { ranScripts } = this; // after New chat, the step still belongs to the old one
     const outcome = await this.runRow(item, mode, signal, (env) => executeTool(v.call, env));
@@ -1717,15 +1701,15 @@ export class ChatSession {
     const s = this.deps.settings();
     const ws = this.deps.workspace();
     const { scratch } = this;
+    const where = await this.placeAndFocus();
     // without a project, relative paths and commands start there
-    if (mode === 'diag' && ws.trusted && ws.roots.length === 0) await scratch.create();
+    if (mode === 'diag' && ws.trusted && where.place.projects.length === 0) await scratch.create();
     return {
+      ...where,
       resultChars: this.resultChars(),
-      base: this.base(),
       trusted: ws.trusted,
       skills: this.catalog,
-      workspaceRoots: ws.roots,
-      focus: await Focus.create(this.focusRoots()),
+      denied: this.denied,
       auto: this._auto,
       autoScope: s.autoScope,
       policy: { safe: s.safeCommands, denied: s.deniedCommands },
@@ -2042,9 +2026,14 @@ export class ChatSession {
     return `${w.kind === 'loopback' ? 'Local' : w.kind === 'lan' ? 'LAN' : 'Remote'} (${w.host})`;
   }
 
-  private placeNow(folder = this.deps.settings().transcriptsFolder): RecordRoot {
-    const ws = this.deps.workspace();
-    return recordRoot({ folder, pins: this.pins, roots: ws.roots, home: this.deps.home });
+  /** The project that keeps the chat: a workspace folder, because the history of the window lists only those. */
+  private filedUnder(): string | undefined {
+    const place = this.place();
+    return place.projects.find((p) => place.inWorkspace(p)) ?? this.deps.workspace().roots[0];
+  }
+
+  private recordRootNow(folder = this.deps.settings().transcriptsFolder): RecordRoot {
+    return recordRoot({ folder, project: this.filedUnder(), home: this.deps.home });
   }
 
   /** The first message of a chat starts its transcript and its entry in the history (ARCHITECTURE.md, section 16). */
@@ -2064,14 +2053,14 @@ export class ChatSession {
       record.askedFor(id);
       record.applied(id);
     }
-    const dir = chatsDir(this.deps.home, projectOf(this.pins, this.deps.workspace().roots));
-    this.keepFiles(record, this.placeNow(), makeFolder(dir).then(() => newChatFile(dir)));
+    const dir = chatsDir(this.deps.home, this.filedUnder());
+    this.keepFiles(record, this.recordRootNow(), makeFolder(dir).then(() => newChatFile(dir)));
   }
 
   /** Writes this chat from now on: its entry in the history, and its transcript, a new one unless it has one. */
   private keepFiles(record: SessionRecord, place: RecordRoot, chat: Promise<string>, transcript?: string): void {
     // New chat gets new ones of all these, so what is written later is still this chat
-    const { chatId: id, _items: items, conversation, notes, pins, checkpointOf, calledSkills, ranScripts } = this;
+    const { chatId: id, _items: items, conversation, notes, pins, worked, checkpointOf, calledSkills, ranScripts } = this;
     const log = (m: string): void => this.deps.log(m);
     const stem = `${fileStamp(record.meta.started)}_${record.meta.slug}`;
     const claim = transcript ? mkdir(path.dirname(transcript), { recursive: true }).then(() => transcript) : prepareRoot(place).then(() => claimFile(transcriptsDir(place), stem));
@@ -2079,7 +2068,7 @@ export class ChatSession {
       claim.catch(async (e: unknown) => {
         if (place.place === 'home') throw e;
         // the folder from the settings can't be written to: AutomCode's own does it
-        const fallback = this.placeNow('');
+        const fallback = this.recordRootNow('');
         log(`Couldn't write to ${place.dir} (${messageOf(e)}). The transcript goes to ${fallback.dir} instead.`);
         place = fallback;
         if (this.record === record) this.recordPlace = fallback;
@@ -2093,7 +2082,7 @@ export class ChatSession {
     this.recordFile = file;
     this.chatFile = new RecordFile(
       Promise.all([chat, file.ready]).then(([f]) => f), // it names the transcript
-      () => renderChat({ id, items, conversation, notes, pins, checkpoints: [...checkpointOf], skills: [...calledSkills], scripts: [...ranScripts], record, place, transcript: file.file }),
+      () => renderChat({ id, items, conversation, notes, pins, worked, checkpoints: [...checkpointOf], skills: [...calledSkills], scripts: [...ranScripts], record, place, transcript: file.file }),
       log,
       CHAT_DELAY_MS,
     );
@@ -2162,6 +2151,7 @@ export class ChatSession {
     this._items = chat.items;
     this.conversation = chat.conversation;
     this.notes = chat.notes;
+    this.worked = chat.worked ?? [];
     this.checkpointOf = new Map(chat.checkpoints);
     this.calledSkills = new Set(chat.skills);
     this.ranScripts = new Set(chat.scripts);
@@ -2196,7 +2186,7 @@ export class ChatSession {
     const current = this.recordFile?.file;
     const isCurrent = (f: string): boolean => current !== undefined && samePath(f, current);
     if (this.lastTranscript && !isCurrent(this.lastTranscript) && (await stat(this.lastTranscript).catch(() => undefined))) return this.lastTranscript;
-    const dir = transcriptsDir(this.recordPlace ?? this.placeNow());
+    const dir = transcriptsDir(this.recordPlace ?? this.recordRootNow());
     const names = await readdir(dir).catch(() => [] as string[]);
     const newest = names
       .filter((n) => /^\d{4}-\d{2}-\d{2}_\d{4}_.+\.md$/.test(n))
@@ -2268,6 +2258,22 @@ export class ChatSession {
   }
 }
 
+/** How much of a pinned folder goes into the system prompt. */
+const PINNED_TREE = { maxDepth: 4, maxEntries: 400 };
+
+/** A pinned file for the system prompt: its first 400 lines, or why they aren't there. */
+async function pinnedFile(file: string, rel: string): Promise<string> {
+  if (isSensitiveFile(file)) return `${rel} (may contain secrets: read it with read_file, and the user decides)`;
+  const size = (await stat(file).catch(() => undefined))?.size ?? 0;
+  if (size > MAX_FILE_BYTES) return `${rel} (${Math.round(size / 1048576)} MB: too large to read; search_code and read_file can't open it either)`;
+  const buf = await readFile(file).catch(() => undefined);
+  if (!buf) return `${rel} (can't be read)`;
+  if (isBinaryBuffer(buf)) return `${rel} (binary file)`;
+  const lines = toLf(buf.toString('utf8')).split('\n');
+  const shown = maskSecrets(lines.slice(0, 400).join('\n')).text;
+  return `${rel}:\n\`\`\`\n${shown}\n\`\`\`${lines.length > 400 ? `\n[First 400 of ${lines.length} lines; read_file shows the rest.]` : ''}`;
+}
+
 /** Compaction starts once a request would fill this much of the context. */
 const AUTO_COMPACT = 0.85;
 
@@ -2327,7 +2333,7 @@ function describeDecision(a: Approval, d: Decision): string {
     case 'script':
       return `Script "${oneLine(a.purpose)}" → ${word}`;
     case 'outside':
-      return `Access to ${a.path} → ${word}`;
+      return `Access to ${a.path} → ${d.choice === 'add' && a.add ? `Add ${a.add} to focus` : word}`;
     case 'network':
       return `Read ${a.url} → ${d.choice === 'once' ? 'Read once' : d.choice === 'deny' ? "Don't read" : word}`;
     case 'sensitive':

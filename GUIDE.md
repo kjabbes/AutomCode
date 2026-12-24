@@ -125,7 +125,19 @@ The footer has the modes on the left, and **Ⓐ** (Auto) and **Send** on the rig
 - **Chats from before the history** are only there as transcripts. To go on from one, open it and click **Use as Context** in its title bar.
 
 ### Focus
-The model works inside the **focus**: the files and folders you pin. Pin them with **Add to Chat** in the Explorer or an editor tab, by dropping them on the **Focus** view under the chat, or with **+** in that view's title bar. The model gets a tree of each pinned folder and the text of each pinned file, as much as fits its context. Anything outside the focus needs your OK in a card. Without a workspace folder, only Diag has tools, because it can examine this PC. In a workspace you haven't trusted, AutomCode only chats.
+The **focus** is where AutomCode works without asking you for access:
+- **Nothing pinned:** every folder that is open in VS Code.
+- **A pinned folder:** only that folder. You can pin several, also of different projects or from outside the workspace.
+- **A pinned file** is no limit: the model gets its text with every message, as much as fits its context, and works in the whole project the file is in.
+
+Pin with **Add to Chat** in the Explorer or an editor tab, by dropping on the **Focus** view under the chat, or with **+** in that view's title bar. The model also gets a list of the files in the folders. Without an open or pinned folder, only Diag has tools, because it can examine this PC. In a workspace you haven't trusted, AutomCode only chats.
+
+**Outside the focus** a card asks first and shows the full path:
+- **Allow once** lets this one step through.
+- **Add … to focus** pins the folder the file is in.
+- **Deny** keeps the model out of that folder until your next message. In another project, it keeps it out of the whole project.
+
+**With several folders open,** the chat shows each path with its folder in front, such as `web/src/app.ts`. When the model works in more than one of them, it writes paths like that too, and AutomCode never guesses which project a path means.
 
 **Drag and drop:**
 - **Onto the Focus view**, under the chat: drop files and folders from the Explorer, from editor tabs or from your file manager. This always works. Click a pin to open it, and use × or Delete to unpin it.
@@ -141,7 +153,7 @@ Put an `AUTOMCODE.md` in the project root or in a pinned folder to tell the mode
 3. **Replace** puts the new note in its place. **Keep both** adds the new note and leaves the older one. **Cancel** saves nothing. When the card shows several older notes, untick the ones that should stay.
 
 - **Which file:** the one the model reads, so `AUTOMCODE.md` in a pinned folder comes before the one in the project root. If there is none, AutomCode creates it in the project root. New notes stand below the heading "Remembered".
-- **Several folders open:** the project is the folder with your first pin, or the first folder when nothing is pinned. The row names it: "Remember in web: …".
+- **Several folders open:** the project is the one you pinned first, or the first open folder. The row names it: "Remember in web: …".
 - **Several notes:** write them as a list, one line each with a `-` in front. Each note gets a row of its own, with **Open diff** and **Undo**.
 - **In Auto,** a single older note is replaced without a card, and the chat says which one. Several always ask.
 - **The model can be wrong,** a small one more often than a large one. It only points at older notes, and nothing it writes gets into the file.
@@ -220,7 +232,7 @@ Every new chat starts in **Manual**: each edit, delete, command and script waits
 **Auto**, the **Ⓐ** button next to Send, lets AutomCode apply edits inside the focus and run safe commands by itself, such as `git status` (see `automcode.auto.safeCommands`). Build and test commands such as `npm test` ask in Auto too, because they run the project's own code; add one to `automcode.auto.safeCommands` to let Auto run it. In Diag, Auto also runs scripts that only read (see [Diag](#diag-find-problems)). These always ask, even in Auto:
 - `git push`, `git reset`, installs, deletes, network and system commands (`automcode.auto.deniedCommands`)
 - commands that chain, redirect or use wildcards
-- changes outside the focus
+- changes outside the focus, and every command in a folder outside the workspace
 - more than one older note that `/remember` would replace
 - files that may hold secrets, and AutomCode's own folder with its instructions
 
@@ -228,7 +240,9 @@ Every new chat starts in **Manual**: each edit, delete, command and script waits
 An edit shows a diff card with **Apply**, **Open diff** and **Reject**. **Open diff** shows it in VS Code's diff editor; saving there never applies anything. Each applied change can be undone step by step with **Undo** on the card, `/undo` or **AutomCode: Undo Last Change**. Undo covers AutomCode's file changes, not what a command did. If a file changes on disk while its card is open, AutomCode doesn't write over it: the model reads the file again.
 
 ### Commands
-Commands run in PowerShell on Windows (`automcode.exec.shell`) and `/bin/sh` elsewhere, always in the project: the workspace folder with your first pin, or the first one when nothing is pinned. The card names it. **Stop** ends a command and the processes it started. A command that asks for input gets none, so it needs its answers as arguments.
+Commands run in PowerShell on Windows (`automcode.exec.shell`) and `/bin/sh` elsewhere. They start in the project's root folder, even if you pinned only a part of the project. With several projects in the focus, that is the one you pinned first, or the first open folder, unless the model names another. The card and the row say which.
+
+**Stop** ends a command and the processes it started. A command that asks for input gets none, so it needs its answers as arguments.
 
 ### Links
 Paste a link to a web page, a Markdown or text file, or an API description (an OpenAPI or Swagger JSON file). AutomCode asks once for each new host, reads the link with one GET request, and the model then answers from it. It never calls an API itself. PDFs, images and YAML files aren't read, and pages built with JavaScript show little.

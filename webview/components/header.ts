@@ -115,14 +115,17 @@ export function createHeader(actions: HeaderActions) {
     status.setAttribute('aria-label', `${label.textContent}${model.textContent}. Choose a model.`);
   }
 
-  /** "src/ +1": the focus when something is pinned; hidden while the focus is the whole workspace. */
+  /** "src/ +1": what is pinned; hidden while nothing is. */
   function setPins(pins: Pin[]): void {
     setHidden(focus, pins.length === 0);
     if (pins.length === 0) return;
     focusText.textContent = pins.length > 1 ? `${pins[0].label} +${pins.length - 1}` : pins[0].label;
     const names = pins.map((p) => p.label).join(', ');
-    focus.title = `Focus: ${names}. AutomCode works here without asking for access. Click to change it.`;
-    focus.setAttribute('aria-label', `Focus: ${names}. Change the focus.`);
+    const what = pins.some((p) => p.kind === 'folder')
+      ? `Focus: ${names}. AutomCode works here without asking for access.`
+      : `Pinned: ${names}. The model gets this text with every message. The focus is the whole project.`;
+    focus.title = `${what} Click to change it.`;
+    focus.setAttribute('aria-label', `${what} Change the focus.`);
   }
 
   setPins([]);

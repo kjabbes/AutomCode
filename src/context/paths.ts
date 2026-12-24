@@ -115,7 +115,7 @@ export function pinLabel(abs: string, kind: 'file' | 'folder', roots: readonly s
   return `${roots.length > 1 ? name : ''}${rel}${kind === 'folder' ? '/' : ''}`;
 }
 
-/** A path as the model and the user see it: relative to the project root, with forward slashes. */
+/** A path relative to a folder, with forward slashes, and in full outside it. Where a chat works, Place has the paths. */
 export function displayPath(abs: string, base: string | undefined): string {
   if (base && isInside(abs, base)) {
     const rel = path.relative(base, abs);

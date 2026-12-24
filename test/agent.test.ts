@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { callSignature, ConvMessage, ModelReply, runTurn, ToolRun, TurnHost } from '../src/agent/loop';
 import { announcesWork, looksLikePlan, APPLY_NUDGE, NUDGE, systemPrompt } from '../src/agent/prompts';
-import { CHANGING_TOOLS, TOOL_SPECS, toolsFor } from '../src/agent/tools';
+import { CHANGING_TOOLS, specsFor, TOOL_SPECS, toolsFor } from '../src/agent/tools';
 import { parseTextToolCalls, textToolPrompt, TEXT_TOOL_MARKER, toTextConversation } from '../src/agent/toolText';
 import { normalizeToolName, parseLenient, validateCall } from '../src/agent/validate';
 import type { ToolCall } from '../src/providers/types';
@@ -22,6 +22,22 @@ test('Ask and Plan only get tools that change nothing', () => {
 test('Diag reads, and runs read-only commands and scripts; it never gets a write tool, and only Diag gets the scripts', () => {
   assert.deepEqual([...toolsFor('diag')].sort(), ['ask_user', 'list_files', 'read_file', 'read_link', 'read_skill', 'run_command', 'run_diag_script', 'search_code']);
   for (const mode of ['ask', 'plan', 'build'] as const) assert.ok(!toolsFor(mode).includes('run_diag_script'), mode);
+});
+
+test('where paths start with a folder\'s name, the tools say so, and a command can choose among several folders', () => {
+  const build = toolsFor('build');
+  const before = JSON.stringify(TOOL_SPECS);
+  assert.deepEqual(specsFor(build), build.map((n) => TOOL_SPECS[n]));
+  for (const folders of [['web'], ['web', 'blog']]) {
+    for (const { name, description, parameters } of specsFor(build, folders)) {
+      const { path, folder } = (parameters as { properties: Record<string, { description?: string; enum?: string[] }> }).properties;
+      if (path && name !== 'read_skill') assert.match(path.description ?? '', /, starting with the folder's name/, name);
+      assert.doesNotMatch(JSON.stringify([description, parameters]), /the project root/, name);
+      assert.deepEqual(folder?.enum, name === 'run_command' && folders.length > 1 ? folders : undefined, name);
+    }
+  }
+  assert.equal(JSON.stringify(TOOL_SPECS), before);
+  assert.match(textToolPrompt(build, ['web', 'blog']), /run_command\(command, folder\?\)[\s\S]*"path": "web\/src\/app\.ts"/);
 });
 
 test('read_link is offered in every mode, and it changes nothing', () => {
@@ -90,6 +106,15 @@ test('arguments are repaired: aliases, wrappers and strings', () => {
   assert.deepEqual(edit, { ok: true, call: { name: 'replace_in_file', args: { path: 'a.ts', edits: [{ search: 'x', replace: 'y' }] } } });
   const ask = validateCall('ask_user', { question: 'Which?', options: '- one\n- two' }, toolsFor('ask'));
   assert.deepEqual(ask.ok && ask.call.args, { question: 'Which?', options: ['one', 'two'], recommended: undefined });
+});
+
+test('a command can name its folder, under any of the usual names', () => {
+  const argsOf = (args: object): unknown => {
+    const v = validateCall('run_command', { command: 'npm test', ...args }, toolsFor('build'));
+    return v.ok && v.call.args;
+  };
+  for (const key of ['folder', 'cwd', 'workdir', 'working_directory', 'path']) assert.deepEqual(argsOf({ [key]: 'web' }), { command: 'npm test', folder: 'web' }, key);
+  for (const args of [{}, { cwd: '' }, { folder: ' ' }]) assert.deepEqual(argsOf(args), { command: 'npm test' });
 });
 
 test('invalid calls get an error the model can act on', () => {
