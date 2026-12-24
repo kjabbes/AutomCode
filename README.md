@@ -6,7 +6,9 @@ It works with any chat model. A model without native tool calls gets the tools i
 
 ![On the left, a change waits for your OK. On the right, the menu behind "/" shows the modes, commands and skills.](media/screenshot.png)
 
-**Status:** version 0.7.0. All features below are built and covered by more than 700 tests against a test server. Few real models have been tried so far, among them `google/gemma-4-e4b` in LM Studio. There is no download yet, so you [build the package yourself](#get-started).
+**Status:** the current version is 0.7.0, published on the [VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=visualgate.automcode). All features below are built and covered by more than 700 tests against a test server. Few real models have been tried so far, among them `google/gemma-4-e4b` in LM Studio.
+
+**Not in 0.7.0 yet:** the [chat history](#chat-history), [`/remember`](#project-notes), Diag on other computers, and working in the folder you pin when several are open. They come with the next version ([everything new](CHANGELOG.md#unreleased)). To have them now, [build AutomCode yourself](GUIDE.md#build-it-yourself).
 
 **On this page:** [What it does](#what-it-does) · [Get started](#get-started) · [Modes and commands](#modes-and-commands) · [Skills](#skills) · [Settings](#settings) · [Files](#files) · [Privacy](#privacy) · [Development](#development) · [Documents](#documents)
 
@@ -24,20 +26,17 @@ It works with any chat model. A model without native tool calls gets the tools i
 The [guide](GUIDE.md) explains each of these in detail.
 
 ## Get started
-You need VS Code 1.106 or later, and Node.js 22 or later to build the package.
+You need VS Code 1.106 or later.
 
 **1. Install it**
 
+In the Extensions view of VS Code, search for **AutomCode** and click **Install**. Or run this command:
+
 ```sh
-git clone https://github.com/kjabbes/AutomCode.git
-cd AutomCode
-npm install
-npm run package
+code --install-extension visualgate.automcode
 ```
 
-In the Extensions view, click **…** › **Install from VSIX…** and pick `automcode-0.7.0.vsix`, or run `code --install-extension automcode-0.7.0.vsix`. If you have 0.5.0 or earlier, uninstall it first: the extension ID changed to `visualgate.automcode`.
-
-To update, run `git pull` and `npm install`, build the package again and install it the same way.
+VS Code keeps it up to date. The guide has [more about installing and updating](GUIDE.md#2-install).
 
 **2. Connect a model**
 
@@ -267,11 +266,11 @@ If you uninstall AutomCode, the folder stays. Delete it if you don't need your c
 - **Other computers only after your OK.** For a computer you name in Diag, AutomCode starts your system's own `ssh` or PowerShell remoting. It never asks for a password, and shows you every script first.
 - **Isolated chat view.** The chat page has no network access at all: no CDNs, web fonts or remote scripts.
 
-AutomCode can't answer for what happens outside it. VS Code and other extensions have online features of their own, and so may your LLM server. A command you approve can do whatever your shell can.
+AutomCode can't answer for what happens outside it. VS Code and other extensions have online features of their own, such as updates from the Marketplace, and so may your LLM server. A command you approve can do whatever your shell can.
 
 ## Development
 ### Run it from source
-1. Clone the repository, run `npm install` in it and open the folder in VS Code.
+1. Install Node.js 22 or later. Clone the repository, run `npm install` in it and open the folder in VS Code.
 2. Press **F5** to start **Run AutomCode (mock server)**. It builds the extension, starts a small test server on `127.0.0.1:11434` and opens a second VS Code window with AutomCode in its Secondary Side Bar.
 3. In that window, open a small project (**File › Open Folder**). Without a folder, only Diag has tools. In a workspace you haven't trusted, AutomCode only chats.
 4. Send a message. The test server answers by itself; the words and lines below make it do something particular.
@@ -281,6 +280,8 @@ Two more configurations are in the **Run and Debug** view:
 - **Run AutomCode (two mock servers)** starts a second test server on port 1234 with the models `big-coder:30b` and `mock-planner:14b`. Set `"automcode.models": { "plan": "mock-planner:14b" }` in the test window's workspace settings: Plan then answers from the second server, and the header shows it.
 
 If Ollama already runs on port 11434, the test server doesn't start and AutomCode talks to Ollama.
+
+`npm run package` builds the `.vsix` ([how to install it](GUIDE.md#build-it-yourself)).
 
 <details>
 <summary><b>What you can write to the test server</b></summary>

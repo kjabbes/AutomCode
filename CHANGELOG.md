@@ -1,10 +1,8 @@
 # Changelog
 
 ## Unreleased
-Diag finds out which system it is on before it runs anything, earlier chats can be opened again, `/remember` keeps the project's notes up to date, modes and skills are in one `/` menu, and everything AutomCode writes for itself is in one folder.
+Diag finds out which system it is on before it runs anything, and examines other computers too. Earlier chats can be opened again, `/remember` keeps the project's notes up to date, and with several folders open, the chat works in the ones you pinned.
 
-- **Modes with `/`.** `/ask`, `/plan`, `/build` and `/diag` choose the mode, and a text behind the name is sent in it: `/plan add a login`. The buttons in the footer stay and do the same. Each mode keeps the model that is assigned to it.
-- **One folder.** Skills, transcripts, handoffs, Diag's scripts and the copies for Undo are in `%LOCALAPPDATA%\.automcode` (macOS and Linux: `~/.local/share/.automcode`): `skills` for all projects, `projects` with a folder for each project, and `cache` for what you can delete at any time. None of it goes into a project, the temp folder or VS Code's storage any more.
 - **Chat history.** The clock next to **New chat** lists the project's earlier chats, also after a restart of VS Code. Click one to go on with it: the conversation, what the model knew, the pins and **Undo** are back, and its transcript goes on. The trash can deletes a chat. Chats from before this version are only there as transcripts.
 - **`/remember`** adds a note to the project's `AUTOMCODE.md`, which the model gets with every message. If the file has older notes, the model compares them with the new one, and a card shows each that says the opposite, is out of date or says the same: **Replace**, **Keep both** or **Cancel**. In Auto, a single older note is replaced without a card, and the chat says which one. The chat also lists notes that name files which are gone.
 - **With several folders open, the chat works in the ones you pinned.** Before, paths, commands and the project's notes always belonged to the first folder. With another one pinned, AutomCode looked for your files in the wrong project, asked for access to it, and could change a file of the same name there. Now:
@@ -13,11 +11,6 @@ Diag finds out which system it is on before it runs anything, earlier chats can 
   - The card for something outside the focus shows the full path and where the chat works, and it can pin the whole folder. **Deny** keeps the model out of that folder until your next message. Until then, Diag's scripts ask in Auto too. There is no card any more for a file that doesn't exist.
   - Commands in a folder outside the workspace always ask, even in Auto.
 - **A pinned file is context, not a limit.** The model gets its text and works in the whole project. Only pinned folders narrow the focus. In Auto, AutomCode can therefore also change other files of that project without a card.
-- **Default skills.** `/windows-service-check` works right after the installation, without a setting. Your own skills go into the same folder, and `automcode.skills.folder` can name a second one.
-- **Everything can be read and changed.** `/skills` lists the modes and skills, and a click on a name opens its `SKILL.md`. For a mode, that is what the model is told in it. What a mode may do is not in the file and can't be changed there. An update renews the files you didn't change.
-- **Transcripts from before** stay in `.automcode/` in the project. AutomCode doesn't look there any more.
-- In Auto, a change in AutomCode's own folder always asks. Its copies for Undo count as files that may hold secrets.
-- **No automatic skills any more.** `/skills on`, `/skills off` and their row in the menu are gone, and so is the extra request that let the AI pick. Only `/name` uses a skill.
 - **Diag looks where it is first.** Before its first answer in a chat it finds out the system, its version, the shell and your rights. With your question, the model gets commands that fit, one for each kind of task, for Windows, macOS or Linux. You can change them in the file of the mode: `/skills`, then `diag`.
 - **Diag on other computers.** Name one in your question, and Diag examines it over SSH or PowerShell remoting, with your own login. A card asks before it connects, and every script there asks, in Auto too.
 - **Names are looked up.** A command, a parameter or a property that doesn't exist, such as `Get-WinService`, goes back to the model with the names that do exist, before you get a card. So does a variable that nothing sets. PowerShell shows such a property as empty, so the model used to try again and again.
@@ -26,16 +19,15 @@ Diag finds out which system it is on before it runs anything, earlier chats can 
 - **Diag's answers are easier to read:** first the result, then a short table, the cause and the fix. `/windows-service-check` looks at all services when you name none, and takes the meaning of an exit code from Windows, so the model doesn't make one up.
 - **A call that was cut off no longer ends the chat.** With LM Studio, a tool call that hit the output limit was followed by "The server answered 500", and Retry failed too. The chat now goes on, and the model is told how to make that call shorter. A script that lists values without end is stopped after seconds, not minutes.
 - The title of a step in the chat is whole when there is room for it. It used to lose its last word as soon as the text next to it was cut.
-- The names of the modes are taken: in a second folder, a skill called `ask`, `plan`, `build` or `diag` is skipped, and `/skills` says so.
-- The README has a new structure, with everything about skills in one place, and a new picture.
+- The README has a new structure, with everything about skills in one place, and a new picture. It and the guide show how to install AutomCode from the Marketplace.
 
 ## 0.7.0
-Diag examines this PC by itself, skills are called with `/`, and a model can be assigned to a mode or hidden.
+Diag examines this PC by itself, modes and skills are in one `/` menu, a model can be assigned to a mode or hidden, and everything AutomCode writes for itself is in one folder.
 
 **Diag on this PC**
 - **Diag runs its checks itself.** It writes a script, the card shows all of it with what a check found, and **Run** runs it on this PC. Diag then answers from the output or writes the next script. Nothing has to be copied and pasted, and it works without an open folder too.
 - **In Auto,** a script that only reads runs without a card. PowerShell's own parser takes the script apart, and every part has to be on a fixed list of harmless commands. Everything else asks. The check can miss something; with `automcode.auto.scope` set to `edits`, every script asks.
-- **Scripts and their output** are kept in a folder of the chat, in the system's temp folder, with secrets in the output masked. Diag reads them without asking. They are deleted after seven days.
+- **Scripts and their output** are kept in a folder of the chat, in AutomCode's `cache`, with secrets in the output masked. Diag reads them without asking. They are deleted after seven days.
 - **More single commands** that only read, such as `Get-Service`, `Get-Process` and `Get-WinEvent`, and only for this PC. For another computer, Diag still writes a script that you run there.
 - Many local models write a script into their answer instead of calling the tool. Such a script gets the same check and the same card.
 
@@ -44,11 +36,19 @@ Diag examines this PC by itself, skills are called with `/`, and a model can be 
 - **AutomCode: Manage LLMs** hides models you don't use (`automcode.hiddenModels`) and takes servers off your list. When a mode uses what goes, it asks for a replacement first. Nothing is deleted on the server.
 - Both are also in the list that opens when you click the model in the chat's header.
 
-**Skills**
-- **Skills are called with `/`.** Typing `/` lists them with the commands, and `/my-skill` uses that skill for the message, whether automatic skills are on or off.
-- **`/skills on`** lets the AI pick skills by itself, and **`/skills off`** stops that. `/skills` shows the folder, the skills, and what was skipped and why.
-- The `@` button, the Skills switch and skills that stay for a whole chat are gone. Files are pinned as before.
+**Modes and skills**
+- **Modes with `/`.** `/ask`, `/plan`, `/build` and `/diag` choose the mode, and a text behind the name is sent in it: `/plan add a login`. The buttons in the footer stay and do the same. Each mode keeps the model that is assigned to it.
+- **Skills with `/`.** Typing `/` lists them below the modes and commands, and `/my-skill` uses that skill for the message.
+- **No automatic skills any more.** Only `/name` uses a skill. The `@` button, the Skills switch, skills that stay for a whole chat, and the extra request that let the AI pick are gone. Files are pinned as before.
+- **Default skills.** `/windows-service-check` works right after the installation, without a setting. Your own skills go into the same folder, and `automcode.skills.folder` can name a second one.
+- **Everything can be read and changed.** `/skills` lists the modes and skills, and a click on a name opens its `SKILL.md`. For a mode, that is what the model is told in it. What a mode may do is not in the file and can't be changed there. An update renews the files you didn't change.
+- The names of the modes are taken: in a second folder, a skill called `ask`, `plan`, `build` or `diag` is skipped, and `/skills` says so.
 - The chat says what is wrong with a skills folder: not set, not found, not readable, or without a usable skill. A `SKILL.md` may have comments behind its values.
+
+**One folder**
+- Skills, transcripts, handoffs, Diag's scripts and the copies for Undo are in `%LOCALAPPDATA%\.automcode` (macOS and Linux: `~/.local/share/.automcode`): `skills` for all projects, `projects` with a folder for each project, and `cache` for what you can delete at any time. None of it goes into a project, the temp folder or VS Code's storage any more.
+- **Transcripts from before** stay in `.automcode/` in the project. AutomCode doesn't look there any more.
+- In Auto, a change in AutomCode's own folder always asks. Its copies for Undo count as files that may hold secrets.
 
 **Commands in Build on Windows**
 - **No lost output.** A short table at the end of a command, such as `Get-Service Spooler | Select-Object Status, StartType`, came back as "(no output)". Now it is printed.

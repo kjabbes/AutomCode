@@ -19,27 +19,32 @@ AutomCode is a coding agent for VS Code that runs against an LLM server you cont
   - [Ollama](https://ollama.com), [LM Studio](https://lmstudio.ai) or llama.cpp's `llama-server` on your PC. AutomCode finds them by itself.
   - vLLM or any other server with an OpenAI-compatible API (`/v1/chat/completions`) or an Anthropic Messages API (`/v1/messages`), on your network or over HTTPS.
 - **A chat model.** Any instruction-tuned model works. A model with native tool calls works best; one without them gets the tools in text form (see [Models without tool calls](#models-without-tool-calls)).
-- **To build the `.vsix` yourself:** Node.js 22 or later and git.
+- **Only to [build it yourself](#build-it-yourself):** Node.js 22 or later and git.
 
 ## 2. Install
-AutomCode isn't on the VS Code Marketplace. You install it from a `.vsix` file.
+AutomCode is on the [VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=visualgate.automcode). The current version is 0.7.0.
+- **In VS Code:** open the Extensions view (**Ctrl+Shift+X**), search for **AutomCode** and click **Install**. The extension ID is `visualgate.automcode`.
+- **On the command line:** `code --install-extension visualgate.automcode`
 
-### Build the `.vsix`
+Reload VS Code if it asks. The AutomCode icon (a speech bubble with `< >`) appears in the Activity Bar, and the chat opens in the Secondary Side Bar on the right.
+
+**Update:** VS Code does that by itself. If you still have `kjabbes.automcode` (0.5.0 or earlier), uninstall it first, then set your API keys again. Your settings stay. **Uninstall:** in the Extensions view, right-click AutomCode › **Uninstall**. AutomCode's folder with your transcripts and skills stays; delete it if you don't need them any more (see [Where AutomCode keeps its files](#where-automcode-keeps-its-files)).
+
+### Build it yourself
+The code on GitHub can be ahead of the published version. The [changelog](CHANGELOG.md#unreleased) lists what is new, and this guide describes it already. To use it, build the `.vsix` package:
+
 ```sh
 git clone https://github.com/kjabbes/AutomCode.git
 cd AutomCode
 npm install
 npm run package
 ```
+
 This writes `automcode-<version>.vsix` into the folder. `npm run package` fetches the packaging tool (`@vscode/vsce`, a fixed version) from the npm registry the first time.
 
-### Install it
-- **In VS Code:** open the Extensions view (**Ctrl+Shift+X**), click **…** at the top, choose **Install from VSIX…** and pick the file.
-- **On the command line:** `code --install-extension automcode-<version>.vsix`
+To install it, click **…** at the top of the Extensions view, choose **Install from VSIX…** and pick the file, or run `code --install-extension automcode-<version>.vsix`. It replaces the version you have.
 
-Reload VS Code if it asks. The AutomCode icon (a speech bubble with `< >`) appears in the Activity Bar, and the chat opens in the Secondary Side Bar on the right.
-
-**Update:** install the new `.vsix` the same way; it replaces the old version. From 0.6.0 the extension ID is `visualgate.automcode`: if you have `kjabbes.automcode` (0.5.0 or earlier), uninstall it first, then set your API keys again. Your settings stay. **Uninstall:** in the Extensions view, right-click AutomCode › **Uninstall**. AutomCode's folder with your transcripts and skills stays; delete it if you don't need them any more (see [Where AutomCode keeps its files](#where-automcode-keeps-its-files)).
+To update it, run `git pull` and `npm install`, then build and install it again: VS Code doesn't update an extension that comes from a file. To go back to the published version, uninstall AutomCode and install it from the Marketplace.
 
 ## 3. Connect an LLM server
 The header at the top of the chat always shows the state:
