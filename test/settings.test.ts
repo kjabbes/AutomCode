@@ -27,6 +27,7 @@ test('a fresh install reads the defaults of package.json', () => {
     transcriptsFolder: '',
     skillsFolder: '',
     summaryModel: '',
+    hiddenModels: [],
   });
   assert.deepEqual([readLocation(), readAppearance()], ['secondarySideBar', { look: 'claude', font: 'sans' }]);
 });

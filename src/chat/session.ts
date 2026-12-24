@@ -21,7 +21,7 @@ import { CheckpointStore } from '../edits/checkpoints';
 import { toLf } from '../edits/text';
 import { classifyHost, NetFetch } from '../net/guard';
 import { createProvider, discoverLocal, probeServer } from '../providers/discovery';
-import { allowedHostsFor, planRoutes, readServers, resolveRef, RouteChoice, RoutePlan, ServerConfig, ServerEntry, ServerView } from '../providers/servers';
+import { allowedHostsFor, isHidden, modelsOf, planRoutes, readServers, resolveRef, RouteChoice, RoutePlan, ServerConfig, ServerEntry, ServerView } from '../providers/servers';
 import { ChatMessage, contextOverflow, Endpoint, isNoSystemRoleError, isNoToolsError, ModelInfo, Provider, ToolCall } from '../providers/types';
 import { isSensitiveFile, maskSecrets } from '../secrets/filter';
 import { findTools, hostBlock } from '../host/profile';
@@ -75,6 +75,8 @@ export interface SessionSettings extends ServerConfig {
   skillsFolder: string;
   /** automcode.models.summary: the model or server that writes summaries; empty for the chat's model */
   summaryModel: string;
+  /** automcode.hiddenModels: left out of the pickers, and never chosen automatically */
+  hiddenModels: readonly string[];
 }
 
 export interface WorkspaceInfo {
@@ -109,18 +111,12 @@ export interface SessionDeps {
 }
 
 /** A server as the model picker and the key commands see it. */
-export interface ServerSummary {
-  name: string;
+export interface ServerSummary extends ServerView {
   baseUrl: string;
   host: string;
   kind: EndpointKind;
-  connected: boolean;
   problem?: string;
   needsKey: boolean;
-  models: ModelInfo[];
-  /** the model its entry names */
-  model?: string;
-  listed: boolean;
 }
 
 interface Connection {
@@ -145,8 +141,6 @@ interface Route {
   routed: boolean;
   note?: string;
 }
-
-const viewOf = (x: ServerState): ServerView => ({ name: x.entry.name, connected: Boolean(x.provider), model: x.entry.model, models: x.models, listed: x.listed });
 
 /** Servers found on loopback ports are named by what they are: ollama, lmstudio, ollama-11435. */
 function discoveredEntries(found: Endpoint[]): ServerEntry[] {
@@ -302,18 +296,15 @@ export class ChatSession {
     return this.source;
   }
   get serverList(): ServerSummary[] {
-    return this.servers.map((x) => ({
-      name: x.entry.name,
-      baseUrl: x.entry.baseUrl,
-      host: this.where(x).host,
-      kind: this.where(x).kind,
-      connected: Boolean(x.provider),
-      problem: x.problem,
-      needsKey: x.needsKey,
-      models: [...x.models],
-      model: x.entry.model,
-      listed: x.listed,
-    }));
+    return this.views().map((view, i) => {
+      const x = this.servers[i];
+      return { ...view, baseUrl: x.entry.baseUrl, host: this.where(x).host, kind: this.where(x).kind, problem: x.problem, needsKey: x.needsKey };
+    });
+  }
+  /** The servers as the choice of a model sees them. */
+  private views(): ServerView[] {
+    const hidden = this.deps.settings().hiddenModels;
+    return this.servers.map((x) => ({ name: x.entry.name, connected: Boolean(x.provider), model: x.entry.model, models: x.models, listed: x.listed, hidden }));
   }
   get busy(): boolean {
     return this.controller !== undefined;
@@ -414,7 +405,7 @@ export class ChatSession {
     await this.applyRoutes(seq);
   }
 
-  /** Called when automcode.model or automcode.models changes: chooses the models again. */
+  /** Called when automcode.model, automcode.models or automcode.hiddenModels changes: chooses the models again. */
   async reroute(): Promise<void> {
     await this.searchDone(); // it may have read the settings before the change
     if (this._status.state !== 'connected') return;
@@ -468,7 +459,7 @@ export class ChatSession {
   private async applyRoutes(seq: number): Promise<void> {
     const run = ++this.routeSeq;
     const s = this.deps.settings();
-    const plan = planRoutes(this.servers.map(viewOf), s.model, s.models);
+    const plan = planRoutes(this.views(), s.model, s.models);
     const choices = [plan.default, ...Object.values(plan.modes)].filter((c): c is RouteChoice => c !== undefined);
     for (const c of choices) {
       const provider = this.servers[c.index]?.provider;
@@ -537,6 +528,9 @@ export class ChatSession {
   }
 
   private noModelProblem(connected: ServerState[]): string {
+    if (this.views().some((v) => v.connected && modelsOf(v).some((m) => !m.remote && isHidden(v, m.id)))) {
+      return 'Every model AutomCode could use is hidden. "AutomCode: Manage LLMs" shows one again.';
+    }
     const unlisted = connected.find((x) => !x.listed);
     if (unlisted) {
       const why = (unlisted.problem ?? `${this.where(unlisted).host} didn't send a model list`).replace(/[.!?]?$/, '.');
@@ -1696,7 +1690,7 @@ export class ChatSession {
   private summaryRoute(): Route | undefined {
     const ref = this.deps.settings().summaryModel.trim();
     if (ref) {
-      const r = resolveRef(ref, this.servers.map(viewOf));
+      const r = resolveRef(ref, this.views());
       const server = r.ok ? this.servers[r.index] : undefined;
       if (r.ok && server?.provider) return { server, provider: server.provider, model: r.model, routed: true };
       this.deps.log(`The summary model "${ref}" isn't available${r.ok ? '' : `: ${r.problem}`}. The chat's model writes the summary.`);

@@ -162,9 +162,12 @@ export function reset(folder?: string): void {
   registered.clear();
 }
 
+/** Notes the text with the detail of a modal one, and presses the button the test chooses. */
 async function message(text: string, ...rest: unknown[]): Promise<string | undefined> {
-  ui.messages.push(text);
-  return ui.button(text, rest.filter((r): r is string => typeof r === 'string'));
+  const detail = rest.find(isObject)?.detail;
+  const all = typeof detail === 'string' ? `${text}\n${detail}` : text;
+  ui.messages.push(all);
+  return ui.button(all, rest.filter((r): r is string => typeof r === 'string'));
 }
 
 /** A picker made with createQuickPick: the test accepts or hides it. */

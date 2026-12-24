@@ -106,6 +106,7 @@ function defaults(): SessionSettings {
     transcriptsFolder: '',
     skillsFolder: '',
     summaryModel: '',
+    hiddenModels: [],
   };
 }
 

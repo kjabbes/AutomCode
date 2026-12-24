@@ -17,7 +17,7 @@ import { DiffDocs } from './ui/diffDocs';
 import { byWorkspace, localPaths } from './ui/drops';
 import { FocusTree, NOT_LOCAL } from './ui/focusView';
 import type { Pin } from './ui/protocol';
-import { addServer, clearApiKey, selectModel, ServerCommandDeps, setApiKey } from './ui/serverCommands';
+import { addServer, assignModels, clearApiKey, manageLlms, selectModel, ServerCommandDeps, setApiKey } from './ui/serverCommands';
 import { ChatView } from './ui/view';
 
 /** The session of the window, so deactivate can write the transcript's last steps. */
@@ -210,6 +210,8 @@ export function activate(context: vscode.ExtensionContext): void {
     }),
     vscode.commands.registerCommand('automcode.clearPins', () => session.clearPins()),
     vscode.commands.registerCommand('automcode.selectModel', () => selectModel(servers)),
+    vscode.commands.registerCommand('automcode.assignModels', () => assignModels(servers)),
+    vscode.commands.registerCommand('automcode.manageLlms', () => manageLlms(servers)),
     vscode.commands.registerCommand('automcode.findServer', () => session.findServer()),
     vscode.commands.registerCommand('automcode.addServer', () => addServer(servers)),
     vscode.commands.registerCommand('automcode.setApiKey', () => setApiKey(servers)),
@@ -239,7 +241,7 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.workspace.onDidChangeConfiguration((e) => {
       if (['automcode.servers', 'automcode.server', 'automcode.network'].some((k) => e.affectsConfiguration(k))) {
         void session.findServer();
-      } else if (e.affectsConfiguration('automcode.model') || e.affectsConfiguration('automcode.models')) {
+      } else if (['automcode.model', 'automcode.models', 'automcode.hiddenModels'].some((k) => e.affectsConfiguration(k))) {
         void session.reroute();
       }
       if (e.affectsConfiguration('automcode.appearance')) view.postAppearance();

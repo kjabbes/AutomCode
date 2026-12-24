@@ -42,6 +42,7 @@ export function readSettings(): SessionSettings {
     transcriptsFolder: (c.get<string>('transcripts.folder', '') ?? '').trim(),
     skillsFolder: expandFolder(c.get<string>('skills.folder', '') ?? '') ?? '',
     summaryModel: readSummaryModel(c.get<unknown>('models')),
+    hiddenModels: stringList(c.get('hiddenModels'), []),
   };
 }
 

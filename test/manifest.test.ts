@@ -16,7 +16,7 @@ interface Manifest {
     views: Record<string, { id: string; type?: string; when?: string }[]>;
     viewsContainers: Record<string, { id: string }[]>;
     viewsWelcome?: { view: string; contents: string; when?: string }[];
-    configuration: { properties: Record<string, { default?: unknown; scope?: string; enum?: string[] }> };
+    configuration: { properties: Record<string, { default?: unknown; scope?: string; enum?: string[]; markdownDescription?: string }> };
   };
 }
 
@@ -45,7 +45,7 @@ test('the default command lists in package.json match the code', () => {
 
 test('settings that could widen access are machine-scoped, so a workspace cannot set them', () => {
   // the two folders too: a workspace must not send transcripts somewhere else, nor bring its own skills
-  for (const key of ['servers', 'server.url', 'server.apiStyle', 'network.allowedHosts', 'auto.scope', 'auto.safeCommands', 'auto.deniedCommands', 'exec.shell', 'transcripts.folder', 'skills.folder']) {
+  for (const key of ['servers', 'server.url', 'server.apiStyle', 'network.allowedHosts', 'auto.scope', 'auto.safeCommands', 'auto.deniedCommands', 'exec.shell', 'transcripts.folder', 'skills.folder', 'hiddenModels']) {
     assert.equal(props[`automcode.${key}`]?.scope, 'machine', key);
   }
 });
@@ -70,6 +70,13 @@ test('every contributed command is registered, and every menu entry is a command
     for (const e of entries) assert.ok(commands.includes(e.command), `${menu}: ${e.command}`);
   }
   for (const k of pkg.contributes.keybindings ?? []) assert.ok(commands.includes(k.command), `keybinding: ${k.command}`);
+});
+
+test('the server and model settings lead to the commands that manage them', () => {
+  const commands = pkg.contributes.commands.map((c) => c.command);
+  const linked = (key: string): string[] => [...(props[key]?.markdownDescription ?? '').matchAll(/\]\(command:([\w.]+)\)/g)].map((m) => m[1]);
+  for (const key of ['automcode.servers', 'automcode.models']) assert.deepEqual(linked(key).sort(), ['automcode.assignModels', 'automcode.manageLlms'], key);
+  for (const key of Object.keys(props)) for (const c of linked(key)) assert.ok(commands.includes(c), `${key}: ${c}`);
 });
 
 /** The ID of the view that keeps the Activity Bar icon while the chat is on the right. */

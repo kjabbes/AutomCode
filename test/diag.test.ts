@@ -372,7 +372,7 @@ async function chat(o: ChatOptions = {}) {
   const settings: SessionSettings = {
     servers: [], serverUrl: mock.url, apiStyle: 'auto', model: '', models: {}, contextWindow: 8192, temperature: 0.2, timeoutSec: 30, allowedHosts: [],
     autoScope: 'editsAndSafeCommands', safeCommands: DEFAULT_SAFE_COMMANDS, deniedCommands: DEFAULT_DENIED_COMMANDS, shell: 'powershell', maxIterations: 25,
-    transcriptsFolder: '', skillsFolder: '', summaryModel: '', ...o.settings,
+    transcriptsFolder: '', skillsFolder: '', summaryModel: '', hiddenModels: [], ...o.settings,
   };
   const workspace: WorkspaceInfo = { roots: o.root ? [o.root] : [], trusted: o.trusted ?? true, excludes: [], newFileEol: '\n' };
   const cards: Approval[] = [];

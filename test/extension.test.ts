@@ -103,6 +103,25 @@ test('a changed server is searched for again; a changed model only chooses anew'
   assert.ok(mock.stats.requests - before - asked > asked, 'the search asks the server, the choice hardly does');
 });
 
+test('a model given to Diag and a hidden model reach the header at once', async () => {
+  const { last, run } = await start(await folder({}));
+  const pick = (...labels: string[]): void => {
+    ui.pick = (items) => {
+      const label = labels.shift();
+      return items.find((i) => i.label === label);
+    };
+  };
+  pick('Diag', 'mock-small:3b');
+  await run('automcode.assignModels');
+  await until(() => last('status')?.status.routes?.diag?.model === 'mock-small:3b');
+  assert.deepEqual([last('status')?.status.routes?.diag?.routed, last('status')?.status.routes?.build?.model], [true, 'mock-coder:7b']);
+
+  pick('$(eye-closed) Hide mock-coder:7b', 'Let AutomCode choose');
+  await run('automcode.manageLlms');
+  await until(() => last('status')?.status.model === 'mock-small:3b');
+  assert.deepEqual(config.user['automcode.hiddenModels'], ['mock-coder:7b']);
+});
+
 test('pins get their size once the workspace is trusted', async () => {
   const root = await folder({ 'src/app.ts': 'export {};\n' });
   const { last, run } = await start(root, false);

@@ -20,6 +20,8 @@ export interface ServerConfig {
 
 /** One server AutomCode uses, with the API details worked out from its URL. */
 export interface ServerEntry {
+  /** its place in automcode.servers, which counts the broken entries too; missing for automcode.server.url */
+  index?: number;
   /** unique; names the server in the header, the model picker and automcode.models */
   name: string;
   /** scheme, host, port and any path in front of the API, e.g. https://llm.example.com */
@@ -142,6 +144,7 @@ function fromSettings(raw: readonly unknown[]): ServerList {
     }
     const contextWindow = clampNumber(o.contextWindow, 2048, 1_048_576);
     parsed.push({
+      index: i,
       baseUrl: location.baseUrl,
       apiPrefix: location.apiPrefix,
       apiStyle: style !== 'auto' ? style : (location.style ?? 'auto'),
@@ -235,20 +238,36 @@ export interface ServerView {
   models: readonly ModelInfo[];
   /** false when the server couldn't list its models */
   listed: boolean;
+  /** automcode.hiddenModels: models AutomCode never picks by itself */
+  hidden?: readonly string[];
 }
 
 export type Resolved = { ok: true; index: number; model: string } | { ok: false; problem: string };
 
 const isCloud = (s: ServerView, id: string): boolean => s.models.some((m) => sameModel(m.id, id) && m.remote);
 
+export const isHidden = (s: ServerView, id: string): boolean => s.hidden?.some((h) => sameModel(h, id)) === true;
+
+/** What a server has to offer: the model its entry names comes first when the server doesn't list it. */
+export function modelsOf(s: ServerView): readonly ModelInfo[] {
+  if (!s.model || s.models.some((m) => m.id === s.model)) return s.models;
+  return [{ id: s.model, remote: false, detail: 'set in automcode.servers' }, ...s.models];
+}
+
 /**
  * The model a server uses unless told otherwise: its entry's model, else the first local one it
  * lists that can chat, else the first local one (the guess that a model can't chat may be wrong).
+ * A hidden model counts only if the entry names it.
  */
 export function defaultModelOf(s: ServerView): string | undefined {
   if (s.model && !isCloud(s, s.model)) return s.model;
-  const local = s.models.filter((m) => !m.remote);
+  const local = s.models.filter((m) => !m.remote && !isHidden(s, m.id));
   return (local.find((m) => m.chat !== false) ?? local[0])?.id;
+}
+
+/** The model a server offers when no setting names the server or the model: never a hidden one. */
+function automaticModelOf(s: ServerView): string | undefined {
+  return defaultModelOf(s.model && isHidden(s, s.model) ? { ...s, model: undefined } : s);
 }
 
 /**
@@ -304,13 +323,13 @@ export function planRoutes(servers: readonly ServerView[], defaultRef: string, m
   if (!def) {
     // a server whose model can chat comes first: one that only offers an embedding model would fail every message
     const chats = (s: ServerView): boolean => {
-      const id = defaultModelOf(s);
+      const id = automaticModelOf(s);
       return id !== undefined && (id === s.model || !s.models.some((m) => m.id === id && m.chat === false));
     };
     let index = servers.findIndex((s) => s.connected && chats(s));
-    if (index < 0) index = servers.findIndex((s) => s.connected && defaultModelOf(s));
+    if (index < 0) index = servers.findIndex((s) => s.connected && automaticModelOf(s));
     if (index >= 0) {
-      def = { index, model: defaultModelOf(servers[index]) as string };
+      def = { index, model: automaticModelOf(servers[index]) as string };
       const notes = missing ? [`${missing} AutomCode uses ${where(def)} instead.`] : [];
       if (!chats(servers[index])) notes.push(`${def.model} looks like an embedding model, which can't chat. Load a chat model, or name one in automcode.model.`);
       if (notes.length) def.note = notes.join(' ');

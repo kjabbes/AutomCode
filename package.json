@@ -155,6 +155,16 @@
         "category": "AutomCode"
       },
       {
+        "command": "automcode.assignModels",
+        "title": "Assign Models to Modes",
+        "category": "AutomCode"
+      },
+      {
+        "command": "automcode.manageLlms",
+        "title": "Manage LLMs",
+        "category": "AutomCode"
+      },
+      {
         "command": "automcode.findServer",
         "title": "Find LLM Server",
         "category": "AutomCode"
@@ -396,7 +406,7 @@
             },
             "additionalProperties": false
           },
-          "markdownDescription": "LLM servers to use, in order: the first one's model is the default. One entry is enough, for example `{ \"url\": \"https://llm.example.com/v1/chat/completions\", \"model\": \"my-model\" }`. **AutomCode: Add LLM Server** writes the entry for you.\n\nServers listed here may be contacted without `#automcode.network.allowedHosts#`. Public hosts still need https and show a **Remote** marker. API keys stay in VS Code's secret storage: when a server asks for one, AutomCode offers to store it. While this list is empty, `#automcode.server.url#` is used, or AutomCode searches localhost."
+          "markdownDescription": "LLM servers to use, in order: the first one's model is the default. One entry is enough, for example `{ \"url\": \"https://llm.example.com/v1/chat/completions\", \"model\": \"my-model\" }`. **AutomCode: Add LLM Server** writes the entry for you, [AutomCode: Manage LLMs](command:automcode.manageLlms) removes one, and [AutomCode: Assign Models to Modes](command:automcode.assignModels) gives a mode a model of its own.\n\nServers listed here may be contacted without `#automcode.network.allowedHosts#`. Public hosts still need https and show a **Remote** marker. API keys stay in VS Code's secret storage: when a server asks for one, AutomCode offers to store it. While this list is empty, `#automcode.server.url#` is used, or AutomCode searches localhost."
         },
         "automcode.models": {
           "type": "object",
@@ -424,7 +434,16 @@
             }
           },
           "additionalProperties": false,
-          "markdownDescription": "A model for a mode, instead of the default `#automcode.model#`. Each value is the name of a server in `#automcode.servers#` (its model), or a model name. `{ \"plan\": \"gpu\" }` plans with the server named gpu. A mode whose server isn't connected uses the default and says so. `summary` names the model that writes summaries; without it, the model of the latest request does."
+          "markdownDescription": "A model for a mode, instead of the default `#automcode.model#`. Each value is the name of a server in `#automcode.servers#` (its model), or a model name. `{ \"plan\": \"gpu\" }` plans with the server named gpu. A mode whose server isn't connected uses the default and says so. `summary` names the model that writes summaries; without it, the model of the latest request does.\n\n[AutomCode: Assign Models to Modes](command:automcode.assignModels) writes this for you, and [AutomCode: Manage LLMs](command:automcode.manageLlms) takes models and servers off the lists."
+        },
+        "automcode.hiddenModels": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "scope": "machine",
+          "markdownDescription": "Names of models you don't use. The model pickers leave them out, and AutomCode never chooses one by itself. A hidden model that `#automcode.model#` or `#automcode.models#` names still works. [AutomCode: Manage LLMs](command:automcode.manageLlms) hides models and shows them again; nothing is deleted on the server."
         },
         "automcode.server.url": {
           "type": "string",
