@@ -75,5 +75,5 @@ test('links between the documents lead to a file and a heading that exist', () =
 
 test('the package leaves out the examples, the sources and the tests', () => {
   const ignored = new Set(read('.vscodeignore').split('\n'));
-  for (const line of ['examples/**', 'src/**', 'webview/**', 'test/**', 'out/**', 'scripts/**', 'node_modules/**', 'ARCHITECTURE.md', 'RESEARCH.md']) assert.ok(ignored.has(line), line);
+  for (const line of ['examples/**', 'src/**', 'webview/**', 'test/**', 'out/**', 'scripts/**', 'node_modules/**', 'ARCHITECTURE.md', 'RESEARCH.md', 'media/screenshot.png']) assert.ok(ignored.has(line), line);
 });

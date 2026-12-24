@@ -103,7 +103,8 @@ AutomCode/
 │                             check-network.mjs with lib/network-scan.mjs, icon.mjs (draws media/icon.png)
 ├─ examples/skills/           the default skills, one folder each; the only part of examples/ in the .vsix
 ├─ media/                     automcode.svg (Activity Bar and Secondary Side Bar), icon.png (the extension icon,
-│                             256 px, white on #524932 like the Marketplace header; vsce rejects SVG icons)
+│                             256 px, white on #524932 like the Marketplace header; vsce rejects SVG icons),
+│                             screenshot.png (the README's picture; not in the .vsix)
 └─ .vscode/                   launch.json (F5), tasks.json (watch)
 ```
 
@@ -1441,7 +1442,7 @@ Decided by the user: everything AutomCode writes is in one place, `%LOCALAPPDATA
 - **No dialog for a folder any more:** there is always one, and `/skills` opens it. `automcode.skills.folder` stays for a second one, such as a shared repository.
 
 ## 23. Risks and open points
-- **One real model has been tried** (0.7.0, `google/gemma-4-e4b` in LM Studio, over its OpenAI-compatible API). Ollama's and Anthropic's API styles, larger models and long chats have been tested against the mock server only. `npm run smoke` tries any model on your own server.
+- **Few real models have been tried** (first `google/gemma-4-e4b` in LM Studio, over its OpenAI-compatible API). Ollama's and Anthropic's API styles, larger models and long chats have been tested against the mock server only. `npm run smoke` tries any model on your own server.
 - **Embedding models are recognised by name.** One with an unusual name, on a server that doesn't report a family, can still become the default. `automcode.model` fixes that, and the model picker shows "embedding model" where the guess works.
 - **Commands see names, not files.** Rule 6 of section 12 looks up each argument on disk, but a command can still reach a file by a name it builds at run time, for example through a script it runs. Such commands are not on the safe list, so they ask.
 - **The README's screenshot** is loaded from GitHub when someone opens AutomCode's page in the Extensions view. VS Code does that, not AutomCode; the chat view itself loads nothing.
