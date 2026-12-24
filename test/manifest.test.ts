@@ -270,10 +270,28 @@ test('ARCHITECTURE.md shows the design tokens as they are in tokens.css', () => 
   for (const [token, value] of shown) assert.equal(value, real.get(token), token);
 });
 
-test('the "@" that opened the picker goes once something is picked, a skill as well as a file', () => {
+test('the composer footer holds the modes on the left, Auto and Send on the right, and nothing else', () => {
   const composer = readFileSync('webview/components/composer.ts', 'utf8');
-  assert.match(composer, /setPins\(pins: Pin\[\]\): void \{\s*if \(pins\.length > this\.pinCount\) this\.dropPendingAt\(\);/);
-  assert.match(composer, /setSkillPins\(names: string\[\]\): void \{\s*if \(names\.length > this\.skillChips\.childElementCount\) this\.dropPendingAt\(\);/);
+  assert.match(composer, /class: 'composer-foot' \}, h\('div', \{ class: 'foot-left' \}, modes\), h\('div', \{ class: 'foot-right' \}, this\.autoButton, this\.send\)\)/);
+  // a typed "@" is ordinary text, and skills are called with "/"
+  for (const file of ['webview/components/composer.ts', 'webview/main.ts', 'webview/icons.ts', 'src/ui/view.ts', 'src/ui/protocol.ts']) {
+    assert.doesNotMatch(readFileSync(file, 'utf8'), /pendingAt|pinSkill|skillPins|setSkills'|'@'|\bat: \[/, file);
+  }
+  assert.ok(!cssRules(COMPONENTS_CSS).some((r) => /skills-toggle|foot-left \.icon-btn/.test(r.selector)));
+});
+
+test('the slash menu is a listbox with groups, scrolls when it is long, and keeps the selected row in view', () => {
+  const composer = readFileSync('webview/components/composer.ts', 'utf8');
+  assert.match(composer, /id: 'slash-menu', role: 'listbox'/);
+  assert.match(composer, /class: 'slash-group', role: 'group', 'aria-label': name/);
+  assert.match(composer, /class: 'slash-item', role: 'option', id: `slash-\$\{i\}`/);
+  assert.match(composer, /setAttribute\('aria-activedescendant', `slash-\$\{i\}`\)/);
+  assert.match(composer, /scrollIntoView\(\{ block: 'nearest' \}\)/);
+  const menu = cssRules(COMPONENTS_CSS).find((r) => r.selector === '.slash-menu');
+  assert.match(menu?.body ?? '', /max-height:[\s\S]*overflow-y: auto/);
+  // the rows, and what a command is, come from the module that the chat uses too
+  assert.match(composer, /slashRows\(this\.input\.value, this\.skills\)/);
+  assert.match(composer, /const isCommand = \(text: string\): boolean => commandIn\(text\) !== undefined;/);
 });
 
 test('the welcome offers the last transcript in every state: with the quick actions, or in a row of its own', () => {

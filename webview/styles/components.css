@@ -726,26 +726,9 @@
   --icon-size: 20px;
 }
 
-.skills-toggle {
-  padding: 0 10px;
-  border: 1px solid transparent;
-  border-radius: var(--radius-pill);
-  font-size: var(--text-small);
-  line-height: 24px;
-  color: var(--text-muted);
-  transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease);
-}
-
-.auto-toggle:hover,
-.skills-toggle:hover {
+.auto-toggle:hover {
   background: var(--surface-hover);
   color: var(--text);
-}
-
-.skills-toggle[aria-pressed="true"] {
-  border-color: var(--accent);
-  background: var(--accent-soft);
-  color: var(--accent-text);
 }
 
 .auto-toggle[aria-pressed="true"] {
@@ -783,13 +766,8 @@
 
 /* Keeps the footer on one line in a sidebar of about 300 px. */
 @container (max-width: 330px) {
-  .mode-btn,
-  .skills-toggle {
+  .mode-btn {
     padding: 0 6px;
-  }
-
-  .foot-left .icon-btn {
-    width: 24px;
   }
 }
 
@@ -1475,12 +1453,27 @@
   bottom: calc(100% + var(--space-1));
   left: 0;
   z-index: 10;
+  max-height: min(50vh, 340px);
   padding: var(--space-1);
+  overflow-y: auto;
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-md);
   background: var(--surface-2);
   box-shadow: var(--shadow-raised);
   cursor: default;
+}
+
+.slash-group + .slash-group {
+  margin-top: var(--space-1);
+  padding-top: var(--space-1);
+  border-top: 1px solid var(--border);
+}
+
+.slash-head {
+  padding: 2px var(--space-2);
+  font-size: var(--text-small);
+  font-weight: 500;
+  color: var(--text-muted);
 }
 
 .slash-item {
@@ -1491,6 +1484,7 @@
   padding: 4px var(--space-2);
   border-radius: var(--radius-sm);
   color: var(--text);
+  scroll-margin: 28px 0; /* the group's title comes into view with its first row */
 }
 
 .slash-item[aria-selected="true"] {
@@ -1504,12 +1498,23 @@
 }
 
 .slash-cmd {
-  flex: none;
+  flex: 0 1 auto;
+  max-width: 70%;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
   font-family: var(--font-mono);
   font-size: var(--text-code);
 }
 
+/* a row that isn't something to type */
+.slash-cmd.plain {
+  font-family: inherit;
+  font-size: inherit;
+}
+
 .slash-hint {
+  flex: 1 1 0;
   min-width: 0;
   overflow: hidden;
   white-space: nowrap;
@@ -1537,6 +1542,12 @@
   font-weight: 500;
   color: var(--accent-text);
   cursor: pointer;
+}
+
+/* a button under the text lines up with it */
+.notice-body .text-btn {
+  align-self: flex-start;
+  margin-left: -6px;
 }
 
 /* the summary is Markdown (class md), so the .md rules shape it */

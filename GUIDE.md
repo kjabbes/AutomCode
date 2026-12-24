@@ -104,13 +104,13 @@ Choose the mode in the composer's footer before you send.
 | **Diag** | Find problems: security issues, overengineering, the cause of a fault. It only reads, and runs a fixed list of read-only commands. For a remote system it writes a script for you to run, and you paste the output back. |
 
 ### Composer
-The footer has **@**, the modes and **Skills** on the left, and **Ⓐ** (Auto) and **Send** on the right.
+The footer has the modes on the left, and **Ⓐ** (Auto) and **Send** on the right.
 - **Enter** sends, **Shift+Enter** starts a new line, **Esc** stops a reply.
-- **@** pins a file, a folder or a skill. Type **/** for the commands: `/compact`, `/handoff`, `/new`, `/undo`.
+- **/** in the empty field opens a menu with the commands (`/compact`, `/handoff`, `/new`, `/undo`) and your [skills](#skills). Typing on filters it. The arrow keys and Enter choose, Tab completes and Esc closes it.
 - **Stop** keeps what arrived so far. **Retry** on a failed reply sends the request again.
 
 ### Focus
-The model works inside the **focus**: the files and folders you pin. Pin them with `@`, with **Add to Chat** in the Explorer or an editor tab, or by dropping them on the **Focus** view under the chat. The model gets a tree of each pinned folder and the text of each pinned file, as much as fits its context. Anything outside the focus needs your OK in a card. Without a workspace folder, or in a workspace you haven't trusted, AutomCode only chats.
+The model works inside the **focus**: the files and folders you pin. Pin them with **Add to Chat** in the Explorer or an editor tab, by dropping them on the **Focus** view under the chat, or with **+** in that view's title bar. The model gets a tree of each pinned folder and the text of each pinned file, as much as fits its context. Anything outside the focus needs your OK in a card. Without a workspace folder, or in a workspace you haven't trusted, AutomCode only chats.
 
 ### Project notes: AUTOMCODE.md
 Put an `AUTOMCODE.md` in the project root or in a pinned folder to tell the model what it should always know: the build command, the code style, folders to leave alone. AutomCode adds its first 200 lines to the system prompt of every request, masked like any other file.
@@ -136,11 +136,14 @@ A skill is a folder with a `SKILL.md` file that holds instructions for a kind of
    …
    ```
    The `name` must match the folder name: lowercase letters, digits and hyphens.
-2. Set the folder in your user settings: `"automcode.skills.folder": "C:\\skills"`. It is an absolute path, or one that starts with `~`.
-3. Turn on the **Skills** switch in the composer. It starts off in every window; with no folder set, it asks for one.
-4. Send your message. The model picks the skills that fit, and a notice names them. To use a skill for the whole chat, type **@** and choose it; × on its chip removes it, and so does New chat.
+2. Type **/** in the chat and pick **Choose a skills folder…**. Or set the folder in your user settings: `"automcode.skills.folder": "C:\\skills"`. It is an absolute path, or one that starts with `~`.
+3. Type **/**, pick the skill and write your request behind its name: `/pdf-helper merge the two reports`. A notice names the skill that was used.
 
-If a skill isn't offered, open the **AutomCode** output channel: it names each folder AutomCode can't use, with the reason.
+A skill applies to the message that starts with its name. Its text stays in the chat, so follow-up questions still build on it. The name alone, `/pdf-helper`, works too: the model then does what the skill says.
+
+**Automatic skills:** after `/skills on`, the AI picks the skills that fit each message by itself, and a notice names them. That takes one more short request per message. It starts off in every window, and `/skills off` turns it off again. Calling a skill with **/** works either way.
+
+**If a skill isn't offered,** type `/skills`. It shows the folder, the skills in it, and what AutomCode skipped with the reason. The usual ones: the `name` isn't the folder's name, the `description` is missing, or the skill has the name of a command, such as `compact`. AutomCode reads the folder each time you type **/**, so a new skill shows up without a reload.
 
 The model can read a skill's other files (for example `references/api.md`) with `read_skill`, but never files that may hold secrets, and it never runs a skill's scripts. With a small context, the skill list and skill texts are shortened to fit.
 
@@ -191,7 +194,7 @@ The **AutomCode** output channel (**View › Output**, then AutomCode) logs each
 | "Not run: your reply hit the output limit …" | The model wrote more than the server lets it in one reply. It usually retries in parts; a larger output limit in the server's settings helps. |
 | "The regular expression took longer than 2 s on one file" | The model searched with a pattern that backtracks without end. It usually retries with a simpler one. |
 | "… ends in a dot or a space, which Windows drops" | Windows would open a different file than the name says, so AutomCode refuses the path. The model retries with the plain name. |
-| "Skills are on, but …" | The message says what is missing: no folder is set, the folder doesn't exist, or it has no usable skill. In that case it names the reason for each folder, for example a `name` that isn't the folder's name. The **AutomCode** output channel lists them all. |
+| "Automatic skills are on, but …" | The message says what is missing: the skills folder doesn't exist, can't be read, or has no usable skill. **Show what was skipped** gives the reason for each folder, for example a `name` that isn't the folder's name. The button below it chooses another folder. |
 | "… changed in the meantime, so nothing was written" | The file changed on disk while its card was open. The model reads it again and makes the change anew. |
 | The chat doesn't pin a file you drop on it | Hold **Shift** while you drop, or drop it on the Focus view instead. |
 

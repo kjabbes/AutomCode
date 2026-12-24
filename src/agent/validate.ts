@@ -344,7 +344,8 @@ export function validateCall(rawName: string, rawArgs: unknown, allowed: readonl
       return { ok: true, call: { name: tool, args } };
     }
     case 'read_skill': {
-      const skill = asString(a.name) ?? asString(a.skill);
+      // names are lowercase; a model may write one the way the user calls it, "/pdf-helper"
+      const skill = (asString(a.name) ?? asString(a.skill))?.trim().replace(/^\//, '').toLowerCase();
       const error = required(skill, 'name', tool);
       if (error) return { ok: false, name, error };
       return { ok: true, call: { name: tool, args: { name: skill as string, path: asString(a.path) } } };

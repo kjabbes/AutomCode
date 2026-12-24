@@ -12,6 +12,7 @@ export interface ThreadActions {
   onUndo(id: string): void;
   onOpenDiff(id: string): void;
   onOpenFile(path: string): void;
+  onChooseSkillsFolder(): void;
   /** called after content changed, so the view can keep the bottom in sight */
   onRendered(): void;
 }
@@ -230,16 +231,21 @@ export class Thread {
     }
   }
 
-  /** A notice can carry more, such as the summary that replaced older turns: it opens on click. */
+  /**
+   * A notice can carry more: the summary that replaced older turns opens on click, what /skills lists
+   * shows at once. One about the skills folder offers another one.
+   */
   private renderNotice(node: Node, n: NoticeItem): void {
-    if (!n.details) {
-      node.el.replaceChildren(icon('info'), h('span', null, n.text));
-      return;
+    const parts = [h('span', null, n.text)];
+    if (n.details) {
+      const body = h('div', { class: 'md notice-md' });
+      body.innerHTML = renderMarkdown(n.details);
+      parts.push(n.label ? h('details', { class: 'notice-details' }, h('summary', null, n.label), body) : body);
     }
-    const body = h('div', { class: 'md notice-md' });
-    body.innerHTML = renderMarkdown(n.details);
-    const more = h('details', { class: 'notice-details' }, h('summary', null, 'Show the summary'), body);
-    node.el.replaceChildren(icon('info'), h('div', { class: 'notice-body' }, h('span', null, n.text), more));
+    if (n.action === 'chooseSkillsFolder') {
+      parts.push(h('button', { class: 'text-btn', type: 'button', onclick: () => this.actions.onChooseSkillsFolder() }, 'Choose a skills folder…'));
+    }
+    node.el.replaceChildren(icon('info'), parts.length > 1 ? h('div', { class: 'notice-body' }, ...parts) : parts[0]);
   }
 
   private renderAssistant(node: Node, m: AssistantItem): void {

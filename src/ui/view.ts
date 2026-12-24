@@ -1,6 +1,6 @@
 import * as vscode from 'vscode';
 import type { ChatSession } from '../chat/session';
-import { readAppearance, readSettings } from '../settings';
+import { readAppearance } from '../settings';
 import type { DroppedItems } from '../shared/dropData';
 import { asDroppedItems } from './drops';
 import { renderHtml } from './html';
@@ -15,8 +15,6 @@ export interface ViewActions {
   openDiff(id: string): Promise<void>;
   openFile(path: string): Promise<void>;
   pickFiles(): Promise<void>;
-  /** asks for the skills folder; false when none was chosen */
-  chooseSkillFolder(): Promise<boolean>;
   showFocus(): Promise<void>;
   /** files and folders dropped on the chat, as the webview read them: not yet checked */
   drop(items: DroppedItems): Promise<void>;
@@ -91,12 +89,12 @@ export class ChatView implements vscode.WebviewViewProvider {
           busy: this.session.busy,
           pins: this.session.pinList,
           auto: this.session.auto,
-          skills: this.session.skillsEnabled,
-          skillPins: this.session.skillPinNames,
+          skills: this.session.skillsInfo,
           toolsNotes: this.session.toolsNotes(),
           context: this.session.context,
           records: this.session.records,
         } satisfies HostToView);
+        void this.session.listSkills();
         break;
       case 'send':
         if (typeof m.text === 'string') void this.session.send(m.text, asMode(m.mode));
@@ -149,11 +147,11 @@ export class ChatView implements vscode.WebviewViewProvider {
       case 'setAuto':
         this.session.setAuto(m.auto === true);
         break;
-      case 'setSkills':
-        void this.setSkills(m.on === true);
+      case 'listSkills':
+        void this.session.listSkills();
         break;
-      case 'unpinSkill':
-        if (str(m.name)) this.session.pinSkill(m.name, false);
+      case 'chooseSkillsFolder':
+        void this.session.chooseSkillsFolder();
         break;
       case 'pickFiles':
         void this.actions.pickFiles();
@@ -179,12 +177,5 @@ export class ChatView implements vscode.WebviewViewProvider {
         void this.session.compact();
         break;
     }
-  }
-
-  /** The skills switch needs a folder: turning it on asks for one when none is set. */
-  private async setSkills(on: boolean): Promise<void> {
-    const needsFolder = on && readSettings().skillsFolder === '';
-    const ok = !needsFolder || (await this.actions.chooseSkillFolder());
-    this.session.setSkills(on && ok);
   }
 }

@@ -133,7 +133,9 @@ export const ui = {
   input: (_options: Options): string | undefined => undefined,
   /** the button pressed on a message */
   button: (_message: string, _buttons: string[]): string | undefined => undefined,
+  /** the folder picked in the folder dialog, and how often that dialog opened */
   folder: undefined as string | undefined,
+  dialogs: 0,
   messages: [] as string[],
   /** commands the extension ran, with their arguments */
   ran: [] as unknown[][],
@@ -154,6 +156,7 @@ export function reset(folder?: string): void {
   ui.input = () => undefined;
   ui.button = () => undefined;
   ui.folder = undefined;
+  ui.dialogs = 0;
   ui.messages = [];
   ui.ran = [];
   workspace.workspaceFolders = folder ? [{ uri: Uri.file(folder), name: path.basename(folder), index: 0 }] : undefined;
@@ -234,7 +237,10 @@ export const window = {
   showInformationMessage: message,
   showWarningMessage: message,
   showErrorMessage: message,
-  showOpenDialog: async () => (ui.folder ? [Uri.file(ui.folder)] : undefined),
+  showOpenDialog: async () => {
+    ui.dialogs++;
+    return ui.folder ? [Uri.file(ui.folder)] : undefined;
+  },
   showTextDocument: async (uri: Uri) => void ui.ran.push(['showTextDocument', uri.fsPath]),
   withProgress: async <T>(_options: unknown, task: () => Promise<T>) => task(),
   createQuickPick: () => {

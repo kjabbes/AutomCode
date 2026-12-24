@@ -652,7 +652,7 @@
           "type": "string",
           "default": "",
           "scope": "machine",
-          "markdownDescription": "The folder with your skills: an absolute path, or one starting with `~`. It has one folder per skill, each with a `SKILL.md` (the Agent Skills format). Only this folder is read. Scripts in a skill are never run. When the skills switch in the chat is turned on and this is empty, AutomCode asks for the folder."
+          "markdownDescription": "The folder with your skills: an absolute path, or one starting with `~`. It has one folder per skill, each with a `SKILL.md` (the Agent Skills format). Only this folder is read. Scripts in a skill are never run. Type `/` in the chat to choose a folder, or to use a skill from it."
         },
         "automcode.transcripts.folder": {
           "type": "string",

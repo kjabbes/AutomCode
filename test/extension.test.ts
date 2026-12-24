@@ -132,7 +132,7 @@ test('pins get their size once the workspace is trusted', async () => {
   await until(() => (last('pins')?.pins[0].tokens ?? 0) > 0);
 });
 
-test('closing the @ picker while it still looks for files ends the search and pins nothing', async () => {
+test('closing the file picker while it still looks for files ends the search and pins nothing', async () => {
   const { run, last } = await start(await folder({ 'src/app.ts': '', 'docs/a.md': '' }));
   const done = run('automcode.pickFiles').then(() => 'done');
   const [picker] = quickPicks;
@@ -143,7 +143,7 @@ test('closing the @ picker while it still looks for files ends the search and pi
   assert.equal(last('pins'), undefined);
 });
 
-test('the @ picker pins what is picked; Enter before the list is there does nothing', async () => {
+test('the file picker pins what is picked; Enter before the list is there does nothing', async () => {
   const root = await folder({ 'src/app.ts': '', 'docs/a.md': '' });
   const { run, last } = await start(root);
   const done = run('automcode.pickFiles');
@@ -156,7 +156,7 @@ test('the @ picker pins what is picked; Enter before the list is there does noth
   assert.deepEqual(last('pins')?.pins.map((p) => [p.path, p.kind]), [[path.join(root, 'src'), 'folder']]);
 });
 
-test('the @ picker says when a big folder is not listed whole', async () => {
+test('the file picker says when a big folder is not listed whole', async () => {
   const root = await folder({ 'z/last.txt': '' });
   await mkdir(path.join(root, 'a'));
   await Promise.all(Array.from({ length: 5000 }, (_, i) => mkdir(path.join(root, 'a', String(i)))));
@@ -169,20 +169,33 @@ test('the @ picker says when a big folder is not listed whole', async () => {
   picker.hide();
 });
 
-test('Skills: switching them on asks for a folder, and the @ picker offers its skills', async () => {
+test('the slash menu gets the skills of the folder that was chosen; the file picker lists none', async () => {
   const skills = await folder({ 'git-review/SKILL.md': '---\nname: git-review\ndescription: Reviews a git diff.\n---\nCheck the diff.\n' });
-  const { page, last, run } = await start(await folder({}));
-  page.receive({ type: 'setSkills', on: true });
+  const { page, last, run } = await start(await folder({ 'src/app.ts': '' }));
+  page.receive({ type: 'listSkills' });
   await until(() => last('skills') !== undefined);
-  assert.equal(last('skills')?.on, false, 'no folder chosen, so they stay off');
+  assert.deepEqual(last('skills')?.skills, { on: false, folder: 'unset', list: [] });
+
+  // the dialog was closed: nothing changes
+  page.receive({ type: 'chooseSkillsFolder' });
+  await until(() => ui.dialogs === 1);
+  assert.equal(config.user['automcode.skills.folder'], undefined);
+  assert.equal(last('itemAdd'), undefined);
 
   ui.folder = skills;
-  page.receive({ type: 'setSkills', on: true });
-  await until(() => last('skills')?.on === true);
+  page.receive({ type: 'chooseSkillsFolder' });
+  await until(() => last('itemAdd') !== undefined);
   assert.equal(config.user['automcode.skills.folder'], skills);
-  const done = run('automcode.pickFiles');
+  assert.deepEqual(last('skills')?.skills, { on: false, folder: 'read', list: [{ name: 'git-review', description: 'Reviews a git diff.' }] });
+  const item = last('itemAdd')?.item;
+  assert.match((item?.kind === 'notice' && item.details) || '', /\/git-review/, 'the chat shows what the folder holds');
+
+  // "/skills on" goes the same way as typed text
+  page.receive({ type: 'send', text: '/skills on', mode: 'ask' });
+  await until(() => last('skills')?.skills.on === true);
+
+  void run('automcode.pickFiles');
   await until(() => quickPicks[0]?.busy === false);
-  quickPicks[0].accept('skill: git-review');
-  await done;
-  assert.deepEqual(last('skills'), { type: 'skills', on: true, pins: ['git-review'] });
+  assert.deepEqual(quickPicks[0].items.map((i) => i.label), ['src/', 'src/app.ts']);
+  quickPicks[0].hide();
 });
