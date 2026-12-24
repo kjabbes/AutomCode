@@ -228,7 +228,7 @@ Every new chat starts in **Manual**: each edit, delete, command and script waits
 An edit shows a diff card with **Apply**, **Open diff** and **Reject**. **Open diff** shows it in VS Code's diff editor; saving there never applies anything. Each applied change can be undone step by step with **Undo** on the card, `/undo` or **AutomCode: Undo Last Change**. Undo covers AutomCode's file changes, not what a command did. If a file changes on disk while its card is open, AutomCode doesn't write over it: the model reads the file again.
 
 ### Commands
-Commands run in PowerShell on Windows (`automcode.exec.shell`) and `/bin/sh` elsewhere, always in the first workspace folder; the card names it. **Stop** ends a command and the processes it started. A command that asks for input gets none, so it needs its answers as arguments.
+Commands run in PowerShell on Windows (`automcode.exec.shell`) and `/bin/sh` elsewhere, always in the project: the workspace folder with your first pin, or the first one when nothing is pinned. The card names it. **Stop** ends a command and the processes it started. A command that asks for input gets none, so it needs its answers as arguments.
 
 ### Links
 Paste a link to a web page, a Markdown or text file, or an API description (an OpenAPI or Swagger JSON file). AutomCode asks once for each new host, reads the link with one GET request, and the model then answers from it. It never calls an API itself. PDFs, images and YAML files aren't read, and pages built with JavaScript show little.

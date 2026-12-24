@@ -79,7 +79,8 @@ type Answer = string | { choice: string; text?: string } | undefined;
 
 interface Options {
   settings?: Partial<SessionSettings>;
-  root?: string;
+  /** the workspace folder, or several */
+  root?: string | string[];
   trusted?: boolean;
   hooks?: SessionHooks;
   /** the folder with the skills that come with AutomCode */
@@ -119,7 +120,7 @@ function defaults(): SessionSettings {
 
 async function makeSession(opts: Options = {}) {
   const settings: SessionSettings = { ...defaults(), ...opts.settings };
-  const workspace: WorkspaceInfo = { roots: opts.root ? [opts.root] : [], trusted: opts.trusted ?? true, excludes: [], newFileEol: '\n' };
+  const workspace: WorkspaceInfo = { roots: [opts.root ?? []].flat(), trusted: opts.trusted ?? true, excludes: [], newFileEol: '\n' };
   const statuses: ServerStatus[] = [];
   const deltas: string[] = [];
   const asked: Waiting[] = [];
@@ -608,6 +609,38 @@ test('pin listeners such as the Focus view hear each change and the token estima
     session.pinList.map((p) => p.label),
     ['notes.md'],
   );
+});
+
+// ---------- several folders open ----------
+
+test('with several folders open, files are read and changed in the pinned one, not in the first', async () => {
+  const first = await project({ 'README.md': '# First\n' });
+  const second = await project({ 'README.md': '# Second\n', 'scripts/check.mjs': 'export const second = true;\n' });
+  const { session, asked } = await makeSession({ root: [first, second], decide: (item) => (cardOf(item)?.type === 'edit' ? 'apply' : 'deny') });
+  await session.addPins([second]);
+  await session.send('read scripts/check.mjs\nedit README.md', 'build');
+  assert.deepEqual(asked.map((a) => cardOf(a)?.type), ['edit'], 'no question about files that are pinned');
+  assert.deepEqual(toolRows(session).map((t) => [t.title, t.state]), [
+    ['Read scripts/check.mjs', 'done'],
+    ['Read README.md', 'done'],
+    ['Edit README.md', 'done'],
+  ]);
+  assert.equal(await readFile(path.join(first, 'README.md'), 'utf8'), '# First\n');
+  assert.equal(await readFile(path.join(second, 'README.md'), 'utf8'), '# Second (edited by AutomCode)\n');
+});
+
+test('with several folders open, commands run in the project of the pins, also in Auto', async () => {
+  const [first, second] = [await project({ 'in-first.txt': 'x' }), await project({ 'in-second.txt': 'x', 'src/app.js': ORIGINAL })];
+  const { session, asked } = await makeSession({ root: [first, second], decide: choose('command', 'run') });
+  await session.addPins([path.join(second, 'src')]);
+  await session.send('run ls', 'build');
+  session.setAuto(true);
+  await session.send('run ls', 'build');
+  assert.equal(asked.length, 1);
+  for (const row of toolRows(session)) {
+    assert.match(row.details ?? '', /in-second\.txt/);
+    assert.doesNotMatch(row.details ?? '', /in-first\.txt/);
+  }
 });
 
 const ENV = 'API_KEY=sk-live-1234567890abcdef1234567890abcdef\nDB_PASSWORD=hunter2-very-secret\nDEBUG=true\n';

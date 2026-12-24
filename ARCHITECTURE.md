@@ -401,7 +401,7 @@ Nothing is written before the last step. The key is stored right before the entr
   - **Padding:** at 400 columns PowerShell fills the lines of some tables, such as `dir`, with spaces. `run_command` shrinks the padding of tables wider than 120 characters before it cuts the output (`diag/output.ts`), and leaves all other text as it is, because a file or a diff needs its spaces.
   - **Scripts in Diag:** a script's `Write-Host` lines share a stream with its tables, so each heading stays with its table, and the padding between columns shrinks to two spaces (`diag/output.ts`). When a script prints nothing, the model is told what that can mean, because PowerShell takes a property that doesn't exist for an empty one, without an error.
   - **Signed scripts only:** where a policy asks for that, a Diag script doesn't run, and the result says so. AutomCode never works around it.
-  - **Working directory:** the first workspace folder (the project root). The command card shows it.
+  - **Working directory:** the project root: the workspace folder of the first pin, as for the transcript (section 16), else the first workspace folder. The command card shows it.
   - **Output:** stdout and stderr are captured together with the exit code, masked (section 15) and shown in the step details. The model gets the end of it (section 11).
   - **Stop and timeout:** `taskkill /PID <pid> /T /F` ends the whole process tree, on Stop or after 10 minutes.
   - **Why not the terminal API:** shell integration isn't available for Windows PowerShell 5.1, and the exit code can be undefined.

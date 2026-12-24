@@ -905,9 +905,9 @@ export class ChatSession {
 
   // ---------- focus ----------
 
-  /** Relative paths and commands start in the project, or without one in this chat's folder in the cache. */
+  /** Relative paths and commands start in the project of the pins, or without one in this chat's folder in the cache. */
   private base(): string {
-    return this.deps.workspace().roots[0] ?? this.scratch.dir;
+    return projectOf(this.pins, this.deps.workspace().roots) ?? this.scratch.dir;
   }
 
   private focusRoots(): string[] {
