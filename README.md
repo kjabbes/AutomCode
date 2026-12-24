@@ -2,7 +2,7 @@
 
 A coding agent for VS Code that runs against your own LLM server: on your PC, on your network, or one you reach over HTTPS. It reads your code, plans changes, edits files and runs commands, and every step waits for your OK unless you turn on Auto. It works with any chat model: a model without native tool calls gets the tools in text form, and a small context gets a smaller prompt.
 
-**Status: version 0.6.1.** Everything below works and is covered by more than 500 tests against a mock server; tests with real models come next. There is no release to download yet: you build the `.vsix` yourself (see [Install](#install)). [GUIDE.md](GUIDE.md) is the how-to for every feature.
+**Status: version 0.7.0.** Everything below works and is covered by more than 600 tests against a mock server. One real model has been tried so far, `google/gemma-4-e4b` in LM Studio. There is no release to download yet: you build the `.vsix` yourself (see [Install](#install)). [GUIDE.md](GUIDE.md) is the how-to for every feature.
 
 <img width="1204" height="676" alt="image" src="https://github.com/user-attachments/assets/a483119f-08f9-4a65-a8ea-831d22787cc2" />
 
@@ -46,7 +46,7 @@ npm install
 npm run package
 ```
 
-Then install `automcode-0.6.1.vsix`: in the Extensions view, click **…** › **Install from VSIX…**, or run `code --install-extension automcode-0.6.1.vsix`. If you have 0.5.0 or earlier, uninstall it first: the extension ID changed to `visualgate.automcode`. [GUIDE.md](GUIDE.md) covers connecting a server, the modes, Manual and Auto, the records and troubleshooting.
+Then install `automcode-0.7.0.vsix`: in the Extensions view, click **…** › **Install from VSIX…**, or run `code --install-extension automcode-0.7.0.vsix`. If you have 0.5.0 or earlier, uninstall it first: the extension ID changed to `visualgate.automcode`. [GUIDE.md](GUIDE.md) covers connecting a server, the modes, Manual and Auto, the records and troubleshooting.
 
 ## Configure
 Diag, Plan and Handoff need no setup. Each feature below takes one entry in your user settings: press **Ctrl+Shift+P** (**Cmd+Shift+P** on macOS), run **Preferences: Open User Settings (JSON)**, and paste the entry between the outer `{ }`, with a comma between entries. [GUIDE.md](GUIDE.md#9-settings) lists more settings.
@@ -183,6 +183,8 @@ To use a real server, choose **Run AutomCode** and set it up as described in [Co
 If Ollama is already running on port 11434, the test server doesn't start and AutomCode talks to Ollama.
 
 `npm test` runs the unit and integration tests, the network-call scan and the colour contrast check.
+
+`npm run smoke -- --url http://127.0.0.1:1234 --model <name>` tries AutomCode with a model on your own server: five questions, three times each, in a temporary project. It takes some minutes and prints how often each one worked.
 
 ## Documents
 - [GUIDE.md](GUIDE.md): installing AutomCode, and a how-to for every feature.

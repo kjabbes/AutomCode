@@ -1,5 +1,33 @@
 # Changelog
 
+## 0.7.0
+Diag examines this PC by itself, skills are called with `/`, and a model can be assigned to a mode or hidden.
+
+**Diag on this PC**
+- **Diag runs its checks itself.** It writes a script, the card shows all of it with what a check found, and **Run** runs it on this PC. Diag then answers from the output or writes the next script. Nothing has to be copied and pasted, and it works without an open folder too.
+- **In Auto,** a script that only reads runs without a card. PowerShell's own parser takes the script apart, and every part has to be on a fixed list of harmless commands. Everything else asks. The check can miss something; with `automcode.auto.scope` set to `edits`, every script asks.
+- **Scripts and their output** are kept in a folder of the chat, in the system's temp folder, with secrets in the output masked. Diag reads them without asking. They are deleted after seven days.
+- **More single commands** that only read, such as `Get-Service`, `Get-Process` and `Get-WinEvent`, and only for this PC. For another computer, Diag still writes a script that you run there.
+- Many local models write a script into their answer instead of calling the tool. Such a script gets the same check and the same card.
+
+**Models and servers**
+- **AutomCode: Assign Models to Modes** sets the default model, one for each mode, and one for summaries, without `settings.json`.
+- **AutomCode: Manage LLMs** hides models you don't use (`automcode.hiddenModels`) and takes servers off your list. When a mode uses what goes, it asks for a replacement first. Nothing is deleted on the server.
+- Both are also in the list that opens when you click the model in the chat's header.
+
+**Skills**
+- **Skills are called with `/`.** Typing `/` lists them with the commands, and `/my-skill` uses that skill for the message, whether automatic skills are on or off.
+- **`/skills on`** lets the AI pick skills by itself, and **`/skills off`** stops that. `/skills` shows the folder, the skills, and what was skipped and why.
+- The `@` button, the Skills switch and skills that stay for a whole chat are gone. Files are pinned as before.
+- The chat says what is wrong with a skills folder: not set, not found, not readable, or without a usable skill. A `SKILL.md` may have comments behind its values.
+
+**Also**
+- A new icon, white on `#524932`.
+- The README shows how to set up each feature and how to build a skill, with an example in [examples/skills](examples/skills/windows-service-check/SKILL.md).
+- PowerShell is started by its full path, so a `powershell.exe` in a project folder can't take its place.
+- VS Code's log no longer warns about `files.exclude`.
+- `npm run smoke` tries AutomCode with a model on your own server.
+
 ## 0.6.1
 A review of the whole project: fixes only, no new features.
 
