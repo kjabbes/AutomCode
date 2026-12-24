@@ -106,7 +106,8 @@ export type Approval =
   | { type: 'command'; command: string; cwd: string; reason: string }
   /** a script Diag wants to run on this PC, exactly as it would run, and what the check found in it (diag/rate.ts) */
   | { type: 'script'; purpose: string; script: string; changing: string[]; unknown: string[]; problem?: string }
-  | { type: 'outside'; path: string; outsideWorkspace: boolean }
+  /** outside the focus. `full`: the whole path. `works`: where the chat works. `add`: what "Add to focus" pins. `deny`: the folder that "Deny" covers, unless it is only this path */
+  | { type: 'outside'; path: string; full: string; works: string; add?: string; deny?: string; outsideWorkspace: boolean }
   | { type: 'sensitive'; path: string }
   | { type: 'unsaved'; path: string }
   /** older notes in AUTOMCODE.md that the new one of /remember corrects */

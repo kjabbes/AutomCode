@@ -73,20 +73,15 @@ test('a taken name gets -2, -3, and the folder is created', async () => {
 
 // ---------- where they go ----------
 
-test('transcripts go to the folder from the settings, else to the project of the first pin in AutomCode\'s own folder', () => {
+test('transcripts go to the folder from the settings, else to the project in AutomCode\'s own folder', () => {
   const a = path.join(tmpdir(), 'ws-a');
-  const b = path.join(tmpdir(), 'ws-b');
   const home = path.join(tmpdir(), 'home');
-  const outside = path.join(tmpdir(), 'elsewhere', 'x.ts');
   const fixed = path.join(tmpdir(), 'fixed');
-  const base = { folder: '', pins: [] as string[], roots: [a, b], home };
   const own = (project?: string): RecordRoot => ({ dir: projectFolder(home, project), place: 'home' });
-  assert.deepEqual(recordRoot({ ...base, folder: fixed, pins: [path.join(b, 'src')] }), { dir: fixed, place: 'setting' });
-  assert.deepEqual(recordRoot({ ...base, pins: [outside, path.join(b, 'src')] }), own(b));
-  assert.deepEqual(recordRoot(base), own(a));
-  assert.deepEqual(recordRoot({ ...base, pins: [outside] }), own(a));
-  assert.deepEqual(recordRoot({ ...base, folder: 'relative/dir' }), own(a));
-  assert.deepEqual(recordRoot({ ...base, roots: [] }), own());
+  assert.deepEqual(recordRoot({ folder: fixed, project: a, home }), { dir: fixed, place: 'setting' });
+  assert.deepEqual(recordRoot({ folder: '', project: a, home }), own(a));
+  assert.deepEqual(recordRoot({ folder: 'relative/dir', project: a, home }), own(a));
+  assert.deepEqual(recordRoot({ folder: '', project: undefined, home }), own());
   assert.equal(transcriptsDir(own(a)), path.join(projectFolder(home, a), 'transcripts'));
   assert.equal(handoffDir(own(a)), path.join(projectFolder(home, a), 'handoff'));
 });

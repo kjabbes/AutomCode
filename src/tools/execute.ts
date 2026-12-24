@@ -14,7 +14,8 @@ import type { LoadedLink } from '../link/classify';
 import { MAX_LINKS_PER_CHAT, pageAddress, readLink } from '../link/read';
 import { pageFind, pageOverview, pagePart, pageSection, pageTitle, partCount } from '../page/page';
 import type { LoadedPage } from '../page/page';
-import { canonical, displayPath, Focus, IS_WINDOWS, isInside, pathProblem } from '../context/paths';
+import { canonical, displayPath, Focus, IS_WINDOWS, isInside, pathProblem, samePath } from '../context/paths';
+import { isEverything, Place } from '../context/place';
 import { isBinaryBuffer, renderTree, walk } from '../context/tree';
 import { CheckpointStore, readIfExists } from '../edits/checkpoints';
 import { DiffSummary, summarizeDiff } from '../edits/diff';
@@ -48,14 +49,16 @@ export interface Decision {
 export interface ToolEnv {
   /** about a quarter of the model's context, in characters: no single result may fill it */
   resultChars: number;
-  /** project root: relative paths and commands start here */
-  base: string;
+  /** where the chat works: what a path means, and where commands run */
+  place: Place;
   /** false in an untrusted workspace: executeTool then runs nothing, whichever tool was asked for */
   trusted: boolean;
   /** the skills read_skill may read: the ones the user called in this chat */
   skills: readonly SkillMeta[];
-  workspaceRoots: readonly string[];
+  /** what needs no question */
   focus: Focus;
+  /** folders the user denied since the last message: no second card about them */
+  denied: string[];
   auto: boolean;
   autoScope: 'edits' | 'editsAndSafeCommands';
   policy: CommandPolicy;
@@ -81,8 +84,8 @@ export interface ToolEnv {
   ask(approval: Approval): Promise<Decision>;
   /** live changes to the tool's row */
   update(patch: Partial<ToolItem>): void;
-  /** "Add to focus" on the outside-the-focus card; the new focus also counts for the call that asked */
-  addToFocus(file: string): Promise<Focus>;
+  /** "Add to focus" on the outside-the-focus card; what is new also counts for the call that asked */
+  addToFocus(path: string): Promise<Pick<ToolEnv, 'place' | 'focus'>>;
   /** keeps both versions of a change for the diff editor */
   rememberDiff(file: string, before: string, after: string): void;
 }
@@ -141,68 +144,117 @@ export function titleText(text: string): string {
 }
 
 /** The row title for a call: "Read src/app.ts", "Run npm test". */
-export function toolTitle(call: ValidCall, base: string): { title: string; path?: string } {
-  const rel = (p: string): string => displayPath(path.resolve(base, p), base);
-  const abs = (p: string): string => path.resolve(base, p);
+export function toolTitle(call: ValidCall, place: Place): { title: string; path?: string } {
+  const on = (verb: string, raw: string, creating = false): { title: string; path?: string } => {
+    const meant = place.resolve(raw, creating);
+    return 'abs' in meant ? { title: `${verb} ${place.label(meant.abs)}`, path: meant.abs } : { title: `${verb} ${raw}` };
+  };
   switch (call.name) {
     case 'read_file':
-      return { title: `Read ${rel(call.args.path)}`, path: abs(call.args.path) };
+      return on('Read', call.args.path);
     case 'list_files':
-      return { title: `List ${rel(call.args.path ?? '.')}` };
+      if (isEverything(call.args.path) && place.folders.length > 0) return { title: `List ${place.folders.map((f) => place.label(f)).join(', ')}` };
+      return { title: on('List', call.args.path ?? '.').title };
     case 'search_code':
       return { title: `Search "${call.args.query.length > 60 ? `${call.args.query.slice(0, 57)}…` : call.args.query}"` };
     case 'ask_user':
       return { title: 'Question' };
     case 'replace_in_file':
-      return { title: `Edit ${rel(call.args.path)}`, path: abs(call.args.path) };
+      return on('Edit', call.args.path);
     case 'write_file':
-      return { title: `Write ${rel(call.args.path)}`, path: abs(call.args.path) };
+      return on('Write', call.args.path, true);
     case 'delete_file':
-      return { title: `Delete ${rel(call.args.path)}`, path: abs(call.args.path) };
+      return on('Delete', call.args.path);
     case 'read_skill':
       return { title: `Read skill ${call.args.name}` };
     case 'read_link':
       return { title: `Read ${linkAddressTitle(call.args.url)}` };
-    case 'run_command':
-      return { title: `Run ${titleText(call.args.command)}` };
+    case 'run_command': {
+      const { command, folder = '' } = call.args;
+      const cwd = isEverything(folder) ? { abs: place.main } : place.resolve(folder);
+      const where = 'abs' in cwd ? place.label(cwd.abs) : folder;
+      return { title: `Run ${titleText(command)}${where === '.' ? '' : ` in ${where}`}` };
+    }
     case 'run_diag_script':
       return { title: `Script: ${titleText(call.args.purpose)}` };
   }
 }
 
-type Resolved = { abs: string; rel: string };
+interface Resolved {
+  abs: string;
+  /** as the model writes it */
+  rel: string;
+  /** as the user sees it */
+  label: string;
+}
 
-/** Checks a path from the model and asks before anything outside the focus. */
-async function resolvePath(raw: string, env: ToolEnv, reading = false): Promise<Resolved | ToolOutcome> {
-  const problem = pathProblem(raw, { allowUnc: env.base.startsWith('\\\\') });
+const at = (abs: string, place: Place): Resolved => ({ abs, rel: place.show(abs), label: place.label(abs) });
+
+/** The answer names the folder, so a model that looks in the wrong one can tell. */
+function missing({ abs, rel }: Resolved, { place }: ToolEnv, hint = ''): ToolOutcome {
+  const inside = place.projects.some((p) => isInside(abs, p));
+  const where = !inside ? `. You work in ${place.title}` : place.named ? '' : ` in ${place.name(place.main)}/`;
+  return fail(`${rel} doesn't exist${place.projects.length > 0 ? where : ''}.${hint}`, 'not found');
+}
+
+/**
+ * Checks a path from the model. What isn't there is an error at once, unless the call creates it, so nobody
+ * is asked about it. What is outside the focus asks first. A denied folder stays denied until the user's next message.
+ */
+async function resolvePath(raw: string, env: ToolEnv, use: 'read' | 'change' | 'create', hint?: string): Promise<Resolved | ToolOutcome> {
+  const { place } = env;
+  const problem = pathProblem(raw, { allowUnc: place.main.startsWith('\\\\') });
   if (problem) return fail(problem);
-  const abs = path.resolve(env.base, raw);
-  const rel = displayPath(abs, env.base);
-  const scratch = reading ? await inScratch(raw, abs, env) : undefined;
+  const meant = place.resolve(raw, use === 'create');
+  const scratch = use === 'read' ? await inScratch(raw, 'abs' in meant ? meant.abs : undefined, env) : undefined;
   if (scratch) return scratch;
-  if (await env.focus.contains(abs)) return { abs, rel };
-  const outsideWorkspace = !env.workspaceRoots.some((r) => isInside(abs, r));
-  const d = await env.ask({ type: 'outside', path: rel, outsideWorkspace });
-  if (d.choice === 'stop') return stopped();
-  if (d.choice !== 'once' && d.choice !== 'add') {
-    return { content: `The user didn't allow access to ${rel}, which is outside the focus.`, state: 'rejected', meta: 'not allowed' };
+  if ('problem' in meant) return fail(meant.problem, 'not found');
+  const { abs } = meant;
+  const r = at(abs, place);
+  const st = await statOrUndefined(abs);
+  if (!st && use !== 'create') return missing(r, env, hint);
+  if (await env.focus.contains(abs)) return r;
+
+  const isFolder = st?.isDirectory() === true;
+  const { add, deny } = place.beyond(abs, isFolder);
+  const denied = env.denied.find((d) => isInside(abs, d));
+  const covered = denied ?? deny;
+  const all = !samePath(covered, abs);
+  const short = (p: string): string => place.short(p, isFolder || !samePath(p, abs));
+  if (!denied) {
+    const d = await env.ask({ type: 'outside', path: r.label, full: abs, works: place.title, add: add && short(add), deny: all ? short(covered) : undefined, outsideWorkspace: !place.inWorkspace(abs) });
+    if (d.choice === 'stop') return stopped();
+    if (d.choice === 'once') return r;
+    if (d.choice === 'add' && add) {
+      Object.assign(env, await env.addToFocus(add));
+      return at(abs, env.place); // with a second project, paths start with the folder's name from now on
+    }
+    env.denied.push(deny);
   }
-  if (d.choice === 'add') env.focus = await env.addToFocus(abs);
-  return { abs, rel };
+  const rest = all ? `, and without the rest of ${place.show(covered).replace(/\/?$/, '/')}` : '';
+  const where = place.title && ` You work in ${place.title}.`;
+  return {
+    content: `The user didn't allow access to ${r.rel}. Do without it${rest}.${where}`,
+    state: 'rejected',
+    meta: 'not allowed',
+    details: denied && `You denied access to ${short(denied)} before, so AutomCode didn't ask again. Your next message ends that.`,
+    failed: denied !== undefined,
+  };
 }
 
 /**
  * The chat's own folder, for the tools that read. The result of a script names its output file without a
  * folder, so a bare name counts too, unless the project has a file of that name.
  */
-async function inScratch(raw: string, abs: string, env: ToolEnv): Promise<Resolved | undefined> {
+async function inScratch(raw: string, abs: string | undefined, env: ToolEnv): Promise<Resolved | undefined> {
   if (!env.scratch) return undefined;
   const own = path.join(env.scratch.dir, raw);
-  const bare = path.basename(raw) === raw && !(await statOrUndefined(abs)) && (await statOrUndefined(own)) !== undefined;
+  const bare = path.basename(raw) === raw && !(abs && (await statOrUndefined(abs))) && (await statOrUndefined(own)) !== undefined;
   const file = bare ? own : abs;
-  if (!(await env.scratch.holds(file))) return undefined;
+  if (!file || !(await env.scratch.holds(file))) return undefined;
   if (bare) env.update({ path: file });
-  return { abs: file, rel: displayPath(file, env.scratch.dir) };
+  const rel = displayPath(file, env.scratch.dir);
+  return { abs: file, rel, label: rel };
 }
 
 const isOutcome = (r: Resolved | ToolOutcome): r is ToolOutcome => 'state' in r;
@@ -237,20 +289,15 @@ async function statOrUndefined(p: string): Promise<Stats | undefined> {
   }
 }
 
-/** The workspace folder a path belongs to: its .gitignore files count from there. */
-function rootOf(abs: string, env: ToolEnv): string | undefined {
-  return env.workspaceRoots.find((r) => isInside(abs, r));
-}
-
 async function readFileTool(args: ToolArgs['read_file'], env: ToolEnv): Promise<ToolOutcome> {
-  const r = await resolvePath(args.path, env, true);
+  const r = await resolvePath(args.path, env, 'read');
   if (isOutcome(r)) return r;
   const st = await statOrUndefined(r.abs);
-  if (!st) return fail(`${r.rel} doesn't exist.`, 'not found');
+  if (!st) return missing(r, env);
   if (st.isDirectory()) return fail(`${r.rel} is a folder. Use list_files to see what's in it.`);
   if (st.size > MAX_FILE_BYTES) return fail(`${r.rel} is too large to read (${Math.round(st.size / 1048576)} MB).`);
   if (await mayHoldSecrets(r.abs)) {
-    const d = await env.ask({ type: 'sensitive', path: r.rel });
+    const d = await env.ask({ type: 'sensitive', path: r.label });
     if (d.choice === 'stop') return stopped();
     if (d.choice !== 'send') return { content: `The user chose not to share ${r.rel}, because it may contain secrets.`, state: 'rejected', meta: 'not shared' };
   }
@@ -288,17 +335,26 @@ async function readFileTool(args: ToolArgs['read_file'], env: ToolEnv): Promise<
 }
 
 async function listFilesTool(args: ToolArgs['list_files'], env: ToolEnv): Promise<ToolOutcome> {
-  const r = await resolvePath(args.path ?? '.', env, true);
-  if (isOutcome(r)) return r;
-  const st = await statOrUndefined(r.abs);
-  if (!st) return fail(`${r.rel} doesn't exist.`, 'not found');
-  if (!st.isDirectory()) return { content: `${r.rel} is a file, not a folder.`, state: 'done', meta: 'file' };
+  // without a folder, all the chat works in, so a model that only looks around needs no card
+  let folders = isEverything(args.path) ? env.place.folders.map((f) => at(f, env.place)) : [];
+  if (folders.length === 0) {
+    const r = await resolvePath(args.path ?? '.', env, 'read');
+    if (isOutcome(r)) return r;
+    if (!(await statOrUndefined(r.abs))?.isDirectory()) return { content: `${r.rel} is a file, not a folder.`, state: 'done', meta: 'file' };
+    folders = [r];
+  }
   const depth = Math.min(Math.max(args.depth ?? 2, 1), 4);
-  const result = await walk(r.abs, { maxDepth: depth, maxEntries: 400, ignoreBase: rootOf(r.abs, env) ?? r.abs, excludes: env.excludes, signal: env.signal });
-  const label = r.rel === '.' ? './' : `${r.rel}/`;
-  const count = result.entries.length + result.more;
-  const counted = result.capped ? `over ${count - 1} entries` : `${count} ${count === 1 ? 'entry' : 'entries'}`;
-  return { content: renderTree(result, label), state: 'done', meta: counted };
+  const maxEntries = Math.ceil(400 / folders.length);
+  const trees: string[] = [];
+  let count = 0;
+  let capped = false;
+  for (const { abs, rel } of folders) {
+    const result = await walk(abs, { maxDepth: depth, maxEntries, ignoreBase: env.place.projectOf(abs) ?? abs, excludes: env.excludes, signal: env.signal });
+    trees.push(renderTree(result, rel === '.' ? './' : `${rel}/`));
+    count += result.entries.length + result.more;
+    if (result.capped) capped = true;
+  }
+  return { content: trees.join('\n'), state: 'done', meta: capped ? `over ${count - 1} entries` : `${count} ${count === 1 ? 'entry' : 'entries'}` };
 }
 
 function escapeRegExp(s: string): string {
@@ -324,8 +380,8 @@ async function searchCodeTool(args: ToolArgs['search_code'], env: ToolEnv): Prom
     return fail(`Invalid regular expression: ${(e as Error).message}`);
   }
   let roots: string[];
-  if (args.path) {
-    const r = await resolvePath(args.path, env, true);
+  if (args.path && !isEverything(args.path)) {
+    const r = await resolvePath(args.path, env, 'read');
     if (isOutcome(r)) return r;
     roots = [r.abs];
   } else {
@@ -368,7 +424,7 @@ async function searchCodeTool(args: ToolArgs['search_code'], env: ToolEnv): Prom
     if (found.length === 0) return;
     const lines = text.split('\n');
     const originals = original.split('\n');
-    const rel = displayPath(abs, env.base);
+    const rel = env.place.show(abs);
     for (const i of found) {
       if (hits.length < MAX_HITS) {
         const line = lines[i].trim();
@@ -388,8 +444,8 @@ async function searchCodeTool(args: ToolArgs['search_code'], env: ToolEnv): Prom
         await searchFile(root, await mayHoldSecrets(root));
         continue;
       }
-      const result = await walk(root, { maxDepth: 30, maxEntries: MAX_SEARCH_ENTRIES, ignoreBase: rootOf(root, env) ?? root, excludes: env.excludes, signal: env.signal });
-      if (result.more > 0) incomplete = `Only the first ${MAX_SEARCH_ENTRIES} files and folders of ${displayPath(root, env.base)} were searched: narrow the path.`;
+      const result = await walk(root, { maxDepth: 30, maxEntries: MAX_SEARCH_ENTRIES, ignoreBase: env.place.projectOf(root) ?? root, excludes: env.excludes, signal: env.signal });
+      if (result.more > 0) incomplete = `Only the first ${MAX_SEARCH_ENTRIES} files and folders of ${env.place.show(root)} were searched: narrow the path.`;
       for (const e of result.entries) {
         if (env.signal.aborted) return stopped();
         if (e.dir) continue;
@@ -433,9 +489,9 @@ async function askUserTool(args: ToolArgs['ask_user'], env: ToolEnv): Promise<To
 }
 
 /** Saves an editor's unsaved changes first, with the user's OK, so nothing of theirs is lost. */
-export async function settleUnsaved(r: Pick<Resolved, 'abs' | 'rel'>, env: ToolEnv): Promise<ToolOutcome | undefined> {
+export async function settleUnsaved(r: Resolved, env: ToolEnv): Promise<ToolOutcome | undefined> {
   if (!env.hooks.isDirty?.(r.abs)) return undefined;
-  const d = await env.ask({ type: 'unsaved', path: r.rel });
+  const d = await env.ask({ type: 'unsaved', path: r.label });
   if (d.choice === 'stop') return stopped();
   if (d.choice !== 'save') {
     return { content: `${r.rel} has unsaved changes and the user kept them; nothing was changed.`, state: 'rejected', meta: 'not changed', endTurn: true };
@@ -444,9 +500,7 @@ export async function settleUnsaved(r: Pick<Resolved, 'abs' | 'rel'>, env: ToolE
   return undefined;
 }
 
-export interface Change {
-  abs: string;
-  rel: string;
+export interface Change extends Resolved {
   /** bytes before the change; undefined for a new file */
   before: Buffer | undefined;
   beforeText: string;
@@ -497,7 +551,7 @@ async function applyChange(c: Change, env: ToolEnv): Promise<ToolOutcome> {
 
   const inside = await env.focus.contains(c.abs);
   if (!env.auto || !inside || (await alwaysAsks(c.abs, env))) {
-    const d = await env.ask({ type: 'edit', path: c.rel, isNew, added: sum.added, removed: sum.removed, diff: sum.preview });
+    const d = await env.ask({ type: 'edit', path: c.label, isNew, added: sum.added, removed: sum.removed, diff: sum.preview });
     if (d.choice === 'stop') return stopped();
     if (d.choice !== 'apply') return { content: `The user rejected the change to ${c.rel}. Nothing was changed.`, state: 'rejected', meta: 'rejected', endTurn: true };
   }
@@ -518,10 +572,10 @@ async function applyChange(c: Change, env: ToolEnv): Promise<ToolOutcome> {
 }
 
 async function replaceInFileTool(args: ToolArgs['replace_in_file'], env: ToolEnv): Promise<ToolOutcome> {
-  const r = await resolvePath(args.path, env);
+  const r = await resolvePath(args.path, env, 'change', ' Use write_file to create it.');
   if (isOutcome(r)) return r;
   const st = await statOrUndefined(r.abs);
-  if (!st) return fail(`${r.rel} doesn't exist. Use write_file to create it.`, 'not found');
+  if (!st) return missing(r, env);
   if (!st.isFile()) return fail(`${r.rel} isn't a file.`);
   if (st.size > MAX_FILE_BYTES) return fail(`${r.rel} is too large to edit (${Math.round(st.size / 1048576)} MB).`);
   const unsaved = await settleUnsaved(r, env);
@@ -537,20 +591,20 @@ async function replaceInFileTool(args: ToolArgs['replace_in_file'], env: ToolEnv
     return fail(`${which} failed in ${r.rel}: ${result.error}\nNothing was changed. Read the file again and copy the search text exactly.`, 'no match');
   }
   if (result.text === dec.text) return fail(`The edits leave ${r.rel} unchanged.`, 'no change');
-  return applyChange({ abs: r.abs, rel: r.rel, before: buf, beforeText: dec.text, afterText: result.text, format: dec }, env);
+  return applyChange({ ...r, before: buf, beforeText: dec.text, afterText: result.text, format: dec }, env);
 }
 
 async function writeFileTool(args: ToolArgs['write_file'], env: ToolEnv): Promise<ToolOutcome> {
-  const r = await resolvePath(args.path, env);
+  const r = await resolvePath(args.path, env, 'create');
   if (isOutcome(r)) return r;
   const st = await statOrUndefined(r.abs);
   if (st && !st.isFile()) return fail(`${r.rel} is a folder.`);
   let afterText = toLf(args.content);
   if (!st) {
-    env.update({ title: `Create ${r.rel}` });
-    return applyChange({ abs: r.abs, rel: r.rel, before: undefined, beforeText: '', afterText, format: { eol: env.newFileEol, bom: false } }, env);
+    env.update({ title: `Create ${r.label}` });
+    return applyChange({ ...r, before: undefined, beforeText: '', afterText, format: { eol: env.newFileEol, bom: false } }, env);
   }
-  env.update({ title: `Rewrite ${r.rel}` });
+  env.update({ title: `Rewrite ${r.label}` });
   const unsaved = await settleUnsaved(r, env);
   if (unsaved) return unsaved;
   const buf = await readFile(r.abs);
@@ -558,20 +612,20 @@ async function writeFileTool(args: ToolArgs['write_file'], env: ToolEnv): Promis
   if (!dec.ok) return fail(dec.reason);
   if (dec.text.endsWith('\n') && afterText !== '' && !afterText.endsWith('\n')) afterText += '\n';
   if (afterText === dec.text) return { content: `${r.rel} already has exactly this content.`, state: 'done', meta: 'no change' };
-  return applyChange({ abs: r.abs, rel: r.rel, before: buf, beforeText: dec.text, afterText, format: dec }, env);
+  return applyChange({ ...r, before: buf, beforeText: dec.text, afterText, format: dec }, env);
 }
 
 async function deleteFileTool(args: ToolArgs['delete_file'], env: ToolEnv): Promise<ToolOutcome> {
-  const r = await resolvePath(args.path, env);
+  const r = await resolvePath(args.path, env, 'change');
   if (isOutcome(r)) return r;
   const st = await statOrUndefined(r.abs);
-  if (!st) return fail(`${r.rel} doesn't exist.`, 'not found');
+  if (!st) return missing(r, env);
   if (!st.isFile()) return fail(`${r.rel} is a folder; AutomCode only deletes files.`);
   const buf = await readFile(r.abs);
   const lines = isBinaryBuffer(buf) ? 0 : countLines(toLf(buf.toString('utf8')));
   const inside = await env.focus.contains(r.abs);
   if (!env.auto || !inside || (await alwaysAsks(r.abs, env)) || env.hooks.isDirty?.(r.abs)) {
-    const d = await env.ask({ type: 'delete', path: r.rel, lines });
+    const d = await env.ask({ type: 'delete', path: r.label, lines });
     if (d.choice === 'stop') return stopped();
     if (d.choice !== 'delete') return { content: `The user kept ${r.rel}; it wasn't deleted.`, state: 'rejected', meta: 'kept', endTurn: true };
   }
@@ -584,8 +638,23 @@ async function deleteFileTool(args: ToolArgs['delete_file'], env: ToolEnv): Prom
   return { content: `Deleted ${r.rel}.`, state: 'done', meta: 'deleted', checkpoint };
 }
 
+/** Where a command runs: the folder the model names, else the chat's project. */
+async function commandFolder(folder: string | undefined, env: ToolEnv): Promise<string | ToolOutcome> {
+  const { place } = env;
+  if (folder === undefined || isEverything(folder)) return place.main;
+  // a project needs no question, also when only a part of it is pinned: build and test commands start at its root
+  const meant = place.resolve(folder);
+  if ('abs' in meant && place.projects.some((p) => samePath(p, meant.abs))) return meant.abs;
+  const r = await resolvePath(folder, env, 'change');
+  return isOutcome(r) ? r : r.abs;
+}
+
 async function runCommandTool(args: ToolArgs['run_command'], env: ToolEnv): Promise<ToolOutcome> {
-  const where: PathCheck = { base: env.base, inside: (p) => env.focus.containsLexically(p), realPath: realPathOrUndefined };
+  const cwd = await commandFolder(args.folder, env);
+  if (typeof cwd !== 'string') return cwd;
+  const { place } = env;
+  if (!(await statOrUndefined(cwd))?.isDirectory()) return fail(`${place.show(cwd)} isn't a folder, so the command didn't run.`, 'not found');
+  const where: PathCheck = { base: cwd, inside: (p) => env.focus.containsLexically(p), realPath: realPathOrUndefined };
   let verdict: Verdict;
   if (env.readOnly) {
     // Diag refuses without a card: the user can't approve a change here
@@ -597,18 +666,22 @@ async function runCommandTool(args: ToolArgs['run_command'], env: ToolEnv): Prom
   } else {
     verdict = classifyCommand(args.command, env.policy, where);
   }
+  const temporary = place.projects.length === 0 && samePath(cwd, place.main);
+  // VS Code's trust is for the workspace. Elsewhere, even git status can start a program that the folder's own settings name
+  const foreign = !temporary && !place.inWorkspace(cwd);
+  if (foreign && verdict.safe) verdict = { safe: false, reason: 'Needs your OK: the folder is outside the workspace.' };
   const runsByItself = env.auto && env.autoScope === 'editsAndSafeCommands' && verdict.safe;
   if (!runsByItself) {
     // the card shows the command with secrets masked; the user approves the command that runs
-    const cwd = env.workspaceRoots.length === 0 ? "this chat's temporary folder" : displayPath(env.base, path.dirname(env.base));
-    const d = await env.ask({ type: 'command', command: maskSecrets(args.command).text, cwd, reason: verdict.reason });
+    const shown = temporary ? "this chat's temporary folder" : foreign ? cwd : place.name(cwd);
+    const d = await env.ask({ type: 'command', command: maskSecrets(args.command).text, cwd: shown, reason: verdict.reason });
     if (d.choice === 'stop') return stopped();
     if (d.choice !== 'run') return { content: "The user didn't run this command.", state: 'rejected', meta: 'not run', endTurn: true };
   }
   const live = liveOutput(env, (text) => text);
   env.update({ meta: 'running…' });
   const res = await runCommand(args.command, {
-    cwd: env.base,
+    cwd,
     shell: env.shell,
     timeoutMs: COMMAND_TIMEOUT_MS,
     signal: env.signal,

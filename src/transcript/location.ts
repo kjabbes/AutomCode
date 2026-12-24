@@ -1,6 +1,6 @@
 import { mkdir } from 'node:fs/promises';
 import path from 'node:path';
-import { expandFolder, isInside } from '../context/paths';
+import { expandFolder } from '../context/paths';
 import { makeFolder, projectFolder } from '../home';
 
 /** Where a session's transcript and handoff documents go. */
@@ -14,22 +14,17 @@ export interface RecordRoot {
 export interface RootInput {
   /** automcode.transcripts.folder */
   folder: string;
-  pins: readonly string[];
-  roots: readonly string[];
+  /** the project the chat works in (context/place.ts) */
+  project: string | undefined;
   /** AutomCode's own folder (home.ts) */
   home: string;
-}
-
-/** The project of a chat: the workspace folder of the first pin inside the workspace, else the first workspace folder. */
-export function projectOf(pins: readonly string[], roots: readonly string[]): string | undefined {
-  return pins.map((p) => roots.find((r) => isInside(p, r))).find((r) => r !== undefined) ?? roots[0];
 }
 
 /** The fixed folder from the settings, else the project's folder in AutomCode's own (ARCHITECTURE.md, section 16). */
 export function recordRoot(i: RootInput): RecordRoot {
   const fixed = expandFolder(i.folder);
   if (fixed) return { dir: fixed, place: 'setting' };
-  return { dir: projectFolder(i.home, projectOf(i.pins, i.roots)), place: 'home' };
+  return { dir: projectFolder(i.home, i.project), place: 'home' };
 }
 
 export const transcriptsDir = (root: RecordRoot): string => path.join(root.dir, 'transcripts');

@@ -404,9 +404,18 @@ export class Thread {
         break;
       case 'outside':
         card.append(
-          head(`Allow access to ${a.path}?`),
-          note(a.outsideWorkspace ? 'It is outside the workspace.' : "It isn't in the pinned files and folders."),
-          row(this.choice(t.id, 'Allow once', 'once', true), this.choice(t.id, 'Add to focus', 'add'), this.choice(t.id, 'Deny', 'deny')),
+          head('Allow access outside the focus?'),
+          h('pre', { class: 'approval-cmd' }, h('code', null, a.full)),
+          note(
+            [a.works && `The chat works in ${a.works}.`, a.outsideWorkspace && 'This is outside the workspace.', a.deny && `Deny covers all of ${a.deny} until your next message.`]
+              .filter(Boolean)
+              .join(' '),
+          ),
+          row(
+            this.choice(t.id, 'Allow once', 'once', true),
+            ...(a.add ? [this.addButton(t.id, a.add)] : []),
+            this.choice(t.id, 'Deny', 'deny'),
+          ),
         );
         break;
       case 'sensitive':
@@ -457,6 +466,14 @@ export class Thread {
         break;
     }
     return card;
+  }
+
+  /** "Add web/ to focus": a long name is cut, the words around it stay. */
+  private addButton(id: string, name: string): HTMLButtonElement {
+    const btn = this.choice(id, '', 'add');
+    btn.title = `Add ${name} to focus`;
+    btn.append('Add ', h('span', { class: 'pin-name' }, name), ' to focus');
+    return btn;
   }
 
   private questionCard(id: string, a: Extract<Approval, { type: 'question' }>): HTMLElement {

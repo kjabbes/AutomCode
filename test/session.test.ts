@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { rmSync } from 'node:fs';
+import { readFileSync, rmSync } from 'node:fs';
 import { access, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer as createHttpServer } from 'node:http';
 import { createServer } from 'node:net';
@@ -57,9 +57,9 @@ async function tempDir(prefix: string): Promise<string> {
   return dir;
 }
 
-/** A project folder `<temp>/project`, so `../outside.txt` still lies inside the temp folder. */
-async function project(files: Record<string, string> = {}): Promise<string> {
-  const root = path.join(await tempDir('test'), 'project');
+/** A project folder `<temp>/project`, so `../outside.txt` still lies inside the temp folder. Several of them need names. */
+async function project(files: Record<string, string> = {}, name = 'project'): Promise<string> {
+  const root = path.join(await tempDir('test'), name);
   await mkdir(root);
   for (const [rel, content] of Object.entries(files)) {
     const abs = path.join(root, rel);
@@ -79,7 +79,8 @@ type Answer = string | { choice: string; text?: string } | undefined;
 
 interface Options {
   settings?: Partial<SessionSettings>;
-  root?: string;
+  /** the workspace folder, or several */
+  root?: string | string[];
   trusted?: boolean;
   hooks?: SessionHooks;
   /** the folder with the skills that come with AutomCode */
@@ -119,7 +120,7 @@ function defaults(): SessionSettings {
 
 async function makeSession(opts: Options = {}) {
   const settings: SessionSettings = { ...defaults(), ...opts.settings };
-  const workspace: WorkspaceInfo = { roots: opts.root ? [opts.root] : [], trusted: opts.trusted ?? true, excludes: [], newFileEol: '\n' };
+  const workspace: WorkspaceInfo = { roots: [opts.root ?? []].flat(), trusted: opts.trusted ?? true, excludes: [], newFileEol: '\n' };
   const statuses: ServerStatus[] = [];
   const deltas: string[] = [];
   const asked: Waiting[] = [];
@@ -608,6 +609,192 @@ test('pin listeners such as the Focus view hear each change and the token estima
     session.pinList.map((p) => p.label),
     ['notes.md'],
   );
+});
+
+// ---------- several folders open ----------
+
+const titles = (s: ChatSession): string[][] => toolRows(s).map((t) => [t.title, t.state]);
+/** What the model is told and offered in its latest request. */
+const systemText = (): string => lastBody().messages[0].content;
+const offered = (tool: string) => lastBody().tools.find((t: { function: { name: string } }) => t.function.name === tool).function;
+
+test('with several folders open, files are read and changed in the pinned one, not in the first', async () => {
+  const web = await project({ 'README.md': '# Web\n' }, 'web');
+  const blog = await project({ 'README.md': '# Blog\n', 'scripts/check.mjs': 'export const blog = true;\n' }, 'blog');
+  const { session, asked } = await makeSession({ root: [web, blog], decide: (item) => (cardOf(item)?.type === 'edit' ? 'apply' : 'deny') });
+  await session.addPins([blog]);
+  await session.send('read scripts/check.mjs\nedit README.md\nedit blog/scripts/check.mjs', 'build');
+  assert.deepEqual(asked.map((a) => cardOf(a)?.type), ['edit', 'edit'], 'no question about files that are pinned');
+  assert.deepEqual(titles(session), [
+    ['Read blog/scripts/check.mjs', 'done'],
+    ['Read blog/README.md', 'done'],
+    ['Edit blog/README.md', 'done'],
+    ['Read blog/scripts/check.mjs', 'done'],
+    ['Edit blog/scripts/check.mjs', 'done'],
+  ]);
+  assert.match(systemText(), /You work in the folder blog\. Every path is relative to this folder, and commands run in it\./);
+  assert.match(offered('read_file').parameters.properties.path.description, /relative to the project root/);
+  assert.equal(await readFile(path.join(web, 'README.md'), 'utf8'), '# Web\n');
+  assert.equal(await readFile(path.join(blog, 'README.md'), 'utf8'), '# Blog (edited by AutomCode)\n');
+});
+
+test('with several folders open and nothing pinned, all count: a path starts with the name of its folder', async () => {
+  const web = await project({ 'README.md': '# Web\n', 'in-web.txt': 'x' }, 'web');
+  const blog = await project({ 'README.md': '# Blog\n', 'post.md': 'A post\n', 'in-blog.txt': 'x' }, 'blog');
+  const { session, asked } = await makeSession({ root: [web, blog], decide: choose('command', 'run') });
+  await session.send(['list', 'read blog/README.md', 'read post.md', 'read README.md', 'create notes.md', 'search post', 'run ls', 'runin blog ls'].join('\n'), 'build');
+  assert.deepEqual(asked.map((a) => cardOf(a)?.type), ['command', 'command']);
+  assert.deepEqual(titles(session), [
+    ['List web, blog', 'done'],
+    ['Read blog/README.md', 'done'],
+    ['Read blog/post.md', 'done'],
+    ['Read README.md', 'error'],
+    ['Write notes.md', 'error'],
+    ['Search "post"', 'done'],
+    ['Run ls in web', 'done'],
+    ['Run ls in blog', 'done'],
+  ]);
+  const rows = toolRows(session);
+  assert.equal(rows[3].details, "README.md is in several folders. Start the path with the folder's name: web/README.md or blog/README.md.");
+  assert.equal(rows[4].details, "Start the path with the folder's name: web/notes.md or blog/notes.md.");
+  assert.match(rows[6].details ?? '', /in-web\.txt/);
+  assert.match(rows[7].details ?? '', /in-blog\.txt/);
+  const sent = bodyText(lastBody());
+  assert.match(sent, /You work in these folders: web\/ and blog\/\. Start every path with the folder's name/);
+  assert.match(sent, /^web\/\n {2}in-web\.txt\n {2}README\.md\nblog\/\n/m, 'the answer to "list" has both trees');
+  assert.match(sent, /^blog\/post\.md:1: A post$/m);
+  assert.match(offered('read_file').parameters.properties.path.description, /starting with the folder's name/);
+  assert.deepEqual(offered('run_command').parameters.properties.folder.enum, ['web', 'blog']);
+});
+
+test('two pinned projects are both in focus: their files need no question, and their commands follow the folder', async () => {
+  const [web, blog, other] = [await project({ 'a.txt': 'web\n' }, 'web'), await project({ 'src/a.txt': 'blog\n', 'b.txt': 'b\n' }, 'blog'), await project({ 'a.txt': 'other\n' }, 'other')];
+  const { session, asked } = await makeSession({ root: [other, web, blog], settings: { safeCommands: ['ls'] }, decide: choose('outside', 'deny') });
+  session.setAuto(true);
+  await session.addPins([path.join(blog, 'src'), web]);
+  await session.send(['edit web/a.txt', 'edit blog/src/a.txt', 'run ls', 'runin web ls', 'runin other ls', 'read blog/b.txt'].join('\n'), 'build');
+  assert.deepEqual(asked.map((a) => a.kind === 'tool' && a.title), ['Run ls in other', 'Read blog/b.txt'], 'only what is not pinned');
+  assert.deepEqual([web, path.join(blog, 'src')].map((d) => readFileSync(path.join(d, 'a.txt'), 'utf8')), ['web (edited by AutomCode)\n', 'blog (edited by AutomCode)\n']);
+  assert.match(toolRows(session).find((t) => t.title === 'Run ls in blog')?.details ?? '', /b\.txt/, 'at the root of the project whose folder came first');
+  assert.match(systemText(), /You work in these folders: blog\/src\/ and web\/\. [^\n]* Commands run in blog\/ unless you name another folder\./);
+  assert.match(systemText(), /^blog\/src\/\n {2}a\.txt\nweb\/\n {2}a\.txt$/m);
+});
+
+test('a folder pinned without an open one turns the tools on, and there every command asks', async () => {
+  const site = await project({ 'index.html': '<p>\n' }, 'site');
+  const { session, asked, events } = await makeSession({ settings: { safeCommands: ['ls'] }, decide: choose('command', 'run') });
+  assert.match(session.toolsNote('build') ?? '', /^No folder is open/);
+  await session.addPins([site]);
+  assert.equal(session.toolsNote('build'), undefined);
+  assert.deepEqual(events.filter((e) => e.type === 'toolsNotes').at(-1), { type: 'toolsNotes', notes: {} });
+  session.setAuto(true);
+  await session.send('edit index.html\nrun ls', 'build');
+  assert.deepEqual(titles(session), [['Read index.html', 'done'], ['Edit index.html', 'done'], ['Run ls', 'done']]);
+  const card = cardOf(asked[0]);
+  assert.deepEqual(card?.type === 'command' && [card.cwd, card.reason], [site, 'Needs your OK: the folder is outside the workspace.']);
+  session.clearPins();
+  assert.match(session.toolsNote('build') ?? '', /^No folder is open/);
+});
+
+test('nobody is asked about a file that is not there, and the model learns where it works', async () => {
+  const [web, blog] = [await project({}, 'web'), await project({}, 'blog')];
+  const { session, asked } = await makeSession({ root: [blog, web] });
+  await session.addPins([web]);
+  await session.send('read src/app.ts\nread ../gone.txt', 'ask');
+  await session.send('read blog/gone.md\ndelete gone.txt', 'build');
+  assert.deepEqual(asked, []);
+  const gone = path.join(web, '..', 'gone.txt').split(path.sep).join('/');
+  assert.deepEqual(toolRows(session).map((t) => t.details), ["src/app.ts doesn't exist in web/.", `${gone} doesn't exist. You work in web/.`, "blog/gone.md doesn't exist. You work in web/.", "gone.txt doesn't exist in web/."]);
+});
+
+test('Deny covers the other project until the next message', async () => {
+  const [web, blog] = [await project({ 'a.txt': 'a\n' }, 'web'), await project({ 'b.txt': 'secret plan\n', 'src/c.txt': 'c\n' }, 'blog')];
+  const { session, asked } = await makeSession({ root: [web, blog], decide: choose('outside', 'deny') });
+  await session.addPins([web]);
+  const from = mock.stats.bodies.length;
+  await session.send('read blog/b.txt\nread blog/src/c.txt\nread a.txt\ncreate blog/new.txt', 'build');
+  assert.equal(asked.length, 1);
+  assert.deepEqual(cardOf(asked[0]), { type: 'outside', path: 'blog/b.txt', full: path.join(blog, 'b.txt'), works: 'web/', add: 'blog/', deny: 'blog/', outsideWorkspace: false });
+  assert.deepEqual(toolRows(session).map((t) => t.state), ['rejected', 'rejected', 'done', 'rejected']);
+  assert.match(toolRows(session)[1].details ?? '', /^You denied access to blog\/ before/);
+  assert.match(bodyText(lastBody()), /didn't allow access to blog\/b\.txt\. Do without it, and without the rest of blog\/\. You work in web\/\./);
+  assert.doesNotMatch(bodiesSince(from), /secret plan/);
+  assert.equal(await exists(path.join(blog, 'new.txt')), false);
+  await session.send('read blog/src/c.txt', 'ask');
+  assert.equal(asked.length, 2, 'a new message can be about something else');
+});
+
+test('"Add to focus" takes the folder of the file, and with a second project the paths start with a name', async () => {
+  const [web, blog] = [await project({ 'a.txt': 'a\n' }, 'web'), await project({ 'docs/b.txt': 'b\n', 'docs/c.txt': 'c\n', 'd.txt': 'd\n' }, 'blog')];
+  let answer = 'add';
+  const { session, asked } = await makeSession({ root: [web, blog], decide: () => answer });
+  await session.addPins([web]);
+  await session.send('read a.txt\nread blog/docs/b.txt\nread blog/docs/c.txt\nread a.txt', 'ask');
+  assert.deepEqual(asked.map((a) => cardOf(a)?.type), ['outside']);
+  assert.deepEqual(session.pinList.map((p) => p.path), [web, path.join(blog, 'docs')]);
+  assert.deepEqual(toolRows(session).map((t) => t.state), ['done', 'done', 'done', 'done']);
+  assert.match(systemText(), /You work in these folders: web\/ and blog\/docs\//);
+  assert.match(await readFile((await session.transcriptFile()) ?? '', 'utf8'), /Access to blog\/docs\/b\.txt → Add blog\/docs\/ to focus/);
+
+  // to the other project alone: what the chat knows of the first one still leads there
+  answer = 'once';
+  session.clearPins();
+  await session.addPins([blog]);
+  await session.send('read a.txt\nread d.txt', 'ask');
+  assert.deepEqual(toolRows(session).slice(4).map((t) => t.title), ['Read web/a.txt', 'Read blog/d.txt']);
+  assert.match(systemText(), /You work in the folder blog\/\. Start every path with the folder's name[^\n]* Earlier, this chat worked in web\/\./);
+
+  // the same after the chat was closed
+  session.newChat();
+  const [entry] = await session.savedChats();
+  assert.equal(await session.openChat(entry.file), undefined);
+  await session.send('read a.txt', 'ask');
+  assert.equal(toolRows(session).at(-1)?.title, 'Read web/a.txt');
+  assert.match(systemText(), /Earlier, this chat worked in web\/\./);
+});
+
+test('a pinned file is context: the model gets it, and the whole project it is in stays the focus', async () => {
+  const [web, blog] = [await project({ 'a.txt': 'a\n' }, 'web'), await project({ 'src/b.txt': 'text of b\n', 'c.txt': 'c\n' }, 'blog')];
+  const { session, asked } = await makeSession({ root: [web, blog], decide: choose('outside', 'deny') });
+  await session.addPins([path.join(blog, 'src', 'b.txt')]);
+  session.setAuto(true);
+  await session.send('edit c.txt\nread web/a.txt', 'build');
+  assert.deepEqual(asked.map((a) => a.kind === 'tool' && a.title), ['Read web/a.txt']);
+  assert.equal(await readFile(path.join(blog, 'c.txt'), 'utf8'), 'c (edited by AutomCode)\n');
+  assert.match(systemText(), /You work in the folder blog\./);
+  assert.match(systemText(), /The user pinned:\n\nsrc\/b\.txt:\n```\ntext of b\n\n```\n\nProject files:\n\.\/\n {2}src\/\n {4}b\.txt\n {2}c\.txt/);
+});
+
+test('a chat is kept with the workspace folder it works in, also when a folder from elsewhere is pinned', async () => {
+  const [web, blog, site] = [await project({}, 'web'), await project({}, 'blog'), await project({}, 'site')];
+  const { session, home } = await makeSession({ root: [web, blog] });
+  const kept = async (pins: string[]): Promise<string> => {
+    session.newChat();
+    session.clearPins();
+    await session.addPins(pins);
+    await session.send('hello', 'ask');
+    const chats = await session.savedChats();
+    session.newChat();
+    assert.equal((await session.savedChats()).length, chats.length + 1, 'the history of the window lists it');
+    return (await session.transcriptFile()) ?? '';
+  };
+  assert.ok((await kept([blog])).startsWith(projectFolder(home, blog)));
+  assert.ok((await kept([site, blog])).startsWith(projectFolder(home, blog)));
+  assert.ok((await kept([site])).startsWith(projectFolder(home, web)));
+});
+
+test('with several folders open, commands run in the project of the pins, also in Auto', async () => {
+  const [first, second] = [await project({ 'in-first.txt': 'x' }, 'first'), await project({ 'in-second.txt': 'x', 'src/app.js': ORIGINAL }, 'second')];
+  const { session, asked } = await makeSession({ root: [first, second], decide: choose('command', 'run') });
+  await session.addPins([path.join(second, 'src')]);
+  await session.send('run ls', 'build');
+  session.setAuto(true);
+  await session.send('run ls', 'build');
+  assert.equal(asked.length, 1);
+  for (const row of toolRows(session)) {
+    assert.match(row.details ?? '', /in-second\.txt/);
+    assert.doesNotMatch(row.details ?? '', /in-first\.txt/);
+  }
 });
 
 const ENV = 'API_KEY=sk-live-1234567890abcdef1234567890abcdef\nDB_PASSWORD=hunter2-very-secret\nDEBUG=true\n';
@@ -1775,17 +1962,21 @@ test('an empty chat has nothing to hand off', async () => {
   assert.match(lastNotice(session), /^There is nothing to hand off yet/);
 });
 
-test('Use as Context pins the workspace first, then the document', async () => {
+test('Use as Context pins only the document: the focus stays the whole workspace', async () => {
   const root = await project({ 'notes.md': '# Notes\n', 'src/app.js': ORIGINAL });
   const { session } = await makeSession({ root });
   await session.useAsContext(path.join(root, 'notes.md'));
   assert.deepEqual(
     session.pinList.map((p) => [p.label, p.kind]),
-    [
-      ['project/', 'folder'],
-      ['notes.md', 'file'],
-    ],
+    [['notes.md', 'file']],
   );
+  const { session: other, asked } = await makeSession({ root });
+  const elsewhere = path.join(await tempDir('handoff'), 'handoff.md');
+  await writeFile(elsewhere, 'marker-of-the-handoff\n');
+  await other.useAsContext(elsewhere);
+  await other.send('read src/app.js', 'ask');
+  assert.deepEqual(asked, []);
+  assert.match(systemText(), /You work in the folder project\.[\s\S]*marker-of-the-handoff/);
 });
 
 // ---------- skills: called with /name, /skills ----------
@@ -3016,18 +3207,22 @@ test('/remember writes where the model reads: the AUTOMCODE.md of a pinned folde
 });
 
 test('/remember with several folders open goes to the project of the first pin, and the row says which', async () => {
-  const [root, other, outside] = [await project({ 'AUTOMCODE.md': NOTES }), await project({ 'src/app.js': ORIGINAL }), await project()];
+  const [root, other, outside] = [await project({ 'AUTOMCODE.md': NOTES }, 'web'), await project({ 'src/app.js': ORIGINAL }, 'blog'), await project({}, 'site')];
   const { session, workspace } = await makeSession({ root });
   workspace.roots.push(other);
   await session.send('/remember Use tabs', 'ask');
   await session.addPins([path.join(other, 'src')]);
   await session.send('/remember Errors are JSON', 'ask');
-  assert.deepEqual(toolRows(session).map((t) => t.title), [`Remember in ${path.basename(root)}: Use tabs`, `Remember in ${path.basename(other)}: Errors are JSON`]);
+  assert.deepEqual(toolRows(session).map((t) => t.title), ['Remember in web: Use tabs', 'Remember in blog: Errors are JSON']);
   assert.equal(await notesOf(root), `${NOTES}\n## Remembered\n\n- Use tabs\n`);
   assert.equal(await notesOf(other), '# Project notes\n\n## Remembered\n\n- Errors are JSON\n');
   await session.send('hello', 'ask');
   assert.match(bodyText(lastBody()), /Errors are JSON/);
   assert.doesNotMatch(bodyText(lastBody()), /Use tabs/, 'the notes of another project stay out');
+  await rm(path.join(other, 'AUTOMCODE.md'));
+  await session.addPins([root]);
+  await session.send('hello', 'ask');
+  assert.doesNotMatch(bodyText(lastBody()), /Use tabs/, 'also when it is pinned as the second one');
 
   session.clearPins();
   await session.addPins([outside]);

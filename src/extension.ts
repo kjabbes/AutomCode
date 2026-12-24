@@ -95,7 +95,7 @@ export function activate(context: vscode.ExtensionContext): void {
     if (!change) return;
     const item = session.items.find((i) => i.id === id);
     const pending = item?.kind === 'tool' && item.state === 'waiting';
-    await diffs.open(id, vscode.workspace.asRelativePath(change.file, false), change.before, change.after, pending);
+    await diffs.open(id, vscode.workspace.asRelativePath(change.file), change.before, change.after, pending);
   };
 
   /** Only files the chat showed (tool rows and pins) open from the webview. */
@@ -108,7 +108,7 @@ export function activate(context: vscode.ExtensionContext): void {
       if (st.type & vscode.FileType.Directory) await vscode.commands.executeCommand('revealInExplorer', uri);
       else await vscode.window.showTextDocument(uri, { preview: true });
     } catch {
-      void vscode.window.showWarningMessage(`${vscode.workspace.asRelativePath(file, false)} doesn't exist any more.`);
+      void vscode.window.showWarningMessage(`${vscode.workspace.asRelativePath(file)} doesn't exist any more.`);
     }
   };
 
@@ -419,7 +419,7 @@ async function showFocus(session: ChatSession): Promise<void> {
   items.push({ label: '', kind: vscode.QuickPickItemKind.Separator }, { label: '$(add) Pin files or folders…', action: 'pick' });
   if (pins.length) items.push({ label: '$(clear-all) Unpin all', action: 'clear' });
   const pick = await vscode.window.showQuickPick(items, {
-    title: pins.length ? 'AutomCode: Focus (pinned)' : 'AutomCode: Focus (the whole workspace, nothing pinned)',
+    title: `AutomCode: Focus (${pins.some((p) => p.kind === 'folder') ? 'pinned' : pins.length ? 'the whole project, with pinned files' : 'the whole workspace, nothing pinned'})`,
     placeHolder: 'AutomCode reads and changes files here without asking you for access',
   });
   if (!pick) return;
