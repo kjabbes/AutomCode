@@ -91,7 +91,9 @@ Other model quirks AutomCode handles by itself:
 
 ## 4. The chat
 ### Where it lives
-The chat opens in the **Secondary Side Bar** on the right. **Ctrl+Alt+B** (**Cmd+Alt+B** on macOS) shows and hides it, and **AutomCode: Open Chat** brings it up from anywhere. To have it on the left, click the side bar button in the chat's title bar or run **AutomCode: Move Chat to Primary Side Bar**; the same button moves it back.
+The chat opens in the **Secondary Side Bar** on the right, so the Explorer keeps its place on the left. **Ctrl+Alt+B** (**Cmd+Alt+B** on macOS) shows and hides it, and **AutomCode: Open Chat** brings it up from anywhere. The AutomCode icon in the Activity Bar opens it too. The side bar on the left then shows a short note with **Open Chat** and **Move Chat Here**.
+
+To have the chat on the left, click **Move Chat Here**, click the side bar button in the chat's title bar, or run **AutomCode: Move Chat to Primary Side Bar**. The icon then opens the chat on the left, and the same title bar button moves it back. All three set `automcode.location`.
 
 ### Modes
 Choose the mode in the composer's footer before you send.
@@ -110,7 +112,12 @@ The footer has the modes on the left, and **Ⓐ** (Auto) and **Send** on the rig
 - **Stop** keeps what arrived so far. **Retry** on a failed reply sends the request again.
 
 ### Focus
-The model works inside the **focus**: the files and folders you pin. Pin them with **Add to Chat** in the Explorer or an editor tab, by dropping them on the **Focus** view under the chat, or with **+** in that view's title bar. The model gets a tree of each pinned folder and the text of each pinned file, as much as fits its context. Anything outside the focus needs your OK in a card. Without a workspace folder, or in a workspace you haven't trusted, AutomCode only chats.
+The model works inside the **focus**: the files and folders you pin. Pin them with **Add to Chat** in the Explorer or an editor tab, by dropping them on the **Focus** view under the chat, or with **+** in that view's title bar. The model gets a tree of each pinned folder and the text of each pinned file, as much as fits its context. Anything outside the focus needs your OK in a card. Without a workspace folder, only Diag has tools, because it can examine this PC. In a workspace you haven't trusted, AutomCode only chats.
+
+**Drag and drop:**
+- **Onto the Focus view**, under the chat: drop files and folders from the Explorer, from editor tabs or from your file manager. This always works. Click a pin to open it, and use × or Delete to unpin it.
+- **Onto the chat:** hold **Shift** while you drop files or folders from the Explorer or an editor tab. VS Code passes a drag to a chat view only while Shift is held. Since VS Code 1.140 there are reports that on Windows and Linux even that may not work, and chat views in other extensions have the same limit. If nothing happens, drop onto the Focus view instead.
+- The chat pins only what is inside the workspace. To pin files from elsewhere, drop them on the Focus view or use **Add to Chat**.
 
 ### Project notes: AUTOMCODE.md
 Put an `AUTOMCODE.md` in the project root or in a pinned folder to tell the model what it should always know: the build command, the code style, folders to leave alone. AutomCode adds its first 200 lines to the system prompt of every request, masked like any other file.
@@ -135,7 +142,7 @@ A skill is a folder with a `SKILL.md` file that holds instructions for a kind of
    # Steps
    …
    ```
-   The `name` must match the folder name: lowercase letters, digits and hyphens.
+   The `name` must match the folder name: lowercase letters, digits and hyphens. A complete example is in the [README](README.md#build-your-own-skill).
 2. Type **/** in the chat and pick **Choose a skills folder…**. Or set the folder in your user settings: `"automcode.skills.folder": "C:\\skills"`. It is an absolute path, or one that starts with `~`.
 3. Type **/**, pick the skill and write your request behind its name: `/pdf-helper merge the two reports`. A notice names the skill that was used.
 

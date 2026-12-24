@@ -93,6 +93,7 @@ AutomCode/
 ├─ test/                      unit and session tests (*.test.ts); fake/vscode.ts stands in for the editor's API
 ├─ scripts/                   mock-llm.mjs, contrast.mjs, check-network.mjs with lib/network-scan.mjs,
 │                             icon.mjs (draws media/icon.png)
+├─ examples/skills/           the example skill the README explains; not in the .vsix
 ├─ media/                     automcode.svg (Activity Bar and Secondary Side Bar), icon.png (the extension icon,
 │                             256 px, white on #524932 like the Marketplace header; vsce rejects SVG icons)
 └─ .vscode/                   launch.json (F5), tasks.json (watch)
@@ -1031,7 +1032,7 @@ Drop overlay over the chat
   - Development and tests run against it until a real endpoint is available.
 - **Contrast:** `scripts/contrast.mjs` checks every token pair against the targets in section 19.1.
 - **Network scan:** `scripts/check-network.mjs` fails if any file in `src/` or `webview/` other than `net/guard.ts` opens a connection, or any other than `exec/run.ts` starts a process.
-- **Documents:** `manifest.test.ts` compares the design tokens in section 19.1 with `tokens.css`.
+- **Documents:** `manifest.test.ts` compares the design tokens in section 19.1 with `tokens.css`. `docs.test.ts` loads the example skill and compares it with the README, and checks that every setting, command, snippet and link in the README and the guide exists and works.
 - **F5:** `.vscode/launch.json` has three configurations, and all of them disable other extensions in the test window:
   - "Run AutomCode (mock server)" starts the esbuild watch and the mock LLM first.
   - "Run AutomCode (two mock servers)" also starts a second mock on port 1234 (OpenAI style, models `big-coder:30b` and `mock-planner:14b`), so discovery finds two servers.
