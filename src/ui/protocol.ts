@@ -267,6 +267,8 @@ export type ViewToHost =
   | { type: 'stop' }
   | { type: 'retry'; mode: Mode }
   | { type: 'newChat' }
+  /** the list of earlier chats, to open one */
+  | { type: 'showHistory' }
   | { type: 'selectModel' }
   | { type: 'findServer' }
   | { type: 'addServer' }

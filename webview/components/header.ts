@@ -11,6 +11,7 @@ function routeOf(s: ServerStatus, mode: Mode): (Partial<ModelRoute> & { model?: 
 export interface HeaderActions {
   onStatus(): void;
   onNewChat(): void;
+  onHistory(): void;
   onFocus(): void;
   onTranscript(): void;
   onHandoff(): void;
@@ -25,7 +26,7 @@ export interface ChatState {
   transcript: boolean;
 }
 
-/** Slim header: connection status (opens the model picker), the focus badge, Transcript, Handoff and New chat. */
+/** Slim header: connection status (opens the model picker), the focus badge, Transcript, Handoff, Chat history and New chat. */
 export function createHeader(actions: HeaderActions) {
   const dot = h('span', { class: 'dot' });
   const globe = icon('globe', 'globe');
@@ -47,6 +48,11 @@ export function createHeader(actions: HeaderActions) {
     { class: 'icon-btn', type: 'button', title: 'New chat', 'aria-label': 'New chat', onclick: () => actions.onNewChat() },
     icon('plus'),
   );
+  const history = h(
+    'button',
+    { class: 'icon-btn', type: 'button', title: 'Chat history', 'aria-label': 'Chat history', onclick: () => actions.onHistory() },
+    icon('history'),
+  );
   const transcript = h(
     'button',
     { class: 'icon-btn', type: 'button', title: 'Open the transcript of this chat', 'aria-label': 'Open the transcript', onclick: () => actions.onTranscript() },
@@ -57,7 +63,7 @@ export function createHeader(actions: HeaderActions) {
     { class: 'icon-btn', type: 'button', 'aria-label': 'Create a handoff document', onclick: () => actions.onHandoff() },
     icon('handoff'),
   );
-  const el = h('header', { class: 'hdr' }, status, h('div', { class: 'hdr-actions' }, focus, transcript, handoff, newChat));
+  const el = h('header', { class: 'hdr' }, status, h('div', { class: 'hdr-actions' }, focus, transcript, handoff, history, newChat));
 
   /** Transcript and Handoff need a chat; a handoff waits for the reply to finish. */
   function setChat(c: ChatState): void {

@@ -129,7 +129,7 @@ test('a record file that cannot be created says so once and writes nothing', asy
   rf.touch();
   await rf.flush();
   assert.equal(rf.file, undefined);
-  assert.deepEqual(logs, ["Couldn't create the transcript: EACCES: permission denied"]);
+  assert.deepEqual(logs, ["Couldn't save the chat: EACCES: permission denied"]);
 });
 
 // ---------- the transcript ----------

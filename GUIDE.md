@@ -115,6 +115,15 @@ The footer has the modes on the left, and **Ⓐ** (Auto) and **Send** on the rig
 - **/** in the empty field opens a menu with the [modes](#modes) (`/ask`, `/plan`, `/build`, `/diag`), the commands (`/compact`, `/handoff`, `/new`, `/skills`, `/undo`) and the [skills](#skills). Typing on filters it. The arrow keys and Enter choose, Tab completes and Esc closes it.
 - **Stop** keeps what arrived so far. **Retry** on a failed reply sends the request again.
 
+### New chat and chat history
+**+** in the header starts a new chat. The **clock** next to it lists the earlier chats of the project, the latest first, also after a restart of VS Code. Type to filter the list, and click a chat to go on with it: the conversation, the mode, the pins and **Undo** are back, the model knows what was said, and the transcript goes on. **AutomCode: Chat History** shows the same list.
+
+- **A reply that still runs** is stopped when you start or open another chat. What arrived so far is kept.
+- **Manual again.** An opened chat starts in Manual, like a new one, and asks again before it reads a link.
+- **Earlier changes** can be undone as long as their copies are in the [cache](#where-automcode-keeps-its-files). **Open diff** is only there until the chat is closed.
+- **The trash can** in the list moves a chat to the recycle bin. Its transcript stays. AutomCode never deletes a chat by itself.
+- **Chats from before the history** are only there as transcripts. To go on from one, open it and click **Use as Context** in its title bar.
+
 ### Focus
 The model works inside the **focus**: the files and folders you pin. Pin them with **Add to Chat** in the Explorer or an editor tab, by dropping them on the **Focus** view under the chat, or with **+** in that view's title bar. The model gets a tree of each pinned folder and the text of each pinned file, as much as fits its context. Anything outside the focus needs your OK in a card. Without a workspace folder, only Diag has tools, because it can examine this PC. In a workspace you haven't trusted, AutomCode only chats.
 
@@ -224,6 +233,7 @@ All its files are in one folder, and none are in your projects. On Windows it is
 │  └─ …                        your own skills
 ├─ projects\                  one folder per project
 │  └─ web-3f9a1c\             its name, and a code for its path
+│     ├─ chats\               for the chat history
 │     ├─ transcripts\
 │     └─ handoff\
 └─ cache\                     you can delete it at any time
@@ -238,7 +248,7 @@ All its files are in one folder, and none are in your projects. On Windows it is
 ## 7. Privacy and safety
 - **No telemetry.** AutomCode has no analytics, crash reporting, update checks or cloud fallback. There is no such code, so there is nothing to switch off.
 - **Network guard.** AutomCode connects only to `localhost`, to the servers you set up, to hosts in `automcode.network.allowedHosts`, and to a link you pass on in the chat after you allow its host. Redirects to another host are refused. Everything else is blocked.
-- **Secrets.** `.env` files, keys, certificates and credential files reach the model only after you say yes, also when they are named another way, such as by a Windows short name. Values that look like keys or passwords are masked in everything the model sees and in transcripts and handoff documents.
+- **Secrets.** `.env` files, keys, certificates and credential files reach the model only after you say yes, also when they are named another way, such as by a Windows short name. Values that look like keys or passwords are masked in everything the model sees and in transcripts, handoff documents and saved chats.
 - **The chat view** loads nothing from the internet: no fonts, scripts or images.
 - **VS Code itself** has online features of its own, such as its telemetry (`telemetry.telemetryLevel`) and the settings tagged `@tag:usesOnlineServices`. AutomCode doesn't change them.
 

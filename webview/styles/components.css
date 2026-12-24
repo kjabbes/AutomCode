@@ -181,7 +181,7 @@
 
 /* In a sidebar of about 300 px the model name keeps its room: the focus badge shows only its pin,
    whose tooltip names the pins, and the buttons get narrower. */
-@container (max-width: 340px) {
+@container (max-width: 370px) {
   .hdr-actions .focus-text {
     display: none;
   }

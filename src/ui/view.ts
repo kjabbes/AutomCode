@@ -20,6 +20,8 @@ export interface ViewActions {
   drop(items: DroppedItems): Promise<void>;
   /** after a card decision, e.g. to close the diff editor of that change */
   decided(id: string): void;
+  /** the list of earlier chats, to open one */
+  showHistory(): Promise<void>;
   openTranscript(): Promise<void>;
   createHandoff(): Promise<void>;
   /** the instructions of a mode or a skill, by its name */
@@ -110,6 +112,9 @@ export class ChatView implements vscode.WebviewViewProvider {
         break;
       case 'newChat':
         this.session.newChat();
+        break;
+      case 'showHistory':
+        void this.actions.showHistory();
         break;
       case 'selectModel':
         void this.actions.selectModel();

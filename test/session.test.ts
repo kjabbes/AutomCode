@@ -1513,7 +1513,7 @@ test('a chat leaves nothing in the project, trusted or not: its files are in Aut
 
   assert.deepEqual((await readdir(home)).sort(), ['cache', 'projects', 'skills']);
   assert.deepEqual(await readdir(cacheFolder(home)), ['checkpoints']);
-  assert.deepEqual((await readdir(projectFolder(home, root))).sort(), ['handoff', 'transcripts']);
+  assert.deepEqual((await readdir(projectFolder(home, root))).sort(), ['chats', 'handoff', 'transcripts']);
 });
 
 test('the cache can be deleted at any time: Undo says that the copy is gone, and the next change has one again', async () => {
@@ -2552,4 +2552,224 @@ test('pins from before the workspace was trusted get their size afterwards', asy
   workspace.trusted = true;
   await session.estimatePins();
   assert.equal(session.pinList[0].tokens, 3);
+});
+
+// ---------- chat history ----------
+
+/** Items as they come back from disk: without what is only undefined, and with no diff to open. */
+const asSaved = (items: readonly unknown[]) => (JSON.parse(JSON.stringify(items)) as Record<string, unknown>[]).map(({ diff, ...item }) => item);
+
+/** Opens the latest earlier chat. */
+async function openLatest(session: ChatSession): Promise<void> {
+  const [latest] = await session.savedChats();
+  assert.equal(await session.openChat(latest.file), undefined);
+}
+
+test('an earlier chat opens as it was, the model knows what was said, and the transcript goes on', async () => {
+  const root = await project({ 'package.json': PACKAGE });
+  const { session, events, modes } = await makeSession({ root });
+  assert.deepEqual(await session.savedChats(), []);
+  await session.send('read package.json', 'plan');
+  const { items } = session;
+  const known = session.history();
+  const transcript = await session.transcriptFile();
+  assert.deepEqual(await session.savedChats(), [], 'the open chat is not an earlier one');
+  session.newChat();
+  await session.send('something else', 'ask');
+
+  const [first] = await session.savedChats();
+  assert.deepEqual([first.title, first.mode], ['read package.json', 'plan']);
+  assert.ok(Math.abs(Date.now() - first.updated) < 60_000);
+  assert.equal(await session.openChat(first.file), undefined);
+  assert.deepEqual(asSaved(session.items), asSaved(items));
+  assert.deepEqual(session.history(), known);
+  assert.deepEqual(asSaved(threadAfterClear(events).map((e) => (e.type === 'itemAdd' ? e.item : e))), asSaved(items), 'the view gets the thread again');
+  assert.equal(modes.at(-1), 'plan');
+
+  await session.send('go on', 'ask');
+  assert.match(bodyText(lastBody()), /read package\.json[\s\S]*go on/);
+  assert.doesNotMatch(bodyText(lastBody()), /something else/);
+  assert.equal(await session.transcriptFile(), transcript);
+  const md = await transcriptText(session);
+  assert.match(md, /· You · Plan\n\nread package\.json\n[\s\S]*· You · Ask\n\ngo on\n/);
+  assert.equal(md.split('\n## Conversation\n').length, 2);
+  // each chat is one entry, however often it was opened
+  assert.deepEqual((await session.savedChats()).map((c) => c.title), ['something else']);
+  session.newChat();
+  assert.deepEqual((await session.savedChats()).map((c) => c.title), ['read package.json', 'something else']);
+});
+
+test('a chat that was only looked at stays where it is in the history', async () => {
+  const { session } = await makeSession({ root: await project() });
+  await session.send('one', 'ask');
+  session.newChat();
+  await session.send('two', 'ask');
+  session.newChat();
+  const before = await session.savedChats();
+  await session.openChat(before[1].file);
+  session.newChat();
+  assert.deepEqual((await session.savedChats()).map((c) => [c.title, c.updated]), before.map((c) => [c.title, c.updated]));
+});
+
+test('Undo works in a chat that was opened again, and the model hears of it', async () => {
+  const root = await project({ 'src/app.js': ORIGINAL });
+  const { session } = await makeSession({ root, decide: choose('edit', 'apply') });
+  await session.send('edit src/app.js\ncreate src/new.js', 'build');
+  assert.equal(toolRows(session).filter((t) => t.diff).length, 2);
+  session.newChat();
+  await openLatest(session);
+  assert.equal(toolRows(session).filter((t) => t.diff).length, 0, 'both versions of a file were only in memory');
+  await session.undoLast();
+  assert.equal(await exists(path.join(root, 'src/new.js')), false);
+  // closed again before a message: the note for the model waits, and the other step can still be undone
+  session.newChat();
+  await openLatest(session);
+  await session.undoLast();
+  assert.equal(await readFile(path.join(root, 'src/app.js'), 'utf8'), ORIGINAL);
+  assert.match(await transcriptText(session), /\n\| src\/app\.js \| \+1 −1 \| Undone \| 1 \|\n\| src\/new\.js \| new · 1 line \| Undone \| 2 \|\n/);
+  await session.send('hello', 'ask');
+  assert.match(bodyText(lastBody()), /The user undid your change to src\/new\.js[\s\S]*The user undid your change to src\/app\.js/);
+});
+
+test('an open plan can still be built after the chat was opened again', async () => {
+  const { session, modes } = await makeSession({ root: await project() });
+  await session.send('Session expiry handling', 'plan');
+  session.newChat();
+  await openLatest(session);
+  const card = session.items.find((i): i is CardItem => i.kind === 'card');
+  assert.equal(card?.state, 'open');
+  assert.equal(session.decide(card?.id ?? '', 'build'), true);
+  await waitFor(() => !session.busy && replies(session).length === 3);
+  assert.deepEqual(modes, ['plan', 'build']);
+});
+
+test('a chat that New chat cut off is whole when it is opened again, with its own pins', async () => {
+  const root = await project({ 'src/app.js': ORIGINAL, 'docs/a.md': '# A\n' });
+  const { session, deltas } = await makeSession({ root });
+  await session.addPins([path.join(root, 'src')]);
+  void session.send('please be slow', 'ask');
+  await waitFor(() => deltas.length >= 3);
+  session.newChat();
+  // the old chat is still written: with the pins it had
+  session.clearPins();
+  await session.addPins([path.join(root, 'docs')]);
+  await openLatest(session);
+  assert.equal(session.busy, false);
+  assert.deepEqual(replies(session).map((r) => r.status), ['stopped']);
+  assert.deepEqual(session.pinList.map((p) => p.label), ['src/']);
+  await session.send('hello', 'ask');
+  assert.match(bodyText(lastBody()), /please be slow[\s\S]*Paragraph 1\.[\s\S]*hello/);
+});
+
+test('a step that New chat cut off is stopped when the chat is opened again, and its call has a result', async () => {
+  const root = await project({ 'src/app.js': ORIGINAL });
+  const { session, asked } = await makeSession({ root });
+  void session.send('edit src/app.js', 'build');
+  await waitFor(() => asked.length === 1);
+  session.newChat();
+  await openLatest(session);
+  const row = toolRows(session).at(-1);
+  assert.deepEqual([row?.tool, row?.state, row?.approval], ['replace_in_file', 'stopped', undefined]);
+  const history = session.history();
+  const calls = history.flatMap((m) => (m.role === 'assistant' ? (m.toolCalls ?? []).map((c) => c.id) : []));
+  assert.ok(calls.length > 0);
+  assert.deepEqual(history.flatMap((m) => (m.role === 'tool' ? [m.callId] : [])), calls);
+  assert.equal(await readFile(path.join(root, 'src/app.js'), 'utf8'), ORIGINAL);
+});
+
+test('a reply that VS Code closed on is there as far as it got, in the next window', async () => {
+  const root = await project();
+  const closed = await makeSession({ root });
+  const sending = closed.session.send('please be slow', 'ask');
+  await waitFor(() => closed.deltas.length >= 3);
+  await closed.session.flushRecords(); // saved before, as every two seconds
+  const saved = closed.deltas.length;
+  await waitFor(() => closed.deltas.length >= saved + 3);
+  const soFar = closed.deltas.join('');
+  await closed.session.flushRecords();
+  const next = await makeSession({ root, home: closed.home });
+  await openLatest(next.session);
+  const reply = replies(next.session).at(-1);
+  assert.equal(reply?.status, 'stopped');
+  assert.ok(reply?.text.startsWith(soFar), reply?.text);
+  assert.equal(next.session.busy, false);
+  closed.session.stop();
+  await sending;
+});
+
+test('a chat that is open in two windows loses nothing: each writes what it adds to a file of its own', async () => {
+  const root = await project();
+  const a = await makeSession({ root });
+  await a.session.send('first question', 'ask');
+  const b = await makeSession({ root, home: a.home });
+  const [chat] = await b.session.savedChats();
+  assert.equal(await b.session.openChat(chat.file), undefined);
+  // a list from before then names a file that is gone: the open chat stays
+  const c = await makeSession({ root, home: a.home });
+  await c.session.send('in window c', 'ask');
+  assert.equal(await c.session.openChat(chat.file), "Couldn't open this chat: its file is gone. Another window may have opened it.");
+  assert.equal(c.session.items.length, 2);
+  await a.session.send('in window a', 'ask');
+  await b.session.send('in window b', 'ask');
+  a.session.newChat();
+  b.session.newChat();
+  const seen: string[] = [];
+  for (const { file } of await a.session.savedChats()) {
+    await a.session.openChat(file);
+    seen.push(a.session.items.flatMap((i) => (i.kind === 'user' ? [i.text] : [])).join(', '));
+  }
+  assert.deepEqual(seen.sort(), ['first question, in window a', 'first question, in window b', 'in window c']);
+});
+
+test('in another window, an opened chat has its skill and gives new calls ids of their own', async () => {
+  const skillsRoot = await project({ 'git-review/SKILL.md': GIT_SKILL });
+  const options = { root: await project({ 'package.json': PACKAGE }), settings: { skillsFolder: skillsRoot } };
+  const first = await makeSession(options);
+  await first.session.send('/git-review it', 'ask');
+  await first.session.send('read package.json', 'ask');
+  first.session.newChat();
+  const { session } = await makeSession({ ...options, home: first.home });
+  await openLatest(session);
+  await session.send('read package.json', 'ask');
+  assert.ok((lastBody()?.tools ?? []).some((t: { function: { name: string } }) => t.function.name === 'read_skill'));
+  const ids = session.history().flatMap((m) => (m.role === 'assistant' ? (m.toolCalls ?? []).map((c) => c.id) : []));
+  assert.equal(ids.length, 2);
+  assert.notEqual(ids[0], ids[1]);
+});
+
+test('a script that ran in a chat is not offered again after the chat was opened again', async () => {
+  const { session, asked } = await makeSession({ decide: () => 'run' });
+  await session.send('block echo 1', 'diag');
+  assert.deepEqual(asked.map((i) => (i.kind === 'tool' ? i.tool : i.kind)), ['run_diag_script']);
+  session.newChat();
+  await openLatest(session);
+  await session.send('block echo 1', 'diag');
+  assert.equal(asked.length, 1);
+  assert.match(replies(session).at(-1)?.text ?? '', /echo 1/, 'it stays text');
+});
+
+test('the history has the chats of the projects in this window, and those without a project when there is none', async () => {
+  const [a, b] = [await project(), await project()];
+  const first = await makeSession({ root: a });
+  const { home } = first;
+  await first.session.send('about a', 'ask');
+  const second = await makeSession({ root: b, home });
+  await second.session.send('about b', 'ask');
+  const none = await makeSession({ home });
+  await none.session.send('about nothing', 'ask');
+  const titles = async (roots: string[]): Promise<string[]> => {
+    const { session, workspace } = await makeSession({ home });
+    workspace.roots.push(...roots);
+    return (await session.savedChats()).map((c) => c.title);
+  };
+  assert.deepEqual([await titles([a]), await titles([a, b]), await titles([])], [['about a'], ['about b', 'about a'], ['about nothing']]);
+});
+
+test('a chat that can\'t be saved is still answered', async () => {
+  const blocked = path.join(await project({ 'a.txt': 'x' }), 'a.txt');
+  const { session } = await makeSession({ root: await project(), home: path.join(blocked, 'home') });
+  await session.send('hello', 'ask');
+  assert.equal(replies(session).at(-1)?.status, 'done');
+  session.newChat();
+  assert.deepEqual(await session.savedChats(), []);
 });
