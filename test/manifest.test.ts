@@ -1,9 +1,12 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
+import { inflateSync } from 'node:zlib';
 import { DEFAULT_DENIED_COMMANDS, DEFAULT_SAFE_COMMANDS } from '../src/exec/policy';
 
 interface Manifest {
+  icon: string;
+  galleryBanner: { color: string; theme: string };
   engines: { vscode: string };
   devDependencies: Record<string, string>;
   contributes: {
@@ -19,6 +22,21 @@ interface Manifest {
 
 const pkg = JSON.parse(readFileSync('package.json', 'utf8')) as Manifest;
 const props = pkg.contributes.configuration.properties;
+
+test('the icon is white on the colour of the Marketplace header', () => {
+  assert.deepEqual(pkg.galleryBanner, { color: '#524932', theme: 'dark' });
+  const png = readFileSync(pkg.icon);
+  // as scripts/icon.mjs writes it: one IDAT chunk, rows of RGBA with a filter byte (0) in front
+  const size = png.readUInt32BE(16);
+  const idat = png.indexOf('IDAT');
+  const raw = inflateSync(png.subarray(idat + 4, idat + 4 + png.readUInt32BE(idat - 4)));
+  const pixel = (x: number, y: number): string => {
+    const at = y * (size * 4 + 1) + 1 + x * 4;
+    return `#${raw.subarray(at, at + 3).toString('hex')}`;
+  };
+  assert.equal(pixel(size / 2, 10), pkg.galleryBanner.color, 'above the bubble');
+  assert.equal(pixel(88, 114), '#ffffff', 'the point of the <');
+});
 
 test('the default command lists in package.json match the code', () => {
   assert.deepEqual(props['automcode.auto.safeCommands'].default, DEFAULT_SAFE_COMMANDS);

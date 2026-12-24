@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // Draws media/icon.png, the extension icon in the Extensions view: the glyph of media/automcode.svg
-// (a speech bubble with < >) in parchment on a terracotta rounded square. Plain Node, no browser
-// and no network: shapes are tested per sample (4 x 4 per pixel) and the PNG is written with zlib.
+// (a speech bubble with < >) in white on a dark olive rounded square. Plain Node, no browser and no
+// network: shapes are tested per sample (4 x 4 per pixel) and the PNG is written with zlib. The
+// background is also the galleryBanner color in package.json, so the Marketplace header matches.
 //
 //   node scripts/icon.mjs
 import { writeFileSync } from 'node:fs';
@@ -11,8 +12,8 @@ const SIZE = 256; // pixels; the design is 128 units wide
 const UNIT = SIZE / 128;
 const SAMPLES = 4;
 const RADIUS = 28; // corner radius of the square, in units
-const BACKGROUND = [0xb0, 0x5a, 0x3b];
-const GLYPH = [0xfb, 0xfa, 0xf6];
+const BACKGROUND = [0x52, 0x49, 0x32];
+const GLYPH = [0xff, 0xff, 0xff];
 // the glyph's 24-unit drawing, scaled by 4 and moved to the middle
 const SCALE = 4;
 const OFFSET = [16, 13];

@@ -93,7 +93,7 @@ AutomCode/
 ├─ scripts/                   mock-llm.mjs, contrast.mjs, check-network.mjs with lib/network-scan.mjs,
 │                             icon.mjs (draws media/icon.png)
 ├─ media/                     automcode.svg (Activity Bar and Secondary Side Bar), icon.png (the extension icon,
-│                             256 px; vsce rejects SVG icons)
+│                             256 px, white on #524932 like the Marketplace header; vsce rejects SVG icons)
 └─ .vscode/                   launch.json (F5), tasks.json (watch)
 ```
 
