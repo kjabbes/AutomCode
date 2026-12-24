@@ -3,9 +3,10 @@ import type { ChatSession, ServerSummary } from '../chat/session';
 import type { ApiKeyStore } from '../keys';
 import { checkUrl, classifyHost, createGuardedFetch } from '../net/guard';
 import { createProvider, probeServer, ProbeOutcome, ProbeTarget } from '../providers/discovery';
-import { allowedHostsFor, parseServerUrl, readServers, resolveRef, ServerView } from '../providers/servers';
-import type { ModelInfo } from '../providers/types';
+import { allowedHostsFor, isHidden, modelsOf, parseServerUrl, planRoutes, readServers, resolveRef } from '../providers/servers';
+import { type ModelInfo, sameModel } from '../providers/types';
 import { readSettings } from '../settings';
+import { Change, config, references, setModel, Slot, SLOT_LABEL, SLOTS, unsetModel, writeHidden, writeModels } from './modelSettings';
 import { type Mode, MODE_LABEL, MODES } from './protocol';
 
 export interface ServerCommandDeps {
@@ -14,33 +15,33 @@ export interface ServerCommandDeps {
   openSettings(): Promise<void>;
 }
 
-const config = (): vscode.WorkspaceConfiguration => vscode.workspace.getConfiguration('automcode');
-
 type ModelItem = vscode.QuickPickItem & {
   server?: ServerSummary;
   modelId?: string;
   cloud?: boolean;
-  action?: 'find' | 'settings' | 'add' | 'key';
+  action?: 'find' | 'settings' | 'add' | 'key' | 'assign' | 'manage';
 };
+
+const separator = (label = ''): vscode.QuickPickItem => ({ label, kind: vscode.QuickPickItemKind.Separator });
+const groupOf = (s: ServerSummary): vscode.QuickPickItem => separator(`${s.name} · ${s.kind === 'remote' ? `Remote · ${s.host}` : s.host}`);
+
+/** What uses a server's model now: "default · Diag". */
+function usedAs(session: ChatSession, server: ServerSummary, model: string): string {
+  const status = session.status;
+  const out = status.server === server.name && status.model === model ? ['default'] : [];
+  for (const mode of MODES) {
+    const r = status.routes?.[mode];
+    if (r?.routed && r.server === server.name && r.model === model) out.push(MODE_LABEL[mode]);
+  }
+  return out.join(' · ');
+}
 
 /** The header's picker: the models of every server, grouped by server. Picking one sets the default. */
 export async function selectModel(d: ServerCommandDeps): Promise<void> {
-  const status = d.session.status;
   const list = d.session.serverList;
-  const several = list.length > 1;
-  const routes = status.routes ?? {};
-  const tags = (server: string, model: string): string[] => {
-    const out = status.server === server && status.model === model ? ['default'] : [];
-    for (const mode of MODES) {
-      const r = routes[mode];
-      if (r?.routed && r.server === server && r.model === model) out.push(MODE_LABEL[mode]);
-    }
-    return out;
-  };
-
   const items: ModelItem[] = [];
   for (const s of list) {
-    if (several) items.push({ label: `${s.name} · ${s.kind === 'remote' ? `Remote · ${s.host}` : s.host}`, kind: vscode.QuickPickItemKind.Separator });
+    if (list.length > 1) items.push(groupOf(s));
     if (!s.connected) {
       items.push(
         s.needsKey
@@ -49,16 +50,17 @@ export async function selectModel(d: ServerCommandDeps): Promise<void> {
       );
       continue;
     }
-    const models: ModelInfo[] = [...s.models];
-    if (s.model && !models.some((m) => m.id === s.model)) models.unshift({ id: s.model, remote: false, detail: 'set in automcode.servers' });
+    const models = modelsOf(s);
+    const shown = models.filter((m) => !isHidden(s, m.id));
     if (models.length === 0) {
       items.push({ label: '$(info) No model list', detail: `Name the model as "model" in the automcode.servers entry of ${s.name}.`, action: 'settings' });
+    } else if (shown.length === 0) {
+      items.push({ label: `$(info) Every model of ${s.name} is hidden`, detail: 'Manage LLMs shows them again.', action: 'manage' });
     }
-    for (const m of models) {
-      const t = tags(s.name, m.id);
+    for (const m of shown) {
       items.push({
         label: m.remote ? `$(cloud) ${m.id}` : m.id,
-        description: t.length ? t.join(' · ') : m.detail,
+        description: usedAs(d.session, s, m.id) || m.detail,
         detail: m.remote ? "Runs in the cloud, so AutomCode won't use it." : undefined,
         server: s,
         modelId: m.id,
@@ -66,19 +68,23 @@ export async function selectModel(d: ServerCommandDeps): Promise<void> {
       });
     }
   }
-  if (items.length > 0) items.push({ label: '', kind: vscode.QuickPickItemKind.Separator });
+  if (items.length > 0) items.push(separator());
   items.push(
+    { label: '$(checklist) Assign models to modes…', description: 'a model of its own for Diag, for example', action: 'assign' },
+    { label: '$(edit) Manage LLMs…', description: 'hide models, remove servers', action: 'manage' },
     { label: '$(add) Add LLM server…', action: 'add' },
     { label: '$(refresh) Find LLM servers again', action: 'find' },
     { label: '$(gear) Open AutomCode settings', action: 'settings' },
   );
-  const routed = MODES.some((m) => routes[m]?.routed);
+  const routed = MODES.some((m) => d.session.status.routes?.[m]?.routed);
   const pick = await vscode.window.showQuickPick(items, {
     title: 'AutomCode: Select Model',
     placeHolder: list.length === 0 ? 'No LLM server connected' : `The default model for every mode${routed ? ' without its own in automcode.models' : ''}`,
     matchOnDescription: true,
   });
   if (!pick) return;
+  if (pick.action === 'assign') return assignModels(d);
+  if (pick.action === 'manage') return manageLlms(d);
   if (pick.action === 'add') return addServer(d);
   if (pick.action === 'key') return setApiKey(d, pick.server);
   if (pick.action === 'find') return d.session.findServer();
@@ -87,37 +93,228 @@ export async function selectModel(d: ServerCommandDeps): Promise<void> {
     void vscode.window.showWarningMessage(`${pick.modelId} runs in the cloud. AutomCode only uses models that run on your server.`);
     return;
   }
-  if (pick.server && pick.modelId) await setDefault(list, pick.server, pick.modelId);
+  if (pick.server && pick.modelId) await writeModels([setModel('default', nameFor(list, pick.server, pick.modelId))]);
 }
 
 /**
- * Writes automcode.model: the model name when that finds this server, else the server's name
- * when this is its model. A model name always means the first server that has it.
+ * How the settings name a server's model: by the model's name when that finds this server, else by the
+ * server's name when this is its model. A model name always means the first server that has it.
  */
-async function setDefault(list: ServerSummary[], server: ServerSummary, model: string): Promise<void> {
-  const views: ServerView[] = list;
+function nameFor(list: readonly ServerSummary[], server: ServerSummary, model: string): string {
   const index = list.indexOf(server);
-  const byModel = resolveRef(model, views);
-  const byName = resolveRef(server.name, views);
-  let value = model;
-  if (!(byModel.ok && byModel.index === index) && byName.ok && byName.index === index && byName.model === model) value = server.name;
-  else if (!(byModel.ok && byModel.index === index)) {
-    const first = byModel.ok ? list[byModel.index].name : 'another server';
-    void vscode.window.showInformationMessage(
-      `${model} is also on ${first}, which comes first in automcode.servers, so AutomCode uses that copy. To use the one on ${server.name}, set "model": "${model}" in its entry, then choose ${server.name} again.`,
-    );
-  }
-  await writeChoice(value);
+  const byModel = resolveRef(model, list);
+  if (byModel.ok && byModel.index === index) return model;
+  const byName = resolveRef(server.name, list);
+  if (byName.ok && byName.index === index && byName.model === model) return server.name;
+  const first = byModel.ok ? list[byModel.index].name : 'another server';
+  void vscode.window.showInformationMessage(
+    `${model} is also on ${first}, which comes first in automcode.servers, so AutomCode uses that copy. To use the one on ${server.name}, set "model": "${model}" in its entry, then choose ${server.name} again.`,
+  );
+  return model;
 }
 
-/** Sets the default model, or one mode's, where it counts: a value the workspace has wins over the user's. */
-async function writeChoice(value: string, mode?: Mode): Promise<void> {
-  const c = config();
-  const target = (inWorkspace: boolean) => (inWorkspace ? vscode.ConfigurationTarget.Workspace : vscode.ConfigurationTarget.Global);
-  if (!mode) return c.update('model', value, target(c.inspect('model')?.workspaceValue !== undefined));
-  const models = c.inspect<Record<string, unknown>>('models');
-  const inWorkspace = models?.workspaceValue?.[mode] !== undefined;
-  await c.update('models', { ...(inWorkspace ? models?.workspaceValue : models?.globalValue), [mode]: value }, target(inWorkspace));
+type Choice = { server: ServerSummary; model: string };
+
+/** The models of a server that a mode can get. */
+const offered = (s: ServerSummary): ModelInfo[] => (s.connected ? modelsOf(s).filter((m) => !m.remote && !isHidden(s, m.id)) : []);
+
+/** Asks for a model of the connected servers, or for none: `none` is the last item. Undefined when the list is closed. */
+async function pickModel(d: ServerCommandDeps, list: readonly ServerSummary[], options: { title: string; placeHolder: string }, none: vscode.QuickPickItem): Promise<Choice | 'none' | undefined> {
+  const items: (vscode.QuickPickItem & { choice?: Choice | 'none' })[] = [];
+  for (const s of list) {
+    const models = offered(s);
+    if (models.length > 0 && list.length > 1) items.push(groupOf(s));
+    for (const m of models) items.push({ label: m.id, description: usedAs(d.session, s, m.id) || m.detail, choice: { server: s, model: m.id } });
+  }
+  if (items.length > 0) items.push(separator());
+  items.push({ ...none, choice: 'none' });
+  return (await vscode.window.showQuickPick(items, { ...options, matchOnDescription: true }))?.choice;
+}
+
+/** What AutomCode picks by itself, or falls back to, for the text of an item. */
+function defaultOf(list: readonly ServerSummary[], ref: string): string {
+  const c = planRoutes(list, ref, {}).default;
+  return c ? `${c.model} on ${list[c.index].name}` : 'no model';
+}
+
+/** A model of its own for the default, a mode or the summaries: automcode.model and automcode.models without settings.json. */
+export async function assignModels(d: ServerCommandDeps): Promise<void> {
+  const title = 'AutomCode: Assign Models to Modes';
+  const { status, serverList: list } = d.session;
+  const { model, summaryModel } = readSettings();
+  const own = new Set(references().map((r) => r.slot));
+  const current = (slot: Slot): { description: string; detail?: string } => {
+    if (slot === 'summary') {
+      if (!summaryModel) return { description: 'the model of the latest request' };
+      const r = resolveRef(summaryModel, list);
+      return r.ok ? { description: `${r.model} on ${list[r.index].name}` } : { description: 'the model of the latest request', detail: `Set to "${summaryModel}", which isn't available: ${r.problem}.` };
+    }
+    const route = slot === 'default' ? status : status.routes?.[slot];
+    const text = route?.model ? `${route.model} on ${route.server}` : 'no model';
+    if (slot === 'default') return { description: text };
+    return own.has(slot) ? { description: text, detail: status.routes?.[slot]?.note } : { description: `the default: ${text}` };
+  };
+  const pick = await vscode.window.showQuickPick(
+    SLOTS.map((slot) => ({ label: SLOT_LABEL[slot], ...current(slot), slot })),
+    { title, placeHolder: 'Choose what gets a model of its own' },
+  );
+  if (!pick) return;
+  const { slot } = pick;
+  const none: Record<'default' | 'summary' | 'mode', vscode.QuickPickItem> = {
+    default: { label: 'Let AutomCode choose', description: `the first server's model: ${defaultOf(list, '')}` },
+    summary: { label: 'Use the default', description: 'the model of the latest request' },
+    mode: { label: 'Use the default', description: defaultOf(list, model) },
+  };
+  const what = slot === 'default' ? 'for every mode without its own' : slot === 'summary' ? 'to write summaries' : `for ${SLOT_LABEL[slot]}`;
+  const choice = await pickModel(d, list, { title: `${title}: ${SLOT_LABEL[slot]}`, placeHolder: `Choose the model ${what}` }, none[slot === 'default' || slot === 'summary' ? slot : 'mode']);
+  if (choice) await writeModels(choice === 'none' ? unsetModel(slot) : [setModel(slot, nameFor(list, choice.server, choice.model))]);
+}
+
+/** Something that leaves AutomCode's lists: a model that gets hidden, or a server that gets removed. */
+interface Going {
+  title: string;
+  name: string;
+  /** the servers once it is gone */
+  after: ServerSummary[];
+  /** true when a server's model, in use now, is what goes */
+  uses(server: ServerSummary, model: string): boolean;
+  /** true when a setting means it although nothing answers to that name now */
+  named(value: string): boolean;
+}
+
+/**
+ * Names the modes that use what goes, and asks which model they use instead, so no setting keeps a
+ * name that means nothing any more. Undefined when the user closes the list: then nothing changes.
+ */
+async function replace(d: ServerCommandDeps, going: Going): Promise<{ changes: Change[]; text?: string; noneLeft?: boolean } | undefined> {
+  const { status, serverList: list } = d.session;
+  const old = references().filter(({ value }) => {
+    const r = resolveRef(value, list);
+    return r.ok ? going.uses(list[r.index], r.model) : going.named(value);
+  });
+  const slots = new Set(old.map((r) => r.slot));
+  const main = list.find((s) => s.name === status.server);
+  if (main && status.model && going.uses(main, status.model)) slots.add('default');
+  if (slots.size === 0) return { changes: [] };
+
+  const names = SLOTS.filter((s) => slots.has(s)).map((s) => SLOT_LABEL[s]);
+  const who = names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names.at(-1)}` : names[0];
+  const use = names.length === 1 && !slots.has('summary') ? 'uses' : 'use';
+  const without = old.map(({ slot, place }) => ({ slot, place }));
+  if (!going.after.some((s) => offered(s).length > 0)) return { changes: without, text: `${who} ${use} it, and no other model is available now.`, noneLeft: true };
+
+  const fallback = defaultOf(going.after, slots.has('default') ? '' : readSettings().model);
+  const choice = await pickModel(
+    d,
+    going.after,
+    { title: going.title, placeHolder: `${who} ${use} ${going.name}. Choose the model to use instead` },
+    slots.has('default') ? { label: 'Let AutomCode choose', description: `the first server's model: ${fallback}` } : { label: 'Use the default', description: fallback },
+  );
+  if (!choice) return undefined;
+  if (choice === 'none') return { changes: without, text: `${who} then ${use} ${fallback}.` };
+  const value = nameFor(going.after, choice.server, choice.model);
+  const changes: Change[] = without.map((x) => ({ ...x, value }));
+  if (slots.has('default') && !changes.some((x) => x.slot === 'default')) changes.push(setModel('default', value));
+  return { changes, text: `${who} then ${use} ${choice.model} on ${choice.server.name}.` };
+}
+
+type ManageItem = vscode.QuickPickItem & { hide?: string; show?: string; remove?: ServerSummary; settings?: boolean };
+
+/** Hides models and shows them again, and removes servers from automcode.servers. */
+export async function manageLlms(d: ServerCommandDeps): Promise<void> {
+  // the list comes back after each model, so several can go in one visit
+  for (;;) {
+    const list = d.session.serverList;
+    const hidden = readSettings().hiddenModels;
+    const back = (model: string): ManageItem => ({ label: `$(eye) Show again: ${model}`, description: 'hidden', show: model });
+    const items: ManageItem[] = [];
+    for (const s of list) {
+      items.push(groupOf(s));
+      for (const m of modelsOf(s)) {
+        items.push(isHidden(s, m.id) ? back(m.id) : { label: `$(eye-closed) Hide ${m.id}`, description: usedAs(d.session, s, m.id) || m.detail, hide: m.id });
+      }
+      if (d.session.serverSource === 'servers') items.push({ label: `$(trash) Remove the server ${s.name}…`, description: s.connected ? undefined : "isn't connected", remove: s });
+      else if (d.session.serverSource === 'url') items.push({ label: `$(gear) ${s.name} is set in automcode.server.url`, description: 'open the settings', settings: true });
+    }
+    const elsewhere = hidden.filter((h) => !list.some((s) => modelsOf(s).some((m) => sameModel(m.id, h))));
+    if (elsewhere.length > 0) items.push(separator('hidden, and on no connected server'), ...elsewhere.map(back));
+    if (items.length === 0) {
+      const choice = await vscode.window.showInformationMessage('No LLM server is connected or set up, so there is nothing to manage yet.', 'Add LLM Server');
+      return choice ? addServer(d) : undefined;
+    }
+    const pick = await vscode.window.showQuickPick(items, {
+      title: 'AutomCode: Manage LLMs',
+      placeHolder: "Hide models you don't use, or remove a server. AutomCode never deletes a model on the server",
+      matchOnDescription: true,
+    });
+    if (!pick) return;
+    if (pick.settings) return d.openSettings();
+    if (pick.remove) return removeServer(d, pick.remove);
+    if (pick.show) await writeHidden(pick.show, false);
+    else if (pick.hide) await hideModel(d, pick.hide);
+    await d.session.reroute();
+  }
+}
+
+async function hideModel(d: ServerCommandDeps, model: string): Promise<void> {
+  const swap = await replace(d, {
+    title: `AutomCode: Hide ${model}`,
+    name: model,
+    after: d.session.serverList.map((s) => ({ ...s, hidden: [...(s.hidden ?? []), model] })),
+    uses: (_server, used) => sameModel(used, model),
+    named: (value) => sameModel(value, model),
+  });
+  if (!swap) return;
+  if (swap.noneLeft) {
+    const sure = await vscode.window.showWarningMessage(`Hide ${model}?`, { modal: true, detail: `${swap.text} Manage LLMs shows it again.` }, 'Hide');
+    if (!sure) return;
+  }
+  await writeModels(swap.changes);
+  await writeHidden(model, true);
+}
+
+/** Takes a server off automcode.servers. Nothing is written before the last question is answered. */
+async function removeServer(d: ServerCommandDeps, server: ServerSummary): Promise<void> {
+  const s = readSettings();
+  const { entries } = readServers(s);
+  const going = entries.find((e) => e.index !== undefined && e.name === server.name && e.baseUrl === server.baseUrl);
+  if (!going) return void vscode.window.showInformationMessage('automcode.servers has changed in the meantime. Open Manage LLMs again.');
+  const swap = await replace(d, {
+    title: `AutomCode: Remove ${server.name}`,
+    name: server.name,
+    after: d.session.serverList.filter((x) => x.name !== server.name),
+    uses: (x) => x.name === server.name,
+    named: (value) => value.toLowerCase() === server.name.toLowerCase() || (server.model !== undefined && sameModel(value, server.model)),
+  });
+  if (!swap) return;
+
+  // a name worked out from the host can change when another entry goes, so the ones in use now are written down
+  const nameAt = new Map(entries.map((e) => [e.index, e.name]));
+  const rest = s.servers.flatMap((raw, i) => {
+    if (i === going.index) return [];
+    const name = nameAt.get(i);
+    return [name === undefined ? raw : { ...(typeof raw === 'string' ? { url: raw } : (raw as object)), name }];
+  });
+  const after = readServers({ ...s, servers: rest });
+  const hasKey = (await d.keys.all())[going.baseUrl] !== undefined && !after.entries.some((e) => e.baseUrl === going.baseUrl);
+  const detail = [
+    'AutomCode only takes the server off its list. The server and its models stay as they are.',
+    swap.text,
+    rest.length === 0 && (after.source === 'url' ? `It is the last one on the list, so AutomCode then uses automcode.server.url (${s.serverUrl}).` : 'It is the last one on the list, so AutomCode then searches this PC again, and a server that runs here can reappear.'),
+    hasKey && 'AutomCode has an API key for it, which no other server on the list uses.',
+  ];
+  const withKey = 'Remove and Delete Key';
+  const choice = await vscode.window.showWarningMessage(
+    `Remove ${server.name} (${server.host}) from AutomCode?`,
+    { modal: true, detail: detail.filter(Boolean).join('\n\n') },
+    'Remove',
+    ...(hasKey ? [withKey] : []),
+  );
+  if (!choice) return;
+  await writeModels(swap.changes);
+  await config().update('servers', rest.length > 0 ? rest : undefined, vscode.ConfigurationTarget.Global);
+  if (choice === withKey) await d.keys.delete(going.baseUrl);
+  void vscode.window.showInformationMessage(`Removed ${server.name} from automcode.servers.`);
 }
 
 const warnedPlainHttp = new Set<string>();
@@ -252,7 +449,8 @@ export async function addServer(d: ServerCommandDeps): Promise<void> {
     if (choice !== 'Add Anyway') return;
   }
 
-  const local = models.filter((m) => !m.remote);
+  const shown = models.filter((m) => !m.remote && !s.hiddenModels.some((h) => sameModel(h, m.id)));
+  const local = shown.length > 0 ? shown : models.filter((m) => !m.remote);
   let model: string | undefined;
   if (local.length > 0) {
     const pick = await vscode.window.showQuickPick([...local.map((m) => ({ label: m.id, description: m.detail, id: m.id })), { label: 'Decide later', description: 'use the first model the server lists', id: '' }], {
@@ -326,9 +524,9 @@ export async function addServer(d: ServerCommandDeps): Promise<void> {
   }
   // the only server is the default by itself, unless a model set earlier says otherwise
   if (use === 'default') {
-    if (before.length > 0 || s.model) await writeChoice(name);
+    if (before.length > 0 || s.model) await writeModels([setModel('default', name)]);
   } else if (use !== 'none') {
-    await writeChoice(name, use);
+    await writeModels([setModel(use, name)]);
   }
   void vscode.window.showInformationMessage(`Added ${name}${model ? ` with ${model}` : ''} to automcode.servers.`);
 }

@@ -13,7 +13,7 @@ const MAX_LENGTH = 40;
  * ü→ue ß→ss, other accents dropped, anything but ASCII letters and digits turned into "-", at most
  * 5 words and 40 characters. Secrets are masked first, so a pasted key never ends up in a file name.
  */
-export function slugify(text: string): string {
+export function slugify(text: string, fallback = 'session'): string {
   const folded = maskSecrets(text)
     .text.toLowerCase()
     .normalize('NFC')
@@ -33,7 +33,7 @@ export function slugify(text: string): string {
     }
     slug = next;
   }
-  return slug || 'session';
+  return slug || fallback;
 }
 
 const pad = (n: number): string => String(n).padStart(2, '0');

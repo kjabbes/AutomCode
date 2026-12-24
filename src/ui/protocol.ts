@@ -18,7 +18,8 @@ export type ToolName =
   | 'replace_in_file'
   | 'write_file'
   | 'delete_file'
-  | 'run_command';
+  | 'run_command'
+  | 'run_diag_script';
 
 /** Which server and model answer in a mode. */
 export interface ModelRoute {
@@ -96,6 +97,8 @@ export type Approval =
   | { type: 'edit'; path: string; isNew: boolean; added: number; removed: number; diff: DiffLine[] }
   | { type: 'delete'; path: string; lines: number }
   | { type: 'command'; command: string; cwd: string; reason: string }
+  /** a script Diag wants to run on this PC, exactly as it would run, and what the check found in it (diag/rate.ts) */
+  | { type: 'script'; purpose: string; script: string; changing: string[]; unknown: string[]; problem?: string }
   | { type: 'outside'; path: string; outsideWorkspace: boolean }
   | { type: 'sensitive'; path: string }
   | { type: 'unsaved'; path: string }
@@ -108,6 +111,7 @@ export const CHOICES = {
   edit: ['apply', 'reject'],
   delete: ['delete', 'keep'],
   command: ['run', 'reject'],
+  script: ['run', 'reject'],
   outside: ['once', 'add', 'deny'],
   sensitive: ['send', 'skip'],
   unsaved: ['save', 'cancel'],
@@ -156,8 +160,12 @@ export interface NoticeItem {
   kind: 'notice';
   id: string;
   text: string;
-  /** more text the line can show, e.g. the summary that replaced older turns */
+  /** more below the line, as Markdown, e.g. the summary that replaced older turns */
   details?: string;
+  /** the details stay closed behind this text until it is clicked, e.g. "Show the summary" */
+  label?: string;
+  /** a button that asks for another skills folder */
+  action?: 'chooseSkillsFolder';
 }
 
 export type ThreadItem = UserItem | AssistantItem | ToolItem | CardItem | NoticeItem;
@@ -199,6 +207,18 @@ export interface RecordsInfo {
   last: boolean;
 }
 
+/** The skills folder: none is set, it isn't there, it can't be read, or it was read. */
+export type SkillFolderState = 'unset' | 'missing' | 'unreadable' | 'read';
+
+/** What the slash menu shows of the skills. */
+export interface SkillsInfo {
+  /** automatic skills: the AI picks the ones that fit each message */
+  on: boolean;
+  folder: SkillFolderState;
+  /** the skills that can be used, by name */
+  list: { name: string; description: string }[];
+}
+
 export interface ViewState {
   status: ServerStatus;
   items: ThreadItem[];
@@ -206,9 +226,8 @@ export interface ViewState {
   busy: boolean;
   pins: Pin[];
   auto: boolean;
-  /** the skills switch, and the skills picked with @ */
-  skills: boolean;
-  skillPins: string[];
+  /** automatic skills, and the skills for the slash menu */
+  skills: SkillsInfo;
   /** per mode: why tools are off or limited, if they are */
   toolsNotes: Partial<Record<Mode, string>>;
   /** missing until the chat's first reply */
@@ -228,7 +247,7 @@ export type HostToView =
   | { type: 'cleared' }
   | { type: 'pins'; pins: Pin[] }
   | { type: 'auto'; auto: boolean }
-  | { type: 'skills'; on: boolean; pins: string[] }
+  | { type: 'skills'; skills: SkillsInfo }
   | { type: 'mode'; mode: Mode }
   | { type: 'toolsNotes'; notes: Partial<Record<Mode, string>> }
   | { type: 'context'; context?: ContextInfo }
@@ -255,8 +274,9 @@ export type ViewToHost =
   | { type: 'openDiff'; id: string }
   | { type: 'openFile'; path: string }
   | { type: 'setAuto'; auto: boolean }
-  | { type: 'setSkills'; on: boolean }
-  | { type: 'unpinSkill'; name: string }
+  /** the slash menu opened: read the skills folder again */
+  | { type: 'listSkills' }
+  | { type: 'chooseSkillsFolder' }
   | { type: 'pickFiles' }
   | { type: 'unpin'; path: string }
   | { type: 'showFocus' }

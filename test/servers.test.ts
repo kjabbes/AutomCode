@@ -70,6 +70,7 @@ test('names stay unique, and names from the settings win', () => {
 test('an entry keeps its model, API and options', () => {
   const [e] = readServers(config([{ url: 'https://llm.example.com/v1/chat/completions', model: ' org/model-30b ', contextWindow: 999_999_999, temperature: 5 }])).entries;
   assert.deepEqual(e, {
+    index: 0,
     name: 'llm',
     baseUrl: 'https://llm.example.com',
     apiPrefix: '/v1',
@@ -86,8 +87,9 @@ test('an entry keeps its model, API and options', () => {
 test('broken entries are reported and the rest still work', () => {
   const list = readServers(config([{}, 'not a url ::', { url: 'ftp://x' }, { url: 'http://box:1', apiStyle: 'grpc' }, 42]));
   assert.deepEqual(
-    list.entries.map((e) => [e.name, e.apiStyle]),
-    [['box', 'auto']],
+    list.entries.map((e) => [e.index, e.name, e.apiStyle]),
+    [[3, 'box', 'auto']],
+    'the place in the settings counts the broken ones',
   );
   assert.equal(list.problems.length, 5);
   assert.match(list.problems[0], /entry 1 has no "url"/);
@@ -189,6 +191,22 @@ test('an embedding model is never the default while a model that can chat is the
   const named: ServerView = { ...onlyEmbed, model: 'bge-m3' };
   assert.equal(planRoutes([named], '', {}).default?.note, undefined, 'a model the entry names is no guess');
   assert.deepEqual(planRoutes([mixed], 'nomic-embed-text:latest', {}).default, { index: 0, model: 'nomic-embed-text:latest' }, 'automcode.model wins');
+});
+
+test('a hidden model is never chosen by itself, but still works where the settings name it', () => {
+  const hide = (s: ServerView, ...hidden: string[]): ServerView => ({ ...s, hidden });
+  assert.deepEqual(planRoutes([hide(LOCAL, 'a:7b')], '', {}).default, { index: 0, model: 'b:3b' });
+  assert.deepEqual(planRoutes([hide(LOCAL, 'a:7b', 'b:3b'), GPU], '', {}).default, { index: 1, model: 'big' }, 'the next server');
+  assert.equal(planRoutes([hide(LOCAL, 'a:7b', 'b:3b')], '', {}).default, undefined);
+  // compared like every model name: without a tag it is :latest
+  const ollama: ServerView = { name: 'local', connected: true, models: [m('qwen:latest'), m('llama:latest')], listed: true };
+  assert.equal(planRoutes([hide(ollama, 'qwen')], '', {}).default?.model, 'llama:latest');
+
+  // the model its entry names: the server offers another one, but whoever names the server gets it
+  assert.equal(planRoutes([hide(GPU, 'big')], '', {}).default?.model, 'a:7b');
+  assert.equal(planRoutes([hide(GPU, 'big')], 'gpu', {}).default?.model, 'big');
+  const named = planRoutes([hide(LOCAL, 'a:7b')], 'a:7b', { diag: 'b:3b' });
+  assert.deepEqual([named.default?.model, named.default?.note, named.modes.diag?.model], ['a:7b', undefined, 'b:3b']);
 });
 
 test('a mode can have its own model, and falls back to the default with a note', () => {

@@ -1,21 +1,22 @@
+import os from 'node:os';
 import path from 'node:path';
 import * as vscode from 'vscode';
 import { ChatSession } from './chat/session';
 import { folderLabel, samePath } from './context/paths';
 import { walk } from './context/tree';
+import { pruneChatFolders } from './diag/folder';
 import { pruneCheckpoints } from './edits/checkpoints';
 import { ApiKeyStore } from './keys';
 import { createGuardedFetch } from './net/guard';
 import { allowedHostsFor } from './providers/servers';
 import { ChatLocation, readLocation, readSettings, readWorkspace } from './settings';
-import { scanSkills } from './skills/skills';
 import type { DroppedItems } from './shared/dropData';
 import type { HostHooks } from './tools/execute';
 import { DiffDocs } from './ui/diffDocs';
 import { byWorkspace, localPaths } from './ui/drops';
 import { FocusTree, NOT_LOCAL } from './ui/focusView';
 import type { Pin } from './ui/protocol';
-import { addServer, clearApiKey, selectModel, ServerCommandDeps, setApiKey } from './ui/serverCommands';
+import { addServer, assignModels, clearApiKey, manageLlms, selectModel, ServerCommandDeps, setApiKey } from './ui/serverCommands';
 import { ChatView } from './ui/view';
 
 /** The session of the window, so deactivate can write the transcript's last steps. */
@@ -37,6 +38,7 @@ export function activate(context: vscode.ExtensionContext): void {
     hooks: {
       ...editorHooks(),
       openRecord: (file, kind) => openRecord(file, kind),
+      chooseSkillsFolder,
     },
   });
   active = session;
@@ -165,7 +167,6 @@ export function activate(context: vscode.ExtensionContext): void {
     openDiff,
     openFile,
     pickFiles: () => pickFiles(session),
-    chooseSkillFolder,
     showFocus: () => showFocus(session),
     drop: dropOnChat,
     decided: (id) => void diffs.close(id),
@@ -208,6 +209,8 @@ export function activate(context: vscode.ExtensionContext): void {
     }),
     vscode.commands.registerCommand('automcode.clearPins', () => session.clearPins()),
     vscode.commands.registerCommand('automcode.selectModel', () => selectModel(servers)),
+    vscode.commands.registerCommand('automcode.assignModels', () => assignModels(servers)),
+    vscode.commands.registerCommand('automcode.manageLlms', () => manageLlms(servers)),
     vscode.commands.registerCommand('automcode.findServer', () => session.findServer()),
     vscode.commands.registerCommand('automcode.addServer', () => addServer(servers)),
     vscode.commands.registerCommand('automcode.setApiKey', () => setApiKey(servers)),
@@ -237,7 +240,7 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.workspace.onDidChangeConfiguration((e) => {
       if (['automcode.servers', 'automcode.server', 'automcode.network'].some((k) => e.affectsConfiguration(k))) {
         void session.findServer();
-      } else if (e.affectsConfiguration('automcode.model') || e.affectsConfiguration('automcode.models')) {
+      } else if (['automcode.model', 'automcode.models', 'automcode.hiddenModels'].some((k) => e.affectsConfiguration(k))) {
         void session.reroute();
       }
       if (e.affectsConfiguration('automcode.appearance')) view.postAppearance();
@@ -256,6 +259,7 @@ export function activate(context: vscode.ExtensionContext): void {
   );
 
   void pruneCheckpoints(storageDir).catch((e: unknown) => log.warn(`Couldn't clean up old checkpoints: ${String(e)}`));
+  void pruneChatFolders(os.tmpdir()).catch((e: unknown) => log.warn(`Couldn't clean up old scripts of Diag: ${String(e)}`));
   void session.findServer();
   void session.refreshRecords();
 }
@@ -310,23 +314,21 @@ function editorHooks(): HostHooks {
   };
 }
 
-type PathItem = vscode.QuickPickItem & { file?: string; skill?: string };
+type PathItem = vscode.QuickPickItem & { file: string };
 
-/** The most files and folders the @ picker lists per workspace folder. */
+/** The most files and folders the picker lists per workspace folder. */
 const MAX_LISTED = 5000;
 
-/** The @ button: pick files and folders of the workspace to pin. */
+/** Pick files and folders of the workspace to pin. */
 async function pickFiles(session: ChatSession): Promise<void> {
   const ws = readWorkspace();
-  // the skills picked here are the skills of the folder in the settings, while the skills switch is on
-  const skills = session.skillsEnabled ? (await scanSkills(readSettings().skillsFolder)).skills : [];
-  if (ws.roots.length === 0 && skills.length === 0) {
+  if (ws.roots.length === 0) {
     void vscode.window.showInformationMessage('Open a folder first, then pin files or folders from it.');
     return;
   }
   const qp = vscode.window.createQuickPick<PathItem>();
   qp.title = 'AutomCode: Pin to Chat';
-  qp.placeholder = 'Type to filter, pick files, folders or skills, then press Enter';
+  qp.placeholder = 'Type to filter, pick files or folders, then press Enter';
   qp.canSelectMany = true;
   qp.matchOnDescription = true;
   qp.busy = true;
@@ -343,13 +345,7 @@ async function pickFiles(session: ChatSession): Promise<void> {
   });
   qp.show();
   const pinned = session.pinList;
-  const pinnedSkills = session.skillPinNames;
-  const items: PathItem[] = skills.map((s) => ({
-    label: `skill: ${s.name}`,
-    description: pinnedSkills.includes(s.name) ? `pinned · ${s.description}` : s.description,
-    skill: s.name,
-    iconPath: new vscode.ThemeIcon('book'),
-  }));
+  const items: PathItem[] = [];
   for (const root of ws.roots) {
     const prefix = ws.roots.length > 1 ? folderLabel(root) : '';
     if (prefix) items.push({ label: prefix, description: 'workspace folder', file: root, iconPath: vscode.ThemeIcon.Folder });
@@ -374,13 +370,11 @@ async function pickFiles(session: ChatSession): Promise<void> {
   }
   const chosen = await picked;
   qp.dispose();
-  for (const item of chosen) if (item.skill) session.pinSkill(item.skill, true);
-  const files = chosen.filter((i): i is PathItem & { file: string } => typeof i.file === 'string');
-  if (files.length > 0) await session.addPins(files.map((i) => i.file));
+  if (chosen.length > 0) await session.addPins(chosen.map((i) => i.file));
 }
 
 /** Asks for the folder with the skills and saves it in the settings (machine scope). False when none is picked. */
-async function chooseSkillFolder(): Promise<boolean> {
+async function chooseSkillsFolder(): Promise<boolean> {
   const picked = await vscode.window.showOpenDialog({
     canSelectFiles: false,
     canSelectFolders: true,

@@ -96,7 +96,10 @@ export const config: { user: Settings; workspace: Settings } = { user: {}, works
 
 const isObject = (v: unknown): v is Settings => typeof v === 'object' && v !== null && !Array.isArray(v);
 
-function getConfiguration(section: string) {
+/** Settings of VS Code that can differ per folder. */
+const PER_FOLDER = new Set(['files.exclude']);
+
+function getConfiguration(section: string, scope?: Uri | null) {
   const at = (key: string): string => `${section}.${key}`;
   const inspect = (key: string) => ({
     key: at(key),
@@ -108,6 +111,7 @@ function getConfiguration(section: string) {
     inspect,
     // a workspace value wins; objects are merged, as VS Code does
     get(key: string, fallback?: unknown): unknown {
+      if (scope === undefined && PER_FOLDER.has(at(key))) throw new Error(`VS Code logs a warning when ${at(key)} is read without a folder or null`);
       const { defaultValue, globalValue, workspaceValue } = inspect(key);
       const set = [defaultValue, globalValue, workspaceValue].filter((v) => v !== undefined);
       if (set.length === 0) return fallback;
@@ -133,7 +137,9 @@ export const ui = {
   input: (_options: Options): string | undefined => undefined,
   /** the button pressed on a message */
   button: (_message: string, _buttons: string[]): string | undefined => undefined,
+  /** the folder picked in the folder dialog, and how often that dialog opened */
   folder: undefined as string | undefined,
+  dialogs: 0,
   messages: [] as string[],
   /** commands the extension ran, with their arguments */
   ran: [] as unknown[][],
@@ -154,6 +160,7 @@ export function reset(folder?: string): void {
   ui.input = () => undefined;
   ui.button = () => undefined;
   ui.folder = undefined;
+  ui.dialogs = 0;
   ui.messages = [];
   ui.ran = [];
   workspace.workspaceFolders = folder ? [{ uri: Uri.file(folder), name: path.basename(folder), index: 0 }] : undefined;
@@ -162,9 +169,12 @@ export function reset(folder?: string): void {
   registered.clear();
 }
 
+/** Notes the text with the detail of a modal one, and presses the button the test chooses. */
 async function message(text: string, ...rest: unknown[]): Promise<string | undefined> {
-  ui.messages.push(text);
-  return ui.button(text, rest.filter((r): r is string => typeof r === 'string'));
+  const detail = rest.find(isObject)?.detail;
+  const all = typeof detail === 'string' ? `${text}\n${detail}` : text;
+  ui.messages.push(all);
+  return ui.button(all, rest.filter((r): r is string => typeof r === 'string'));
 }
 
 /** A picker made with createQuickPick: the test accepts or hides it. */
@@ -231,7 +241,10 @@ export const window = {
   showInformationMessage: message,
   showWarningMessage: message,
   showErrorMessage: message,
-  showOpenDialog: async () => (ui.folder ? [Uri.file(ui.folder)] : undefined),
+  showOpenDialog: async () => {
+    ui.dialogs++;
+    return ui.folder ? [Uri.file(ui.folder)] : undefined;
+  },
   showTextDocument: async (uri: Uri) => void ui.ran.push(['showTextDocument', uri.fsPath]),
   withProgress: async <T>(_options: unknown, task: () => Promise<T>) => task(),
   createQuickPick: () => {

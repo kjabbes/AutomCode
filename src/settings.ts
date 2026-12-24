@@ -42,13 +42,16 @@ export function readSettings(): SessionSettings {
     transcriptsFolder: (c.get<string>('transcripts.folder', '') ?? '').trim(),
     skillsFolder: expandFolder(c.get<string>('skills.folder', '') ?? '') ?? '',
     summaryModel: readSummaryModel(c.get<unknown>('models')),
+    hiddenModels: stringList(c.get('hiddenModels'), []),
   };
 }
 
 /** Workspace folders on disk, trust, files.exclude and the line ending for new files. */
 export function readWorkspace(): WorkspaceInfo {
-  const excludes = vscode.workspace.getConfiguration('files').get<Record<string, unknown>>('exclude') ?? {};
-  const eol = vscode.workspace.getConfiguration('files').get<string>('eol', 'auto');
+  // null asks for the value of the whole window: files.exclude can differ per folder, and VS Code logs a warning when neither is said
+  const files = vscode.workspace.getConfiguration('files', null);
+  const excludes = files.get<Record<string, unknown>>('exclude') ?? {};
+  const eol = files.get<string>('eol', 'auto');
   return {
     roots: (vscode.workspace.workspaceFolders ?? []).filter((f) => f.uri.scheme === 'file').map((f) => f.uri.fsPath),
     trusted: vscode.workspace.isTrusted,

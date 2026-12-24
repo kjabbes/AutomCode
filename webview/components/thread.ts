@@ -12,6 +12,7 @@ export interface ThreadActions {
   onUndo(id: string): void;
   onOpenDiff(id: string): void;
   onOpenFile(path: string): void;
+  onChooseSkillsFolder(): void;
   /** called after content changed, so the view can keep the bottom in sight */
   onRendered(): void;
 }
@@ -27,11 +28,12 @@ const TOOL_ICONS: Record<ToolName | 'unknown', IconName> = {
   write_file: 'edit',
   delete_file: 'trash',
   run_command: 'terminal',
+  run_diag_script: 'terminal',
   unknown: 'alert',
 };
 
 /** Rows whose file can be opened from the row. */
-const OPENS_FILE = new Set<ToolName | 'unknown'>(['read_file', 'replace_in_file', 'write_file']);
+const OPENS_FILE = new Set<ToolName | 'unknown'>(['read_file', 'replace_in_file', 'write_file', 'run_diag_script']);
 
 const STATE_WORDS: Partial<Record<ToolItem['state'], string>> = {
   waiting: 'waiting for you',
@@ -229,16 +231,21 @@ export class Thread {
     }
   }
 
-  /** A notice can carry more, such as the summary that replaced older turns: it opens on click. */
+  /**
+   * A notice can carry more: the summary that replaced older turns opens on click, what /skills lists
+   * shows at once. One about the skills folder offers another one.
+   */
   private renderNotice(node: Node, n: NoticeItem): void {
-    if (!n.details) {
-      node.el.replaceChildren(icon('info'), h('span', null, n.text));
-      return;
+    const parts = [h('span', null, n.text)];
+    if (n.details) {
+      const body = h('div', { class: 'md notice-md' });
+      body.innerHTML = renderMarkdown(n.details);
+      parts.push(n.label ? h('details', { class: 'notice-details' }, h('summary', null, n.label), body) : body);
     }
-    const body = h('div', { class: 'md notice-md' });
-    body.innerHTML = renderMarkdown(n.details);
-    const more = h('details', { class: 'notice-details' }, h('summary', null, 'Show the summary'), body);
-    node.el.replaceChildren(icon('info'), h('div', { class: 'notice-body' }, h('span', null, n.text), more));
+    if (n.action === 'chooseSkillsFolder') {
+      parts.push(h('button', { class: 'text-btn', type: 'button', onclick: () => this.actions.onChooseSkillsFolder() }, 'Choose a skills folder…'));
+    }
+    node.el.replaceChildren(icon('info'), parts.length > 1 ? h('div', { class: 'notice-body' }, ...parts) : parts[0]);
   }
 
   private renderAssistant(node: Node, m: AssistantItem): void {
@@ -302,7 +309,8 @@ export class Thread {
     p.actions.replaceChildren();
     const done = t.state !== 'waiting' && t.state !== 'running';
     if (t.path && OPENS_FILE.has(t.tool) && t.state !== 'error' && (t.tool === 'read_file' || done)) {
-      p.actions.append(this.rowButton('file', `Open ${t.title.replace(/^\S+\s/, '')}`, () => this.actions.onOpenFile(t.path as string)));
+      const label = t.tool === 'run_diag_script' ? 'Open the script' : `Open ${t.title.replace(/^\S+\s/, '')}`;
+      p.actions.append(this.rowButton('file', label, () => this.actions.onOpenFile(t.path as string)));
     }
     if (t.diff && t.state !== 'error') {
       p.actions.append(this.rowButton('diff', 'Open diff', () => this.actions.onOpenDiff(t.id)));
@@ -367,6 +375,16 @@ export class Thread {
           head('Run this command?'),
           h('pre', { class: 'approval-cmd' }, h('code', null, a.command)),
           note(`In ${a.cwd}. ${a.reason}`),
+          row(this.choice(t.id, 'Run', 'run', true), this.choice(t.id, 'Reject', 'reject')),
+        );
+        break;
+      case 'script':
+        card.append(
+          head('Run this script on this PC?', plural(a.script.split('\n').length, 'line')),
+          note(a.purpose),
+          h('pre', { class: 'approval-cmd script', role: 'group', 'aria-label': 'The script', tabindex: 0 }, h('code', null, a.script)),
+          ...scriptFindings(a),
+          note('It runs on this PC with your rights.'),
           row(this.choice(t.id, 'Run', 'run', true), this.choice(t.id, 'Reject', 'reject')),
         );
         break;
@@ -488,6 +506,15 @@ export class Thread {
       if (href) this.actions.onLink(href);
     }
   }
+}
+
+/** What the check found in a script. The check can miss something, so nothing here says that a script is safe. */
+function scriptFindings(a: Extract<Approval, { type: 'script' }>): HTMLElement[] {
+  const list = (title: string, items: readonly string[]): HTMLElement[] =>
+    items.length ? [h('p', { class: 'findings-title' }, title), h('ul', { class: 'findings' }, ...items.map((i) => h('li', null, h('code', null, i))))] : [];
+  if (a.problem) return [h('p', { class: 'approval-note' }, `AutomCode couldn't check the script. ${a.problem}`)];
+  const found = [...list('Changes something', a.changing), ...list("AutomCode doesn't know what this does", a.unknown)];
+  return found.length ? found : [h('p', { class: 'approval-note' }, 'The check found only commands that read. It can miss something, so read the script.')];
 }
 
 function diffPreview(lines: DiffLine[]): HTMLElement {

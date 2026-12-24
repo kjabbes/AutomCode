@@ -76,7 +76,7 @@ export function renderHandoff(h: HandoffInput): string {
   const applied = rows.filter((r) => r.status === 'Applied' || r.status === 'Applied in Auto');
   const tools = items.filter((i): i is ToolItem => i.kind === 'tool');
   const read = [...new Set(tools.filter((t) => t.tool === 'read_file' && t.state === 'done').map(fileOf))].filter((f) => !applied.some((r) => r.file === f));
-  const commands = tools.filter((t) => t.tool === 'run_command' && (t.state === 'done' || t.state === 'error'));
+  const commands = tools.filter((t) => (t.tool === 'run_command' || t.tool === 'run_diag_script') && (t.state === 'done' || t.state === 'error'));
   const errors = record.errors(items);
   const rejected = rows.filter((r) => r.status === 'Rejected' || r.status === 'Kept');
   const undone = rows.filter((r) => r.status === 'Undone');

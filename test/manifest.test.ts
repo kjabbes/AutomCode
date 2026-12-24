@@ -1,9 +1,12 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
+import { inflateSync } from 'node:zlib';
 import { DEFAULT_DENIED_COMMANDS, DEFAULT_SAFE_COMMANDS } from '../src/exec/policy';
 
 interface Manifest {
+  icon: string;
+  galleryBanner: { color: string; theme: string };
   engines: { vscode: string };
   devDependencies: Record<string, string>;
   contributes: {
@@ -13,12 +16,27 @@ interface Manifest {
     views: Record<string, { id: string; type?: string; when?: string }[]>;
     viewsContainers: Record<string, { id: string }[]>;
     viewsWelcome?: { view: string; contents: string; when?: string }[];
-    configuration: { properties: Record<string, { default?: unknown; scope?: string; enum?: string[] }> };
+    configuration: { properties: Record<string, { default?: unknown; scope?: string; enum?: string[]; markdownDescription?: string }> };
   };
 }
 
 const pkg = JSON.parse(readFileSync('package.json', 'utf8')) as Manifest;
 const props = pkg.contributes.configuration.properties;
+
+test('the icon is white on the colour of the Marketplace header', () => {
+  assert.deepEqual(pkg.galleryBanner, { color: '#524932', theme: 'dark' });
+  const png = readFileSync(pkg.icon);
+  // as scripts/icon.mjs writes it: one IDAT chunk, rows of RGBA with a filter byte (0) in front
+  const size = png.readUInt32BE(16);
+  const idat = png.indexOf('IDAT');
+  const raw = inflateSync(png.subarray(idat + 4, idat + 4 + png.readUInt32BE(idat - 4)));
+  const pixel = (x: number, y: number): string => {
+    const at = y * (size * 4 + 1) + 1 + x * 4;
+    return `#${raw.subarray(at, at + 3).toString('hex')}`;
+  };
+  assert.equal(pixel(size / 2, 10), pkg.galleryBanner.color, 'above the bubble');
+  assert.equal(pixel(88, 114), '#ffffff', 'the point of the <');
+});
 
 test('the default command lists in package.json match the code', () => {
   assert.deepEqual(props['automcode.auto.safeCommands'].default, DEFAULT_SAFE_COMMANDS);
@@ -27,7 +45,7 @@ test('the default command lists in package.json match the code', () => {
 
 test('settings that could widen access are machine-scoped, so a workspace cannot set them', () => {
   // the two folders too: a workspace must not send transcripts somewhere else, nor bring its own skills
-  for (const key of ['servers', 'server.url', 'server.apiStyle', 'network.allowedHosts', 'auto.scope', 'auto.safeCommands', 'auto.deniedCommands', 'exec.shell', 'transcripts.folder', 'skills.folder']) {
+  for (const key of ['servers', 'server.url', 'server.apiStyle', 'network.allowedHosts', 'auto.scope', 'auto.safeCommands', 'auto.deniedCommands', 'exec.shell', 'transcripts.folder', 'skills.folder', 'hiddenModels']) {
     assert.equal(props[`automcode.${key}`]?.scope, 'machine', key);
   }
 });
@@ -52,6 +70,13 @@ test('every contributed command is registered, and every menu entry is a command
     for (const e of entries) assert.ok(commands.includes(e.command), `${menu}: ${e.command}`);
   }
   for (const k of pkg.contributes.keybindings ?? []) assert.ok(commands.includes(k.command), `keybinding: ${k.command}`);
+});
+
+test('the server and model settings lead to the commands that manage them', () => {
+  const commands = pkg.contributes.commands.map((c) => c.command);
+  const linked = (key: string): string[] => [...(props[key]?.markdownDescription ?? '').matchAll(/\]\(command:([\w.]+)\)/g)].map((m) => m[1]);
+  for (const key of ['automcode.servers', 'automcode.models']) assert.deepEqual(linked(key).sort(), ['automcode.assignModels', 'automcode.manageLlms'], key);
+  for (const key of Object.keys(props)) for (const c of linked(key)) assert.ok(commands.includes(c), `${key}: ${c}`);
 });
 
 /** The ID of the view that keeps the Activity Bar icon while the chat is on the right. */
@@ -245,10 +270,28 @@ test('ARCHITECTURE.md shows the design tokens as they are in tokens.css', () => 
   for (const [token, value] of shown) assert.equal(value, real.get(token), token);
 });
 
-test('the "@" that opened the picker goes once something is picked, a skill as well as a file', () => {
+test('the composer footer holds the modes on the left, Auto and Send on the right, and nothing else', () => {
   const composer = readFileSync('webview/components/composer.ts', 'utf8');
-  assert.match(composer, /setPins\(pins: Pin\[\]\): void \{\s*if \(pins\.length > this\.pinCount\) this\.dropPendingAt\(\);/);
-  assert.match(composer, /setSkillPins\(names: string\[\]\): void \{\s*if \(names\.length > this\.skillChips\.childElementCount\) this\.dropPendingAt\(\);/);
+  assert.match(composer, /class: 'composer-foot' \}, h\('div', \{ class: 'foot-left' \}, modes\), h\('div', \{ class: 'foot-right' \}, this\.autoButton, this\.send\)\)/);
+  // a typed "@" is ordinary text, and skills are called with "/"
+  for (const file of ['webview/components/composer.ts', 'webview/main.ts', 'webview/icons.ts', 'src/ui/view.ts', 'src/ui/protocol.ts']) {
+    assert.doesNotMatch(readFileSync(file, 'utf8'), /pendingAt|pinSkill|skillPins|setSkills'|'@'|\bat: \[/, file);
+  }
+  assert.ok(!cssRules(COMPONENTS_CSS).some((r) => /skills-toggle|foot-left \.icon-btn/.test(r.selector)));
+});
+
+test('the slash menu is a listbox with groups, scrolls when it is long, and keeps the selected row in view', () => {
+  const composer = readFileSync('webview/components/composer.ts', 'utf8');
+  assert.match(composer, /id: 'slash-menu', role: 'listbox'/);
+  assert.match(composer, /class: 'slash-group', role: 'group', 'aria-label': name/);
+  assert.match(composer, /class: 'slash-item', role: 'option', id: `slash-\$\{i\}`/);
+  assert.match(composer, /setAttribute\('aria-activedescendant', `slash-\$\{i\}`\)/);
+  assert.match(composer, /scrollIntoView\(\{ block: 'nearest' \}\)/);
+  const menu = cssRules(COMPONENTS_CSS).find((r) => r.selector === '.slash-menu');
+  assert.match(menu?.body ?? '', /max-height:[\s\S]*overflow-y: auto/);
+  // the rows, and what a command is, come from the module that the chat uses too
+  assert.match(composer, /slashRows\(this\.input\.value, this\.skills\)/);
+  assert.match(composer, /const isCommand = \(text: string\): boolean => commandIn\(text\) !== undefined;/);
 });
 
 test('the welcome offers the last transcript in every state: with the quick actions, or in a row of its own', () => {

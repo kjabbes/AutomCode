@@ -61,13 +61,12 @@ const composer = new Composer({
     composer.setNote(toolsNotes[mode]);
   },
   onAuto: (auto) => post({ type: 'setAuto', auto }),
-  onSkills: (on) => post({ type: 'setSkills', on }),
-  onUnpinSkill: (name) => post({ type: 'unpinSkill', name }),
+  onListSkills: () => post({ type: 'listSkills' }),
+  onChooseSkillsFolder: () => post({ type: 'chooseSkillsFolder' }),
   onDraft: (draft) => {
     ui.draft = draft;
     persist();
   },
-  onPick: () => post({ type: 'pickFiles' }),
   onUnpin: (path) => post({ type: 'unpin', path }),
   onOpenPin: (path) => post({ type: 'openFile', path }),
 });
@@ -80,6 +79,7 @@ const thread = new Thread({
   onUndo: (id) => post({ type: 'undo', id }),
   onOpenDiff: (id) => post({ type: 'openDiff', id }),
   onOpenFile: (path) => post({ type: 'openFile', path }),
+  onChooseSkillsFolder: () => post({ type: 'chooseSkillsFolder' }),
   onRendered: keepBottom,
 });
 
@@ -162,7 +162,6 @@ window.addEventListener('message', (event: MessageEvent<HostToView>) => {
       applyPins(m.pins);
       composer.setAuto(m.auto);
       composer.setSkills(m.skills);
-      composer.setSkillPins(m.skillPins);
       applyToolsNotes(m.toolsNotes);
       contextLine.set(m.context);
       applyRecords(m.records);
@@ -205,8 +204,7 @@ window.addEventListener('message', (event: MessageEvent<HostToView>) => {
       composer.setAuto(m.auto);
       break;
     case 'skills':
-      composer.setSkills(m.on);
-      composer.setSkillPins(m.pins);
+      composer.setSkills(m.skills);
       break;
     case 'mode':
       composer.setMode(m.mode, true);

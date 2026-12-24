@@ -1,3 +1,4 @@
+import { IS_WINDOWS } from '../context/paths';
 import type { ChatMessage } from '../providers/types';
 import type { ToolName } from '../ui/protocol';
 import { TOOL_SPECS } from './tools';
@@ -30,6 +31,7 @@ export function textToolPrompt(names: readonly ToolName[]): string {
     '{"name": "read_file", "arguments": {"path": "src/app.ts"}}',
     '```',
     'replace_in_file takes "edits": [{"search": "...", "replace": "..."}]. The result comes back in the next message.',
+    ...(names.includes('run_diag_script') ? [`Instead of calling run_diag_script you can write only the script, in one \`\`\`${IS_WINDOWS ? 'powershell' : 'sh'} block.`] : []),
     'When you are done, answer without a tool block.',
   ].join('\n');
 }
@@ -105,6 +107,20 @@ export function parseTextToolCalls(text: string): ParsedText {
   const bare = whole.startsWith('{') && whole.endsWith('}') ? tryCall(whole, true) : undefined;
   if (bare) return { visible: '', calls: [bare] };
   return { visible: whole, calls: [] };
+}
+
+const SCRIPT_BLOCK = new RegExp(String.raw`^[ \t]*\`\`\`(?:${IS_WINDOWS ? 'powershell|pwsh|ps1' : 'sh|bash'})\b[^\n]*\n([\s\S]*?)\n[ \t]*\`\`\`[ \t]*$`, 'gim');
+
+/**
+ * Many local models write a diagnostic script into their answer instead of calling run_diag_script. A
+ * reply with exactly one block in the script language of this PC stands for the call, unless its first
+ * line says "# Remote: <host>": that one is for the user to run elsewhere.
+ */
+export function diagScriptIn(text: string): { visible: string; script: string } | undefined {
+  const [block, ...more] = text.matchAll(SCRIPT_BLOCK);
+  const script = block?.[1].trimEnd();
+  if (!script || more.length > 0 || /^\s*#\s*Remote:/i.test(script)) return undefined;
+  return { visible: `${text.slice(0, block.index)}${text.slice(block.index + block[0].length)}`.trim(), script };
 }
 
 /** The conversation for a model without tool messages: calls as ```tool blocks, results as user messages. */

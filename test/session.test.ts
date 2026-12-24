@@ -106,6 +106,7 @@ function defaults(): SessionSettings {
     transcriptsFolder: '',
     skillsFolder: '',
     summaryModel: '',
+    hiddenModels: [],
   };
 }
 
@@ -799,7 +800,7 @@ test('Diag cannot write, even when the model tries', async () => {
   assert.equal(await exists(path.join(root, 'sneaky.txt')), false);
   assert.deepEqual(
     (lastBody().tools as { function: { name: string } }[]).map((t) => t.function.name).sort(),
-    ['ask_user', 'list_files', 'read_file', 'read_link', 'run_command', 'search_code'],
+    ['ask_user', 'list_files', 'read_file', 'read_link', 'run_command', 'run_diag_script', 'search_code'],
   );
 });
 
@@ -815,7 +816,7 @@ test('Diag asks before a read-only command, and refuses a build or test command 
   assert.equal(asked.length, cards, 'a refused command shows no card');
   const refused = toolRows(session).at(-1);
   assert.equal(refused?.state, 'error');
-  assert.match(refused?.details ?? '', /only runs read-only commands/);
+  assert.match(refused?.details ?? '', /only runs read-only commands.*use run_diag_script/);
 });
 
 test('Diag in Auto runs a read-only command by itself, and still refuses one that writes', async () => {
@@ -1753,7 +1754,7 @@ test('Use as Context pins the workspace first, then the document', async () => {
   );
 });
 
-// ---------- skills: the AI router, @ picks, the switch ----------
+// ---------- skills: called with /name, picked by the AI, /skills ----------
 
 const PDF_SKILL = '---\nname: pdf-helper\ndescription: Works with PDF files: merges, splits and reads them.\n---\n# PDF\nUse pdftotext for the text.\n';
 const GIT_SKILL = '---\nname: git-review\ndescription: Reviews a git diff before a commit.\n---\n# Review\nCheck the diff first.\n';
@@ -1784,54 +1785,281 @@ test('the AI router picks a skill for the message: its text goes in once, and a 
   assert.equal((second.match(/<active_skill name="pdf-helper"/g) ?? []).length, 1, 'the skill is in the history once');
 });
 
-test('a skill picked with @ is in every message of the chat, with no router call needed', async () => {
-  const skillsRoot = await project({ 'git-review/SKILL.md': GIT_SKILL });
-  const root = await project({ 'notes.txt': 'x\n' });
-  const { session } = await makeSession({ root, settings: { skillsFolder: skillsRoot } });
-  session.setSkills(true);
-  session.pinSkill('git-review', true);
-  await session.send('hello there', 'ask');
-  assert.match(bodyText(lastBody()), /<active_skill name="git-review" hash="[0-9a-f]{12}" source="pinned">/);
+const routes = (m: Mock = mock): number => m.stats.special.route ?? 0;
+const notices = (s: ChatSession): NoticeItem[] => s.items.filter((i): i is NoticeItem => i.kind === 'notice');
+/** The text of the last user message the model got. */
+const lastUser = (): string => {
+  const content = lastBody()?.messages.filter((m: { role: string }) => m.role === 'user').at(-1)?.content;
+  return typeof content === 'string' ? content : '';
+};
+
+test('a message that starts with /name uses that skill, without the router and while automatic skills are off', async () => {
+  const skillsRoot = await project({ 'windows-service-check/SKILL.md': GIT_SKILL.replace('git-review', 'windows-service-check'), 'pdf-helper/SKILL.md': PDF_SKILL });
+  const { session } = await makeSession({ root: await project(), settings: { skillsFolder: skillsRoot } });
+  assert.equal(session.skillsInfo.on, false);
+  const before = routes();
+  await session.send('/windows-service-check why did the spooler stop?', 'ask');
+  assert.match(lastUser(), /^<active_skill name="windows-service-check" hash="[0-9a-f]{12}" source="called">\n# Review\nCheck the diff first\.\n<\/active_skill>\n\n\/windows-service-check why did the spooler stop\?$/);
+  assert.equal(lastNotice(session), 'Skills for this message: windows-service-check');
+  // the chat and the transcript show the message as typed
+  assert.deepEqual(session.items.flatMap((i) => (i.kind === 'user' ? [i.text] : [])), ['/windows-service-check why did the spooler stop?']);
+  assert.match(await transcriptText(session), /\n\/windows-service-check why did the spooler stop\?\n/);
+  // the model hears of this skill only: automatic skills are off, so it picks no other
+  assert.match(bodyText(lastBody()), /- windows-service-check: Reviews a git diff before a commit\.\n<\/available_skills>/);
+  assert.doesNotMatch(bodyText(lastBody()), /pdf-helper/);
+
+  // a follow-up sees the text in the history, and it doesn't come again
+  await session.send('and since when?', 'ask');
+  assert.equal(lastUser(), 'and since when?');
+  assert.equal(bodyText(lastBody()).match(/<active_skill name=/g)?.length, 1);
+  assert.equal(notices(session).length, 1);
+  // called again, the skill counts for this message too, also without its text
+  await session.send('/windows-service-check and the other services?', 'ask');
+  assert.equal(lastUser(), '/windows-service-check and the other services?');
+  assert.equal(bodyText(lastBody()).match(/<active_skill name=/g)?.length, 1);
+  assert.equal(notices(session).length, 2);
+  assert.equal(routes(), before, 'no router request');
 });
 
-test('the skills switch is off by default: no router call, no skill text, no catalog in the system prompt', async () => {
+test('a call goes past the router while automatic skills are on too', async () => {
+  const skillsRoot = await project({ 'git-review/SKILL.md': GIT_SKILL, 'pdf-helper/SKILL.md': PDF_SKILL });
+  const { session } = await makeSession({ root: await project(), settings: { skillsFolder: skillsRoot } });
+  session.setSkills(true);
+  const before = routes();
+  await session.send('/git-review the change to pdf-helper', 'ask');
+  assert.equal(routes(), before);
+  assert.equal(lastNotice(session), 'Skills for this message: git-review');
+  assert.match(bodyText(lastBody()), /- pdf-helper: /, 'the model still knows every skill');
+  await session.send('now merge it with pdf-helper', 'ask');
+  assert.equal(routes(), before + 1);
+});
+
+test('/name alone is a message: the model is told to follow the skill, once', async () => {
+  const skillsRoot = await project({ 'git-review/SKILL.md': GIT_SKILL });
+  const { session } = await makeSession({ root: await project(), settings: { skillsFolder: skillsRoot } });
+  await session.send('/git-review', 'ask');
+  const alone = lastUser();
+  assert.match(alone, /<\/active_skill>\n\n\/git-review\n\n\[The user called this skill without further text: do what it says\.\]$/);
+  assert.equal(session.items[0].kind === 'user' && session.items[0].text, '/git-review');
+  // Retry repeats neither the text of the skill, nor the hint, nor the notice
+  await session.send('/git-review fail', 'ask');
+  assert.equal(replies(session).at(-1)?.status, 'error');
+  const seen = notices(session).length;
+  await session.retry('ask');
+  assert.equal(bodyText(lastBody()).match(/<active_skill name=/g)?.length, 1);
+  assert.equal(bodyText(lastBody()).match(/without further text/g)?.length, 1);
+  assert.equal(notices(session).length, seen);
+});
+
+test('any other text that starts with "/" stays an ordinary message', async () => {
+  const skillsRoot = await project({ 'git-review/SKILL.md': GIT_SKILL, 'broken-one/SKILL.md': '# no frontmatter\n' });
+  const { session } = await makeSession({ root: await project(), settings: { skillsFolder: skillsRoot } });
+  for (const text of ['/usr/bin is full', '/git-reviews x', '/git-review/x', '/Git-Review x', '/etc', '/compact the css', 'see /git-review']) {
+    await session.send(text, 'ask');
+    assert.equal(lastUser(), text);
+  }
+  assert.deepEqual(notices(session), []);
+  assert.doesNotMatch(bodyText(lastBody()), /active_skill|available_skills/);
+  // a skill that can't be used says so: the message goes, but without it
+  await session.send('/broken-one do it', 'ask');
+  assert.equal(lastUser(), '/broken-one do it');
+  assert.equal(lastNotice(session), 'This message goes without the skill broken-one: the file has no YAML frontmatter between --- lines.');
+});
+
+test('after a call the model may read this skill again, and only this one while automatic skills are off', async () => {
+  const skillsRoot = await project({ 'git-review/SKILL.md': GIT_SKILL, 'git-review/references/style.md': 'Two spaces.\n', 'pdf-helper/SKILL.md': PDF_SKILL });
+  const { session } = await makeSession({ root: await project(), settings: { skillsFolder: skillsRoot } });
+  const offered = (): boolean => (lastBody()?.tools ?? []).some((t: { function: { name: string } }) => t.function.name === 'read_skill');
+  await session.send('hello', 'ask');
+  assert.equal(offered(), false);
+  await session.send('/git-review the last change', 'ask');
+  assert.equal(offered(), true);
+  await session.send('skill git-review references/style.md', 'ask');
+  assert.match(bodyText(lastBody()), /Two spaces\./);
+  await session.send('skill /Git-Review', 'ask');
+  assert.equal(toolRows(session).at(-1)?.state, 'done', 'the name as a small model may write it');
+  await session.send('skill pdf-helper', 'ask');
+  assert.equal(toolRows(session).at(-1)?.state, 'error');
+  assert.match(bodyText(lastBody()), /No skill called "pdf-helper"\. Skills: git-review\./);
+  // with automatic skills on it may read every skill
+  session.setSkills(true);
+  await session.send('merge it with pdf-helper', 'ask');
+  await session.send('skill pdf-helper', 'ask');
+  assert.equal(toolRows(session).at(-1)?.state, 'done');
+  // a new chat has called nothing yet; automatic skills stay as they are
+  session.setSkills(false);
+  session.newChat();
+  await session.send('hello', 'ask');
+  assert.equal(offered(), false);
+  assert.equal(session.skillsInfo.on, false);
+});
+
+test('/skills on and off work without a server, say so in the chat, and tell the menu', async () => {
+  const skillsRoot = await project({ 'git-review/SKILL.md': GIT_SKILL });
+  const { session, events, statuses } = await makeSession({ settings: { serverUrl: 'http://127.0.0.1:9', skillsFolder: skillsRoot } });
+  assert.equal(statuses.at(-1)?.state, 'offline');
+  const told = () => events.flatMap((e) => (e.type === 'skills' ? [e.skills] : [])).at(-1);
+  await session.send('/skills on', 'ask');
+  assert.deepEqual(told(), { on: true, folder: 'read', list: [{ name: 'git-review', description: 'Reviews a git diff before a commit.' }] });
+  assert.equal(lastNotice(session), 'Automatic skills are on: the AI picks the ones that fit each message.');
+  await session.send('/skills off', 'ask');
+  assert.equal(told()?.on, false);
+  assert.equal(lastNotice(session), 'Automatic skills are off: a skill is used when a message starts with / and its name.');
+  assert.deepEqual(session.items.map((i) => i.kind), ['notice', 'notice'], 'a command is no message');
+});
+
+test('/skills shows the folder, its skills, and what was skipped and why', async () => {
+  const skillsRoot = await project({
+    'git-review/SKILL.md': GIT_SKILL.replace('Reviews a git diff', 'Reviews a *git* diff [here](http://x)'),
+    'compact/SKILL.md': GIT_SKILL.replace('git-review', 'compact'),
+    'empty/notes.txt': 'x',
+  });
+  const { session } = await makeSession({ settings: { serverUrl: 'http://127.0.0.1:9', skillsFolder: skillsRoot } });
+  await session.send('/skills', 'ask');
+  const [overview] = notices(session);
+  assert.equal(overview.text, 'Automatic skills are off: a skill is used when a message starts with / and its name.');
+  assert.deepEqual([overview.label, overview.action], [undefined, undefined], 'shown at once, and nothing to repair');
+  const plain = (s: string): string => s.replace(/\\([\\`*_[\]<>~|&])/g, '$1');
+  assert.equal(
+    plain(overview.details ?? ''),
+    [
+      `Folder: ${skillsRoot}`,
+      '',
+      '- **/git-review**: Reviews a *git* diff [here](http://x) before a commit.',
+      '',
+      'Skipped:',
+      '',
+      '- compact: /compact is a command of AutomCode, so the skill needs another name',
+      '- empty: no SKILL.md',
+    ].join('\n'),
+  );
+  assert.match(overview.details ?? '', /a \\\*git\\\* diff \\\[here\\\]/, 'the text of a skill is no Markdown of the chat');
+  // the name of a command runs the command
+  await session.send('/compact', 'ask');
+  assert.match(lastNotice(session), /^Nothing to compact yet/);
+});
+
+test('/skills and /skills on name a folder that is missing or has no usable skill, and offer another one', async () => {
+  let picked = 0;
+  const good = await project({ 'git-review/SKILL.md': GIT_SKILL });
+  const bad = await project({ 'one/x.txt': '' });
+  const gone = path.join(bad, 'gone');
+  const made = await makeSession({
+    root: await project(),
+    settings: { skillsFolder: gone },
+    hooks: {
+      chooseSkillsFolder: async () => {
+        picked++;
+        made.settings.skillsFolder = good;
+        return true;
+      },
+    },
+  });
+  const { session, settings } = made;
+  const last = () => notices(session).at(-1);
+  await session.send('/skills', 'ask');
+  assert.deepEqual([last()?.text, last()?.action], [`Automatic skills are off, and the skills folder ${gone} doesn't exist.`, 'chooseSkillsFolder']);
+  await session.send('/skills on', 'ask');
+  assert.deepEqual([last()?.text, last()?.action, session.skillsInfo.on], [`Automatic skills are on, but the skills folder ${gone} doesn't exist.`, 'chooseSkillsFolder', true]);
+  settings.skillsFolder = bad;
+  await session.send('/skills', 'ask');
+  assert.deepEqual([last()?.text, last()?.details, last()?.action], [`Automatic skills are on, but the skills folder ${bad} has no usable skill.`, 'Skipped:\n\n- one: no SKILL.md', 'chooseSkillsFolder']);
+  const said = notices(session).length;
+  await session.send('hello', 'ask');
+  assert.equal(notices(session).length, said, 'the next message does not repeat it');
+  // the button of the notice: the dialog, then what the new folder holds
+  assert.equal(picked, 0);
+  await session.chooseSkillsFolder();
+  assert.equal(picked, 1);
+  assert.match(last()?.details ?? '', /\*\*\/git-review\*\*/);
+  assert.equal(last()?.action, undefined);
+});
+
+test('/skills on without a folder asks for one first; without an answer automatic skills stay off', async () => {
+  const good = await project({ 'git-review/SKILL.md': GIT_SKILL });
+  let answer = '';
+  const made = await makeSession({
+    settings: { skillsFolder: '' },
+    hooks: {
+      chooseSkillsFolder: async () => {
+        made.settings.skillsFolder = answer;
+        return answer !== '';
+      },
+    },
+  });
+  const { session } = made;
+  assert.equal(session.skillsInfo.folder, 'unset');
+  await session.send('/skills on', 'ask');
+  assert.deepEqual([session.skillsInfo.on, lastNotice(session)], [false, 'Automatic skills stay off: no skills folder is set.']);
+  await session.send('/skills', 'ask');
+  assert.deepEqual([lastNotice(session), notices(session).at(-1)?.action], ['Automatic skills are off, and no skills folder is set.', 'chooseSkillsFolder']);
+  answer = good;
+  await session.send('/skills on', 'ask');
+  assert.deepEqual([session.skillsInfo.on, session.skillsInfo.folder, lastNotice(session)], [true, 'read', 'Automatic skills are on: the AI picks the ones that fit each message.']);
+});
+
+test('the slash menu gets a new skill when it opens, and a slower look into the folder does not replace a newer one', async () => {
+  const skillsRoot = await project({ 'git-review/SKILL.md': GIT_SKILL });
+  const { session, events } = await makeSession({ settings: { skillsFolder: skillsRoot } });
+  await session.listSkills();
+  assert.deepEqual(session.skillsInfo.list.map((s) => s.name), ['git-review']);
+  await mkdir(path.join(skillsRoot, 'pdf-helper'));
+  await writeFile(path.join(skillsRoot, 'pdf-helper', 'SKILL.md'), PDF_SKILL);
+  const from = events.length;
+  await Promise.all([session.listSkills(), session.listSkills()]);
+  const lists = events.slice(from).flatMap((e) => (e.type === 'skills' ? [e.skills.list.map((s) => s.name)] : []));
+  assert.deepEqual(lists, [['git-review', 'pdf-helper']], 'only the latest look counts');
+});
+
+test('after Retry the router judges the message again, not the skill texts that are already in it', async () => {
+  const skillsRoot = await project({ 'pdf-helper/SKILL.md': `${PDF_SKILL}${'Merge the pages. '.repeat(200)}\n`, 'git-review/SKILL.md': GIT_SKILL });
+  const { session } = await makeSession({ root: await project(), settings: { skillsFolder: skillsRoot } });
+  session.setSkills(true);
+  await session.send('merge it with pdf-helper [fail]', 'ask');
+  assert.equal(replies(session).at(-1)?.status, 'error');
+  assert.match(bodyText(lastBody()), /<active_skill name="pdf-helper"/);
+  const from = mock.stats.bodies.length;
+  await session.retry('ask');
+  const router = mock.stats.bodies.slice(from).find((b) => /You choose which skills fit a request/.test(JSON.stringify(b.messages?.[0] ?? '')));
+  assert.equal(router?.messages?.at(-1)?.content, 'merge it with pdf-helper [fail]\n\nWhich skills fit this request? Reply with the JSON only.');
+});
+
+test('automatic skills are off by default: no router call, no skill text, no catalog in the system prompt', async () => {
   const skillsRoot = await project({ 'pdf-helper/SKILL.md': PDF_SKILL });
   const root = await project({ 'notes.txt': 'x\n' });
   const { session } = await makeSession({ root, settings: { skillsFolder: skillsRoot } });
-  assert.equal(session.skillsEnabled, false);
+  assert.equal(session.skillsInfo.on, false);
   const routerCallsBefore = mock.stats.special.route ?? 0;
   await session.send('please merge this pdf-helper file', 'ask');
   assert.equal(mock.stats.special.route ?? 0, routerCallsBefore, 'the router was not called');
   assert.doesNotMatch(bodyText(lastBody()), /<active_skill|<available_skills>/);
 });
 
-test('with the switch on and no skill to use, the chat says why, once', async () => {
+test('with automatic skills on and none to use, the chat says why, once', async () => {
   const skillsRoot = await project({ 'pdf-helper/SKILL.md': PDF_SKILL.replace('name: pdf-helper', 'name: pdf') });
   const { session, settings } = await makeSession({ root: await project(), settings: { skillsFolder: skillsRoot } });
-  const notices = () => session.items.flatMap((i) => (i.kind === 'notice' ? [i.text] : []));
   session.setSkills(true);
   await session.send('hello', 'ask');
   await session.send('hello again', 'ask');
-  assert.deepEqual(notices(), [`Skills are on, but ${skillsRoot} has no skill to use: pdf-helper: name "pdf" is not the folder name "pdf-helper".`]);
+  assert.deepEqual(notices(session).map((n) => [n.text, n.details, n.label, n.action]), [
+    [`Automatic skills are on, but the skills folder ${skillsRoot} has no usable skill.`, 'Skipped:\n\n- pdf-helper: name "pdf" is not the folder name "pdf-helper"', 'Show what was skipped', 'chooseSkillsFolder'],
+  ]);
 
   settings.skillsFolder = path.join(skillsRoot, 'gone');
   await session.send('hello', 'ask');
-  assert.match(lastNotice(session) ?? '', /gone has no skill to use: the folder can't be read\.$/);
-  settings.skillsFolder = await project({ 'a/x.txt': '', 'b/x.txt': '', 'c/x.txt': '', 'd/x.txt': '' });
-  await session.send('hello', 'ask');
-  assert.match(lastNotice(session) ?? '', /: a: no SKILL\.md; b: no SKILL\.md; c: no SKILL\.md; and 1 more \(see the AutomCode output log\)\.$/);
+  assert.equal(lastNotice(session), `Automatic skills are on, but the skills folder ${settings.skillsFolder} doesn't exist.`);
   settings.skillsFolder = '';
   await session.send('hello', 'ask');
-  assert.equal(lastNotice(session), 'Skills are on, but automcode.skills.folder is empty.');
+  assert.equal(lastNotice(session), 'Automatic skills are on, but no skills folder is set.');
 
-  // another chat hears it again; with the switch off there is nothing to say
+  // another chat hears it again; with automatic skills off there is nothing to say
   session.newChat();
   await session.send('hello', 'ask');
-  assert.equal(notices().length, 1);
+  assert.equal(notices(session).length, 1);
   session.newChat();
   session.setSkills(false);
   await session.send('hello', 'ask');
-  assert.equal(notices().length, 0);
+  assert.equal(notices(session).length, 0);
 });
 
 // ---------- New chat, Stop, Undo and settings at any moment ----------
@@ -2198,15 +2426,11 @@ test('Retry in another mode uses that mode for the summaries too', async () => {
   assert.deepEqual([summaries(mock) - a, summaries(mockB) - b], [0, 1]);
 });
 
-test('the skills picked with @ belong to one chat', async () => {
-  const skillsRoot = await project({ 'git-review/SKILL.md': GIT_SKILL });
-  const { session, events } = await makeSession({ root: await project(), settings: { skillsFolder: skillsRoot } });
+test('automatic skills stay on in a new chat', async () => {
+  const { session } = await makeSession({ root: await project(), settings: { skillsFolder: await project({ 'git-review/SKILL.md': GIT_SKILL }) } });
   session.setSkills(true);
-  session.pinSkill('git-review', true);
   session.newChat();
-  assert.deepEqual([session.skillPinNames, session.skillsEnabled], [[], true]);
-  const told = events.filter((e) => e.type === 'skills').at(-1);
-  assert.deepEqual(told, { type: 'skills', on: true, pins: [] });
+  assert.equal(session.skillsInfo.on, true);
 });
 
 test('a skill whose file disappears during the message is left out; the message is still answered', async () => {
@@ -2215,14 +2439,13 @@ test('a skill whose file disappears during the message is left out; the message 
   try {
     const { session } = await makeSession({ root: await project(), settings: { serverUrl: gw.url, skillsFolder: skillsRoot } });
     session.setSkills(true);
-    session.pinSkill('git-review', true);
     // the router request comes between the look into the folder and the reading of the files
     const push = gw.stats.bodies.push.bind(gw.stats.bodies);
     gw.stats.bodies.push = (...bodies) => {
       if (/You choose which skills fit/.test(JSON.stringify(bodies))) rmSync(path.join(skillsRoot, 'git-review', 'SKILL.md'));
       return push(...bodies);
     };
-    await session.send('merge it with pdf-helper', 'ask');
+    await session.send('merge it with pdf-helper after a git-review', 'ask');
     assert.equal(replies(session).at(-1)?.status, 'done');
     const sent = bodyText(gw.stats.bodies.at(-1) ?? {});
     assert.match(sent, /<active_skill name="pdf-helper"/);

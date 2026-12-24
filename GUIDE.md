@@ -76,7 +76,9 @@ Run **AutomCode: Add LLM Server** and paste the URL from the server's docs. It c
 ### Models
 - **The default model** is the entry's `model`, else the first model the server lists that can chat. Models that turn text into vectors (embedding models such as `nomic-embed-text`) are skipped; AutomCode tells them by their name. **AutomCode: Select Model**, or a click on the header, picks another.
 - **Cloud models are refused.** Ollama can serve models that actually run on ollama.com (names ending in `-cloud`). AutomCode never picks them and never sends them your code; the model picker marks them with a cloud.
-- **A model per mode:** `"automcode.models": { "plan": "big-model", "build": "fast-model" }`. A value is a model name or the name of a server in `automcode.servers`. `"summary"` picks the model that writes compaction summaries.
+- **A model per mode:** run **AutomCode: Assign Models to Modes**, choose a mode, Default or Summaries, and then a model. **Use the default** takes it back. In `settings.json` the same looks like this: `"automcode.models": { "plan": "big-model", "build": "fast-model" }`. A value is a model name or the name of a server in `automcode.servers`. `"summary"` picks the model that writes compaction summaries.
+- **Hide models, remove servers:** run **AutomCode: Manage LLMs**. A hidden model is in no list and is never chosen by itself, but one that your settings name still works. The same command shows it again, and removes a server from `automcode.servers`. If a mode uses what you take away, AutomCode names the mode and asks for a replacement first. It never deletes a model on the server.
+- Both commands are also at the end of the list that opens when you click the header.
 - **Where a choice goes:** picking a model writes your user settings. If the workspace sets its own `automcode.model`, the choice goes there, because that value counts.
 - **Per server:** an entry can set its own `contextWindow` and `temperature`, for a model that needs them. Summaries use that temperature too.
 
@@ -91,7 +93,9 @@ Other model quirks AutomCode handles by itself:
 
 ## 4. The chat
 ### Where it lives
-The chat opens in the **Secondary Side Bar** on the right. **Ctrl+Alt+B** (**Cmd+Alt+B** on macOS) shows and hides it, and **AutomCode: Open Chat** brings it up from anywhere. To have it on the left, click the side bar button in the chat's title bar or run **AutomCode: Move Chat to Primary Side Bar**; the same button moves it back.
+The chat opens in the **Secondary Side Bar** on the right, so the Explorer keeps its place on the left. **Ctrl+Alt+B** (**Cmd+Alt+B** on macOS) shows and hides it, and **AutomCode: Open Chat** brings it up from anywhere. The AutomCode icon in the Activity Bar opens it too. The side bar on the left then shows a short note with **Open Chat** and **Move Chat Here**.
+
+To have the chat on the left, click **Move Chat Here**, click the side bar button in the chat's title bar, or run **AutomCode: Move Chat to Primary Side Bar**. The icon then opens the chat on the left, and the same title bar button moves it back. All three set `automcode.location`.
 
 ### Modes
 Choose the mode in the composer's footer before you send.
@@ -101,16 +105,21 @@ Choose the mode in the composer's footer before you send.
 | **Ask** | Read, list and search files, read links, ask you questions. It changes nothing. |
 | **Plan** | The same as Ask. A plan ends with a **Build this plan** card. |
 | **Build** | Everything: edit, create and delete files, run commands. |
-| **Diag** | Find problems: security issues, overengineering, the cause of a fault. It only reads, and runs a fixed list of read-only commands. For a remote system it writes a script for you to run, and you paste the output back. |
+| **Diag** | Find problems: security issues, overengineering, the cause of a fault on this PC. It changes no file, and runs its checks on this PC after your OK (see [Diag](#diag-find-problems)). |
 
 ### Composer
-The footer has **@**, the modes and **Skills** on the left, and **Ⓐ** (Auto) and **Send** on the right.
+The footer has the modes on the left, and **Ⓐ** (Auto) and **Send** on the right.
 - **Enter** sends, **Shift+Enter** starts a new line, **Esc** stops a reply.
-- **@** pins a file, a folder or a skill. Type **/** for the commands: `/compact`, `/handoff`, `/new`, `/undo`.
+- **/** in the empty field opens a menu with the commands (`/compact`, `/handoff`, `/new`, `/undo`) and your [skills](#skills). Typing on filters it. The arrow keys and Enter choose, Tab completes and Esc closes it.
 - **Stop** keeps what arrived so far. **Retry** on a failed reply sends the request again.
 
 ### Focus
-The model works inside the **focus**: the files and folders you pin. Pin them with `@`, with **Add to Chat** in the Explorer or an editor tab, or by dropping them on the **Focus** view under the chat. The model gets a tree of each pinned folder and the text of each pinned file, as much as fits its context. Anything outside the focus needs your OK in a card. Without a workspace folder, or in a workspace you haven't trusted, AutomCode only chats.
+The model works inside the **focus**: the files and folders you pin. Pin them with **Add to Chat** in the Explorer or an editor tab, by dropping them on the **Focus** view under the chat, or with **+** in that view's title bar. The model gets a tree of each pinned folder and the text of each pinned file, as much as fits its context. Anything outside the focus needs your OK in a card. Without a workspace folder, only Diag has tools, because it can examine this PC. In a workspace you haven't trusted, AutomCode only chats.
+
+**Drag and drop:**
+- **Onto the Focus view**, under the chat: drop files and folders from the Explorer, from editor tabs or from your file manager. This always works. Click a pin to open it, and use × or Delete to unpin it.
+- **Onto the chat:** hold **Shift** while you drop files or folders from the Explorer or an editor tab. VS Code passes a drag to a chat view only while Shift is held. Since VS Code 1.140 there are reports that on Windows and Linux even that may not work, and chat views in other extensions have the same limit. If nothing happens, drop onto the Focus view instead.
+- The chat pins only what is inside the workspace. To pin files from elsewhere, drop them on the Focus view or use **Add to Chat**.
 
 ### Project notes: AUTOMCODE.md
 Put an `AUTOMCODE.md` in the project root or in a pinned folder to tell the model what it should always know: the build command, the code style, folders to leave alone. AutomCode adds its first 200 lines to the system prompt of every request, masked like any other file.
@@ -122,7 +131,24 @@ Put an `AUTOMCODE.md` in the project root or in a pinned folder to tell the mode
 3. In Build, each change shows as a diff card (see [Changes and Undo](#changes-and-undo)).
 
 ### Diag: find problems
-Choose **Diag** and name what to look at: a file, a folder, or a fault ("the login fails after a restart"). Diag reads the code, looks for security issues, overengineering and the cause of the fault, and runs only a fixed list of read-only commands. For a system you can't reach from VS Code, it writes a script for you to run there; paste the output back into the chat.
+Choose **Diag** and name what to look at: a file, a folder, or a fault ("the login fails after a restart", "which automatic services are stopped, and why?"). Diag reads the code, looks for security issues, overengineering and the cause of the fault, and lists what it found with the evidence and the fix as text. It never edits a file.
+
+**Checks on this PC.** Diag examines the PC itself, also without an open folder. The model writes a script (PowerShell on Windows, `sh` elsewhere), AutomCode runs it, and the model answers from its output or writes the next one.
+1. The card shows what the script is for, the whole script, and what the check found in it: commands that change something, and parts that AutomCode doesn't know.
+2. **Run** starts it on this PC with the rights VS Code has. AutomCode never asks for more, so a check that needs an administrator is named as a gap. **Reject** ends the answer, and nothing runs.
+3. The row then holds the script and its output. The model gets the output with secrets masked.
+
+**Scripts in Auto.** A script runs without a card only when the check rates it as reading only:
+- The check takes the script apart with PowerShell's own parser and compares every part with a fixed list of harmless commands, such as `Get-Service`, `Get-WinEvent`, `Get-CimInstance`, `Where-Object` and `Format-List`.
+- Everything else asks: commands that change something, other programs, network commands, other computers, most .NET calls, files that may hold secrets.
+- Outside Windows every script asks, because there is no such parser for `sh`. With `automcode.auto.scope` set to `edits` every script asks as well.
+- **The check can miss something.** It judges the text of a script and can't know what a command does in every case. Where that matters, stay in Manual and read the script before you run it.
+
+**Single commands** that only read, such as `git status` or `Get-Process`, need no script. They ask in Manual and run by themselves in Auto.
+
+**Where the scripts are.** Each chat keeps its scripts and their outputs in a folder of its own, `automcode/<chat>` in the system's temp folder. AutomCode deletes these folders after seven days.
+
+**Other computers.** AutomCode never connects to them. It writes a script that starts with `# Remote: <host>`: run it there and paste the output back into the chat.
 
 ### Skills
 A skill is a folder with a `SKILL.md` file that holds instructions for a kind of task (the [Agent Skills](https://agentskills.io) layout).
@@ -135,19 +161,22 @@ A skill is a folder with a `SKILL.md` file that holds instructions for a kind of
    # Steps
    …
    ```
-   The `name` must match the folder name: lowercase letters, digits and hyphens.
-2. Set the folder in your user settings: `"automcode.skills.folder": "C:\\skills"`. It is an absolute path, or one that starts with `~`.
-3. Turn on the **Skills** switch in the composer. It starts off in every window; with no folder set, it asks for one.
-4. Send your message. The model picks the skills that fit, and a notice names them. To use a skill for the whole chat, type **@** and choose it; × on its chip removes it, and so does New chat.
+   The `name` must match the folder name: lowercase letters, digits and hyphens. A complete example is in the [README](README.md#build-your-own-skill).
+2. Type **/** in the chat and pick **Choose a skills folder…**. Or set the folder in your user settings: `"automcode.skills.folder": "C:\\skills"`. It is an absolute path, or one that starts with `~`.
+3. Type **/**, pick the skill and write your request behind its name: `/pdf-helper merge the two reports`. A notice names the skill that was used.
 
-If a skill isn't offered, open the **AutomCode** output channel: it names each folder AutomCode can't use, with the reason.
+A skill applies to the message that starts with its name. Its text stays in the chat, so follow-up questions still build on it. The name alone, `/pdf-helper`, works too: the model then does what the skill says.
+
+**Automatic skills:** after `/skills on`, the AI picks the skills that fit each message by itself, and a notice names them. That takes one more short request per message. It starts off in every window, and `/skills off` turns it off again. Calling a skill with **/** works either way.
+
+**If a skill isn't offered,** type `/skills`. It shows the folder, the skills in it, and what AutomCode skipped with the reason. The usual ones: the `name` isn't the folder's name, the `description` is missing, or the skill has the name of a command, such as `compact`. AutomCode reads the folder each time you type **/**, so a new skill shows up without a reload.
 
 The model can read a skill's other files (for example `references/api.md`) with `read_skill`, but never files that may hold secrets, and it never runs a skill's scripts. With a small context, the skill list and skill texts are shortened to fit.
 
 ### Manual and Auto
-Every new chat starts in **Manual**: each edit, delete and command waits for you in a card.
+Every new chat starts in **Manual**: each edit, delete, command and script waits for you in a card.
 
-**Auto**, the **Ⓐ** button next to Send, lets AutomCode apply edits inside the focus and run safe commands by itself, such as `git status` (see `automcode.auto.safeCommands`). Build and test commands such as `npm test` ask in Auto too, because they run the project's own code; add one to `automcode.auto.safeCommands` to let Auto run it. These always ask, even in Auto:
+**Auto**, the **Ⓐ** button next to Send, lets AutomCode apply edits inside the focus and run safe commands by itself, such as `git status` (see `automcode.auto.safeCommands`). Build and test commands such as `npm test` ask in Auto too, because they run the project's own code; add one to `automcode.auto.safeCommands` to let Auto run it. In Diag, Auto also runs scripts that only read (see [Diag](#diag-find-problems)). These always ask, even in Auto:
 - `git push`, `git reset`, installs, deletes, network and system commands (`automcode.auto.deniedCommands`)
 - commands that chain, redirect or use wildcards
 - changes outside the focus
@@ -191,8 +220,11 @@ The **AutomCode** output channel (**View › Output**, then AutomCode) logs each
 | "Not run: your reply hit the output limit …" | The model wrote more than the server lets it in one reply. It usually retries in parts; a larger output limit in the server's settings helps. |
 | "The regular expression took longer than 2 s on one file" | The model searched with a pattern that backtracks without end. It usually retries with a simpler one. |
 | "… ends in a dot or a space, which Windows drops" | Windows would open a different file than the name says, so AutomCode refuses the path. The model retries with the plain name. |
-| "Skills are on, but … has no skill to use" | The message names the reason for each folder, for example a `name` that isn't the folder's name. The **AutomCode** output channel lists them all. |
+| "Automatic skills are on, but …" | The message says what is missing: the skills folder doesn't exist, can't be read, or has no usable skill. **Show what was skipped** gives the reason for each folder, for example a `name` that isn't the folder's name. The button below it chooses another folder. |
 | "… changed in the meantime, so nothing was written" | The file changed on disk while its card was open. The model reads it again and makes the change anew. |
+| "Windows didn't run the script: a policy on this PC allows only signed scripts" | The administrator of this PC allows only signed scripts, and AutomCode doesn't work around that. Single commands such as `Get-Service` still work in Diag. |
+| "AutomCode couldn't check the script" | It holds characters that don't show, or loads code from elsewhere, or the check took too long. Outside Windows no script can be checked. Read it before you run it, or ask for a simpler one. |
+| A Diag answer doesn't fit what you see | Open the script's row. Does the script measure what you asked, and does the answer fit the output? Small models get both wrong at times: ask for one thing at a time, or give Diag a larger model. |
 | The chat doesn't pin a file you drop on it | Hold **Shift** while you drop, or drop it on the Focus view instead. |
 
 ## 9. Settings
@@ -203,6 +235,7 @@ All settings start with `automcode.`. The most used:
 | `servers` | `[]` | Your LLM servers, in order. The first one's model is the default. |
 | `model` | (empty) | The default model for every mode, or the name of a server. |
 | `models` | `{}` | A model per mode (`ask`, `plan`, `build`, `diag`), and `summary` for compaction summaries. |
+| `hiddenModels` | `[]` | Models you don't use: no list offers them, and AutomCode never picks one by itself. |
 | `contextWindow` | `32768` | Context size to request, in tokens. |
 | `temperature` | `0.2` | Sampling temperature. |
 | `timeoutSec` | `120` | Seconds to wait for the next piece of a reply; the first may take three times as long. Values above 300 change nothing. |

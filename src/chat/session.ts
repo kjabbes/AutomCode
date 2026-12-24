@@ -1,10 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import { readdir, readFile, stat } from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import { ConvMessage, ModelReply, runTurn, ToolRun, TurnHost } from '../agent/loop';
 import { PromptContext, systemPrompt, ToolFormat } from '../agent/prompts';
 import { TOOL_SPECS, toolsFor } from '../agent/tools';
-import { parseTextToolCalls, toTextConversation } from '../agent/toolText';
+import { diagScriptIn, ParsedText, parseTextToolCalls, toTextConversation } from '../agent/toolText';
 import { validateCall } from '../agent/validate';
 import { promptOutline } from '../api/render';
 import type { LoadedLink } from '../link/classify';
@@ -14,15 +15,18 @@ import { compactionCut, SUMMARY_SYSTEM, summaryInput, summaryMessage } from '../
 import { displayPath, Focus, folderLabel, isInside, pinLabel, samePath } from '../context/paths';
 import { promptChars, TokenMeter } from '../context/tokens';
 import { isBinaryBuffer, renderTree, walk } from '../context/tree';
+import { ChatFolder } from '../diag/folder';
+import { rateScript } from '../diag/rate';
 import { CheckpointStore } from '../edits/checkpoints';
 import { toLf } from '../edits/text';
 import { classifyHost, NetFetch } from '../net/guard';
 import { createProvider, discoverLocal, probeServer } from '../providers/discovery';
-import { allowedHostsFor, planRoutes, readServers, resolveRef, RouteChoice, RoutePlan, ServerConfig, ServerEntry, ServerView } from '../providers/servers';
+import { allowedHostsFor, isHidden, modelsOf, planRoutes, readServers, resolveRef, RouteChoice, RoutePlan, ServerConfig, ServerEntry, ServerView } from '../providers/servers';
 import { ChatMessage, contextOverflow, Endpoint, isNoSystemRoleError, isNoToolsError, ModelInfo, Provider, ToolCall } from '../providers/types';
 import { isSensitiveFile, maskSecrets } from '../secrets/filter';
 import { findTools, hostBlock } from '../host/profile';
-import { activeBlock, catalogText, hasBlock, parseRoute, parseSkill, routerMessages, scanSkills, SkillMeta } from '../skills/skills';
+import { callIn, commandIn } from '../shared/slash';
+import { activeBlock, catalogText, hasBlock, noSkillsReason, parseRoute, parseSkill, routerMessages, scanSkills, SkillMeta, SkillScan, skillsOverview } from '../skills/skills';
 import { stripThinking, visibleText } from '../shared/think';
 import { Decision, executeTool, HostHooks, MAX_FILE_BYTES, ToolEnv, ToolOutcome, toolTitle } from '../tools/execute';
 import { conversationText, HANDOFF_SYSTEM, renderHandoff } from '../transcript/handoff';
@@ -45,6 +49,7 @@ import {
   RecordsInfo,
   ServerStatus,
   SessionEvent,
+  SkillsInfo,
   ThreadItem,
   ToolItem,
   ToolName,
@@ -72,6 +77,8 @@ export interface SessionSettings extends ServerConfig {
   skillsFolder: string;
   /** automcode.models.summary: the model or server that writes summaries; empty for the chat's model */
   summaryModel: string;
+  /** automcode.hiddenModels: left out of the pickers, and never chosen automatically */
+  hiddenModels: readonly string[];
 }
 
 export interface WorkspaceInfo {
@@ -87,6 +94,8 @@ export interface WorkspaceInfo {
 export interface SessionHooks extends HostHooks {
   /** opens a transcript or handoff document; a new handoff also offers "Use as Context" */
   openRecord?(file: string, kind: 'transcript' | 'handoff'): Promise<void>;
+  /** asks for the folder with the skills and saves it in the settings; false when none was picked */
+  chooseSkillsFolder?(): Promise<boolean>;
 }
 
 export interface SessionDeps {
@@ -101,21 +110,17 @@ export interface SessionDeps {
   hooks?: SessionHooks;
   /** loopback ports to search when no server is configured; tests set their own */
   ports?: readonly number[];
+  /** the temp folder that holds the scripts of Diag (default: the system's); tests set their own */
+  tempDir?: string;
 }
 
 /** A server as the model picker and the key commands see it. */
-export interface ServerSummary {
-  name: string;
+export interface ServerSummary extends ServerView {
   baseUrl: string;
   host: string;
   kind: EndpointKind;
-  connected: boolean;
   problem?: string;
   needsKey: boolean;
-  models: ModelInfo[];
-  /** the model its entry names */
-  model?: string;
-  listed: boolean;
 }
 
 interface Connection {
@@ -141,8 +146,6 @@ interface Route {
   note?: string;
 }
 
-const viewOf = (x: ServerState): ServerView => ({ name: x.entry.name, connected: Boolean(x.provider), model: x.entry.model, models: x.models, listed: x.listed });
-
 /** Servers found on loopback ports are named by what they are: ollama, lmstudio, ollama-11435. */
 function discoveredEntries(found: Endpoint[]): ServerEntry[] {
   const taken = new Set<string>();
@@ -161,6 +164,12 @@ function messageOf(e: unknown): string {
 }
 
 const clone = <T>(v: T): T => structuredClone(v);
+
+/** For the model, behind a message that is nothing but "/name". */
+const ONLY_A_SKILL = '[The user called this skill without further text: do what it says.]';
+
+const SKILLS_ON = 'Automatic skills are on: the AI picks the ones that fit each message.';
+const SKILLS_OFF = 'Automatic skills are off: a skill is used when a message starts with / and its name.';
 
 /** Waits for `work`, but no longer than until Stop. */
 function untilStop(work: Promise<void>, signal: AbortSignal): Promise<void> {
@@ -212,12 +221,15 @@ export class ChatSession {
   private readonly pinListeners = new Set<(pins: Pin[]) => void>();
   private _auto = false;
   private pins: string[] = [];
-  /** the skills switch in the chat: off by default; on uses the AI router and the @ pins, and needs a folder */
+  /** automatic skills: the AI picks the ones that fit each message. Off by default; /skills on and off change it */
   private skillsOn = false;
-  /** skills picked with @ in this chat */
-  private readonly pinnedSkills = new Set<string>();
-  /** the skills of the current turn, from the folder in the settings */
+  /** the skills this chat called with /name: the model may read them again */
+  private readonly calledSkills = new Set<string>();
+  /** the skills the model may use in the current turn */
   private catalog: SkillMeta[] = [];
+  /** what the skills folder held when the slash menu last opened */
+  private skillScan?: SkillScan;
+  private skillScans = 0;
   /** what the chat was last told about the skills folder, and what the log was */
   private skillsNote?: string;
   private skillsLog = '';
@@ -236,6 +248,10 @@ export class ChatSession {
   private callSeq = 0;
   private notes: string[] = [];
   private checkpoints: CheckpointStore;
+  /** this chat's own folder in the temp folder: Diag's scripts and their output */
+  private scratch: ChatFolder;
+  /** the scripts that ran in this chat: one that comes back in a code block isn't offered again */
+  private readonly ranScripts = new Set<string>();
   private turnCache?: { focus?: string; memory?: string };
   /** this chat's transcript: from its first message on */
   private record?: SessionRecord;
@@ -260,6 +276,11 @@ export class ChatSession {
 
   constructor(private readonly deps: SessionDeps) {
     this.checkpoints = new CheckpointStore(deps.storageDir);
+    this.scratch = this.newScratch();
+  }
+
+  private newScratch(): ChatFolder {
+    return new ChatFolder(this.deps.tempDir ?? os.tmpdir());
   }
 
   /** The views get every session event through this one sink. */
@@ -288,18 +309,15 @@ export class ChatSession {
     return this.source;
   }
   get serverList(): ServerSummary[] {
-    return this.servers.map((x) => ({
-      name: x.entry.name,
-      baseUrl: x.entry.baseUrl,
-      host: this.where(x).host,
-      kind: this.where(x).kind,
-      connected: Boolean(x.provider),
-      problem: x.problem,
-      needsKey: x.needsKey,
-      models: [...x.models],
-      model: x.entry.model,
-      listed: x.listed,
-    }));
+    return this.views().map((view, i) => {
+      const x = this.servers[i];
+      return { ...view, baseUrl: x.entry.baseUrl, host: this.where(x).host, kind: this.where(x).kind, problem: x.problem, needsKey: x.needsKey };
+    });
+  }
+  /** The servers as the choice of a model sees them. */
+  private views(): ServerView[] {
+    const hidden = this.deps.settings().hiddenModels;
+    return this.servers.map((x) => ({ name: x.entry.name, connected: Boolean(x.provider), model: x.entry.model, models: x.models, listed: x.listed, hidden }));
   }
   get busy(): boolean {
     return this.controller !== undefined;
@@ -400,7 +418,7 @@ export class ChatSession {
     await this.applyRoutes(seq);
   }
 
-  /** Called when automcode.model or automcode.models changes: chooses the models again. */
+  /** Called when automcode.model, automcode.models or automcode.hiddenModels changes: chooses the models again. */
   async reroute(): Promise<void> {
     await this.searchDone(); // it may have read the settings before the change
     if (this._status.state !== 'connected') return;
@@ -454,7 +472,7 @@ export class ChatSession {
   private async applyRoutes(seq: number): Promise<void> {
     const run = ++this.routeSeq;
     const s = this.deps.settings();
-    const plan = planRoutes(this.servers.map(viewOf), s.model, s.models);
+    const plan = planRoutes(this.views(), s.model, s.models);
     const choices = [plan.default, ...Object.values(plan.modes)].filter((c): c is RouteChoice => c !== undefined);
     for (const c of choices) {
       const provider = this.servers[c.index]?.provider;
@@ -523,6 +541,9 @@ export class ChatSession {
   }
 
   private noModelProblem(connected: ServerState[]): string {
+    if (this.views().some((v) => v.connected && modelsOf(v).some((m) => !m.remote && isHidden(v, m.id)))) {
+      return 'Every model AutomCode could use is hidden. "AutomCode: Manage LLMs" shows one again.';
+    }
     const unlisted = connected.find((x) => !x.listed);
     if (unlisted) {
       const why = (unlisted.problem ?? `${this.where(unlisted).host} didn't send a model list`).replace(/[.!?]?$/, '.');
@@ -563,22 +584,23 @@ export class ChatSession {
 
   // ---------- tools on or off ----------
 
-  private toolsOffReason(): string | undefined {
+  private toolsOffReason(mode: Mode): string | undefined {
     const ws = this.deps.workspace();
-    if (ws.roots.length === 0) return "No folder is open, so AutomCode can't read or change files. Open a folder to use the tools.";
+    // Diag examines the PC, which needs no folder
+    if (ws.roots.length === 0 && mode !== 'diag') return "No folder is open, so AutomCode can't read or change files. Open a folder to use the tools.";
     if (!ws.trusted) return "This workspace isn't trusted, so AutomCode's tools are off. Trust the workspace to let it read and change files.";
     return undefined;
   }
 
-  private toolFormat(route: Route | undefined): ToolFormat {
-    if (this.toolsOffReason()) return 'none';
+  private toolFormat(mode: Mode, route: Route | undefined): ToolFormat {
+    if (this.toolsOffReason(mode)) return 'none';
     if (route && this.toolSupport.get(this.toolKey(route.provider, route.model)) === false) return 'text';
     return 'native';
   }
 
-  /** Why the tools are off or limited for this route, for the UI and the model. */
-  private noteFor(route: Route | undefined): string | undefined {
-    const off = this.toolsOffReason();
+  /** Why the tools are off or limited in a mode with this route, for the UI and the model. */
+  private noteFor(mode: Mode, route: Route | undefined): string | undefined {
+    const off = this.toolsOffReason(mode);
     if (off) return off;
     if (route && this.toolSupport.get(this.toolKey(route.provider, route.model)) === false) {
       return `${route.model} has no native tool support, so it calls the tools in text form.`;
@@ -588,7 +610,7 @@ export class ChatSession {
 
   /** Why the tools are off or limited in a mode. */
   toolsNote(mode: Mode): string | undefined {
-    return this.noteFor(this.routeFor(mode));
+    return this.noteFor(mode, this.routeFor(mode));
   }
 
   toolsNotes(): Partial<Record<Mode, string>> {
@@ -633,10 +655,22 @@ export class ChatSession {
     this.emit({ type: 'itemRemove', id });
   }
 
-  private notice(text: string, details?: string): void {
+  private notice(text: string, more: Pick<NoticeItem, 'details' | 'label' | 'action'> = {}): void {
     const item: NoticeItem = { kind: 'notice', id: randomUUID(), text };
-    if (details) item.details = details;
+    if (more.details) Object.assign(item, more.label ? { details: more.details, label: more.label } : { details: more.details });
+    if (more.action) item.action = more.action;
     this.add(item);
+  }
+
+  /** The user's latest message, as typed. */
+  private lastMessage(): UserItem | undefined {
+    return [...this._items].reverse().find((i): i is UserItem => i.kind === 'user');
+  }
+
+  /** A notice about the latest message; Retry doesn't repeat it. */
+  private noticeOnce(text: string): void {
+    const last = this._items.map((i) => i.kind).lastIndexOf('user');
+    if (!this._items.slice(last + 1).some((i) => i.kind === 'notice' && i.text === text)) this.notice(text);
   }
 
   private remember(message: ConvMessage): void {
@@ -694,7 +728,8 @@ export class ChatSession {
 
   /** Runs a command; undefined when the text is none, so it goes to the model. */
   private slashCommand(text: string): Promise<void> | undefined {
-    switch (/^\/(\w+)\s*$/.exec(text)?.[1]?.toLowerCase()) {
+    const command = commandIn(text);
+    switch (command?.name) {
       case 'undo':
         return this.undoLast();
       case 'new':
@@ -704,7 +739,9 @@ export class ChatSession {
         return this.compact();
       case 'handoff':
         return this.handoffCommand();
-      default:
+      case 'skills':
+        return this.skillsCommand(command.set);
+      case undefined:
         return undefined;
     }
   }
@@ -751,6 +788,8 @@ export class ChatSession {
     this.chatHosts.clear();
     this.linkAsked.clear();
     this.checkpoints = new CheckpointStore(this.deps.storageDir);
+    this.scratch = this.newScratch();
+    this.ranScripts.clear();
     this.lastPrompt = undefined;
     this.shownNotes.clear();
     this.skillsNote = undefined;
@@ -759,10 +798,7 @@ export class ChatSession {
     this.loaded.clear();
     this.checkedContext.clear();
     this.setAuto(false);
-    if (this.pinnedSkills.size > 0) {
-      this.pinnedSkills.clear();
-      this.emitSkills();
-    }
+    this.calledSkills.clear();
     this.emit({ type: 'cleared' });
     this.emitContext();
     void this.refreshRecords();
@@ -835,8 +871,9 @@ export class ChatSession {
 
   // ---------- focus ----------
 
+  /** Relative paths and commands start in the project, or without one in this chat's temp folder. */
   private base(): string {
-    return this.deps.workspace().roots[0] ?? process.cwd();
+    return this.deps.workspace().roots[0] ?? this.scratch.dir;
   }
 
   private focusRoots(): string[] {
@@ -942,6 +979,7 @@ export class ChatSession {
       left -= t.length;
     };
     if (this.pins.length === 0) {
+      if (ws.roots.length === 0) return 'No folder is open, so there are no project files.';
       for (const root of ws.roots.slice(0, 3)) {
         const r = await walk(root, { maxDepth: 2, maxEntries: 150, excludes: ws.excludes });
         const label = displayPath(root, base);
@@ -994,114 +1032,167 @@ export class ChatSession {
 
   // ---------- skills ----------
 
-  /** The skills switch in the chat, for the UI. */
-  get skillsEnabled(): boolean {
-    return this.skillsOn;
+  /** Automatic skills, and what the slash menu lists. */
+  get skillsInfo(): SkillsInfo {
+    const list = (this.skillScan?.skills ?? []).map((s) => ({ name: s.name, description: s.description }));
+    return { on: this.skillsOn, folder: this.skillScan?.folder ?? (this.deps.settings().skillsFolder ? 'read' : 'unset'), list };
   }
 
-  /** The skills picked with @ in this chat, by name. */
-  get skillPinNames(): string[] {
-    return [...this.pinnedSkills];
+  private emitSkills(): void {
+    this.emit({ type: 'skills', skills: this.skillsInfo });
   }
 
-  /** Turns the skills switch on or off. On needs a folder; the extension asks for one when none is set. */
+  /** Turns automatic skills on or off. A skill called with /name works either way. */
   setSkills(on: boolean): void {
     this.skillsOn = on;
     this.emitSkills();
   }
 
-  private emitSkills(): void {
-    this.emit({ type: 'skills', on: this.skillsOn, pins: [...this.pinnedSkills] });
+  /** Looks into the skills folder; the log names every folder in it that holds no usable skill, once. */
+  private async lookForSkills(): Promise<{ folder: string; scan: SkillScan }> {
+    const folder = this.deps.settings().skillsFolder;
+    const scan = await scanSkills(folder);
+    const log = scan.problems.length > 0 ? `Not usable as skills in ${folder}: ${scan.problems.join('; ')}` : '';
+    if (log && log !== this.skillsLog) this.deps.log(log);
+    this.skillsLog = log;
+    return { folder, scan };
   }
 
-  /** Adds or removes a skill picked with @. */
-  pinSkill(name: string, on: boolean): void {
-    if (on) this.pinnedSkills.add(name);
-    else this.pinnedSkills.delete(name);
-    this.emitSkills();
+  /** Reads the skills folder again for the slash menu, so a new skill shows up at once. */
+  async listSkills(): Promise<{ folder: string; scan: SkillScan }> {
+    const run = ++this.skillScans;
+    const found = await this.lookForSkills();
+    if (run === this.skillScans) {
+      this.skillScan = found.scan;
+      this.emitSkills();
+    }
+    return found;
   }
 
-  /** The mode's tools; read_skill only while the folder has skills for this chat. */
+  /** The folder dialog, from the slash menu or a notice; then the chat shows what the folder holds. */
+  async chooseSkillsFolder(): Promise<void> {
+    if (await this.deps.hooks?.chooseSkillsFolder?.()) await this.showSkills();
+  }
+
+  /** /skills shows what is there; /skills on and off choose whether the AI picks skills by itself. No server is needed. */
+  private async skillsCommand(set?: 'on' | 'off'): Promise<void> {
+    if (set === 'off') {
+      this.setSkills(false);
+      this.notice(SKILLS_OFF);
+      return;
+    }
+    if (set === 'on') {
+      if (!this.deps.settings().skillsFolder && !(await this.deps.hooks?.chooseSkillsFolder?.())) {
+        this.notice('Automatic skills stay off: no skills folder is set.', { action: 'chooseSkillsFolder' });
+        return;
+      }
+      this.setSkills(true);
+    }
+    await this.showSkills(set === 'on');
+  }
+
+  /** What the skills folder holds, as a notice. `brief`: only the first line, unless there is a problem. */
+  private async showSkills(brief = false): Promise<void> {
+    const { folder, scan } = await this.listSkills();
+    const problem = this.skillsProblem(folder, scan);
+    const details = skillsOverview(folder, scan);
+    this.skillsNote = this.skillsOn ? problem : undefined; // the next message needn't say it again
+    if (problem) this.notice(problem, { details, action: 'chooseSkillsFolder' });
+    else this.notice(this.skillsOn ? SKILLS_ON : SKILLS_OFF, brief ? {} : { details });
+  }
+
+  /** What the chat says when the folder has no skill to use; undefined when it has one. */
+  private skillsProblem(folder: string, scan: SkillScan): string | undefined {
+    const why = noSkillsReason(folder, scan);
+    return why && `Automatic skills are ${this.skillsOn ? 'on, but' : 'off, and'} ${why}.`;
+  }
+
+  /** The mode's tools; read_skill only while the model has skills to use in this chat. */
   private toolsOf(mode: Mode): ToolName[] {
     const names = toolsFor(mode);
     return this.catalog.length > 0 ? names : names.filter((n) => n !== 'read_skill');
   }
 
   /**
-   * The skills in the folder for this turn; none while the switch is off. The log names every folder
-   * that holds no usable skill; the chat says so once when there is nothing to use at all.
+   * The skills the model may use in this turn: every skill in the folder while automatic skills are on,
+   * else the ones this chat called with /name. The chat says once when automatic skills have none to pick.
    */
   private async loadCatalog(signal: AbortSignal): Promise<SkillMeta[]> {
-    if (!this.skillsOn) return [];
-    const folder = this.deps.settings().skillsFolder;
-    const { skills, problems } = await scanSkills(folder);
+    const call = callIn(this.lastMessage()?.text ?? '');
+    if (!this.skillsOn && !call && this.calledSkills.size === 0) return [];
+    const { folder, scan } = await this.lookForSkills();
     if (signal.aborted) return [];
-    const log = problems.length > 0 ? `Not usable as skills in ${folder}: ${problems.join('; ')}` : '';
-    if (log && log !== this.skillsLog) this.deps.log(log);
-    this.skillsLog = log;
-    const more = problems.length > 3 ? `; and ${problems.length - 3} more (see the AutomCode output log)` : '';
-    const reasons = problems.length > 0 ? `: ${problems.slice(0, 3).join('; ')}${more}` : '';
-    const why = folder ? `${folder} has no skill to use${reasons}` : 'automcode.skills.folder is empty';
-    const note = skills.length > 0 ? undefined : `Skills are on, but ${why}.`;
-    if (note && note !== this.skillsNote) this.notice(note);
+    if (call && scan.skills.some((s) => s.name === call.name)) this.calledSkills.add(call.name);
+    else if (call) {
+      // a skill the user has, but that can't be used: without a word it would look as if it was
+      const problem = scan.problems.find((p) => p.startsWith(`${call.name}: `));
+      if (problem) this.noticeOnce(`This message goes without the skill ${problem}.`);
+    }
+    if (!this.skillsOn) return scan.skills.filter((s) => this.calledSkills.has(s.name));
+    const note = this.skillsProblem(folder, scan);
+    if (note && note !== this.skillsNote) this.notice(note, { details: skillsOverview(folder, scan), label: 'Show what was skipped', action: 'chooseSkillsFolder' });
     this.skillsNote = note;
-    return skills;
+    return scan.skills;
   }
 
   /**
-   * Adds the skills for the latest message as blocks at its start: the ones picked with @, and the
-   * ones the AI router picks. A skill already in the conversation is not added again. The router is
-   * one short request; when it fails or answers badly, only the @ picks apply.
+   * Adds the texts of the skills for the latest message at its start: the skill it calls with /name, else
+   * the ones the AI router picks while automatic skills are on. A skill that is already in the
+   * conversation is not added again.
    */
   private async activateSkills(route: Route, signal: AbortSignal): Promise<void> {
     if (this.catalog.length === 0) return;
     const last = [...this.conversation].reverse().find((m) => m.role === 'user' && m.request);
     if (!last || last.role !== 'user') return;
-    const names = new Set(this.catalog.map((s) => s.name));
-    const size = this.contextSizeOf(route);
+    // as typed: after Retry, `last` may hold skill texts already
+    const typed = this.lastMessage()?.text ?? last.content;
+    const call = callIn(typed);
+    const called = this.catalog.find((s) => s.name === call?.name);
+    if (!called && !this.skillsOn) return;
     const present = this.history().map((m) => (typeof m.content === 'string' ? m.content : '')).join('\n');
-    // the router only runs while a skill is left to pick
-    const open = this.catalog.filter((s) => !this.pinnedSkills.has(s.name) && !hasBlock(present, s));
-    let routed: string[] = [];
-    if (open.length > 0) {
-      try {
-        // half the context for the list, at 4 characters per token; temperature 0, and room for a model that thinks first
-        const msgs = routerMessages(this.catalog, last.content, Math.max(2000, size * 2 - last.content.length));
-        const picked = parseRoute(await this.complete(route, msgs.system, msgs.user, signal, { temperature: 0, maxTokens: 1024 }), names);
-        if (picked === undefined) this.deps.log('The skill router answered without a list of skills; only the skills picked with @ apply.');
-        routed = picked ?? [];
-      } catch (e) {
-        if (!signal.aborted) this.deps.log(`The skill router failed: ${messageOf(e)}. Only the skills picked with @ apply.`);
-      }
-    }
+    const picks = called ? [called] : await this.routeSkills(typed, present, route, signal);
     if (signal.aborted) return;
-    const picks: { skill: SkillMeta; source: 'pinned' | 'routed' }[] = [];
-    for (const skill of this.catalog) if (this.pinnedSkills.has(skill.name)) picks.push({ skill, source: 'pinned' });
-    for (const name of routed) {
-      const skill = this.catalog.find((s) => s.name === name);
-      if (skill && !this.pinnedSkills.has(name)) picks.push({ skill, source: 'routed' });
-    }
-    if (picks.length === 0) return;
-    const fresh = picks.filter(({ skill }) => !hasBlock(present, skill));
-    if (fresh.length === 0) return;
+    const fresh = picks.filter((skill) => !hasBlock(present, skill));
     // the new skill texts share a quarter of the context
-    const each = Math.floor(size / fresh.length);
+    const each = Math.floor(this.contextSizeOf(route) / Math.max(1, fresh.length));
     const blocks: string[] = [];
-    const used: string[] = [];
-    for (const { skill, source } of fresh) {
+    const used: string[] = called && fresh.length === 0 ? [called.name] : [];
+    for (const skill of fresh) {
       // the file can change or go between the look into the folder and now
       const text = await readFile(path.join(skill.dir, 'SKILL.md'), 'utf8').catch(() => '');
       const parsed = parseSkill(text);
       if (!('body' in parsed)) {
-        this.deps.log(`Left out the skill ${skill.name}: its SKILL.md can't be read any more.`);
+        const left = `The skill ${skill.name} was left out: its SKILL.md can't be read any more.`;
+        this.deps.log(left);
+        if (called && !signal.aborted) this.noticeOnce(left);
         continue;
       }
-      blocks.push(activeBlock(skill, parsed.body, source, each));
+      blocks.push(activeBlock(skill, parsed.body, called ? 'called' : 'routed', each));
       used.push(skill.name);
     }
-    if (signal.aborted || blocks.length === 0) return;
-    last.content = `${blocks.join('\n\n')}\n\n${last.content}`;
-    this.notice(`Skills for this message: ${used.join(', ')}`);
+    if (signal.aborted || used.length === 0) return;
+    if (blocks.length > 0) last.content = `${blocks.join('\n\n')}\n\n${last.content}`;
+    if (called && !call?.rest && !last.content.endsWith(ONLY_A_SKILL)) last.content += `\n\n${ONLY_A_SKILL}`;
+    this.noticeOnce(`Skills for this message: ${used.join(', ')}`);
+  }
+
+  /**
+   * Asks the model which skills fit the message: one short request, and only while a skill is left to
+   * pick. When it fails or comes back without a list, no skill is added.
+   */
+  private async routeSkills(typed: string, present: string, route: Route, signal: AbortSignal): Promise<SkillMeta[]> {
+    if (this.catalog.every((s) => hasBlock(present, s))) return [];
+    try {
+      // half the context for the list, at 4 characters per token; temperature 0, and room for a model that thinks first
+      const msgs = routerMessages(this.catalog, typed, Math.max(2000, this.contextSizeOf(route) * 2 - typed.length));
+      const reply = await this.complete(route, msgs.system, msgs.user, signal, { temperature: 0, maxTokens: 1024 });
+      const picked = parseRoute(reply, new Set(this.catalog.map((s) => s.name)));
+      if (!picked) this.deps.log('The skill router answered without a list of skills, so none was added.');
+      return (picked ?? []).flatMap((name) => this.catalog.find((s) => s.name === name) ?? []);
+    } catch (e) {
+      if (!signal.aborted) this.deps.log(`The skill router failed, so no skill was added: ${messageOf(e)}`);
+      return [];
+    }
   }
 
   private async buildSystemPrompt(mode: Mode, format: ToolFormat, route: Route): Promise<string> {
@@ -1112,9 +1203,9 @@ export class ChatSession {
     if (this.hostText?.shell !== shell) this.hostText = { shell, text: hostBlock(shell, findTools()) };
     ctx.host = this.hostText.text;
     // a tenth of the context for the catalog
-    ctx.skills = catalogText(this.catalog, Math.floor(this.contextSizeOf(route) * 0.4), format !== 'none');
+    ctx.skills = catalogText(this.catalog, Math.floor(this.contextSizeOf(route) * 0.4), format !== 'none', this.skillsOn);
     if (format === 'none') {
-      ctx.toolsOff = this.noteFor(route);
+      ctx.toolsOff = this.noteFor(mode, route);
     } else {
       if (!this.turnCache) {
         const focus = await this.focusSummary(Math.min(40_000, room));
@@ -1134,7 +1225,7 @@ export class ChatSession {
    * What they hold then goes into the system prompt (the "Links" section of ARCHITECTURE.md).
    */
   private async readLinks(mode: Mode, signal: AbortSignal): Promise<void> {
-    const message = [...this._items].reverse().find((i): i is UserItem => i.kind === 'user');
+    const message = this.lastMessage();
     if (!message) return;
     for (const link of linksIn(message.text).slice(0, MAX_LINKS_PER_MESSAGE)) {
       if (signal.aborted) return;
@@ -1230,7 +1321,7 @@ export class ChatSession {
       mode,
       signal,
       maxIterations: this.deps.settings().maxIterations,
-      toolsOn: () => this.toolFormat(route) !== 'none',
+      toolsOn: () => this.toolFormat(mode, route) !== 'none',
       callModel: () => this.callModel(mode, route, signal),
       runTool: (call) => this.runTool(call, mode, signal),
       remember: (m) => {
@@ -1302,7 +1393,7 @@ export class ChatSession {
   private async callModel(mode: Mode, route: Route, signal: AbortSignal, mayRetry = true): Promise<ModelReply> {
     const { provider, model } = route;
     const s = this.deps.settings();
-    const format = this.toolFormat(route);
+    const format = this.toolFormat(mode, route);
     const names = this.toolsOf(mode);
     const system = await this.buildSystemPrompt(mode, format, route);
     const tools = format === 'native' ? names.map((n) => TOOL_SPECS[n]) : undefined;
@@ -1411,7 +1502,8 @@ export class ChatSession {
     // text format, or a model that wrote a tool block although it had native tools
     const thought = stripThinking(raw).text;
     if (status === 'done' && calls.length === 0 && format !== 'none') {
-      const parsed = parseTextToolCalls(thought);
+      let parsed = parseTextToolCalls(thought);
+      if (parsed.calls.length === 0 && mode === 'diag' && !cutOff) parsed = await this.scriptInReply(thought, signal);
       if (parsed.calls.length > 0) {
         calls = parsed.calls.map((c) => ({ id: '', name: c.name, args: c.args }));
         clean = parsed.visible;
@@ -1436,6 +1528,20 @@ export class ChatSession {
     return { status, text: clean, calls };
   }
 
+  /**
+   * A Diag reply that shows a script instead of calling run_diag_script: the script takes the way of the
+   * tool, with the same check and the same card. Not when it changes something, because then it is probably
+   * the suggested fix, not with a syntax error, which can be a fix with a placeholder such as <name>, and
+   * not when it already ran in this chat.
+   */
+  private async scriptInReply(text: string, signal: AbortSignal): Promise<ParsedText> {
+    const found = diagScriptIn(text);
+    if (!found || this.ranScripts.has(oneSpace(found.script))) return { visible: text, calls: [] };
+    const rating = await rateScript(found.script, { base: this.scratch.dir, realPath: () => undefined }, { shell: this.deps.settings().shell, signal });
+    if (rating.verdict === 'changing' || rating.broken || signal.aborted) return { visible: text, calls: [] };
+    return { visible: found.visible, calls: [{ name: 'run_diag_script', args: { script: found.script } }] };
+  }
+
   private async runTool(call: ToolCall, mode: Mode, signal: AbortSignal): Promise<ToolRun> {
     if (call.cut) {
       const content = 'Not run: your reply hit the output limit before this call was complete. Write large files in parts: write_file with the first part, then replace_in_file to add the rest.';
@@ -1454,7 +1560,7 @@ export class ChatSession {
     this.add(item);
     let outcome: ToolOutcome;
     try {
-      outcome = await executeTool(v.call, await this.toolEnv(item, signal, mode === 'diag'));
+      outcome = await executeTool(v.call, await this.toolEnv(item, signal, mode));
     } catch (e) {
       outcome = { content: `Error: ${messageOf(e)}`, state: 'error', meta: 'error', details: messageOf(e), failed: true };
     }
@@ -1467,6 +1573,10 @@ export class ChatSession {
       item.undo = 'available';
       if (!this.gone(signal)) this.checkpointOf.set(item.id, outcome.checkpoint);
       record?.applied(item.id);
+    }
+    if (v.call.name === 'run_diag_script' && outcome.ran) {
+      if (!this.gone(signal)) this.ranScripts.add(oneSpace(v.call.args.script));
+      if (outcome.ran === 'auto') record?.ranInAuto(item.id);
     }
     this.update(item);
     // results are masked already, so cutting one to the budget can't leave half a secret
@@ -1485,20 +1595,26 @@ export class ChatSession {
     return Math.min(48_000, this.lastPrompt?.size ?? this.deps.settings().contextWindow);
   }
 
-  private async toolEnv(item: ToolItem, signal: AbortSignal, readOnly: boolean): Promise<ToolEnv> {
+  private async toolEnv(item: ToolItem, signal: AbortSignal, mode: Mode): Promise<ToolEnv> {
     const s = this.deps.settings();
     const ws = this.deps.workspace();
+    const { scratch } = this;
+    // without a project, relative paths and commands start there
+    if (mode === 'diag' && ws.trusted && ws.roots.length === 0) await scratch.create();
     return {
       resultChars: this.resultChars(),
       base: this.base(),
       trusted: ws.trusted,
-      skillFolder: this.skillsOn ? s.skillsFolder : '',
+      skillFolder: this.catalog.length > 0 ? s.skillsFolder : '',
+      // with automatic skills off, the model reads only what the user called
+      skillNames: this.skillsOn ? undefined : this.calledSkills,
       workspaceRoots: ws.roots,
       focus: await Focus.create(this.focusRoots()),
       auto: this._auto,
       autoScope: s.autoScope,
       policy: { safe: s.safeCommands, denied: s.deniedCommands },
-      readOnly,
+      readOnly: mode === 'diag',
+      scratch: mode === 'diag' ? scratch : undefined,
       links: this.links,
       chatHosts: this.chatHosts,
       allowedHosts: allowedHostsFor(s),
@@ -1655,7 +1771,7 @@ export class ChatSession {
   private summaryRoute(): Route | undefined {
     const ref = this.deps.settings().summaryModel.trim();
     if (ref) {
-      const r = resolveRef(ref, this.servers.map(viewOf));
+      const r = resolveRef(ref, this.views());
       const server = r.ok ? this.servers[r.index] : undefined;
       if (r.ok && server?.provider) return { server, provider: server.provider, model: r.model, routed: true };
       this.deps.log(`The summary model "${ref}" isn't available${r.ok ? '' : `: ${r.problem}`}. The chat's model writes the summary.`);
@@ -1778,7 +1894,7 @@ export class ChatSession {
     const sizes = before && after ? ` (≈${tokensLabel(before)} → ≈${tokensLabel(after)} tokens)` : '';
     const lead = autoAt ? `The context was ${autoAt} % full, so AutomCode compacted it` : 'Compacted the context';
     this.deps.log(`Compacted ${older.length} messages with ${route.model}${sizes}.`);
-    this.notice(`${lead}: everything before the latest two requests is now a summary${sizes}. The chat and the transcript keep it all.`, summary);
+    this.notice(`${lead}: everything before the latest two requests is now a summary${sizes}. The chat and the transcript keep it all.`, { details: summary, label: 'Show the summary' });
     this.emitContext();
     return 'done';
   }
@@ -1981,8 +2097,10 @@ const CHOICE_WORDS: Record<string, string> = {
   stop: 'Stopped',
 };
 
+const oneSpace = (s: string): string => s.replace(/\s+/g, ' ').trim();
+
 const oneLine = (s: string, max = 120): string => {
-  const t = s.replace(/\s+/g, ' ').trim();
+  const t = oneSpace(s);
   return t.length > max ? `${t.slice(0, max - 1)}…` : t;
 };
 
@@ -1996,6 +2114,8 @@ function describeDecision(a: Approval, d: Decision): string {
       return `Delete ${a.path} → ${word}`;
     case 'command':
       return `Run "${oneLine(a.command)}" → ${word}`;
+    case 'script':
+      return `Script "${oneLine(a.purpose)}" → ${word}`;
     case 'outside':
       return `Access to ${a.path} → ${word}`;
     case 'network':

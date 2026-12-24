@@ -1,16 +1,17 @@
-import type { Mode, Pin } from '../../src/ui/protocol';
+import { commandIn, rowToSelect, SlashRow, slashRows, slashWord } from '../../src/shared/slash';
+import type { Mode, Pin, SkillsInfo } from '../../src/ui/protocol';
 import { h, setHidden } from '../dom';
-import { icon, IconName } from '../icons';
+import { icon } from '../icons';
 
 export interface ComposerActions {
   onSend(text: string): void;
   onStop(): void;
   onMode(mode: Mode): void;
   onAuto(auto: boolean): void;
-  onSkills(on: boolean): void;
-  onUnpinSkill(name: string): void;
+  /** the slash menu opened: the skills folder is read again */
+  onListSkills(): void;
+  onChooseSkillsFolder(): void;
   onDraft(text: string): void;
-  onPick(): void;
   onUnpin(path: string): void;
   onOpenPin(path: string): void;
 }
@@ -19,22 +20,14 @@ const MODES: { id: Mode; label: string; hint: string; placeholder: string }[] = 
   { id: 'ask', label: 'Ask', hint: 'Ask: questions and explanations. AutomCode reads, but changes nothing.', placeholder: 'Ask about your code…' },
   { id: 'plan', label: 'Plan', hint: 'Plan: a step-by-step plan before any code', placeholder: 'Describe what you want to plan…' },
   { id: 'build', label: 'Build', hint: 'Build: change files and run commands', placeholder: 'Describe what to build…' },
-  { id: 'diag', label: 'Diag', hint: 'Diag: find problems in code or in a system. Reads and runs read-only commands; changes nothing.', placeholder: 'Describe the problem, or what to check…' },
+  { id: 'diag', label: 'Diag', hint: 'Diag: find problems in code or on this PC. Reads files and runs checks; a script that could change something always asks.', placeholder: 'Describe the problem, or what to check…' },
 ];
 
-/** The slash commands; the host runs them (chat/session.ts, slashCommand). */
-const SLASH: { cmd: string; hint: string; icon: IconName }[] = [
-  { cmd: '/compact', hint: 'Summarise older turns to free context', icon: 'compact' },
-  { cmd: '/handoff', hint: 'Write a handoff document', icon: 'handoff' },
-  { cmd: '/new', hint: 'Start a new chat', icon: 'plus' },
-  { cmd: '/undo', hint: 'Undo the last change', icon: 'undo' },
-];
-
-/** A slash command runs without a model, so it works while no server answers. */
-const isSlash = (text: string): boolean => SLASH.some((s) => s.cmd === text.trim().toLowerCase());
+/** A command runs without a model, so it works while no server answers. A skill needs one. */
+const isCommand = (text: string): boolean => commandIn(text) !== undefined;
 
 const MANUAL_HINT = 'Manual: every file change and command waits for your OK. Click for Auto.';
-const AUTO_HINT = 'Auto: changes inside the focus and safe commands run without asking. Click for Manual.';
+const AUTO_HINT = 'Auto: changes inside the focus, safe commands and, in Diag, scripts that only read run without asking. Click for Manual.';
 
 const MAX_LINES_HEIGHT = 0.4; // of the view height
 
@@ -43,7 +36,7 @@ export function formatTokens(n: number): string {
   return n < 10_000 ? `${(n / 1000).toFixed(1)}k` : `${Math.round(n / 1000)}k`;
 }
 
-/** The raised input card: chips, text field, and the footer with @, modes and Skills on the left, Auto (Ⓐ) and Send/Stop on the right. */
+/** The raised input card: chips, text field, and the footer with the modes on the left, Auto (Ⓐ) and Send/Stop on the right. */
 export class Composer {
   readonly el: HTMLElement;
   private readonly card: HTMLElement;
@@ -53,33 +46,25 @@ export class Composer {
   private readonly send: HTMLButtonElement;
   private readonly modeButtons = new Map<Mode, HTMLButtonElement>();
   private readonly autoButton: HTMLButtonElement;
-  private readonly skillsButton: HTMLButtonElement;
-  private readonly skillChips: HTMLElement;
-  private skills = false;
-  /** the slash menu above the text field while it holds "/" and part of a command */
+  /** the slash menu above the text field while it holds "/" and part of a name */
   private readonly menu: HTMLElement;
-  private menuItems: { cmd: string; el: HTMLElement }[] = [];
+  private menuItems: { row: SlashRow; el: HTMLElement }[] = [];
   private menuIndex = -1;
+  /** what the menu lists as skills; the host sends it when the menu opens */
+  private skills: SkillsInfo = { on: false, folder: 'read', list: [] };
+  /** "/" was typed and the menu not closed since: a list of skills that arrives now belongs into it */
+  private slashTyping = false;
   private mode: Mode = 'ask';
   private auto = false;
   private busy = false;
   private ready = false;
-  private pinCount = 0;
-  /** where an "@" was typed that opened the picker; removed once something is picked */
-  private pendingAt = -1;
 
   constructor(private readonly actions: ComposerActions) {
     this.input = h('textarea', { rows: 1, 'aria-label': 'Message', spellcheck: 'true', 'aria-autocomplete': 'list', 'aria-controls': 'slash-menu', 'aria-expanded': 'false' });
-    this.input.addEventListener('input', (ev) => this.onInput(ev as InputEvent));
+    this.input.addEventListener('input', () => this.onInput());
     this.input.addEventListener('keydown', (ev) => this.onKey(ev));
     this.input.addEventListener('blur', () => this.closeSlash());
-    this.menu = h('div', { class: 'slash-menu hidden', id: 'slash-menu', role: 'listbox', 'aria-label': 'Commands' });
-
-    const pin = h(
-      'button',
-      { class: 'icon-btn', type: 'button', title: 'Pin files and folders (@)', 'aria-label': 'Pin files and folders', onclick: () => this.actions.onPick() },
-      icon('at'),
-    );
+    this.menu = h('div', { class: 'slash-menu hidden', id: 'slash-menu', role: 'listbox', 'aria-label': 'Commands and skills' });
 
     const modes = h('div', { class: 'modes', role: 'group', 'aria-label': 'Mode' });
     for (const m of MODES) {
@@ -89,9 +74,6 @@ export class Composer {
     }
 
     this.autoButton = h('button', { class: 'auto-toggle', type: 'button', 'aria-label': 'Auto', 'aria-pressed': 'false', onclick: () => this.actions.onAuto(!this.auto) }, icon('auto'));
-    this.skillsButton = h('button', { class: 'skills-toggle', type: 'button', 'aria-pressed': 'true', onclick: () => this.actions.onSkills(!this.skills) }, 'Skills');
-    this.skillChips = h('div', { class: 'chips', role: 'list', 'aria-label': 'Skills picked with @' });
-
     this.send = h('button', { class: 'send', type: 'button', onclick: () => this.onSendClick() });
     this.chips = h('div', { class: 'chips', role: 'list', 'aria-label': 'Pinned files and folders' });
     this.note = h('div', { class: 'tools-note', role: 'status' });
@@ -101,9 +83,8 @@ export class Composer {
       { class: 'composer' },
       this.menu,
       this.chips,
-      this.skillChips,
       this.input,
-      h('div', { class: 'composer-foot' }, h('div', { class: 'foot-left' }, pin, modes, this.skillsButton), h('div', { class: 'foot-right' }, this.autoButton, this.send)),
+      h('div', { class: 'composer-foot' }, h('div', { class: 'foot-left' }, modes), h('div', { class: 'foot-right' }, this.autoButton, this.send)),
     );
     this.card.addEventListener('click', (ev) => {
       if (ev.target === this.card) this.input.focus();
@@ -143,29 +124,10 @@ export class Composer {
     if (notify) this.actions.onMode(mode);
   }
 
-  /** The skills switch: off by default; turning it on asks the host for a skills folder when none is set. */
-  setSkills(on: boolean): void {
-    this.skills = on;
-    this.skillsButton.setAttribute('aria-pressed', String(on));
-    this.skillsButton.title = on ? 'Skills are on: the AI adds the skills that fit each message. Click to turn them off.' : 'Skills are off. Click to turn them on.';
-    this.skillsButton.classList.toggle('on', on);
-  }
-
-  /** The skills picked with @: one chip each, with an x to unpin. */
-  setSkillPins(names: string[]): void {
-    if (names.length > this.skillChips.childElementCount) this.dropPendingAt();
-    this.skillChips.replaceChildren();
-    for (const name of names) {
-      this.skillChips.append(
-        h(
-          'span',
-          { class: 'chip', role: 'listitem', title: `Skill ${name}` },
-          h('span', { class: 'chip-open' }, icon('list'), h('span', { class: 'chip-label' }, name)),
-          h('button', { class: 'chip-x', type: 'button', title: `Unpin skill ${name}`, 'aria-label': `Unpin skill ${name}`, onclick: () => this.actions.onUnpinSkill(name) }, icon('close')),
-        ),
-      );
-    }
-    setHidden(this.skillChips, names.length === 0);
+  /** Automatic skills and the skills for the slash menu. An open menu shows the news and keeps its selection. */
+  setSkills(skills: SkillsInfo): void {
+    this.skills = skills;
+    if (this.slashTyping) this.showSlash(false);
   }
 
   /** Auto lives in the host (it resets for every new chat); this only shows it. */
@@ -193,8 +155,6 @@ export class Composer {
   }
 
   setPins(pins: Pin[]): void {
-    if (pins.length > this.pinCount) this.dropPendingAt();
-    this.pinCount = pins.length;
     this.chips.replaceChildren();
     for (const p of pins) {
       const tokens = p.tokens ? h('span', { class: 'chip-tokens' }, `≈${formatTokens(p.tokens)}`) : '';
@@ -210,15 +170,11 @@ export class Composer {
     setHidden(this.chips, pins.length === 0);
   }
 
-  private onInput(ev: InputEvent): void {
-    const at = this.input.selectionStart - 1;
-    const typedAt = ev.inputType === 'insertText' && ev.data === '@' && (at === 0 || /\s/.test(this.input.value[at - 1] ?? ''));
-    this.pendingAt = typedAt ? at : -1;
+  private onInput(): void {
     this.autosize();
     this.refreshSend();
     this.updateSlash();
     this.actions.onDraft(this.input.value);
-    if (typedAt) this.actions.onPick();
   }
 
   // ---------- slash menu ----------
@@ -227,39 +183,67 @@ export class Composer {
     return this.menuItems.length > 0;
   }
 
-  /** Shows the commands that start with what was typed, while the field holds only "/" and a word. */
+  /** After typing: opens, filters or closes the menu. The skills folder is read again each time "/" is typed. */
   private updateSlash(): void {
-    const typed = /^\/(\w*)$/.exec(this.input.value)?.[1];
-    const matches = typed === undefined ? [] : SLASH.filter((s) => s.cmd.startsWith(`/${typed.toLowerCase()}`));
-    if (matches.length === 0) {
-      this.closeSlash();
+    const before = this.slashTyping;
+    this.slashTyping = slashWord(this.input.value) !== undefined;
+    if (this.slashTyping && !before) this.actions.onListSkills();
+    this.showSlash(true);
+  }
+
+  /** The commands and skills that fit what stands in the field, in two groups. */
+  private showSlash(typed: boolean): void {
+    const rows = slashRows(this.input.value, this.skills);
+    if (rows.length === 0) {
+      this.hideSlash();
       return;
     }
-    const keep = this.menuItems[this.menuIndex]?.cmd;
-    this.menu.replaceChildren();
-    this.menuItems = matches.map((s, i) => {
-      const el = h('div', { class: 'slash-item', role: 'option', id: `slash-${i}`, 'aria-selected': 'false' }, icon(s.icon), h('span', { class: 'slash-cmd' }, s.cmd), h('span', { class: 'slash-hint' }, s.hint));
+    const before = this.menuItems[this.menuIndex]?.row.label;
+    const kept = typed ? -1 : rows.findIndex((r) => r.label === before);
+    this.menuItems = rows.map((row, i) => {
+      const el = h(
+        'div',
+        { class: 'slash-item', role: 'option', id: `slash-${i}`, 'aria-selected': 'false', title: `${row.label}\n${row.hint}` },
+        icon(row.icon),
+        h('span', { class: row.act === 'folder' ? 'slash-cmd plain' : 'slash-cmd' }, row.label),
+        h('span', { class: 'slash-hint' }, row.hint),
+      );
       // keep the focus in the text field, so the menu doesn't close before the click
       el.addEventListener('mousedown', (ev) => ev.preventDefault());
       el.addEventListener('click', () => this.pickSlash(i));
-      el.addEventListener('mousemove', () => this.selectSlash(i));
-      this.menu.append(el);
-      return { cmd: s.cmd, el };
+      // a row that opens or scrolls under a resting mouse isn't chosen by it
+      el.addEventListener('mousemove', (ev) => {
+        if (ev.movementX !== 0 || ev.movementY !== 0) this.selectSlash(i);
+      });
+      return { row, el };
     });
-    const again = this.menuItems.findIndex((x) => x.cmd === keep);
-    this.selectSlash(again >= 0 ? again : 0);
+    this.menu.replaceChildren(
+      ...(['Commands', 'Skills'] as const).flatMap((name) => {
+        const items = this.menuItems.filter((x) => x.row.group === name).map((x) => x.el);
+        return items.length > 0 ? [h('div', { class: 'slash-group', role: 'group', 'aria-label': name }, h('div', { class: 'slash-head', 'aria-hidden': 'true' }, name), ...items)] : [];
+      }),
+    );
     setHidden(this.menu, false);
     this.input.setAttribute('aria-expanded', 'true');
+    this.menuIndex = -1;
+    this.selectSlash(kept >= 0 ? kept : rowToSelect(rows, this.input.value, before));
   }
 
   private selectSlash(i: number): void {
-    if (i === this.menuIndex && this.menuItems[i]?.el.getAttribute('aria-selected') === 'true') return;
+    if (i === this.menuIndex) return;
     this.menuIndex = i;
     this.menuItems.forEach((x, j) => x.el.setAttribute('aria-selected', String(j === i)));
+    this.menuItems[i]?.el.scrollIntoView({ block: 'nearest' });
     this.input.setAttribute('aria-activedescendant', `slash-${i}`);
   }
 
+  /** Takes the menu away until "/" is typed anew. */
   private closeSlash(): void {
+    this.slashTyping = false;
+    this.hideSlash();
+  }
+
+  private hideSlash(): void {
     if (!this.slashOpen) return;
     this.menuItems = [];
     this.menuIndex = -1;
@@ -269,18 +253,21 @@ export class Composer {
     this.input.removeAttribute('aria-activedescendant');
   }
 
-  /** Puts the command into the field; `run` sends it right away. */
+  /**
+   * Puts the row's text into the field, with the cursor behind it. `run` sends a command right away;
+   * a skill waits for the user's request. The row without a skills folder asks for one.
+   */
   private pickSlash(i: number, run = true): void {
-    const item = this.menuItems[i];
-    if (!item) return;
-    this.input.value = item.cmd;
-    this.closeSlash();
-    this.refreshSend();
-    this.actions.onDraft(item.cmd);
-    if (run && !this.busy) this.submit();
+    const row = this.menuItems[i]?.row;
+    if (!row) return;
+    this.setDraft(row.text);
+    this.input.setSelectionRange(row.text.length, row.text.length);
+    this.actions.onDraft(row.text);
+    if (row.act === 'folder') this.actions.onChooseSkillsFolder();
+    else if (row.act === 'run' && run && !this.busy) this.submit();
   }
 
-  /** Arrow keys move, Enter runs, Tab completes and Esc closes. True when the key was the menu's. */
+  /** Arrow keys move, Enter chooses, Tab completes and Esc closes. True when the key was the menu's. */
   private onSlashKey(ev: KeyboardEvent): boolean {
     if (!this.slashOpen || ev.isComposing) return false;
     const n = this.menuItems.length;
@@ -307,18 +294,6 @@ export class Composer {
     return true;
   }
 
-  /** The "@" that opened the picker has done its job once a pin or a skill arrives. */
-  private dropPendingAt(): void {
-    const at = this.pendingAt;
-    this.pendingAt = -1;
-    if (at < 0 || this.input.value[at] !== '@') return;
-    this.input.value = this.input.value.slice(0, at) + this.input.value.slice(at + 1);
-    this.input.setSelectionRange(at, at);
-    this.autosize();
-    this.refreshSend();
-    this.actions.onDraft(this.input.value);
-  }
-
   /** Enter sends. Esc stops a reply through main.ts, which listens on the whole view. */
   private onKey(ev: KeyboardEvent): void {
     if (this.onSlashKey(ev)) return;
@@ -335,9 +310,8 @@ export class Composer {
 
   private submit(): void {
     const text = this.input.value.trim();
-    if (!text || (!this.ready && !isSlash(text))) return;
+    if (!text || (!this.ready && !isCommand(text))) return;
     this.actions.onSend(text);
-    this.pendingAt = -1;
     this.setDraft('');
     this.actions.onDraft('');
   }
@@ -347,9 +321,9 @@ export class Composer {
     this.send.classList.toggle('stop', this.busy);
     const label = this.busy ? 'Stop' : 'Send';
     this.send.setAttribute('aria-label', label);
-    const slash = isSlash(this.input.value);
-    this.send.title = this.busy ? 'Stop (Esc)' : this.ready || slash ? 'Send (Enter)' : 'Looking for an LLM server…';
-    this.send.disabled = !this.busy && (this.input.value.trim() === '' || (!this.ready && !slash));
+    const command = isCommand(this.input.value);
+    this.send.title = this.busy ? 'Stop (Esc)' : this.ready || command ? 'Send (Enter)' : 'Looking for an LLM server…';
+    this.send.disabled = !this.busy && (this.input.value.trim() === '' || (!this.ready && !command));
   }
 
   private autosize(): void {

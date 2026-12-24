@@ -15,12 +15,13 @@ test('Ask and Plan only get tools that change nothing', () => {
   for (const mode of ['ask', 'plan'] as const) {
     assert.deepEqual(toolsFor(mode).filter((t) => CHANGING_TOOLS.has(t)), [], mode);
   }
-  assert.deepEqual([...toolsFor('build')].sort(), Object.keys(TOOL_SPECS).sort());
-  assert.equal(Object.keys(TOOL_SPECS).length, 10);
+  assert.deepEqual([...toolsFor('build'), 'run_diag_script'].sort(), Object.keys(TOOL_SPECS).sort(), 'Build gets every tool except the scripts of Diag');
+  assert.equal(Object.keys(TOOL_SPECS).length, 11);
 });
 
-test('Diag reads, and runs commands only through the read-only list; it never gets a write tool', () => {
-  assert.deepEqual([...toolsFor('diag')].sort(), ['ask_user', 'list_files', 'read_file', 'read_link', 'read_skill', 'run_command', 'search_code']);
+test('Diag reads, and runs read-only commands and scripts; it never gets a write tool, and only Diag gets the scripts', () => {
+  assert.deepEqual([...toolsFor('diag')].sort(), ['ask_user', 'list_files', 'read_file', 'read_link', 'read_skill', 'run_command', 'run_diag_script', 'search_code']);
+  for (const mode of ['ask', 'plan', 'build'] as const) assert.ok(!toolsFor(mode).includes('run_diag_script'), mode);
 });
 
 test('read_link is offered in every mode, and it changes nothing', () => {
@@ -28,15 +29,23 @@ test('read_link is offered in every mode, and it changes nothing', () => {
   assert.equal(CHANGING_TOOLS.has('read_link'), false);
 });
 
-test('the Diag prompt states the read-only rule, the questions first and the script rule', () => {
+test('the Diag prompt says that the model reaches this PC, looks before it asks, and leaves remote systems to the user', () => {
   const native = systemPrompt({ mode: 'diag', format: 'native', tools: toolsFor('diag') });
   assert.match(native, /Mode: Diag\./);
+  assert.match(native, /examine this PC yourself: run_diag_script/);
+  assert.match(native, /Look before you ask/);
+  assert.match(native, /Never say that you have no access to this system/);
   assert.match(native, /Diag is read-only/);
-  assert.match(native, /ask the user first/);
-  assert.match(native, /AutomCode can't connect to remote systems/);
+  assert.match(native, /"# Remote: <host>"/);
+  assert.ok(native.length < 4000, `the prompt stays short (${native.length})`);
+  // the text format also takes the script as it is, which weak models get right more often
+  assert.match(systemPrompt({ mode: 'diag', format: 'text', tools: toolsFor('diag') }), /you can write only the script, in one ```\w+ block/);
+  assert.doesNotMatch(systemPrompt({ mode: 'ask', format: 'text', tools: toolsFor('ask') }), /run_diag_script/);
+  // without tools, the user runs the scripts
   const none = systemPrompt({ mode: 'diag', format: 'none', tools: [], toolsOff: 'Tools are off.' });
   assert.match(none, /Mode: Diag\./);
-  assert.match(none, /AutomCode can't connect to remote systems/);
+  assert.match(none, /ask the user to run it and paste the output back/);
+  assert.doesNotMatch(none, /run_diag_script/);
   assert.doesNotMatch(systemPrompt({ mode: 'ask', format: 'native', tools: toolsFor('ask') }), /Diag/);
 });
 

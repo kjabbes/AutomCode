@@ -1,3 +1,4 @@
+import { IS_WINDOWS } from '../context/paths';
 import type { Mode, ToolName } from '../ui/protocol';
 import { textToolPrompt } from './toolText';
 
@@ -40,13 +41,28 @@ const CHANGE_RULES = [
   'run_command runs one command in the project root, in the shell named in <local_environment>. Run one command per call.',
 ];
 
-/** Diag: what to look for, what to ask first, and how remote systems are handled. Short, as above. */
+/** Diag: the model examines this PC itself, and other systems through the user. Short, as above. */
 const DIAG_RULES = [
-  'Diag is read-only: never edit, create or delete a file, and never run a command that changes anything.',
-  'If the issue, the symptoms or the systems are unclear, ask the user first. Find out the symptoms, when they started, what changed, which servers or services are involved, and how to reach them (local, PowerShell remoting, SSH or another way).',
-  "AutomCode can't connect to remote systems. For anything you can't read from here, write one read-only diagnostic script in a fenced code block: comment each part with what it measures, and ask the user to run it and paste the output back. Don't save the script to a file.",
+  "You can examine this PC yourself: run_diag_script runs a script here and gives you its output. Look before you ask, and ask only for what you can't find out, such as when it started or what changed. Never say that you have no access to this system, and never ask the user to run something on this PC.",
+  `Go on until the outputs show the cause: once you know what is wrong, look for why, for example in ${IS_WINDOWS ? "a service's ExitCode (0: it ended normally, 1077: not started since the last boot) and in the event log" : 'the system log'}. Don't end with a check that you could run yourself, and state only what the outputs show.`,
+  'Diag is read-only: scripts and commands only read and print text. Never change, start, stop, install or delete anything, and never edit a file.',
+  IS_WINDOWS
+    ? "Keep scripts simple: cmdlets such as Get-CimInstance, Where-Object, Select-Object and Format-List, without functions, .NET calls or files. Filter in the script for every condition in the question, so the output holds only what matters. Examples: Get-CimInstance Win32_Service -Filter \"StartMode='Auto' AND State<>'Running'\" | Format-List Name, DisplayName, State, ExitCode. Get-WinEvent -FilterHashtable @{LogName='System'; ProviderName='Service Control Manager'; StartTime=(Get-Date).AddDays(-1)} | Format-List TimeCreated, Id, Message. run_command is only for one single command, such as git status."
+    : 'Keep scripts short and simple. run_command is only for one single command, such as git status.',
+  'If a check fails or needs administrator rights, name it as a gap.',
+  'Other computers can\'t be reached from here. For a remote system, write one read-only script in a code block that starts with the line "# Remote: <host>", and ask the user to run it there and paste the output back.',
+];
+
+/** Diag without tools: the user runs everything. */
+const DIAG_BY_HAND = [
+  'If the issue, the symptoms or the systems are unclear, ask the user first: what happens, since when, what changed, and which computers or services are involved.',
+  'Write one read-only diagnostic script in a fenced code block: comment each part with what it measures, and ask the user to run it and paste the output back.',
+];
+
+/** What Diag looks for in code, and how it reports. */
+const DIAG_REPORT = [
   'For code, look first for harmful security issues (secrets in code, unchecked input, injection, unsafe file or network access, weak cryptography, over-broad permissions), then for overengineering (layers, abstractions or settings nothing needs). Name the best practice behind each point.',
-  "Report the findings as a list, most severe first: severity (high, medium or low), where (file and line, or system), evidence, why it matters, and the fix as text. Don't apply fixes.",
+  "Report the findings as a list, most severe first: severity (high, medium or low), where (file and line, or system), evidence from what you have read, why it matters, and the fix as text. Don't apply fixes.",
 ];
 
 const MODE_LINES: Record<Mode, { tools: string; none: string }> = {
@@ -64,7 +80,7 @@ const MODE_LINES: Record<Mode, { tools: string; none: string }> = {
     none: "Mode: Build. Implement what is asked. Show each changed file as a complete fenced code block, preceded by its path. You can't edit files yourself; the user applies your changes.",
   },
   diag: {
-    tools: 'Mode: Diag. Find problems in code or in a running system, and explain their cause. You can read, search and run read-only commands; you never change anything in this mode.',
+    tools: 'Mode: Diag. Find problems in code or on this PC, and explain their cause. You can read, search and run read-only commands and scripts; you never change anything in this mode.',
     none: 'Mode: Diag. Find problems in the code or the system the user describes or pastes, and explain their cause. You never change anything in this mode.',
   },
 };
@@ -73,12 +89,12 @@ export function systemPrompt(ctx: PromptContext): string {
   const parts = [BASE];
   if (ctx.format === 'none') {
     if (ctx.toolsOff) parts.push(ctx.toolsOff);
-    if (ctx.mode === 'diag') parts.push(DIAG_RULES.join('\n'));
+    if (ctx.mode === 'diag') parts.push([...DIAG_BY_HAND, ...DIAG_REPORT].join('\n'));
     parts.push(MODE_LINES[ctx.mode].none);
   } else {
     parts.push(WITH_TOOLS.join('\n'));
     if (ctx.mode === 'build') parts.push(CHANGE_RULES.join('\n'));
-    if (ctx.mode === 'diag') parts.push(DIAG_RULES.join('\n'));
+    if (ctx.mode === 'diag') parts.push([...DIAG_RULES, ...DIAG_REPORT].join('\n'));
     parts.push(MODE_LINES[ctx.mode].tools);
     if (ctx.format === 'text') parts.push(textToolPrompt(ctx.tools));
   }
@@ -90,7 +106,7 @@ export function systemPrompt(ctx: PromptContext): string {
   return parts.join('\n\n');
 }
 
-/** One nudge when a Build reply only announces work ("I'll now update…") instead of calling a tool. */
+/** One nudge when a Build or Diag reply only announces work ("I'll now update…") instead of calling a tool. */
 export const NUDGE = 'Go ahead: use the tools to do it now.';
 /** For a Build reply that shows code but changed nothing: small models often answer a change request that way. */
 export const APPLY_NUDGE = 'If the user asked for a change, apply it now with replace_in_file or write_file instead of showing the code.';

@@ -6,6 +6,7 @@ webview/**
 test/**
 out/**
 scripts/**
+examples/**
 **/*.map
 **/*.ts
 tsconfig.json

@@ -1,0 +1,70 @@
+import assert from 'node:assert/strict';
+import { existsSync, readFileSync } from 'node:fs';
+import path from 'node:path';
+import { test } from 'node:test';
+import { DEFAULT_SAFE_COMMANDS } from '../src/exec/policy';
+import { loadSkill, scanSkills } from '../src/skills/skills';
+
+/** The documents users read, against the code: what they name must exist, and what they show must work. */
+const read = (file: string): string => readFileSync(file, 'utf8').replace(/\r\n/g, '\n');
+const manifest = JSON.parse(read('package.json'));
+const settings: Record<string, { type: string }> = manifest.contributes.configuration.properties;
+const commands: { command: string; category?: string; title: string }[] = manifest.contributes.commands;
+
+test('the example skill loads, and the README shows it as it is', async () => {
+  const dir = path.resolve('examples/skills');
+  assert.deepEqual((await scanSkills(dir)).problems, []);
+  const skill = await loadSkill(path.join(dir, 'windows-service-check'), 'windows-service-check');
+  assert.ok('name' in skill, JSON.stringify(skill));
+  assert.match(skill.description, /^Find out why a Windows service stopped or doesn't start\. Use when /);
+  assert.ok(read('README.md').includes('```markdown\n' + read('examples/skills/windows-service-check/SKILL.md') + '```\n'));
+});
+
+test('every setting and command that the README and the guide name exists', () => {
+  const known = new Set([...Object.keys(settings), ...commands.map((c) => c.command)]);
+  const titles = new Set(commands.map((c) => `${c.category}: ${c.title}`));
+  for (const file of ['README.md', 'GUIDE.md']) {
+    const text = read(file);
+    const names = [...text.matchAll(/(?<![\w.])automcode\.[\w.]*\w/g)].map((m) => m[0]);
+    assert.ok(names.length > 10, file);
+    for (const name of names) assert.ok(known.has(name), `${file}: ${name}`);
+    for (const [, title] of text.matchAll(/\*\*(AutomCode: [^*]+)\*\*/g)) assert.ok(titles.has(title), `${file}: ${title}`);
+  }
+  const table = [...read('GUIDE.md').split('\n## 9. Settings\n')[1].matchAll(/^\| `([\w.]+)` \|/gm)].map((m) => `automcode.${m[1]}`);
+  assert.ok(table.length > 15);
+  for (const name of table) assert.ok(settings[name], `the table in GUIDE.md: ${name}`);
+});
+
+test('the settings in the README and the guide can be pasted as they are', () => {
+  const kind = (v: unknown): string => (Array.isArray(v) ? 'array' : typeof v);
+  for (const file of ['README.md', 'GUIDE.md']) {
+    const snippets = [...read(file).matchAll(/^```jsonc\n([\s\S]*?)^```/gm)].map((m) => m[1].replace(/^\/\/.*$/gm, ''));
+    assert.ok(snippets.length > 0, file);
+    for (const snippet of snippets) {
+      for (const [name, value] of Object.entries(JSON.parse(`{${snippet}}`))) assert.equal(kind(value), settings[name]?.type, `${file}: ${name}`);
+    }
+  }
+  // the list replaces the built-in one, so the snippet must not lose any of its commands
+  const auto = /"automcode\.auto\.safeCommands": (\[[^\]]*\])/.exec(read('README.md'))?.[1] ?? '[]';
+  assert.deepEqual(JSON.parse(auto), [...DEFAULT_SAFE_COMMANDS, 'npm test']);
+});
+
+test('links between the documents lead to a file and a heading that exist', () => {
+  // GitHub's anchor of a heading
+  const anchors = (file: string): Set<string> => {
+    const headings = [...read(file).replace(/^```[\s\S]*?^```/gm, '').matchAll(/^#+ (.+)$/gm)];
+    return new Set(headings.map((m) => m[1].toLowerCase().replace(/[^\p{L}\p{N}\s_-]/gu, '').replace(/\s/g, '-')));
+  };
+  for (const file of ['README.md', 'GUIDE.md', 'ARCHITECTURE.md', 'CHANGELOG.md']) {
+    for (const [, target] of read(file).matchAll(/\]\((?!https?:)([^)\s]+)\)/g)) {
+      const [to, anchor] = target.split('#');
+      assert.ok(!to || existsSync(to), `${file}: ${target}`);
+      if (anchor) assert.ok(anchors(to || file).has(anchor), `${file}: ${target}`);
+    }
+  }
+});
+
+test('the package leaves out the examples, the sources and the tests', () => {
+  const ignored = new Set(read('.vscodeignore').split('\n'));
+  for (const line of ['examples/**', 'src/**', 'webview/**', 'test/**', 'out/**', 'scripts/**', 'node_modules/**', 'ARCHITECTURE.md', 'RESEARCH.md']) assert.ok(ignored.has(line), line);
+});

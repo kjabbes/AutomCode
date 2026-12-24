@@ -2,10 +2,14 @@
   "name": "automcode",
   "displayName": "AutomCode",
   "description": "A coding agent for VS Code that runs against your own LLM server. Any chat model, approvals for every change, no telemetry.",
-  "version": "0.6.1",
+  "version": "0.7.0",
   "publisher": "visualgate",
   "license": "MIT",
   "icon": "media/icon.png",
+  "galleryBanner": {
+    "color": "#524932",
+    "theme": "dark"
+  },
   "repository": {
     "type": "git",
     "url": "https://github.com/kjabbes/AutomCode.git"
@@ -148,6 +152,16 @@
       {
         "command": "automcode.selectModel",
         "title": "Select Model",
+        "category": "AutomCode"
+      },
+      {
+        "command": "automcode.assignModels",
+        "title": "Assign Models to Modes",
+        "category": "AutomCode"
+      },
+      {
+        "command": "automcode.manageLlms",
+        "title": "Manage LLMs",
         "category": "AutomCode"
       },
       {
@@ -392,7 +406,7 @@
             },
             "additionalProperties": false
           },
-          "markdownDescription": "LLM servers to use, in order: the first one's model is the default. One entry is enough, for example `{ \"url\": \"https://llm.example.com/v1/chat/completions\", \"model\": \"my-model\" }`. **AutomCode: Add LLM Server** writes the entry for you.\n\nServers listed here may be contacted without `#automcode.network.allowedHosts#`. Public hosts still need https and show a **Remote** marker. API keys stay in VS Code's secret storage: when a server asks for one, AutomCode offers to store it. While this list is empty, `#automcode.server.url#` is used, or AutomCode searches localhost."
+          "markdownDescription": "LLM servers to use, in order: the first one's model is the default. One entry is enough, for example `{ \"url\": \"https://llm.example.com/v1/chat/completions\", \"model\": \"my-model\" }`. **AutomCode: Add LLM Server** writes the entry for you, [AutomCode: Manage LLMs](command:automcode.manageLlms) removes one, and [AutomCode: Assign Models to Modes](command:automcode.assignModels) gives a mode a model of its own.\n\nServers listed here may be contacted without `#automcode.network.allowedHosts#`. Public hosts still need https and show a **Remote** marker. API keys stay in VS Code's secret storage: when a server asks for one, AutomCode offers to store it. While this list is empty, `#automcode.server.url#` is used, or AutomCode searches localhost."
         },
         "automcode.models": {
           "type": "object",
@@ -420,7 +434,16 @@
             }
           },
           "additionalProperties": false,
-          "markdownDescription": "A model for a mode, instead of the default `#automcode.model#`. Each value is the name of a server in `#automcode.servers#` (its model), or a model name. `{ \"plan\": \"gpu\" }` plans with the server named gpu. A mode whose server isn't connected uses the default and says so. `summary` names the model that writes summaries; without it, the model of the latest request does."
+          "markdownDescription": "A model for a mode, instead of the default `#automcode.model#`. Each value is the name of a server in `#automcode.servers#` (its model), or a model name. `{ \"plan\": \"gpu\" }` plans with the server named gpu. A mode whose server isn't connected uses the default and says so. `summary` names the model that writes summaries; without it, the model of the latest request does.\n\n[AutomCode: Assign Models to Modes](command:automcode.assignModels) writes this for you, and [AutomCode: Manage LLMs](command:automcode.manageLlms) takes models and servers off the lists."
+        },
+        "automcode.hiddenModels": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "scope": "machine",
+          "markdownDescription": "Names of models you don't use. The model pickers leave them out, and AutomCode never chooses one by itself. A hidden model that `#automcode.model#` or `#automcode.models#` names still works. [AutomCode: Manage LLMs](command:automcode.manageLlms) hides models and shows them again; nothing is deleted on the server."
         },
         "automcode.server.url": {
           "type": "string",
@@ -629,7 +652,7 @@
           "type": "string",
           "default": "",
           "scope": "machine",
-          "markdownDescription": "The folder with your skills: an absolute path, or one starting with `~`. It has one folder per skill, each with a `SKILL.md` (the Agent Skills format). Only this folder is read. Scripts in a skill are never run. When the skills switch in the chat is turned on and this is empty, AutomCode asks for the folder."
+          "markdownDescription": "The folder with your skills: an absolute path, or one starting with `~`. It has one folder per skill, each with a `SKILL.md` (the Agent Skills format). Only this folder is read. Scripts in a skill are never run. Type `/` in the chat to choose a folder, or to use a skill from it."
         },
         "automcode.transcripts.folder": {
           "type": "string",
@@ -646,6 +669,7 @@
     "check-types": "tsc -p tsconfig.json && tsc -p webview/tsconfig.json",
     "test": "node esbuild.mjs --tests && node --test \"out/test/**/*.test.mjs\" && node scripts/check-network.mjs && node scripts/contrast.mjs",
     "mock": "node scripts/mock-llm.mjs",
+    "smoke": "node scripts/smoke-llm.mjs",
     "icon": "node scripts/icon.mjs",
     "package": "npx --yes @vscode/vsce@4.1.1 package --no-dependencies",
     "vscode:prepublish": "npm run check-types && node esbuild.mjs --production"
