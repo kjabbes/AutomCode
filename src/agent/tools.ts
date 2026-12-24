@@ -132,7 +132,7 @@ export const TOOL_SPECS: Record<ToolName, ToolSpec> = {
         purpose: { type: 'string', description: 'What the script finds out, in one sentence' },
         script: {
           type: 'string',
-          description: IS_WINDOWS ? 'The complete script. The output is 120 columns wide, so prefer Format-List for long values. Write paths in full' : 'The complete script',
+          description: IS_WINDOWS ? 'The complete script. Print long values, such as event messages, with Format-List. Write paths in full' : 'The complete script',
         },
       },
       required: ['purpose', 'script'],

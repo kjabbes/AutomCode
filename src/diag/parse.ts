@@ -17,7 +17,10 @@ export interface ScriptNode {
   refs: Record<string, number[]>;
 }
 
-export type Parsed = { ok: true; nodes: ScriptNode[] } | { ok: false; problem: string };
+export type Parsed =
+  | { ok: true; nodes: ScriptNode[] }
+  /** `broken`: a syntax error, so PowerShell wouldn't run it either */
+  | { ok: false; problem: string; broken?: boolean };
 
 /**
  * Describes scripts, one node per line, every value in Base64. ParseInput only reads the text: nothing of
@@ -53,6 +56,7 @@ foreach ($line in [Console]::In.ReadToEnd().Split($newline)) {
   if ($errors.Count -gt 0) {
     [void]$out.Append('error')
     Put 'message' $errors[0].Message
+    Put 'line' $errors[0].Extent.StartLineNumber
     [void]$out.Append($newline).Append('end').Append($newline)
     continue
   }
@@ -153,11 +157,12 @@ export async function parsePowerShell(scripts: readonly string[], opts: Pick<Run
     let problem: string | undefined;
     for (const line of out.split('\n')) {
       if (line === 'end') {
-        parsed.push(problem === undefined ? { ok: true, nodes } : { ok: false, problem });
+        parsed.push(problem === undefined ? { ok: true, nodes } : { ok: false, problem, broken: true });
         nodes = [];
         problem = undefined;
       } else if (line.startsWith('error ')) {
-        problem = `PowerShell can't read it: ${readNode(line).props.message}`;
+        const { message, line: at } = readNode(line).props;
+        problem = `PowerShell can't read line ${at}: ${message}`;
       } else if (line !== '') {
         nodes.push(readNode(line));
       }

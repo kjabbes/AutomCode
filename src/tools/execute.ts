@@ -4,6 +4,7 @@ import { mkdir, open, readFile, stat, unlink, writeFile } from 'node:fs/promises
 import path from 'node:path';
 import type { ToolArgs, ValidCall } from '../agent/validate';
 import type { ChatFolder } from '../diag/folder';
+import { squeeze } from '../diag/output';
 import { rateScript } from '../diag/rate';
 import { findOperation, findSchema, operationText, outlineText, schemaProblem, schemaText } from '../api/render';
 import { cut } from '../api/schema';
@@ -592,7 +593,7 @@ async function runCommandTool(args: ToolArgs['run_command'], env: ToolEnv): Prom
     shell: env.shell,
     timeoutMs: COMMAND_TIMEOUT_MS,
     signal: env.signal,
-    plainErrors: env.readOnly,
+    readable: env.readOnly,
     onOutput: live.add,
   });
   live.end();
@@ -630,13 +631,18 @@ function liveOutput(env: ToolEnv, details: (output: string) => string): { add(te
 /** PowerShell and sh each quote a path in their own way; PowerShell also takes the curly quotes for a quote. */
 const quoted = (file: string): string => (IS_WINDOWS ? `& '${file.replace(/['\u2018-\u201b]/g, '$&$&')}'` : `sh '${file.replace(/'/g, "'\\''")}'`);
 
+/** For the model: PowerShell says nothing when a script filters by a property that doesn't exist, and models invent some. */
+const NOTHING_FOUND = IS_WINDOWS
+  ? "(no output: nothing matched, or the script filters by a property that doesn't exist. Format-List * on one object shows the real ones.)"
+  : '(no output)';
+
 /** The start of a long output, up to the end of a line, and a note about the rest. */
 function startOf(text: string, maxChars: number, rest: (nextLine: number) => string): string {
   if (text.length <= maxChars) return text || '(no output)';
   const end = text.lastIndexOf('\n', maxChars);
   const shown = text.slice(0, end > 0 ? end : maxChars);
   const lines = countLines(shown);
-  return `${shown}\n[Lines 1-${lines} of ${countLines(text)} shown. ${rest(lines + 1)}]`;
+  return `${shown}\n[Not complete: only lines 1-${lines} of ${countLines(text)} are shown. ${rest(lines + 1)}]`;
 }
 
 /**
@@ -650,6 +656,8 @@ async function runDiagScriptTool({ purpose, script }: ToolArgs['run_diag_script'
   env.update({ meta: 'checking…', details: script });
   const rating = await rateScript(script, { base: scratch.dir, realPath: realPathOrUndefined }, { shell: env.shell, signal: env.signal });
   if (env.signal.aborted) return { ...stopped(), details: script };
+  // PowerShell would refuse it too, so there is nothing to ask the user: the model corrects it
+  if (rating.broken) return { ...fail(`Nothing ran: the script has a syntax error. ${rating.problem} Correct it and call run_diag_script again.`, 'syntax error'), details: `${rating.problem}\n\n${script}` };
   const alone = env.auto && env.autoScope === 'editsAndSafeCommands' && rating.verdict === 'readonly';
   if (!alone) {
     // not masked: the user approves what runs, and a part that looks like a secret could be the harmful one
@@ -662,13 +670,15 @@ async function runDiagScriptTool({ purpose, script }: ToolArgs['run_diag_script'
   const withScript = (output: string, title = 'Output'): string => `${script}\n\n── ${title} ──\n${output}`;
   const live = liveOutput(env, (output) => withScript(output));
   env.update({ meta: 'running…', path: saved.file });
-  const res = await runCommand(quoted(saved.file), {
+  // Write-Host prints at once, while PowerShell holds a table back to measure its columns: without 6>&1,
+  // which puts both into one stream, the headings would come before all tables
+  const res = await runCommand(`${quoted(saved.file)}${IS_WINDOWS ? ' 6>&1' : ''}`, {
     cwd: scratch.dir,
     shell: env.shell,
     timeoutMs: COMMAND_TIMEOUT_MS,
     signal: env.signal,
     maxChars: MAX_SCRIPT_OUTPUT,
-    plainErrors: true,
+    readable: true,
     env: alone ? systemVariables() : undefined,
     onOutput: live.add,
   });
@@ -681,17 +691,19 @@ async function runDiagScriptTool({ purpose, script }: ToolArgs['run_diag_script'
   }
 
   // masked first, then cut: no secret ends up half-masked in the file or in the result
-  const masked = maskSecrets(res.output.trimEnd());
+  const masked = maskSecrets(squeeze(res.output.trimEnd()));
   const bytes = Buffer.from(masked.text, 'utf8');
   await scratch.create(); // the script may have removed it
   await writeFile(saved.output, bytes.length > MAX_SCRIPT_OUTPUT ? bytes.subarray(0, MAX_SCRIPT_OUTPUT) : bytes, { mode: 0o600 });
   const note = res.truncated ? ' (the output was longer than 1 MB, so its start is missing)' : '';
   // room for the exit code and the notes, so the session doesn't cut the result a second time
-  const output = startOf(
-    masked.text,
-    Math.max(200, env.resultChars - 500),
-    (next) => `For the rest, call read_file with path "${path.basename(saved.output)}" and offset ${next}, or search_code with that path.`,
-  );
+  const output = masked.text
+    ? startOf(
+        masked.text,
+        Math.max(200, env.resultChars - 500),
+        (next) => `Filter more in the script and run it again, or read on: read_file with path "${path.basename(saved.output)}" and offset ${next}, or search_code with that path.`,
+      )
+    : NOTHING_FOUND;
   const shown = startOf(masked.text, DETAIL_CHARS, () => `All of it is in ${saved.output}`);
   const result = { masked: masked.count, ran } as const;
   if (res.stopped) return { ...result, content: `Stopped by the user${note}. Output so far:\n${output}`, state: 'stopped', meta: 'stopped', details: withScript(shown) };

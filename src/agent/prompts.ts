@@ -44,9 +44,10 @@ const CHANGE_RULES = [
 /** Diag: the model examines this PC itself, and other systems through the user. Short, as above. */
 const DIAG_RULES = [
   "You can examine this PC yourself: run_diag_script runs a script here and gives you its output. Look before you ask, and ask only for what you can't find out, such as when it started or what changed. Never say that you have no access to this system, and never ask the user to run something on this PC.",
+  `Go on until the outputs show the cause: once you know what is wrong, look for why, for example in ${IS_WINDOWS ? "a service's ExitCode (0: it ended normally, 1077: not started since the last boot) and in the event log" : 'the system log'}. Don't end with a check that you could run yourself, and state only what the outputs show.`,
   'Diag is read-only: scripts and commands only read and print text. Never change, start, stop, install or delete anything, and never edit a file.',
   IS_WINDOWS
-    ? 'Keep scripts simple: cmdlets such as Get-CimInstance, Get-WinEvent, Where-Object, Select-Object and Format-List, without functions, .NET calls or files. run_command is only for one single command, such as git status.'
+    ? "Keep scripts simple: cmdlets such as Get-CimInstance, Where-Object, Select-Object and Format-List, without functions, .NET calls or files. Filter in the script for every condition in the question, so the output holds only what matters. Examples: Get-CimInstance Win32_Service -Filter \"StartMode='Auto' AND State<>'Running'\" | Format-List Name, DisplayName, State, ExitCode. Get-WinEvent -FilterHashtable @{LogName='System'; ProviderName='Service Control Manager'; StartTime=(Get-Date).AddDays(-1)} | Format-List TimeCreated, Id, Message. run_command is only for one single command, such as git status."
     : 'Keep scripts short and simple. run_command is only for one single command, such as git status.',
   'If a check fails or needs administrator rights, name it as a gap.',
   'Other computers can\'t be reached from here. For a remote system, write one read-only script in a code block that starts with the line "# Remote: <host>", and ask the user to run it there and paste the output back.',

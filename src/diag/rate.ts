@@ -19,6 +19,8 @@ export interface Rating {
   unknown: string[];
   /** why the script couldn't be checked at all */
   problem?: string;
+  /** it has a syntax error, so it can't run */
+  broken?: boolean;
 }
 
 /** Where a script runs, for the paths in it. */
@@ -496,7 +498,7 @@ class Check {
 }
 
 export function rateParsed(script: string, parsed: Parsed, place: ScriptPlace): Rating {
-  if (!parsed.ok) return { verdict: 'unknown', changing: [], unknown: [], problem: parsed.problem };
+  if (!parsed.ok) return { verdict: 'unknown', changing: [], unknown: [], problem: parsed.problem, broken: parsed.broken };
   const check = new Check(script, parsed.nodes, place);
   const changing = [...check.changing];
   const unknown = [...check.unknown];

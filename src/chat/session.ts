@@ -1531,13 +1531,14 @@ export class ChatSession {
   /**
    * A Diag reply that shows a script instead of calling run_diag_script: the script takes the way of the
    * tool, with the same check and the same card. Not when it changes something, because then it is probably
-   * the suggested fix, and not when it already ran in this chat.
+   * the suggested fix, not with a syntax error, which can be a fix with a placeholder such as <name>, and
+   * not when it already ran in this chat.
    */
   private async scriptInReply(text: string, signal: AbortSignal): Promise<ParsedText> {
     const found = diagScriptIn(text);
     if (!found || this.ranScripts.has(oneSpace(found.script))) return { visible: text, calls: [] };
     const rating = await rateScript(found.script, { base: this.scratch.dir, realPath: () => undefined }, { shell: this.deps.settings().shell, signal });
-    if (rating.verdict === 'changing' || signal.aborted) return { visible: text, calls: [] };
+    if (rating.verdict === 'changing' || rating.broken || signal.aborted) return { visible: text, calls: [] };
     return { visible: found.visible, calls: [{ name: 'run_diag_script', args: { script: found.script } }] };
   }
 

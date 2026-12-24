@@ -11,10 +11,11 @@ export interface RunOptions {
   /** keep at most this much of the end of the output (default 64 KB) */
   maxChars?: number;
   /**
-   * PowerShell's errors as text, when they happen. With -EncodedCommand, Windows PowerShell 5.1 writes
-   * them as XML after everything else, which a small model can hardly read.
+   * PowerShell prints for a model to read, not for a person at a window: errors as text when they
+   * happen (with -EncodedCommand, Windows PowerShell 5.1 writes them as XML after everything else),
+   * all columns of a wide table, and a short table at the end, which `exit` would drop.
    */
-  plainErrors?: boolean;
+  readable?: boolean;
   /** the command's environment variables (default: AutomCode's own) */
   env?: NodeJS.ProcessEnv;
   onOutput?(text: string): void;
@@ -31,19 +32,25 @@ export interface RunResult {
   error?: string;
 }
 
+/** PowerShell leaves out the columns of a table that don't fit its window: 120 characters, unless it is told more. */
+const WIDE = 'try { $Host.UI.RawUI.BufferSize = New-Object System.Management.Automation.Host.Size 400, 3000 } catch { }';
+
 /**
  * The script PowerShell runs: UTF-8 output, then the command, then the command's own exit code
  * (powershell -Command only reports 0 or 1 otherwise).
  */
-function powershellScript(command: string): string {
+function powershellScript(command: string, readable = false): string {
   return [
     '$ProgressPreference = "SilentlyContinue"',
     '[Console]::OutputEncoding = [System.Text.Encoding]::UTF8',
     '$OutputEncoding = [System.Text.Encoding]::UTF8',
+    ...(readable ? [WIDE] : []),
     '$global:LASTEXITCODE = $null',
     command,
     '$__automcodeOk = $?',
-    'if ($null -ne $global:LASTEXITCODE) { exit $global:LASTEXITCODE } elseif ($__automcodeOk) { exit 0 } else { exit 1 }',
+    '$__automcodeExit = if ($null -ne $global:LASTEXITCODE) { $global:LASTEXITCODE } elseif ($__automcodeOk) { 0 } else { 1 }',
+    // `exit` drops what isn't printed yet: PowerShell holds a table back for a moment to measure its columns
+    readable ? '$Host.SetShouldExit($__automcodeExit)' : 'exit $__automcodeExit',
   ].join('\n');
 }
 
@@ -142,7 +149,7 @@ export function runCommand(command: string, opts: RunOptions): Promise<RunResult
 
     // no input: a command that waits for some (python, npm init) reads its end at once instead of hanging the turn
     const stdio: ['ignore', 'pipe', 'pipe'] = ['ignore', 'pipe', 'pipe'];
-    const script = powershellScript(command);
+    const script = powershellScript(command, opts.readable);
     const child =
       IS_WINDOWS && exe
         ? spawn(
@@ -153,7 +160,7 @@ export function runCommand(command: string, opts: RunOptions): Promise<RunResult
               '-NonInteractive',
               '-ExecutionPolicy',
               'RemoteSigned',
-              ...(opts.plainErrors ? ['-Command', script] : ['-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')]),
+              ...(opts.readable ? ['-Command', script] : ['-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')]),
             ],
             { cwd: opts.cwd, windowsHide: true, env, stdio },
           )

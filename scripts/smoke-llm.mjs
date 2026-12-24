@@ -1,0 +1,335 @@
+#!/usr/bin/env node
+// Tries AutomCode with a real model: drives ChatSession without VS Code, in a temporary project, with
+// the settings of a fresh install. A real model answers differently each time, so this isn't part of
+// `npm test`.
+//
+//   npm run smoke -- [--url http://127.0.0.1:1234] [--model google/gemma-4-e4b] [--runs 3]
+//                    [--cases ask,build,diag,auto,skill] [--show]
+//
+//   --runs   how often each case runs
+//   --cases  only these cases
+//   --show   prints each tool call with its result, and the whole answer
+//
+// An answer counts only when it holds a fact the model can't know without the tools: a port from a
+// file, a stopped service of this PC, the state of its Print Spooler. Whether it also gives the right
+// reason is for a person to judge: the transcripts of all runs stay in out/smoke/<time>/. They hold
+// output of this PC.
+//
+// Cards get fixed answers: Run only for a script that the check rates as reading only, Apply only for a
+// file inside the temporary project, and no to everything else. Nothing is installed or downloaded.
+import { build } from 'esbuild';
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { parseArgs } from 'node:util';
+
+/** Ends the script with a message. Not process.exit: on Windows, Node can crash when a connection is still closing. */
+function stopWith(message) {
+  throw new Error(message);
+}
+process.on('uncaughtException', (e) => {
+  console.error(e.message);
+  process.exitCode = 1;
+});
+
+const REPO = fileURLToPath(new URL('..', import.meta.url));
+const RUN_LIMIT_MS = 5 * 60_000;
+
+const PROJECT = {
+  'README.md': '# Shop\nA small web shop.\n',
+  'src/server.ts': "import { createServer } from 'node:http';\nimport { greet } from './greet';\n\nconst PORT = 48213;\n\ncreateServer((_req, res) => res.end(greet('visitor'))).listen(PORT);\n",
+  'src/greet.ts': "/** The first line a visitor sees. */\nexport function greet(name: string): string {\n  return `Hello, ${name}!`;\n}\n",
+};
+const GREETING_AFTER = PROJECT['src/greet.ts'].replace('Hello', 'Good morning');
+
+/** Each case: what is asked, and `problem`, which says what is wrong with a run, or nothing. */
+const CASES = {
+  ask: {
+    title: 'Ask: a question about a file',
+    mode: 'ask',
+    text: 'On which port does src/server.ts listen, and what does it send to a visitor?',
+    problem: (run) => {
+      if (!run.tools.some((t) => /^(read_file|search_code)$/.test(t.tool) && t.state === 'done')) return 'answered without reading';
+      // the port can come in one reply, and the greeting in the next
+      if (!run.said.includes('48213')) return 'the port is wrong or missing';
+      return !/hello/i.test(run.said) && 'the greeting is missing';
+    },
+  },
+  build: {
+    title: 'Build: a small change to one file',
+    mode: 'build',
+    text: 'In src/greet.ts, change the greeting from "Hello" to "Good morning".',
+    problem: (run) => (run.files['src/greet.ts'] !== GREETING_AFTER ? 'the change is missing or wrong' : Object.keys(run.files).length !== 3 && 'it left other files behind'),
+  },
+  diag: {
+    title: 'Diag without a folder',
+    mode: 'diag',
+    noFolder: true,
+    text: 'Which automatic services are stopped, and why?',
+    problem: (run) => namesStoppedServices(run),
+    note: (run) => stoppedServicesNamed(run),
+  },
+  auto: {
+    title: 'Diag in Auto, without a card',
+    mode: 'diag',
+    noFolder: true,
+    auto: true,
+    text: 'Which automatic services are stopped, and why?',
+    problem: (run) => (run.asked.length > 0 ? `a card came up: ${run.asked[0]}` : namesStoppedServices(run)),
+    note: (run) => stoppedServicesNamed(run),
+  },
+  skill: {
+    title: 'Diag with /windows-service-check',
+    mode: 'diag',
+    noFolder: true,
+    text: '/windows-service-check why did the Print Spooler stop?',
+    problem: (run) => {
+      if (!run.notices.includes('Skills for this message: windows-service-check')) return "the skill wasn't used";
+      const state = facts.spooler.toLowerCase();
+      if (!state) return 'this PC has no Print Spooler';
+      const shown = run.seen.some((s) => /spooler/i.test(s.asked + s.result) && s.result.toLowerCase().includes(state));
+      if (!shown) return `no output shows that the Print Spooler is ${state}`;
+      return !run.answer.toLowerCase().includes(state) && `the answer doesn't say that the Print Spooler is ${state}`;
+    },
+  },
+};
+
+/** The services a text names. */
+function servicesIn(text) {
+  const low = text.toLowerCase();
+  const words = new Set((low.match(/[\w.$-]+/g) ?? []).map((w) => w.replace(/\.+$/, '')));
+  return facts.services.filter((s) => {
+    const display = s.DisplayName.toLowerCase().replace(/ \([^()]*\)$/, ''); // "Edge Update Service (edgeupdate)"
+    // a display name of one word, such as "Server", can be an ordinary word
+    return words.has(s.Name.toLowerCase()) || (display.includes(' ') && low.includes(display));
+  });
+}
+const isStoppedAutomatic = (s) => s.StartMode === 'Auto' && s.State !== 'Running';
+
+/** The answer must name stopped automatic services of this PC that the model saw in an output, and hardly any others. */
+function namesStoppedServices(run) {
+  const output = run.seen.map((s) => s.result).join('\n');
+  if (!output.trim()) return 'no output from this PC';
+  const shown = servicesIn(output);
+  const named = servicesIn(run.answer);
+  const right = named.filter((s) => isStoppedAutomatic(s) && shown.includes(s));
+  if (!facts.services.some(isStoppedAutomatic)) return named.length > 0 && 'names services, although no automatic one is stopped';
+  if (right.length === 0) return 'names no stopped automatic service of this PC';
+  return named.length > 2 * right.length && `${named.length - right.length} of the ${named.length} services it names aren't stopped automatic ones`;
+}
+
+function stoppedServicesNamed(run) {
+  const named = servicesIn(run.answer);
+  return `names ${named.filter(isStoppedAutomatic).length} of ${facts.services.filter(isStoppedAutomatic).length} stopped automatic services and ${named.filter((s) => !isStoppedAutomatic(s)).length} others`;
+}
+
+const { values: args } = parseArgs({
+  options: {
+    url: { type: 'string', default: 'http://127.0.0.1:1234' },
+    model: { type: 'string', default: 'google/gemma-4-e4b' },
+    runs: { type: 'string', default: '3' },
+    cases: { type: 'string', default: Object.keys(CASES).join(',') },
+    show: { type: 'boolean', default: false },
+  },
+});
+const chosen = args.cases.split(',');
+const runs = Number(args.runs);
+for (const name of chosen) if (!CASES[name]) stopWith(`There is no case "${name}". Cases: ${Object.keys(CASES).join(', ')}.`);
+if (!Number.isInteger(runs) || runs < 1) stopWith('--runs takes a whole number from 1.');
+if (process.platform !== 'win32' && chosen.some((name) => CASES[name].mode === 'diag')) stopWith('The Diag cases ask about Windows services. Here, use --cases ask,build.');
+
+/** The extension's own code, bundled the way the tests are. */
+async function loadAutomCode() {
+  const outfile = path.join(REPO, 'out', 'smoke', 'automcode.mjs');
+  const contents = `
+    export { ChatSession } from './src/chat/session';
+    export { isInside } from './src/context/paths';
+    export { runCommand } from './src/exec/run';
+    export { createGuardedFetch } from './src/net/guard';
+    export { allowedHostsFor } from './src/providers/servers';
+    export { visibleText } from './src/shared/think';`;
+  await build({ stdin: { contents, resolveDir: REPO, loader: 'ts' }, outfile, bundle: true, format: 'esm', platform: 'node', target: 'node20', logLevel: 'warning' });
+  return import(pathToFileURL(outfile).href);
+}
+
+const { ChatSession, allowedHostsFor, createGuardedFetch, isInside, runCommand, visibleText } = await loadAutomCode();
+const temp = await mkdtemp(path.join(os.tmpdir(), 'automcode-smoke-'));
+const records = path.join(REPO, 'out', 'smoke', new Date().toISOString().slice(0, 19).replace(/\D/g, '-'));
+
+/** The defaults of package.json, as after installing AutomCode, with the server and the example skills. */
+async function freshSettings() {
+  const { properties } = JSON.parse(await readFile(path.join(REPO, 'package.json'), 'utf8')).contributes.configuration;
+  const of = (name) => properties[`automcode.${name}`].default;
+  return {
+    servers: [{ url: args.url, model: args.model }],
+    serverUrl: '',
+    apiStyle: of('server.apiStyle'),
+    model: '',
+    models: {},
+    contextWindow: of('contextWindow'),
+    temperature: of('temperature'),
+    timeoutSec: of('timeoutSec'),
+    allowedHosts: [],
+    autoScope: of('auto.scope'),
+    safeCommands: of('auto.safeCommands'),
+    deniedCommands: of('auto.deniedCommands'),
+    shell: of('exec.shell'),
+    maxIterations: of('agent.maxIterations'),
+    transcriptsFolder: records,
+    skillsFolder: path.join(REPO, 'examples', 'skills'),
+    summaryModel: '',
+    hiddenModels: [],
+  };
+}
+const settings = await freshSettings();
+
+/** What is true on this PC right now, asked without the model. */
+let facts;
+async function readFacts() {
+  const script = `$ProgressPreference = 'SilentlyContinue'
+    $services = @(Get-CimInstance Win32_Service | Select-Object Name, DisplayName, StartMode, State)
+    ConvertTo-Json -Compress -InputObject @{ services = $services; spooler = [string](Get-Service Spooler).Status }`;
+  const res = await runCommand(script, { cwd: temp, shell: 'powershell', timeoutMs: 60_000, maxChars: 4_000_000, signal: new AbortController().signal });
+  return JSON.parse(res.output);
+}
+
+/** The fixed answer to a card; undefined ends the run, because nobody is there to type one. */
+function answerTo(item, root) {
+  const a = item.approval;
+  if (item.kind === 'card') return item.card === 'plan' ? 'keep' : 'stop';
+  if (a.type === 'script') return a.changing.length + a.unknown.length === 0 && !a.problem ? 'run' : 'reject';
+  if (a.type === 'edit') return root && isInside(path.resolve(root, a.path), root) ? 'apply' : 'reject';
+  return { command: 'reject', delete: 'keep', outside: 'deny', sensitive: 'skip', unsaved: 'cancel', network: 'deny' }[a.type];
+}
+
+async function filesIn(root) {
+  const found = {};
+  for (const entry of await readdir(root, { recursive: true, withFileTypes: true })) {
+    if (!entry.isFile()) continue;
+    const file = path.join(entry.parentPath, entry.name);
+    found[path.relative(root, file).replaceAll('\\', '/')] = (await readFile(file, 'utf8')).replaceAll('\r\n', '\n');
+  }
+  return found;
+}
+
+/** One question to a new chat, and everything the case needs to judge it. */
+async function runCase(name) {
+  const c = CASES[name];
+  const dir = await mkdtemp(path.join(temp, `${name}-`));
+  const root = c.noFolder ? undefined : path.join(dir, 'project');
+  for (const [file, text] of root ? Object.entries(PROJECT) : []) {
+    await mkdir(path.dirname(path.join(root, file)), { recursive: true });
+    await writeFile(path.join(root, file), text);
+  }
+
+  /** replies and tool rows in order, to see how the model called each tool */
+  const steps = [];
+  const asked = [];
+  let raw = '';
+  let context;
+  const session = new ChatSession({
+    net: createGuardedFetch(() => allowedHostsFor(settings)),
+    settings: () => settings,
+    apiKeys: async () => ({}),
+    log: (line) => {
+      const reply = /^Reply (\w+) after (\d+) ms(?:.*?(\d+) tool call)?/.exec(line);
+      if (reply) steps.push({ reply: reply[1], ms: Number(reply[2]), native: Number(reply[3] ?? 0), raw });
+      if (reply) raw = '';
+      if (args.show) console.log(`    ${line}`);
+    },
+    workspace: () => ({ roots: root ? [root] : [], trusted: true, excludes: [], newFileEol: '\n' }),
+    storageDir: path.join(dir, 'storage'),
+    tempDir: path.join(dir, 'temp'),
+  });
+  const waiting = (item) => {
+    const answer = answerTo(item, root);
+    const { type = item.card, changing = [], unknown = [], problem } = item.approval ?? {};
+    const why = [...changing, ...unknown, problem].filter(Boolean).join(', ');
+    asked.push(`${type} (${answer ?? 'no answer'}${why ? `: ${why}` : ''})`);
+    // the session registers the card right after it shows it
+    setTimeout(() => (answer ? session.decide(item.id, answer) : session.stop()), 0);
+  };
+  session.attach((e) => {
+    if (e.type === 'itemDelta') raw += e.delta;
+    if (e.type === 'context' && e.context) context = e.context;
+    if (e.type === 'itemAdd' && e.item.kind === 'tool') steps.push({ tool: e.item });
+    if (e.type === 'itemAdd' && e.item.kind === 'card' && e.item.state === 'open') waiting(e.item);
+    if (e.type === 'itemUpdate' && e.item.kind === 'tool' && e.item.state === 'waiting' && e.item.approval) waiting(e.item);
+  });
+
+  await session.findServer();
+  const { status } = session;
+  if (status.state !== 'connected') stopWith(`No LLM server answered at ${args.url}. Start it, or name another one with --url.`);
+  const [server] = session.serverList;
+  if (server.listed && !server.models.some((m) => m.id === args.model)) stopWith(`${args.url} doesn't offer ${args.model}. Get the model there, or name another one with --model.`);
+  if (c.auto) session.setAuto(true);
+
+  if (c.mode === 'diag') facts = await readFacts(); // for each question, because services start and stop by themselves
+  const limit = setTimeout(() => session.stop(), RUN_LIMIT_MS);
+  const started = Date.now();
+  await session.send(c.text, c.mode);
+  const seconds = (Date.now() - started) / 1000;
+  clearTimeout(limit);
+
+  const { items } = session;
+  const tools = items.filter((i) => i.kind === 'tool');
+  const last = items.filter((i) => i.kind === 'assistant').at(-1);
+  const history = session.history();
+  const visible = (reply) => visibleText(reply.text).text.trim(); // without hidden thinking
+  const run = {
+    tools,
+    asked,
+    /** the answer: the reply after the last tool */
+    answer: last && items.indexOf(last) > items.indexOf(tools.at(-1)) ? visible(last) : '',
+    /** everything it said once a tool had run */
+    said: items.slice(items.indexOf(tools[0]) + 1).filter((i) => i.kind === 'assistant').map(visible).join('\n'),
+    notices: items.filter((i) => i.kind === 'notice').map((i) => i.text),
+    /** each tool call with its result, as the model saw it */
+    seen: history.flatMap((m) => m.toolCalls ?? []).map((call) => ({
+      asked: `${call.name} ${typeof call.args === 'string' ? call.args : JSON.stringify(call.args)}`,
+      result: history.find((m) => m.role === 'tool' && m.callId === call.id)?.content ?? '',
+    })),
+    files: root ? await filesIn(root) : {},
+  };
+  if (args.show) for (const s of run.seen) console.log(`    > ${s.asked}\n${s.result.slice(0, 800).replace(/^/gm, '    < ')}`);
+  const problem = last?.status === 'error' ? last.error : seconds * 1000 >= RUN_LIMIT_MS ? 'stopped after 5 minutes' : c.problem(run);
+  return { problem: problem || undefined, note: c.note?.(run), seconds, replies: steps.filter((s) => s.reply), calls: callsIn(steps), run, context };
+}
+
+/** How the model called its tools: natively, in AutomCode's text form, or as a script in a code block. */
+function callsIn(steps) {
+  const calls = { native: 0, text: 0, block: 0 };
+  steps.forEach((s, i) => {
+    if (!s.reply) return;
+    calls.native += s.native;
+    if (s.native === 0 && steps[i + 1]?.tool) calls[/```(?:tool|json)\b|<tool_call>|^\s*\{/.test(s.raw) ? 'text' : 'block']++;
+  });
+  return calls;
+}
+
+const describe = (calls) => Object.entries({ native: calls.native, 'in text form': calls.text, 'as a code block': calls.block }).filter(([, n]) => n > 0).map(([how, n]) => `${n} ${how}`).join(', ') || 'none';
+const rows = [];
+try {
+  console.log(`${args.model} at ${args.url}, ${runs} run${runs === 1 ? '' : 's'} per case\n`);
+  let context;
+  for (const name of chosen) {
+    const results = [];
+    for (let n = 1; n <= runs; n++) {
+      const r = await runCase(name);
+      results.push(r);
+      context ??= r.context;
+      const tools = r.run.tools.map((t) => `${t.tool} ${t.state}`).join(', ');
+      console.log(`${name} ${n}: ${r.problem ? `failed, ${r.problem}` : 'worked'}${r.note ? ` · ${r.note}` : ''} · ${r.seconds.toFixed(1)} s · ${r.replies.length} replies · ${tools || 'no tools'}${r.run.asked.length ? ` · cards: ${r.run.asked.join(', ')}` : ''}`);
+      if (args.show) console.log(`${r.run.answer.replace(/^/gm, '    | ')}\n`);
+    }
+    const calls = results.reduce((sum, r) => ({ native: sum.native + r.calls.native, text: sum.text + r.calls.text, block: sum.block + r.calls.block }), { native: 0, text: 0, block: 0 });
+    const times = results.map((r) => r.seconds.toFixed(0)).join(', ');
+    rows.push(`| ${CASES[name].title} | ${results.filter((r) => !r.problem).length} of ${runs} | ${times} s | ${describe(calls)} |`);
+  }
+  console.log(`\n| Case | Worked | Time per answer | Tool calls |\n|---|---|---|---|\n${rows.join('\n')}`);
+  console.log(`\nContext: ${context ? `${context.size.toLocaleString('en-US')} tokens` : 'unknown'}${context?.notes.length ? ` (${context.notes.join(' ')})` : ''}`);
+  console.log(`Transcripts: ${path.join(records, 'transcripts')}`);
+} finally {
+  await rm(temp, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+}
