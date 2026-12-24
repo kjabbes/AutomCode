@@ -250,6 +250,9 @@ export function renderTranscript(record: SessionRecord, items: readonly ThreadIt
       case 'notice':
         blank();
         lines.push(`> ${it.text}`);
+        for (const group of new Set(it.entries?.map((e) => e.group))) {
+          lines.push('>', `> ${group}: ${it.entries?.filter((e) => e.group === group).map((e) => `/${e.name}`).join(', ')}`);
+        }
         if (it.details) lines.push('>', ...it.details.trim().split('\n').map((l) => (l ? `> ${l}` : '>')));
         lines.push('');
         bullets = false;

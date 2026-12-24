@@ -13,6 +13,8 @@ export interface ThreadActions {
   onOpenDiff(id: string): void;
   onOpenFile(path: string): void;
   onChooseSkillsFolder(): void;
+  /** a mode or a skill in the list of /skills */
+  onOpenInstructions(name: string): void;
   /** called after content changed, so the view can keep the bottom in sight */
   onRendered(): void;
 }
@@ -232,11 +234,22 @@ export class Thread {
   }
 
   /**
-   * A notice can carry more: the summary that replaced older turns opens on click, what /skills lists
-   * shows at once. One about the skills folder offers another one.
+   * A notice can carry more: the summary that replaced older turns opens on click, and /skills lists the
+   * modes and skills, each a button that opens its instructions. It also offers a skills folder.
    */
   private renderNotice(node: Node, n: NoticeItem): void {
     const parts = [h('span', null, n.text)];
+    for (const group of new Set(n.entries?.map((e) => e.group))) {
+      const rows = (n.entries ?? []).filter((e) => e.group === group).map((e) =>
+        h(
+          'li',
+          null,
+          h('button', { class: 'text-btn entry-name', type: 'button', title: `Read the instructions of /${e.name}`, onclick: () => this.actions.onOpenInstructions(e.name) }, `/${e.name}`),
+          h('span', { class: 'entry-hint' }, e.hint),
+        ),
+      );
+      parts.push(h('div', { class: 'entry-head' }, group), h('ul', { class: 'entries', 'aria-label': group }, ...rows));
+    }
     if (n.details) {
       const body = h('div', { class: 'md notice-md' });
       body.innerHTML = renderMarkdown(n.details);

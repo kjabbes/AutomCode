@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+Modes and skills are in one `/` menu, built in and readable.
+
+- **Modes with `/`.** `/ask`, `/plan`, `/build` and `/diag` choose the mode, and a text behind the name is sent in it: `/plan add a login`. The buttons in the footer stay and do the same. Each mode keeps the model that is assigned to it.
+- **Built-in skills.** `/windows-service-check` works right after the installation, without a folder. A folder of your own is optional now, and its skill replaces a built-in one of the same name.
+- **Everything can be read.** `/skills` lists the modes and skills, and a click on a name opens the `SKILL.md` or exactly what the model is told in that mode.
+- **No automatic skills any more.** `/skills on`, `/skills off` and their row in the menu are gone, and so is the extra request that let the AI pick. Only `/name` uses a skill.
+- The names of the modes are taken: a skill in a folder called `ask`, `plan`, `build` or `diag` is skipped, and `/skills` says so.
+
 ## 0.7.0
 Diag examines this PC by itself, skills are called with `/`, and a model can be assigned to a mode or hidden.
 

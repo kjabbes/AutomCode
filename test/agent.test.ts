@@ -1,13 +1,29 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { callSignature, ConvMessage, ModelReply, runTurn, ToolRun, TurnHost } from '../src/agent/loop';
-import { announcesWork, looksLikePlan, APPLY_NUDGE, NUDGE, systemPrompt } from '../src/agent/prompts';
+import { announcesWork, looksLikePlan, APPLY_NUDGE, modeDocument, NUDGE, systemPrompt } from '../src/agent/prompts';
 import { CHANGING_TOOLS, TOOL_SPECS, toolsFor } from '../src/agent/tools';
-import { parseTextToolCalls, TEXT_TOOL_MARKER, toTextConversation } from '../src/agent/toolText';
+import { parseTextToolCalls, textToolPrompt, TEXT_TOOL_MARKER, toTextConversation } from '../src/agent/toolText';
 import { normalizeToolName, parseLenient, validateCall } from '../src/agent/validate';
 import type { ToolCall } from '../src/providers/types';
 import { stripToolBlocks, visibleText } from '../src/shared/think';
 import type { Mode } from '../src/ui/protocol';
+
+// ---------- what the user can read about a mode ----------
+
+test("a mode's document holds word for word what is sent, and names the tools the code gives it", () => {
+  for (const mode of ['ask', 'plan', 'build', 'diag'] as const) {
+    const doc = modeDocument(mode);
+    const tools = toolsFor(mode).filter((t) => t !== 'read_skill'); // as in a chat that called no skill
+    const native = systemPrompt({ mode, format: 'native', tools });
+    for (const sent of [native, textToolPrompt(tools), systemPrompt({ mode, format: 'none', tools: [] })]) assert.ok(doc.includes(`\n${sent}\n`), mode);
+    assert.equal(systemPrompt({ mode, format: 'text', tools }), `${native}\n\n${textToolPrompt(tools)}`, 'the text for a model without tool calls stands right behind');
+    const named = /no others: (.*), and `read_skill`/.exec(doc)?.[1].replaceAll('`', '').split(', ');
+    assert.deepEqual(named, tools);
+    assert.deepEqual([doc.includes(NUDGE), doc.includes(APPLY_NUDGE)], [mode === 'build' || mode === 'diag', mode === 'build']);
+    assert.equal(doc.match(/^`{4}/gm)?.length, 2 * (3 + (mode === 'build' ? 2 : mode === 'diag' ? 1 : 0)), 'every block is closed');
+  }
+});
 
 // ---------- tools per mode ----------
 

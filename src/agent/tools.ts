@@ -20,7 +20,7 @@ export const TOOL_SPECS: Record<ToolName, ToolSpec> = {
   read_skill: {
     name: 'read_skill',
     description:
-      "Read a skill from the user's skill folder (see <available_skills>): its full instructions, or one file of it (references, assets or scripts) with path. Read only; never runs anything.",
+      "Read a skill (see <available_skills>): its full instructions, or one file of it (references, assets or scripts) with path. Read only; never runs anything.",
     parameters: {
       type: 'object',
       properties: {

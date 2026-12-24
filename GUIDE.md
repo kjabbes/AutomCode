@@ -98,7 +98,7 @@ The chat opens in the **Secondary Side Bar** on the right, so the Explorer keeps
 To have the chat on the left, click **Move Chat Here**, click the side bar button in the chat's title bar, or run **AutomCode: Move Chat to Primary Side Bar**. The icon then opens the chat on the left, and the same title bar button moves it back. All three set `automcode.location`.
 
 ### Modes
-Choose the mode in the composer's footer before you send.
+Choose the mode in the composer's footer before you send, or type it: `/plan add a login` switches to Plan and sends "add a login". `/plan` alone only switches. Both ways do the same, and the mode's own model (**AutomCode: Assign Models to Modes**) answers either way.
 
 | Mode | What the model may do |
 |---|---|
@@ -107,10 +107,12 @@ Choose the mode in the composer's footer before you send.
 | **Build** | Everything: edit, create and delete files, run commands. |
 | **Diag** | Find problems: security issues, overengineering, the cause of a fault on this PC. It changes no file, and runs its checks on this PC after your OK (see [Diag](#diag-find-problems)). |
 
+What a mode may do is fixed in AutomCode, and no text can change it. To read what the model is told in a mode, type `/skills` and click the mode.
+
 ### Composer
 The footer has the modes on the left, and **Ⓐ** (Auto) and **Send** on the right.
 - **Enter** sends, **Shift+Enter** starts a new line, **Esc** stops a reply.
-- **/** in the empty field opens a menu with the commands (`/compact`, `/handoff`, `/new`, `/undo`) and your [skills](#skills). Typing on filters it. The arrow keys and Enter choose, Tab completes and Esc closes it.
+- **/** in the empty field opens a menu with the [modes](#modes) (`/ask`, `/plan`, `/build`, `/diag`), the commands (`/compact`, `/handoff`, `/new`, `/skills`, `/undo`) and the [skills](#skills). Typing on filters it. The arrow keys and Enter choose, Tab completes and Esc closes it.
 - **Stop** keeps what arrived so far. **Retry** on a failed reply sends the request again.
 
 ### Focus
@@ -151,7 +153,19 @@ Choose **Diag** and name what to look at: a file, a folder, or a fault ("the log
 **Other computers.** AutomCode never connects to them. It writes a script that starts with `# Remote: <host>`: run it there and paste the output back into the chat.
 
 ### Skills
-A skill is a folder with a `SKILL.md` file that holds instructions for a kind of task (the [Agent Skills](https://agentskills.io) layout).
+A skill holds instructions for one kind of task. Type **/**, pick the skill and write your request behind its name: `/windows-service-check why did the Print Spooler stop?` A notice names the skill that was used.
+
+- **Only its name calls a skill.** AutomCode never picks one by itself.
+- **It applies to the message that starts with its name.** Its text stays in the chat, so follow-up questions still build on it. The name alone works too: the model then does what the skill says.
+- **It runs in the mode you are in,** with that mode's tools and model. `/diag /windows-service-check …` chooses both at once. A skill can't give the model any rights or approve anything.
+
+**Built-in skills** need no setup:
+
+| Skill | What it does |
+|---|---|
+| `/windows-service-check` | Finds out why a Windows service stopped or doesn't start. Use it in Diag, which can look at this PC. |
+
+**Your own skills** are folders with a `SKILL.md` file (the [Agent Skills](https://agentskills.io) layout):
 1. Make a folder for your skills, with one folder per skill. In each, a `SKILL.md` starts with frontmatter:
    ```markdown
    ---
@@ -163,15 +177,14 @@ A skill is a folder with a `SKILL.md` file that holds instructions for a kind of
    ```
    The `name` must match the folder name: lowercase letters, digits and hyphens. A complete example is in the [README](README.md#build-your-own-skill).
 2. Type **/** in the chat and pick **Choose a skills folder…**. Or set the folder in your user settings: `"automcode.skills.folder": "C:\\skills"`. It is an absolute path, or one that starts with `~`.
-3. Type **/**, pick the skill and write your request behind its name: `/pdf-helper merge the two reports`. A notice names the skill that was used.
 
-A skill applies to the message that starts with its name. Its text stays in the chat, so follow-up questions still build on it. The name alone, `/pdf-helper`, works too: the model then does what the skill says.
+Your skills then stand in the menu next to the built-in ones. A skill of yours with the name of a built-in one replaces it.
 
-**Automatic skills:** after `/skills on`, the AI picks the skills that fit each message by itself, and a notice names them. That takes one more short request per message. It starts off in every window, and `/skills off` turns it off again. Calling a skill with **/** works either way.
+**To read them,** type `/skills`. It lists the modes, your skills and the built-in ones, and a click on a name opens the text. Your own `SKILL.md` opens as a file you can edit. The modes and the built-in skills open read-only: to change a built-in skill, copy its text into a skill of your own with the same name.
 
-**If a skill isn't offered,** type `/skills`. It shows the folder, the skills in it, and what AutomCode skipped with the reason. The usual ones: the `name` isn't the folder's name, the `description` is missing, or the skill has the name of a command, such as `compact`. AutomCode reads the folder each time you type **/**, so a new skill shows up without a reload.
+**If a skill isn't offered,** `/skills` also shows what AutomCode skipped in your folder, with the reason. The usual ones: the `name` isn't the folder's name, the `description` is missing, or the skill has the name of a mode or a command, such as `plan` or `compact`. AutomCode reads the folder each time you type **/**, so a new skill shows up without a reload.
 
-The model can read a skill's other files (for example `references/api.md`) with `read_skill`, but never files that may hold secrets, and it never runs a skill's scripts. With a small context, the skill list and skill texts are shortened to fit.
+The model can read a skill's other files (for example `references/api.md`) with `read_skill`, but never files that may hold secrets, and it never runs a skill's scripts. With a small context, the text of a skill is shortened to fit.
 
 ### Manual and Auto
 Every new chat starts in **Manual**: each edit, delete, command and script waits for you in a card.
@@ -220,7 +233,8 @@ The **AutomCode** output channel (**View › Output**, then AutomCode) logs each
 | "Not run: your reply hit the output limit …" | The model wrote more than the server lets it in one reply. It usually retries in parts; a larger output limit in the server's settings helps. |
 | "The regular expression took longer than 2 s on one file" | The model searched with a pattern that backtracks without end. It usually retries with a simpler one. |
 | "… ends in a dot or a space, which Windows drops" | Windows would open a different file than the name says, so AutomCode refuses the path. The model retries with the plain name. |
-| "Automatic skills are on, but …" | The message says what is missing: the skills folder doesn't exist, can't be read, or has no usable skill. **Show what was skipped** gives the reason for each folder, for example a `name` that isn't the folder's name. The button below it chooses another folder. |
+| "The skills folder … doesn't exist", "… can't be read" or "… has no usable skill" | Only your own skills are missing; the built-in ones work. The list below the message gives the reason for each folder that was skipped, for example a `name` that isn't the folder's name. The button chooses another folder. |
+| "The built-in skill is used instead of yours, …" | Your skill of that name can't be used, for the reason in the message. Repair its `SKILL.md`, and it replaces the built-in one again. |
 | "… changed in the meantime, so nothing was written" | The file changed on disk while its card was open. The model reads it again and makes the change anew. |
 | "Windows didn't run the script: a policy on this PC allows only signed scripts" | The administrator of this PC allows only signed scripts, and AutomCode doesn't work around that. Single commands such as `Get-Service` still work in Diag. |
 | "AutomCode couldn't check the script" | It holds characters that don't show, or loads code from elsewhere, or the check took too long. Outside Windows no script can be checked. Read it before you run it, or ask for a simpler one. |
@@ -246,7 +260,7 @@ All settings start with `automcode.`. The most used:
 | `exec.shell` | `powershell` | The shell for commands on Windows. |
 | `agent.maxIterations` | `25` | Model calls per request before AutomCode asks whether to go on. |
 | `transcripts.folder` | (empty) | A fixed folder for transcripts and handoff documents. |
-| `skills.folder` | (empty) | Your skills folder, one folder per skill: an absolute path, or one that starts with `~`. |
+| `skills.folder` | (empty) | Optional: a folder with skills of your own, one folder per skill, next to the built-in ones. An absolute path, or one that starts with `~`. |
 | `appearance.theme` | `claude` | The chat's look; `vscode` follows your VS Code theme. |
 | `appearance.font` | `sans` | The font for replies; `serif` is the other choice. |
 | `location` | `secondarySideBar` | Where the chat lives. |

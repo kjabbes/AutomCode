@@ -3,7 +3,7 @@ import { readdir, readFile, stat } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { ConvMessage, ModelReply, runTurn, ToolRun, TurnHost } from '../agent/loop';
-import { PromptContext, systemPrompt, ToolFormat } from '../agent/prompts';
+import { modeDocument, PromptContext, systemPrompt, ToolFormat } from '../agent/prompts';
 import { TOOL_SPECS, toolsFor } from '../agent/tools';
 import { diagScriptIn, ParsedText, parseTextToolCalls, toTextConversation } from '../agent/toolText';
 import { validateCall } from '../agent/validate';
@@ -25,8 +25,9 @@ import { allowedHostsFor, isHidden, modelsOf, planRoutes, readServers, resolveRe
 import { ChatMessage, contextOverflow, Endpoint, isNoSystemRoleError, isNoToolsError, ModelInfo, Provider, ToolCall } from '../providers/types';
 import { isSensitiveFile, maskSecrets } from '../secrets/filter';
 import { findTools, hostBlock } from '../host/profile';
-import { callIn, commandIn } from '../shared/slash';
-import { activeBlock, catalogText, hasBlock, noSkillsReason, parseRoute, parseSkill, routerMessages, scanSkills, SkillMeta, SkillScan, skillsOverview } from '../skills/skills';
+import { callIn, commandIn, MODE_HINT, modeIn } from '../shared/slash';
+import { problemWith, readLibrary, Skill, SkillLibrary, skillSources } from '../skills/library';
+import { activeBlock, catalogText, hasBlock, noSkillsReason, parseSkill, skippedText } from '../skills/skills';
 import { stripThinking, visibleText } from '../shared/think';
 import { Decision, executeTool, HostHooks, MAX_FILE_BYTES, ToolEnv, ToolOutcome, toolTitle } from '../tools/execute';
 import { conversationText, HANDOFF_SYSTEM, renderHandoff } from '../transcript/handoff';
@@ -44,6 +45,7 @@ import {
   Mode,
   MODES,
   ModelRoute,
+  NoticeEntry,
   NoticeItem,
   Pin,
   RecordsInfo,
@@ -73,7 +75,7 @@ export interface SessionSettings extends ServerConfig {
   maxIterations: number;
   /** automcode.transcripts.folder: a fixed folder for transcripts and handoffs; empty for the default places */
   transcriptsFolder: string;
-  /** the folder of skills; empty when none is set */
+  /** the user's own folder of skills; empty when none is set */
   skillsFolder: string;
   /** automcode.models.summary: the model or server that writes summaries; empty for the chat's model */
   summaryModel: string;
@@ -108,6 +110,8 @@ export interface SessionDeps {
   /** where checkpoints go (VS Code's global storage); never inside the workspace. Transcripts go here too without a workspace */
   storageDir: string;
   hooks?: SessionHooks;
+  /** the folder with the skills that come with AutomCode */
+  builtInSkills?: string;
   /** loopback ports to search when no server is configured; tests set their own */
   ports?: readonly number[];
   /** the temp folder that holds the scripts of Diag (default: the system's); tests set their own */
@@ -168,8 +172,10 @@ const clone = <T>(v: T): T => structuredClone(v);
 /** For the model, behind a message that is nothing but "/name". */
 const ONLY_A_SKILL = '[The user called this skill without further text: do what it says.]';
 
-const SKILLS_ON = 'Automatic skills are on: the AI picks the ones that fit each message.';
-const SKILLS_OFF = 'Automatic skills are off: a skill is used when a message starts with / and its name.';
+/** The user's own folder among the sources, and what it holds. */
+const ownFolder = (library?: SkillLibrary): SkillLibrary['scans'][number] | undefined => library?.scans.find((x) => x.source.id === 'own');
+
+const HOW_TO_USE = 'Start a message with / and one of these names. Click a name to read its instructions.';
 
 /** Waits for `work`, but no longer than until Stop. */
 function untilStop(work: Promise<void>, signal: AbortSignal): Promise<void> {
@@ -221,17 +227,14 @@ export class ChatSession {
   private readonly pinListeners = new Set<(pins: Pin[]) => void>();
   private _auto = false;
   private pins: string[] = [];
-  /** automatic skills: the AI picks the ones that fit each message. Off by default; /skills on and off change it */
-  private skillsOn = false;
   /** the skills this chat called with /name: the model may read them again */
   private readonly calledSkills = new Set<string>();
   /** the skills the model may use in the current turn */
-  private catalog: SkillMeta[] = [];
-  /** what the skills folder held when the slash menu last opened */
-  private skillScan?: SkillScan;
+  private catalog: Skill[] = [];
+  /** the skills there were when the slash menu last opened */
+  private library?: SkillLibrary;
   private skillScans = 0;
-  /** what the chat was last told about the skills folder, and what the log was */
-  private skillsNote?: string;
+  /** what the log last said about folders that hold no usable skill */
   private skillsLog = '';
   /** the <local_environment> block, computed once per chat and shell so the system prompt stays the same */
   private hostText?: { shell: string; text: string };
@@ -655,9 +658,10 @@ export class ChatSession {
     this.emit({ type: 'itemRemove', id });
   }
 
-  private notice(text: string, more: Pick<NoticeItem, 'details' | 'label' | 'action'> = {}): void {
+  private notice(text: string, more: Pick<NoticeItem, 'details' | 'label' | 'entries' | 'action'> = {}): void {
     const item: NoticeItem = { kind: 'notice', id: randomUUID(), text };
     if (more.details) Object.assign(item, more.label ? { details: more.details, label: more.label } : { details: more.details });
+    if (more.entries) item.entries = more.entries;
     if (more.action) item.action = more.action;
     this.add(item);
   }
@@ -717,6 +721,12 @@ export class ChatSession {
   async send(text: string, mode: Mode): Promise<void> {
     const content = text.trim();
     if (!content || this.controller) return;
+    // "/plan …" is the same as choosing Plan and sending the text; the mode's own text never enters the history
+    const chosen = modeIn(content);
+    if (chosen?.rest) {
+      this.emit({ type: 'mode', mode: chosen.mode });
+      return this.send(chosen.rest, chosen.mode);
+    }
     const command = this.slashCommand(content);
     if (command) return command;
     this.startRecord(content, mode);
@@ -740,7 +750,10 @@ export class ChatSession {
       case 'handoff':
         return this.handoffCommand();
       case 'skills':
-        return this.skillsCommand(command.set);
+        return this.showSkills();
+      case 'mode':
+        this.emit({ type: 'mode', mode: command.mode });
+        return Promise.resolve();
       case undefined:
         return undefined;
     }
@@ -792,7 +805,6 @@ export class ChatSession {
     this.ranScripts.clear();
     this.lastPrompt = undefined;
     this.shownNotes.clear();
-    this.skillsNote = undefined;
     this.hostText = undefined;
     // a model may be loaded with another context by now
     this.loaded.clear();
@@ -1032,41 +1044,33 @@ export class ChatSession {
 
   // ---------- skills ----------
 
-  /** Automatic skills, and what the slash menu lists. */
+  /** What the slash menu lists. */
   get skillsInfo(): SkillsInfo {
-    const list = (this.skillScan?.skills ?? []).map((s) => ({ name: s.name, description: s.description }));
-    return { on: this.skillsOn, folder: this.skillScan?.folder ?? (this.deps.settings().skillsFolder ? 'read' : 'unset'), list };
+    const list = (this.library?.skills ?? []).map((s) => ({ name: s.name, description: s.description }));
+    return { folder: ownFolder(this.library)?.scan.folder ?? (this.deps.settings().skillsFolder ? 'read' : 'unset'), list };
   }
 
-  private emitSkills(): void {
-    this.emit({ type: 'skills', skills: this.skillsInfo });
-  }
-
-  /** Turns automatic skills on or off. A skill called with /name works either way. */
-  setSkills(on: boolean): void {
-    this.skillsOn = on;
-    this.emitSkills();
-  }
-
-  /** Looks into the skills folder; the log names every folder in it that holds no usable skill, once. */
-  private async lookForSkills(): Promise<{ folder: string; scan: SkillScan }> {
-    const folder = this.deps.settings().skillsFolder;
-    const scan = await scanSkills(folder);
-    const log = scan.problems.length > 0 ? `Not usable as skills in ${folder}: ${scan.problems.join('; ')}` : '';
+  /** Reads the skills anew; the log names every folder that holds no usable skill, once. */
+  private async readSkills(): Promise<SkillLibrary> {
+    const library = await readLibrary(skillSources(this.deps.settings().skillsFolder, this.deps.builtInSkills ?? ''));
+    const log = library.scans
+      .filter((x) => x.scan.problems.length > 0)
+      .map((x) => `Not usable as skills in ${x.source.folder}: ${x.scan.problems.join('; ')}`)
+      .join('\n');
     if (log && log !== this.skillsLog) this.deps.log(log);
     this.skillsLog = log;
-    return { folder, scan };
+    return library;
   }
 
-  /** Reads the skills folder again for the slash menu, so a new skill shows up at once. */
-  async listSkills(): Promise<{ folder: string; scan: SkillScan }> {
+  /** Reads the skills again for the slash menu, so a new one shows up at once. */
+  async listSkills(): Promise<SkillLibrary> {
     const run = ++this.skillScans;
-    const found = await this.lookForSkills();
+    const library = await this.readSkills();
     if (run === this.skillScans) {
-      this.skillScan = found.scan;
-      this.emitSkills();
+      this.library = library;
+      this.emit({ type: 'skills', skills: this.skillsInfo });
     }
-    return found;
+    return library;
   }
 
   /** The folder dialog, from the slash menu or a notice; then the chat shows what the folder holds. */
@@ -1074,125 +1078,86 @@ export class ChatSession {
     if (await this.deps.hooks?.chooseSkillsFolder?.()) await this.showSkills();
   }
 
-  /** /skills shows what is there; /skills on and off choose whether the AI picks skills by itself. No server is needed. */
-  private async skillsCommand(set?: 'on' | 'off'): Promise<void> {
-    if (set === 'off') {
-      this.setSkills(false);
-      this.notice(SKILLS_OFF);
-      return;
+  /** /skills: every mode and skill, to open and read, and what is wrong with the user's folder. No server is needed. */
+  private async showSkills(): Promise<void> {
+    const library = await this.listSkills();
+    const entries: NoticeEntry[] = MODES.map((m) => ({ group: 'Modes', name: m, hint: MODE_HINT[m] }));
+    for (const { source } of library.scans) {
+      for (const s of library.skills) if (s.source === source) entries.push({ group: source.title, name: s.name, hint: s.description });
     }
-    if (set === 'on') {
-      if (!this.deps.settings().skillsFolder && !(await this.deps.hooks?.chooseSkillsFolder?.())) {
-        this.notice('Automatic skills stay off: no skills folder is set.', { action: 'chooseSkillsFolder' });
-        return;
-      }
-      this.setSkills(true);
-    }
-    await this.showSkills(set === 'on');
+    const own = ownFolder(library);
+    const why = own && noSkillsReason(own.source.folder, own.scan);
+    // a folder is optional: without one there is only the offer
+    const text = why && own.scan.folder !== 'unset' ? `${why[0].toUpperCase()}${why.slice(1)}. ${HOW_TO_USE}` : HOW_TO_USE;
+    this.notice(text, { entries, details: own && skippedText(own.scan), action: why ? 'chooseSkillsFolder' : undefined });
   }
 
-  /** What the skills folder holds, as a notice. `brief`: only the first line, unless there is a problem. */
-  private async showSkills(brief = false): Promise<void> {
-    const { folder, scan } = await this.listSkills();
-    const problem = this.skillsProblem(folder, scan);
-    const details = skillsOverview(folder, scan);
-    this.skillsNote = this.skillsOn ? problem : undefined; // the next message needn't say it again
-    if (problem) this.notice(problem, { details, action: 'chooseSkillsFolder' });
-    else this.notice(this.skillsOn ? SKILLS_ON : SKILLS_OFF, brief ? {} : { details });
+  /**
+   * What is behind a name in /skills: the user's own SKILL.md as a file, or a text to read only, which is
+   * a mode's instructions or a built-in skill. Undefined when nothing has this name any more.
+   */
+  async instructionsOf(name: string): Promise<{ file: string } | { text: string } | undefined> {
+    const mode = MODES.find((m) => m === name);
+    if (mode) return { text: modeDocument(mode) };
+    const skill = (await this.readSkills()).skills.find((s) => s.name === name);
+    if (!skill) return undefined;
+    const file = path.join(skill.dir, 'SKILL.md');
+    if (!skill.source.readOnly) return { file };
+    const text = await readFile(file, 'utf8').catch(() => undefined);
+    return text === undefined ? undefined : { text };
   }
 
-  /** What the chat says when the folder has no skill to use; undefined when it has one. */
-  private skillsProblem(folder: string, scan: SkillScan): string | undefined {
-    const why = noSkillsReason(folder, scan);
-    return why && `Automatic skills are ${this.skillsOn ? 'on, but' : 'off, and'} ${why}.`;
-  }
-
-  /** The mode's tools; read_skill only while the model has skills to use in this chat. */
+  /** The mode's tools; read_skill only once a skill was called in this chat. */
   private toolsOf(mode: Mode): ToolName[] {
     const names = toolsFor(mode);
     return this.catalog.length > 0 ? names : names.filter((n) => n !== 'read_skill');
   }
 
-  /**
-   * The skills the model may use in this turn: every skill in the folder while automatic skills are on,
-   * else the ones this chat called with /name. The chat says once when automatic skills have none to pick.
-   */
-  private async loadCatalog(signal: AbortSignal): Promise<SkillMeta[]> {
+  /** The skills the model may use in this turn: the ones this chat called with /name. */
+  private async loadCatalog(signal: AbortSignal): Promise<Skill[]> {
     const call = callIn(this.lastMessage()?.text ?? '');
-    if (!this.skillsOn && !call && this.calledSkills.size === 0) return [];
-    const { folder, scan } = await this.lookForSkills();
+    if (!call && this.calledSkills.size === 0) return [];
+    const library = await this.readSkills();
     if (signal.aborted) return [];
-    if (call && scan.skills.some((s) => s.name === call.name)) this.calledSkills.add(call.name);
-    else if (call) {
+    if (call) {
+      const found = library.skills.some((s) => s.name === call.name);
+      if (found) this.calledSkills.add(call.name);
       // a skill the user has, but that can't be used: without a word it would look as if it was
-      const problem = scan.problems.find((p) => p.startsWith(`${call.name}: `));
-      if (problem) this.noticeOnce(`This message goes without the skill ${problem}.`);
+      const problem = problemWith(library, call.name);
+      if (problem) this.noticeOnce(found ? `The built-in skill is used instead of yours, ${problem}.` : `This message goes without the skill ${problem}.`);
     }
-    if (!this.skillsOn) return scan.skills.filter((s) => this.calledSkills.has(s.name));
-    const note = this.skillsProblem(folder, scan);
-    if (note && note !== this.skillsNote) this.notice(note, { details: skillsOverview(folder, scan), label: 'Show what was skipped', action: 'chooseSkillsFolder' });
-    this.skillsNote = note;
-    return scan.skills;
+    return library.skills.filter((s) => this.calledSkills.has(s.name));
   }
 
   /**
-   * Adds the texts of the skills for the latest message at its start: the skill it calls with /name, else
-   * the ones the AI router picks while automatic skills are on. A skill that is already in the
-   * conversation is not added again.
+   * Adds the text of the skill that the latest message calls with /name at the start of that message,
+   * unless it is in the conversation already.
    */
-  private async activateSkills(route: Route, signal: AbortSignal): Promise<void> {
+  private async activateSkill(route: Route, signal: AbortSignal): Promise<void> {
     if (this.catalog.length === 0) return;
     const last = [...this.conversation].reverse().find((m) => m.role === 'user' && m.request);
     if (!last || last.role !== 'user') return;
-    // as typed: after Retry, `last` may hold skill texts already
-    const typed = this.lastMessage()?.text ?? last.content;
-    const call = callIn(typed);
-    const called = this.catalog.find((s) => s.name === call?.name);
-    if (!called && !this.skillsOn) return;
+    // as typed: after Retry, `last` may hold the text of the skill already
+    const call = callIn(this.lastMessage()?.text ?? last.content);
+    const skill = this.catalog.find((s) => s.name === call?.name);
+    if (!skill) return;
     const present = this.history().map((m) => (typeof m.content === 'string' ? m.content : '')).join('\n');
-    const picks = called ? [called] : await this.routeSkills(typed, present, route, signal);
-    if (signal.aborted) return;
-    const fresh = picks.filter((skill) => !hasBlock(present, skill));
-    // the new skill texts share a quarter of the context
-    const each = Math.floor(this.contextSizeOf(route) / Math.max(1, fresh.length));
-    const blocks: string[] = [];
-    const used: string[] = called && fresh.length === 0 ? [called.name] : [];
-    for (const skill of fresh) {
+    if (!hasBlock(present, skill)) {
       // the file can change or go between the look into the folder and now
       const text = await readFile(path.join(skill.dir, 'SKILL.md'), 'utf8').catch(() => '');
+      if (signal.aborted) return;
       const parsed = parseSkill(text);
       if (!('body' in parsed)) {
         const left = `The skill ${skill.name} was left out: its SKILL.md can't be read any more.`;
         this.deps.log(left);
-        if (called && !signal.aborted) this.noticeOnce(left);
-        continue;
+        this.noticeOnce(left);
+        return;
       }
-      blocks.push(activeBlock(skill, parsed.body, called ? 'called' : 'routed', each));
-      used.push(skill.name);
+      // a quarter of the context, at 4 characters per token
+      last.content = `${activeBlock(skill, parsed.body, this.contextSizeOf(route))}\n\n${last.content}`;
     }
-    if (signal.aborted || used.length === 0) return;
-    if (blocks.length > 0) last.content = `${blocks.join('\n\n')}\n\n${last.content}`;
-    if (called && !call?.rest && !last.content.endsWith(ONLY_A_SKILL)) last.content += `\n\n${ONLY_A_SKILL}`;
-    this.noticeOnce(`Skills for this message: ${used.join(', ')}`);
-  }
-
-  /**
-   * Asks the model which skills fit the message: one short request, and only while a skill is left to
-   * pick. When it fails or comes back without a list, no skill is added.
-   */
-  private async routeSkills(typed: string, present: string, route: Route, signal: AbortSignal): Promise<SkillMeta[]> {
-    if (this.catalog.every((s) => hasBlock(present, s))) return [];
-    try {
-      // half the context for the list, at 4 characters per token; temperature 0, and room for a model that thinks first
-      const msgs = routerMessages(this.catalog, typed, Math.max(2000, this.contextSizeOf(route) * 2 - typed.length));
-      const reply = await this.complete(route, msgs.system, msgs.user, signal, { temperature: 0, maxTokens: 1024 });
-      const picked = parseRoute(reply, new Set(this.catalog.map((s) => s.name)));
-      if (!picked) this.deps.log('The skill router answered without a list of skills, so none was added.');
-      return (picked ?? []).flatMap((name) => this.catalog.find((s) => s.name === name) ?? []);
-    } catch (e) {
-      if (!signal.aborted) this.deps.log(`The skill router failed, so no skill was added: ${messageOf(e)}`);
-      return [];
-    }
+    if (!call?.rest && !last.content.endsWith(ONLY_A_SKILL)) last.content += `\n\n${ONLY_A_SKILL}`;
+    this.noticeOnce(`Skills for this message: ${skill.name}`);
   }
 
   private async buildSystemPrompt(mode: Mode, format: ToolFormat, route: Route): Promise<string> {
@@ -1203,7 +1168,7 @@ export class ChatSession {
     if (this.hostText?.shell !== shell) this.hostText = { shell, text: hostBlock(shell, findTools()) };
     ctx.host = this.hostText.text;
     // a tenth of the context for the catalog
-    ctx.skills = catalogText(this.catalog, Math.floor(this.contextSizeOf(route) * 0.4), format !== 'none', this.skillsOn);
+    ctx.skills = catalogText(this.catalog, Math.floor(this.contextSizeOf(route) * 0.4), format !== 'none');
     if (format === 'none') {
       ctx.toolsOff = this.noteFor(mode, route);
     } else {
@@ -1298,7 +1263,7 @@ export class ChatSession {
     }
   }
 
-  /** The turn's work: finds the model, reads links, adds skills, then runs the agent loop. Returns the model used. */
+  /** The turn's work: finds the model, reads links, adds the skill, then runs the agent loop. Returns the model used. */
   private async answer(mode: Mode, signal: AbortSignal): Promise<Route | undefined> {
     await untilStop(this.reconnectIfNeeded(mode), signal);
     if (signal.aborted) return undefined;
@@ -1316,7 +1281,7 @@ export class ChatSession {
       this.shownNotes.add(route.note);
       this.notice(route.note);
     }
-    await this.activateSkills(route, signal);
+    await this.activateSkill(route, signal);
     const host: TurnHost = {
       mode,
       signal,
@@ -1605,9 +1570,7 @@ export class ChatSession {
       resultChars: this.resultChars(),
       base: this.base(),
       trusted: ws.trusted,
-      skillFolder: this.catalog.length > 0 ? s.skillsFolder : '',
-      // with automatic skills off, the model reads only what the user called
-      skillNames: this.skillsOn ? undefined : this.calledSkills,
+      skills: this.catalog,
       workspaceRoots: ws.roots,
       focus: await Focus.create(this.focusRoots()),
       auto: this._auto,
@@ -1790,13 +1753,13 @@ export class ChatSession {
   }
 
   /** One request without tools and without a thread item, for summaries. Throws when it fails or comes back empty. */
-  private async complete(route: Route, system: string, user: string, signal: AbortSignal, opts: { temperature?: number; maxTokens?: number } = {}): Promise<string> {
+  private async complete(route: Route, system: string, user: string, signal: AbortSignal): Promise<string> {
     const s = this.deps.settings();
     let raw = '';
     let failed: string | undefined;
     const events = route.provider.chat(
       // the same requested context as the chat, so Ollama doesn't load the model again for it
-      { model: route.model, ...this.systemFor(this.toolKey(route.provider, route.model), system, [{ role: 'user', content: user }]), temperature: route.server.entry.temperature ?? opts.temperature ?? 0.2, contextWindow: this.contextWindowOf(route), idleMs: s.timeoutSec * 1000, maxTokens: opts.maxTokens },
+      { model: route.model, ...this.systemFor(this.toolKey(route.provider, route.model), system, [{ role: 'user', content: user }]), temperature: route.server.entry.temperature ?? 0.2, contextWindow: this.contextWindowOf(route), idleMs: s.timeoutSec * 1000 },
       signal,
     );
     for await (const ev of events) {
