@@ -96,7 +96,10 @@ export const config: { user: Settings; workspace: Settings } = { user: {}, works
 
 const isObject = (v: unknown): v is Settings => typeof v === 'object' && v !== null && !Array.isArray(v);
 
-function getConfiguration(section: string) {
+/** Settings of VS Code that can differ per folder. */
+const PER_FOLDER = new Set(['files.exclude']);
+
+function getConfiguration(section: string, scope?: Uri | null) {
   const at = (key: string): string => `${section}.${key}`;
   const inspect = (key: string) => ({
     key: at(key),
@@ -108,6 +111,7 @@ function getConfiguration(section: string) {
     inspect,
     // a workspace value wins; objects are merged, as VS Code does
     get(key: string, fallback?: unknown): unknown {
+      if (scope === undefined && PER_FOLDER.has(at(key))) throw new Error(`VS Code logs a warning when ${at(key)} is read without a folder or null`);
       const { defaultValue, globalValue, workspaceValue } = inspect(key);
       const set = [defaultValue, globalValue, workspaceValue].filter((v) => v !== undefined);
       if (set.length === 0) return fallback;

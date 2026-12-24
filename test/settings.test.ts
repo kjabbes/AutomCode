@@ -53,7 +53,7 @@ test('values out of range or of the wrong kind never reach the session', () => {
   assert.equal(readLocation(), 'secondarySideBar');
 });
 
-test('the skills folder may start with ~; a relative path is no folder, so the switch asks for one', () => {
+test('the skills folder may start with ~; a relative path is no folder, so the chat asks for one', () => {
   const folder = (value: string): string => {
     config.user['automcode.skills.folder'] = value;
     return readSettings().skillsFolder;
