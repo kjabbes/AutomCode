@@ -1,22 +1,29 @@
 # Changelog
 
-## Unreleased
+## 0.8.0
 Diag finds out which system it is on before it runs anything, and examines other computers too. Earlier chats can be opened again, `/remember` keeps the project's notes up to date, and with several folders open, the chat works in the ones you pinned.
 
+**Chats and notes**
 - **Chat history.** The clock next to **New chat** lists the project's earlier chats, also after a restart of VS Code. Click one to go on with it: the conversation, what the model knew, the pins and **Undo** are back, and its transcript goes on. The trash can deletes a chat. Chats from before this version are only there as transcripts.
 - **`/remember`** adds a note to the project's `AUTOMCODE.md`, which the model gets with every message. If the file has older notes, the model compares them with the new one, and a card shows each that says the opposite, is out of date or says the same: **Replace**, **Keep both** or **Cancel**. In Auto, a single older note is replaced without a card, and the chat says which one. The chat also lists notes that name files which are gone.
+
+**Several folders open**
 - **With several folders open, the chat works in the ones you pinned.** Before, paths, commands and the project's notes always belonged to the first folder. With another one pinned, AutomCode looked for your files in the wrong project, asked for access to it, and could change a file of the same name there. Now:
   - Paths and commands start in the project you pinned. The model is told where it works, also after you change the text of a mode.
   - You can pin several projects, or a folder from outside the workspace. Paths then start with the folder's name, such as `web/src/app.ts`, and a path that fits two projects is an error, not a guess.
   - The card for something outside the focus shows the full path and where the chat works, and it can pin the whole folder. **Deny** keeps the model out of that folder until your next message. Until then, Diag's scripts ask in Auto too. There is no card any more for a file that doesn't exist.
   - Commands in a folder outside the workspace always ask, even in Auto.
 - **A pinned file is context, not a limit.** The model gets its text and works in the whole project. Only pinned folders narrow the focus. In Auto, AutomCode can therefore also change other files of that project without a card.
+
+**Diag**
 - **Diag looks where it is first.** Before its first answer in a chat it finds out the system, its version, the shell and your rights. With your question, the model gets commands that fit, one for each kind of task, for Windows, macOS or Linux. You can change them in the file of the mode: `/skills`, then `diag`.
 - **Diag on other computers.** Name one in your question, and Diag examines it over SSH or PowerShell remoting, with your own login. A card asks before it connects, and every script there asks, in Auto too.
 - **Names are looked up.** A command, a parameter or a property that doesn't exist, such as `Get-WinService`, goes back to the model with the names that do exist, before you get a card. So does a variable that nothing sets. PowerShell shows such a property as empty, so the model used to try again and again.
+- **Diag's answers are easier to read:** first the result, then a short table, the cause and the fix. `/windows-service-check` looks at all services when you name none, and takes the meaning of an exit code from Windows, so the model doesn't make one up.
 - **Fewer detours.** When the model sends a pipe as a single command, Diag runs it like a script instead of refusing it, if it only reads. Outside the focus it asks first, in Auto too. A model that reads the same parts of a long output in turns gets a hint to search instead, and one that goes on after checks that found nothing, or after three checks, is asked for its answer. An empty reply gets one reminder.
 - **Room for the answer.** With a small context, the output of a script could fill it, and nothing was left for the reply. AutomCode now counts numbers and signs by the room they take, shortens the errors of PowerShell to the message and its line, and cuts the longest output first.
-- **Diag's answers are easier to read:** first the result, then a short table, the cause and the fix. `/windows-service-check` looks at all services when you name none, and takes the meaning of an exit code from Windows, so the model doesn't make one up.
+
+**Also**
 - **A call that was cut off no longer ends the chat.** With LM Studio, a tool call that hit the output limit was followed by "The server answered 500", and Retry failed too. The chat now goes on, and the model is told how to make that call shorter. A script that lists values without end is stopped after seconds, not minutes.
 - The title of a step in the chat is whole when there is room for it. It used to lose its last word as soon as the text next to it was cut.
 - The README has a new structure, with everything about skills in one place, and a new picture. It and the guide show how to install AutomCode from the Marketplace.

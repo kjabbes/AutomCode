@@ -31,7 +31,8 @@ afterEach(async () => {
 });
 after(async () => {
   await mock.close();
-  await Promise.all(temps.map((d) => rm(d, { recursive: true, force: true })));
+  // a chat may still be saving its last step
+  await Promise.all(temps.map((d) => rm(d, { recursive: true, force: true, maxRetries: 5 })));
 });
 
 async function folder(files: Record<string, string>): Promise<string> {

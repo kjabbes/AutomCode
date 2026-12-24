@@ -35,7 +35,8 @@ before(async () => {
 after(async () => {
   await mock.close();
   await mockB.close();
-  await Promise.all(temps.map((d) => rm(d, { recursive: true, force: true })));
+  // a chat may still be saving its last step
+  await Promise.all(temps.map((d) => rm(d, { recursive: true, force: true, maxRetries: 5 })));
 });
 
 /** A loopback port that nothing listens on. */

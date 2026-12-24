@@ -22,7 +22,7 @@ AutomCode is a coding agent for VS Code that runs against an LLM server you cont
 - **Only to [build it yourself](#build-it-yourself):** Node.js 22 or later and git.
 
 ## 2. Install
-AutomCode is on the [VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=visualgate.automcode). The current version is 0.7.0.
+AutomCode is on the [VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=visualgate.automcode). The current version is 0.8.0.
 - **In VS Code:** open the Extensions view (**Ctrl+Shift+X**), search for **AutomCode** and click **Install**. The extension ID is `visualgate.automcode`.
 - **On the command line:** `code --install-extension visualgate.automcode`
 
@@ -31,7 +31,7 @@ Reload VS Code if it asks. The AutomCode icon (a speech bubble with `< >`) appea
 **Update:** VS Code does that by itself. If you still have `kjabbes.automcode` (0.5.0 or earlier), uninstall it first, then set your API keys again. Your settings stay. **Uninstall:** in the Extensions view, right-click AutomCode › **Uninstall**. AutomCode's folder with your transcripts and skills stays; delete it if you don't need them any more (see [Where AutomCode keeps its files](#where-automcode-keeps-its-files)).
 
 ### Build it yourself
-The code on GitHub can be ahead of the published version. The [changelog](CHANGELOG.md#unreleased) lists what is new, and this guide describes it already. To use it, build the `.vsix` package:
+The code on GitHub can be ahead of the published version. The [changelog](CHANGELOG.md) then starts with a part called "Unreleased", and this guide describes it already. To use it, build the `.vsix` package:
 
 ```sh
 git clone https://github.com/kjabbes/AutomCode.git

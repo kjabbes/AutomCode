@@ -6,9 +6,7 @@ It works with any chat model. A model without native tool calls gets the tools i
 
 ![On the left, a change waits for your OK. On the right, the menu behind "/" shows the modes, commands and skills.](media/screenshot.png)
 
-**Status:** the current version is 0.7.0, published on the [VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=visualgate.automcode). All features below are built and covered by more than 700 tests against a test server. Few real models have been tried so far, among them `google/gemma-4-e4b` in LM Studio.
-
-**Not in 0.7.0 yet:** the [chat history](#chat-history), [`/remember`](#project-notes), Diag on other computers, and working in the folder you pin when several are open. They come with the next version ([everything new](CHANGELOG.md#unreleased)). To have them now, [build AutomCode yourself](GUIDE.md#build-it-yourself).
+**Status:** the current version is 0.8.0, published on the [VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=visualgate.automcode). All features below are built and covered by more than 700 tests against a test server. Few real models have been tried so far, among them `google/gemma-4-e4b` in LM Studio.
 
 **On this page:** [What it does](#what-it-does) · [Get started](#get-started) · [Modes and commands](#modes-and-commands) · [Skills](#skills) · [Settings](#settings) · [Files](#files) · [Privacy](#privacy) · [Development](#development) · [Documents](#documents)
 

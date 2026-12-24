@@ -44,6 +44,16 @@ test('every setting and command that the README and the guide name exists', () =
   for (const name of table) assert.ok(settings[name], `the table in GUIDE.md: ${name}`);
 });
 
+test('the README, the guide and the changelog name the version of the package', () => {
+  const { version } = manifest;
+  for (const file of ['README.md', 'GUIDE.md']) {
+    assert.deepEqual([...read(file).matchAll(/current version is (\d+\.\d+\.\d+)/g)].map((m) => m[1]), [version], file);
+  }
+  assert.ok(read('CHANGELOG.md').includes(`\n## ${version}\n`), 'CHANGELOG.md');
+  const lock = JSON.parse(read('package-lock.json'));
+  assert.deepEqual([lock.version, lock.packages[''].version], [version, version], 'package-lock.json');
+});
+
 test('the settings in the README and the guide can be pasted as they are', () => {
   const kind = (v: unknown): string => (Array.isArray(v) ? 'array' : typeof v);
   for (const file of ['README.md', 'GUIDE.md']) {

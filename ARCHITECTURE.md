@@ -353,7 +353,7 @@ Nothing is written before the last step. The key is stored right before the entr
   - All tools.
   - The system prompt requires `ask_user` whenever the goal, the target files or the expected behaviour is unclear. It should not build on guesses.
   - The model starts from the tree of each pinned folder in the system prompt (section 14), so it doesn't need a `list_files` call to find its way.
-- **Diag** (Phase 4; on this PC from 0.7.0, on other computers since):
+- **Diag** (Phase 4; on this PC from 0.7.0, on other computers from 0.8.0):
   - Finds problems in code, on this PC or on another computer. For code: harmful security issues first, then overengineering, each with the best practice behind it. For the PC: a fault such as a stopped service, and its cause.
   - Looks before it asks. It asks only for what it can't find out, such as when a problem started or what changed.
   - Works without an open or pinned folder: the tools stay on, and relative paths and commands start in the chat's own folder (below). In an untrusted workspace every tool is off, here too.
@@ -610,7 +610,7 @@ Paste a link into the chat and AutomCode reads it: a web page, a Markdown or tex
 - **Projects** with the same name don't share a folder, because of the digits. A project that is moved starts a new one. A window without a folder uses `projects/no-project`.
 - **Nothing is written into a project,** trusted or not, except what the user asks for. Outside Windows, new folders are open to the user only.
 - **Not in there:** settings and API keys, which VS Code keeps, and the log in the output channel.
-- **From before:** up to 0.7.0 transcripts were in `.automcode/` of the project, checkpoints in VS Code's storage and scripts in the temp folder. AutomCode leaves the first alone and cleans up the other two on activation by the same rules as the cache.
+- **From before:** before 0.7.0, transcripts were in `.automcode/` of the project, checkpoints in VS Code's storage and scripts in the temp folder. AutomCode leaves the first alone and cleans up the other two on activation by the same rules as the cache.
 
 **Transcripts and handoff documents**
 - **When:** a chat's first message starts its transcript. Slash commands don't count, so an empty chat has none. Notes of `/remember` from before that message are in the transcript once it starts.
@@ -1129,7 +1129,7 @@ Drop overlay over the chat
     - Resolving the default and each mode's model, with the fallback notes.
   - Providers (Phase 3b): probes of full endpoint URLs, a `/api` prefix, a server that needs a key and one without a model list, and loopback discovery with several servers.
   - Providers (Phase 4): the token counts in each API style, `include_usage` sent to OpenAI-style servers and dropped after one refusal, `max_model_len` read as the context size, and an answer without thinking, also from a server that refuses the field for it.
-  - Providers (after 0.7.0): broken arguments go back as valid JSON, and a list without end is found with its beginning, in a script or a command but not in a file.
+  - Providers (0.8.0): broken arguments go back as valid JSON, and a list without end is found with its beginning, in a script or a command but not in a file.
   - Hardening (Phase 5):
     - Fuzz (`fuzz.test.ts`, seeded): random streams in each API style, with odd field types, broken JSON, broken UTF-8 and chunks cut anywhere. Each ends with exactly one `done`, every event has the right types, and an error never shows a raw JavaScript message. Random arguments for `validateCall` and random text for the tool-block parser never throw, and a valid call always has arguments of the right types.
     - The regex worker (`lineMatch.test.ts`): the lines that match, a new worker after a timeout, `(a+)+$` ended at its limit while the event loop keeps running, and Stop.
@@ -1200,7 +1200,7 @@ Drop overlay over the chat
   - The tests run against it, and so does the F5 window with "Run AutomCode (mock server)".
 - **Contrast:** `scripts/contrast.mjs` checks every token pair against the targets in section 19.1.
 - **Network scan:** `scripts/check-network.mjs` fails if any file in `src/` or `webview/` other than `net/guard.ts` opens a connection, or any other than `exec/run.ts` starts a process.
-- **Documents:** `manifest.test.ts` compares the design tokens in section 19.1 with `tokens.css`. `home.test.ts` checks the layout of section 16, how the default files are written, renewed, kept and restored, and that a mode's file holds word for word what is sent. `docs.test.ts` loads every default skill, checks that they get into the `.vsix`, compares the one the README shows with its file, and checks that every setting, command, snippet and link in the README and the guide exists and works.
+- **Documents:** `manifest.test.ts` compares the design tokens in section 19.1 with `tokens.css`. `home.test.ts` checks the layout of section 16, how the default files are written, renewed, kept and restored, and that a mode's file holds word for word what is sent. `docs.test.ts` loads every default skill, checks that they get into the `.vsix`, compares the one the README shows with its file, and checks that every setting, command, snippet and link in the README and the guide exists and works, and that both, the changelog and the lock file name the version of `package.json`.
 - **F5:** `.vscode/launch.json` has three configurations, and all of them disable other extensions in the test window:
   - "Run AutomCode (mock server)" starts the esbuild watch and the mock LLM first.
   - "Run AutomCode (two mock servers)" also starts a second mock on port 1234 (OpenAI style, models `big-coder:30b` and `mock-planner:14b`), so discovery finds two servers.
@@ -1329,7 +1329,7 @@ Drop overlay over the chat
 - **Still open:** the run in the F5 window. The rest of Phase 4 follows in the next section.
 
 **Decisions made while building:**
-- **No remote access from Diag.** SSH and PowerShell remoting are refused, because nothing can show that a remote command only reads. A script the user runs keeps that decision with the user. Remote commands after a per-command OK could come later, if asked for. They were: see [Diag looks first](#diag-looks-first-then-runs-what-fits-unreleased).
+- **No remote access from Diag.** SSH and PowerShell remoting are refused, because nothing can show that a remote command only reads. A script the user runs keeps that decision with the user. Remote commands after a per-command OK could come later, if asked for. They were: see [Diag looks first](#diag-looks-first-then-runs-what-fits-080).
 - **A fixed list, not a setting.** `automcode.auto.safeCommands` can't widen Diag.
 - **No new tool and no file, until 0.7.0.** The script was a code block with the Copy button. That is still so for another computer. On this PC, Diag now runs its scripts itself (see [Diag on this PC](#diag-on-this-pc-070)).
 - **A refusal is an error row.** It counts toward the automatic correction limit, and the model can try a read-only command instead.
@@ -1486,12 +1486,12 @@ Decided by the user: one place for commands and skills, as in Claude. The `@` bu
 - **The folder is read again** each time the menu opens and for each message that can use skills, so a new or changed skill needs no reload. When two looks overlap, the later one counts.
 
 ### Diag on this PC (0.7.0)
-Decided by the user: the extension runs Diag's checks on this PC, a script that only reads may run by itself in Auto, and other computers stay out of reach (until [Diag looks first](#diag-looks-first-then-runs-what-fits-unreleased)). Before, the model could only hand its script to the user, and without an open folder it had no tools. Section 11 describes the way of a script, section 12 the check.
+Decided by the user: the extension runs Diag's checks on this PC, a script that only reads may run by itself in Auto, and other computers stay out of reach (until [Diag looks first](#diag-looks-first-then-runs-what-fits-080)). Before, the model could only hand its script to the user, and without an open folder it had no tools. Section 11 describes the way of a script, section 12 the check.
 - **A list of what is harmless,** not of what is dangerous, so whatever nobody thought of asks. The price is a card now and then for a script that only reads: registry drives, less common CIM classes and any other program ask.
 - **The text of a script doesn't show everything it can reach.** A process as JSON lists its environment variables, for example. So a script that nobody approved gets only the variables of Windows itself, instead of one more rule for the check.
 - **The card shows what runs,** unmasked and never shortened. The output is masked.
 - **A syntax error isn't a question for the user.** PowerShell wouldn't run the script either, so the model gets the message and writes it again.
-- **A folder outside the workspace** for the scripts: Diag also works without a workspace, and never writes into it. (In 0.7.0 it was in the temp folder.)
+- **A folder outside the workspace** for the scripts: Diag also works without a workspace, and never writes into it. (At first it was in the temp folder.)
 
 ### Models and servers without `settings.json` (0.7.0)
 - **Assign Models to Modes** writes `automcode.model` and `automcode.models` where they count: into the workspace settings when these have a value of their own, else into the user settings. "Use the default" removes the entry instead of leaving an empty text.
@@ -1535,14 +1535,14 @@ Decided by the user: everything AutomCode writes is in one place, `%LOCALAPPDATA
 - **A mode always works.** With a missing or broken file the text in the code counts, and for a broken one the chat says so.
 - **No dialog for a folder any more:** there is always one, and `/skills` opens it. `automcode.skills.folder` stays for a second one, such as a shared repository.
 
-### Chat history (Unreleased)
+### Chat history (0.8.0)
 Asked for by the user: a clock next to New chat that leads back into an earlier chat. Before, New chat threw the chat away, and only its transcript stayed. Section 16 describes the files.
 - **A closed chat is still written.** The session gives a new chat new arrays and maps instead of emptying the old ones, so the last step of a turn that was cut off still reaches the files of its own chat. The history waits for that before it lists or opens anything.
 - **What is saved is what a chat needs to go on,** not everything it had. Permissions (Auto, allowed hosts) are asked for again, and what can be read again (links, the size of the loaded model) is read again.
 - **Reading a chat checks it first.** A damaged file gives a message, and the open chat stays.
 - **The cost is small.** On the development PC, masking and writing a long chat (0.5 MB) took 30 ms, and a list of 500 chats 25 ms.
 
-### Notes with `/remember` (Unreleased)
+### Notes with `/remember` (0.8.0)
 Asked for by the user: a command that remembers something for the project, and corrects older notes that are reversed or out of date. Before, `AUTOMCODE.md` could only be edited by hand. Section 14 describes how it works.
 - **The notes stay in `AUTOMCODE.md`,** which the user can read, edit and commit. There is no second memory next to it.
 - **The model judges, and code writes.** Whether "Use tabs" corrects "Indent with two spaces" is a question of language, so it needs a model. Everything else is plain code.
@@ -1551,7 +1551,7 @@ Asked for by the user: a command that remembers something for the project, and c
 - **Several flagged notes always ask,** and each can be left out on the card. One wrong answer must not take out half of the file.
 - **With several folders open,** the notes of the project count, as for the transcript. Before, the model always got those of the first folder, also when the pins were in another.
 
-### Diag looks first, then runs what fits (Unreleased)
+### Diag looks first, then runs what fits (0.8.0)
 Asked for by the user: find out first which system a computer runs, then use the commands of that system, run them here or on another computer as the user, keep the output in the cache, and show the result so that it can be read. This replaces the decision that other computers stay out of reach. Section 11 describes the way of a script, section 12 the lookup and the connection.
 - **In Diag itself, not in a skill.** Every task needs the check, and a skill only counts when the user calls it. The check is a script of AutomCode's own, so it takes about a second and no request to the model.
 - **Commands, not only rules.** Small models invent names, and are bad at calculating sizes and times. So they get one command for each kind of task, which prints little and does the calculation. A large model takes them over too, and saves a step. What a small model would make up, the command prints: next to the exit code of a service stands what Windows says about it. What makes a model look further for nothing stands in the name of the command: a stopped service with ExitCode 0 is normal. And the commands stay short. One of 500 characters, which put the errors of each service next to it, was right in itself, but the small model mixed up its brackets or wrote scripts of its own.
@@ -1572,7 +1572,7 @@ Asked for by the user: find out first which system a computer runs, then use the
 - **Details nobody asked for:** "Which automatic services are stopped, and why?" is answered after two scripts. The large model then looked for the reason of every service that had ended normally, with up to six more. With the fact in the name of the command and the hint from the third check on, 7 of 8 answers came after two scripts, in about 10 s.
 - **What stays:** a small model can still word a result badly, miss a cause or make one up. Circles of filters are stopped after five rounds now; that came after these runs. The row under the answer holds the script and its output. With a fast model most of the time goes into Windows itself: a query of its services takes about 3 s.
 
-### Several folders open (Unreleased)
+### Several folders open (0.8.0)
 Asked for by the user: with one of several open folders pinned, AutomCode asked for access to files that weren't there. It should work as in Claude Code: a chat works in its folders and asks for the rest. Section 14 describes the rules.
 - **The cause was more than one rule.** Paths and commands started in the first open folder, the transcript was filed under the pinned one, and the model wasn't told which of them it was in. So it looked for the pinned files in the wrong project, and an edit could land in a file of the same name there. Now one module answers for all of them.
 - **Folders limit, files don't.** A pinned file used to limit the focus to that file, so every other step asked. Now it is only context, as an attached file in Claude Code. The price: with only a file pinned, Auto changes other files of that project without a card.
@@ -1606,7 +1606,7 @@ Asked for by the user: with one of several open folders pinned, AutomCode asked 
 - **Transcripts and saved chats hold the project's code and command output.** Masking catches the patterns in section 15, not every secret. A transcript should be read before it is shared.
 - **Saved chats add up.** They stay until the user deletes them, in the list or in the folder. Most are well under 1 MB.
 - **A mode's file can make a mode worse.** A user who drops the rules about tools gets a model that uses them badly, and a changed file doesn't get the improvements of an update. Deleting it brings the current original back.
-- **Marketplace:** 0.6.0 and 0.7.0 are on the VS Code Marketplace; 0.7.0 is the state of f0f147b. It takes a version only once, so the next one needs a new number in `package.json`, and the README's paragraph "Not in 0.7.0 yet" has to go. Open VSX is still open.
+- **Marketplace:** AutomCode is on the VS Code Marketplace: 0.6.0, 0.7.0 (the state of f0f147b) and 0.8.0. It takes a number only once. So what comes after a release goes under "Unreleased" in the changelog, and the next release needs a new number in `package.json`. The Marketplace shows the README of the package, so the README has to be right before the package is built. Open VSX is still open.
 - **Pages and descriptions can try to steer the model.** Their text is labelled as data in the system prompt and in tool results, but a model can still be influenced by text it reads. Read pages and descriptions from sources you trust, and keep Auto off for that chat if you don't.
 - **Hosts are classified by name.** The guard looks at the host name, not at the address it resolves to, so a public-looking name that resolves to a LAN address counts as public. This applies to every connection AutomCode makes, and it was true before links were added.
 - **Pages are read as text, not as a browser.** Scripts never run, so a page built with JavaScript shows little. Masking catches the patterns in section 15 in what the model receives, not every secret on a page.

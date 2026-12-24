@@ -281,7 +281,7 @@ export function activate(context: vscode.ExtensionContext): void {
     }),
   );
 
-  // up to 0.7.0, checkpoints were in VS Code's storage and the scripts in the temp folder: what is left there goes too
+  // before 0.7.0, checkpoints were in VS Code's storage and the scripts in the temp folder: what is left there goes too
   for (const cache of [cacheFolder(home), context.globalStorageUri.fsPath]) {
     void pruneCheckpoints(cache).catch((e: unknown) => log.warn(`Couldn't clean up old checkpoints: ${String(e)}`));
   }
