@@ -11,13 +11,14 @@ It works with any chat model. A model without native tool calls gets the tools i
 **On this page:** [What it does](#what-it-does) · [Get started](#get-started) · [Modes and commands](#modes-and-commands) · [Skills](#skills) · [Settings](#settings) · [Files](#files) · [Privacy](#privacy) · [Development](#development) · [Documents](#documents)
 
 ## What it does
-- **Changes code.** It reads, searches, edits, creates and deletes files, and runs commands. Each edit shows a diff with **Apply** and **Reject**, and each applied change can be undone.
+- **Changes code.** It reads, searches, edits, creates and deletes files, and runs commands. Each edit shows a diff with **Apply**, **Open diff** and **Reject**. Each applied change can be undone, but not what a command did.
 - **Plans first, if you like.** A plan ends with a **Build this plan** card.
 - **Finds faults on this PC.** Diag writes short scripts that read services, event logs, disks or settings, runs them here after your OK, and answers from their output. For another computer, it writes a script that you run there.
-- **Stays in the focus.** Drag files and folders onto the Focus view under the chat, or pin them with **Add to Chat** in the Explorer or an editor tab. Anything outside needs your OK.
+- **Stays in the focus.** That is the whole project until you pin files or folders: drag them onto the Focus view under the chat, or use **Add to Chat** in the Explorer or an editor tab. Anything outside needs your OK.
 - **Uses your models.** Ollama, LM Studio, llama.cpp, vLLM and other servers with an OpenAI-compatible or Anthropic-compatible API. Each mode can have a model of its own.
-- **Follows your instructions.** A [skill](#skills) holds the steps for one kind of task, and an `AUTOMCODE.md` in the project tells the model what it should always know.
-- **Reads links you paste:** web pages, text documents and API descriptions (OpenAPI or Swagger JSON). It asks before it contacts a new host.
+- **Follows your instructions.** A [skill](#skills) holds the steps for one kind of task. An `AUTOMCODE.md` in the project root tells the model what it should always know, such as the build command, the code style or folders to leave alone.
+- **Reads links you paste:** web pages, text documents and API descriptions (OpenAPI or Swagger JSON). It asks before it contacts a new host, and never calls an API itself. PDFs and images aren't read.
+- **Remembers your chats.** The clock at the top of the chat lists the project's earlier chats, also after a restart. Click one to [go on with it](#chat-history).
 - **Keeps a record.** Each chat is written to a Markdown transcript, and `/handoff` writes a document for the next session. A line above the text field shows how full the model's context is. Before it overflows, older turns are replaced by a summary.
 
 The [guide](GUIDE.md) explains each of these in detail.
@@ -36,9 +37,11 @@ npm run package
 
 In the Extensions view, click **…** › **Install from VSIX…** and pick `automcode-0.7.0.vsix`, or run `code --install-extension automcode-0.7.0.vsix`. If you have 0.5.0 or earlier, uninstall it first: the extension ID changed to `visualgate.automcode`.
 
+To update, run `git pull` and `npm install`, build the package again and install it the same way.
+
 **2. Connect a model**
 
-Start Ollama, LM Studio or llama.cpp, and AutomCode finds it by itself. For any other server, run **AutomCode: Add LLM Server** and paste the URL from the server's docs ([more](#llm-server-and-api-key)).
+Start Ollama, LM Studio or llama.cpp, and AutomCode finds it by itself. If the header still says "No server", just send your message: AutomCode looks again. For any other server, run **AutomCode: Add LLM Server** and paste the URL from the server's docs ([more](#llm-server-and-api-key)).
 
 **3. Ask something**
 
@@ -62,9 +65,11 @@ Type `/` in the empty text field. The menu has the modes, the commands and the [
 |---|---|
 | `/compact` | Replaces older turns with a summary, to free context |
 | `/handoff` | Writes a handoff document for the next session. **Use as Context** in its title bar starts a new chat with it |
-| `/new` | Starts a new chat |
+| `/new` | Starts a new chat. The old one stays in the [chat history](#chat-history) |
 | `/skills` | Lists the modes and skills, and opens their files |
 | `/undo` | Undoes the last change |
+
+**Enter** sends, **Shift+Enter** starts a new line, and **Esc** stops a reply but keeps what arrived. Click the model in the header to pick another one. The buttons next to it open the chat's transcript, write a handoff, list your earlier chats and start a new one.
 
 ### Manual and Auto
 Every new chat starts in **Manual**: each edit, delete, command and script waits for your OK. The **Ⓐ** button next to Send turns on **Auto** for this chat. AutomCode then applies changes inside the focus and runs safe commands such as `git status` by itself, and in Diag scripts that only read.
@@ -74,6 +79,13 @@ Even in Auto, it asks before:
 - `git push`, installs, network and system commands
 - changes outside the focus, or in AutomCode's own folder
 - anything with files that may hold secrets
+
+### Chat history
+The **clock** next to **+** lists the project's earlier chats, the latest first, also after a restart of VS Code. Click one to go on with it: the conversation, the mode, the pins and **Undo** are back, and the model knows what was said. **AutomCode: Chat History** shows the same list.
+
+- **A chat you open starts in Manual,** like a new one.
+- **The trash can** in the list moves a chat to the recycle bin. Its transcript stays, and AutomCode never deletes a chat by itself.
+- **Older chats,** from before AutomCode had this list, are only there as transcripts ([how to go on from one](GUIDE.md#new-chat-and-chat-history)).
 
 ## Skills
 A skill is a text file with instructions for one kind of task. Type `/`, pick the skill and write your request behind its name:
@@ -147,7 +159,7 @@ Servers on this PC are found automatically: Ollama (port 11434), LM Studio (1234
 ]
 ```
 
-If the server needs an API key, AutomCode asks for it and keeps it in VS Code's secret storage, never in the settings. Once the list has an entry, AutomCode uses only the listed servers and stops searching this PC.
+If the server needs an API key, AutomCode asks for it and keeps it in VS Code's secret storage, never in the settings. **AutomCode: Set API Key** and **AutomCode: Clear API Key** change it later. Once the list has an entry, AutomCode uses only the listed servers and stops searching this PC.
 
 ### A model per mode
 Run **AutomCode: Assign Models to Modes**, for example to give Diag a large model, or name a model or one of your servers yourself:
@@ -165,6 +177,15 @@ The other keys are `ask`, `plan`, `build` and `summary`, which writes the summar
 "automcode.hiddenModels": ["my-old-model"]
 ```
 
+### Context size
+The context is what the model can read at once: the conversation and your code. AutomCode asks Ollama for 32,768 tokens. With more, the model sees more of your code but needs more memory:
+
+```jsonc
+"automcode.contextWindow": 65536
+```
+
+Other servers set the size when they load the model. AutomCode uses the one that vLLM, LM Studio or llama.cpp reports, and this setting where a server doesn't say.
+
 ### Auto
 This is the list of commands that Auto runs without asking. Your list replaces the built-in one, so keep its entries and add yours, here `npm test`:
 
@@ -177,6 +198,20 @@ This is the list of commands that Auto runs without asking. Your list replaces t
 ]
 ```
 
+Commands in `automcode.auto.deniedCommands`, such as `git push` and `npm install`, always ask. To let Auto change files but ask before every command and script, set its scope:
+
+```jsonc
+"automcode.auto.scope": "edits"
+```
+
+### Look
+The chat has colours of its own, light or dark like VS Code. To use those of your VS Code theme, and a serif font for the replies:
+
+```jsonc
+"automcode.appearance.theme": "vscode",
+"automcode.appearance.font": "serif"
+```
+
 ### Transcripts
 Transcripts and handoffs go into [AutomCode's own folder](#files). To have them somewhere else, for example in your notes, name a folder:
 
@@ -184,23 +219,27 @@ Transcripts and handoffs go into [AutomCode's own folder](#files). To have them 
 "automcode.transcripts.folder": "~/Documents/AutomCode"
 ```
 
+The chats for the [chat history](#chat-history) stay in AutomCode's folder.
+
 ## Files
 Everything AutomCode writes for itself goes into one folder in your user profile, never into a project:
 
 ```text
 %LOCALAPPDATA%\.automcode\     on macOS and Linux: ~/.local/share/.automcode
 ├─ skills\                     the modes, the default skills and your own
-├─ projects\                   one folder per project, with its transcripts and handoffs
+├─ projects\                   one folder per project, with its chats, transcripts and handoffs
 └─ cache\                      Diag's scripts, and the copies for Undo
 ```
 
 You can delete `cache` at any time; only Undo for earlier changes is lost. Settings and API keys aren't in there, because VS Code keeps them. The guide shows [every folder](GUIDE.md#where-automcode-keeps-its-files).
 
+If you uninstall AutomCode, the folder stays. Delete it if you don't need your chats, transcripts and skills any more.
+
 ## Privacy
 - **No telemetry.** AutomCode has no analytics, crash reporting, update checks or cloud fallback. There is no such code, so there is nothing to switch off.
 - **Network guard.** Every request goes through one guarded function. It lets AutomCode reach this PC, the servers you set up, the hosts you add to `automcode.network.allowedHosts`, and a link you paste, once you allow its host. Everything else is blocked. Public hosts need HTTPS, and while one is in use the header shows "Remote".
 - **No cloud models.** Some local servers also offer models that run in their provider's cloud. AutomCode refuses them.
-- **Secrets stay out.** `.env` files, keys and certificates reach the model only after you say yes. Values that look like keys or passwords are masked in everything the model sees, and in transcripts and handoffs.
+- **Secrets stay out.** `.env` files, keys and certificates reach the model only after you say yes. Values that look like keys or passwords are masked in everything the model sees, and in transcripts, handoffs and saved chats.
 - **Isolated chat view.** The chat page has no network access at all: no CDNs, web fonts or remote scripts.
 
 AutomCode can't answer for what happens outside it. VS Code and other extensions have online features of their own, and so may your LLM server. A command you approve can do whatever your shell can.
