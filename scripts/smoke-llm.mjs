@@ -157,7 +157,7 @@ const { ChatSession, allowedHostsFor, createGuardedFetch, isInside, runCommand, 
 const temp = await mkdtemp(path.join(os.tmpdir(), 'automcode-smoke-'));
 const records = path.join(REPO, 'out', 'smoke', new Date().toISOString().slice(0, 19).replace(/\D/g, '-'));
 
-/** The defaults of package.json, as after installing AutomCode, with the server and the example skills. */
+/** The defaults of package.json, as after installing AutomCode, with the server. */
 async function freshSettings() {
   const { properties } = JSON.parse(await readFile(path.join(REPO, 'package.json'), 'utf8')).contributes.configuration;
   const of = (name) => properties[`automcode.${name}`].default;
@@ -177,7 +177,7 @@ async function freshSettings() {
     shell: of('exec.shell'),
     maxIterations: of('agent.maxIterations'),
     transcriptsFolder: records,
-    skillsFolder: path.join(REPO, 'examples', 'skills'),
+    skillsFolder: '',
     summaryModel: '',
     hiddenModels: [],
   };
@@ -241,6 +241,7 @@ async function runCase(name) {
     workspace: () => ({ roots: root ? [root] : [], trusted: true, excludes: [], newFileEol: '\n' }),
     storageDir: path.join(dir, 'storage'),
     tempDir: path.join(dir, 'temp'),
+    builtInSkills: path.join(REPO, 'examples', 'skills'),
   });
   const waiting = (item) => {
     const answer = answerTo(item, root);

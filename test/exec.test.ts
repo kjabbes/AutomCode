@@ -425,7 +425,7 @@ async function toolEnv(hooks: HostHooks = {}): Promise<{ dir: string; env: ToolE
   const env = {
     base: dir,
     trusted: true,
-    skillFolder: '',
+    skills: [],
     workspaceRoots: [dir],
     focus: await Focus.create([dir]),
     auto: true,

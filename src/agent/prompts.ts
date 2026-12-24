@@ -1,5 +1,6 @@
 import { IS_WINDOWS } from '../context/paths';
-import type { Mode, ToolName } from '../ui/protocol';
+import { Mode, MODE_LABEL, ToolName } from '../ui/protocol';
+import { toolsFor } from './tools';
 import { textToolPrompt } from './toolText';
 
 export type ToolFormat = 'native' | 'text' | 'none';
@@ -18,7 +19,7 @@ export interface PromptContext {
   toolsOff?: string;
   /** the <local_environment> block: OS, shell and tools found; the same for every turn of a chat */
   host?: string;
-  /** the <available_skills> catalog, when skills are on and a folder is set */
+  /** the <available_skills> catalog, once a skill was called in the chat */
   skills?: string;
 }
 
@@ -104,6 +105,39 @@ export function systemPrompt(ctx: PromptContext): string {
   if (ctx.focus) parts.push(ctx.focus);
   if (ctx.memory) parts.push(`Project notes (AUTOMCODE.md):\n${ctx.memory}`);
   return parts.join('\n\n');
+}
+
+/** The tools of a mode while no skill was called; read_skill comes with the first call. */
+const withoutSkills = (mode: Mode): ToolName[] => toolsFor(mode).filter((n) => n !== 'read_skill');
+
+// four backticks: the instructions hold a code block themselves
+const asWritten = (text: string): string => `\`\`\`\`text\n${text}\n\`\`\`\``;
+
+/**
+ * What the model is told in a mode, as a Markdown document for people. Its blocks come from the same
+ * functions as the prompt itself, so they are always what is sent.
+ */
+export function modeDocument(mode: Mode): string {
+  const tools = withoutSkills(mode);
+  const reminders = [...(mode === 'build' || mode === 'diag' ? [NUDGE] : []), ...(mode === 'build' ? [APPLY_NUDGE] : [])];
+  const parts = [
+    `# /${mode}: the instructions of ${MODE_LABEL[mode]}`,
+    'AutomCode sends the text below as the system prompt with every request in this mode. It is not part of the chat, so it ends when you switch to another mode.',
+    `**What the model can do is set in AutomCode's code, not by this text.** In ${MODE_LABEL[mode]} it has these tools and no others: ${tools.map((n) => `\`${n}\``).join(', ')}, and \`read_skill\` once you called a skill. Cards ask for your OK as usual.`,
+    'Behind it, AutomCode adds what belongs to your chat: the system and shell of this PC, the skills you called, the links that were read, the pinned files and folders, and `AUTOMCODE.md`.',
+    '## With tools',
+    asWritten(systemPrompt({ mode, format: 'native', tools })),
+    '## For a model without native tool calls',
+    'Such a model gets this text as well, right behind the one above:',
+    asWritten(textToolPrompt(tools)),
+    '## Without tools',
+    "When tools can't be used, for example in a workspace you haven't trusted, the model gets this text instead, with one more line that says why:",
+    asWritten(systemPrompt({ mode, format: 'none', tools: [] })),
+  ];
+  if (reminders.length > 0) {
+    parts.push('## Reminders', 'When a reply only announces the work or only shows it, AutomCode can answer once by itself with:', reminders.map(asWritten).join('\n\n'));
+  }
+  return `${parts.join('\n\n')}\n`;
 }
 
 /** One nudge when a Build or Diag reply only announces work ("I'll now update…") instead of calling a tool. */

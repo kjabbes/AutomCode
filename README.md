@@ -21,7 +21,7 @@ A coding agent for VS Code that runs against your own LLM server: on your PC, on
 Available now:
 - **Servers.** Ollama, LM Studio, llama.cpp, vLLM and other OpenAI-compatible or Anthropic-Messages-compatible servers. Servers on this PC are found automatically, and any other server takes one settings entry. Models that would run in a provider's cloud are refused.
 - **A model per mode.** Several servers can be connected at once, and each mode can use its own model, for example a large model for plans and a fast one for building. The header always shows which server and model answer.
-- **Chat.** A calm chat in light and dark with four modes: Ask, Plan, Build and Diag. Replies stream in and can be stopped at any time. It sits on the right, in the Secondary Side Bar, or on the left (see [Where it lives](GUIDE.md#where-it-lives)).
+- **Chat.** A calm chat in light and dark with four modes: Ask, Plan, Build and Diag. Choose one with its button, or type it: `/plan add a login`. Replies stream in and can be stopped at any time. It sits on the right, in the Secondary Side Bar, or on the left (see [Where it lives](GUIDE.md#where-it-lives)).
 - **Focus.** Drag files and folders onto the Focus view under the chat, or pin them with **Add to Chat** in the Explorer or an editor tab ([more ways](GUIDE.md#focus)). The model gets a tree of each pinned folder and works inside the focus. Anything outside it needs your OK.
 - **Any model.** Every model gets the tools. A model without native tool calls writes them in text, and AutomCode reads the usual shapes (a `tool` or `json` block, `<tool_call>`, plain JSON). Chat templates without a system role, thinking models and servers that only answer in one piece work too. The context size comes from the server where it says so (Ollama, LM Studio, llama.cpp, vLLM), or from the error when a prompt was too long.
 - **Small contexts.** Pinned files, `AUTOMCODE.md`, links and skills share a budget that grows with the model's context, and long tool results are cut where the model can read on.
@@ -29,7 +29,7 @@ Available now:
 - **Changes.** Every edit shows a diff preview with Apply and Reject, and can be opened in VS Code's diff editor. Each applied change can be undone, step by step.
 - **Manual or Auto.** The Ⓐ button next to Send switches between them; every new chat starts in Manual. Manual asks before every edit, delete, command and script. Auto applies edits inside the focus and runs safe commands such as `git status` by itself, and in Diag scripts that only read. Build and test commands such as `npm test` ask unless you list them in `automcode.auto.safeCommands`, because they run the project's own code. `git push`, installs, changes outside the focus, network and system commands always ask.
 - **Plans.** A plan written in Plan mode ends with a "Build this plan" card.
-- **Skills.** Agent Skills: a folder with a `SKILL.md` per skill. Set the folder in `automcode.skills.folder`, then type `/` in the chat, pick a skill and write your request behind its name. After `/skills on`, the AI also picks the skills that fit each message by itself. This works with every model, also one without tool calls. Scripts in a skill are never run.
+- **Skills.** Instructions for one kind of task, called with `/` and their name. AutomCode brings its first one, `/windows-service-check`, and a folder of your own adds more: one folder with a `SKILL.md` per skill (Agent Skills), no code. This works with every model, also one without tool calls. A skill can't give the model any rights, and scripts in a skill are never run.
 - **Diag.** Finds problems in code, such as harmful security issues and overengineering, and the cause of a fault on this PC. It writes short scripts that read services, event logs, disks, processes or settings, runs them here and answers from their output, also without an open folder. Each script is shown with what the check found in it, and asks first; in Auto, a script that only reads runs by itself. For another computer it writes a script for you to run there, and you paste the output back.
 - **Links.** Paste a link to a web page, a Markdown or text document, or an API description (an OpenAPI or Swagger JSON file) into the chat. AutomCode asks once for each new host, reads the link with one GET request, and then answers from it: a page in parts, by section or by search; an API's endpoints, parameters, bodies, responses and schemas. It never calls an API itself. What you read stays in the chat until New chat. YAML files, PDFs and images aren't read; for a PDF, copy the text you need into the chat. A page built with JavaScript shows little, because AutomCode doesn't run scripts.
 - **Transcripts.** Each chat is written to a Markdown file as it goes: the conversation, every tool step, your decisions, a table of the changes with their checkpoints, and the errors. They go to `.automcode/transcripts/` in the workspace folder, or to a folder you choose with `automcode.transcripts.folder`. A new `.automcode/` folder gets its own `.gitignore`, so git leaves it out.
@@ -79,7 +79,7 @@ The other keys are `ask`, `plan`, `build` and `summary`, which writes the summar
 ```
 
 ### Skills
-A skill holds instructions for one kind of task. Name the folder with your skills, then type `/` in the chat and pick one. After `/skills on`, the AI also picks fitting skills by itself.
+A skill holds instructions for one kind of task. Type `/` in the chat and pick one. The built-in skills need no setup. For skills of your own, name their folder:
 
 ```jsonc
 "automcode.skills.folder": "C:\\skills"
@@ -105,7 +105,7 @@ Each chat is written to `.automcode/transcripts/` in the workspace folder, which
 ```
 
 ## Build your own skill
-A skill is a folder with a `SKILL.md`. This one finds out why a Windows service stopped ([the same file](examples/skills/windows-service-check/SKILL.md) is in the repository):
+A skill is a folder with a `SKILL.md`. This one finds out why a Windows service stopped. It comes with AutomCode ([the same file](examples/skills/windows-service-check/SKILL.md)), and a folder of your own with the same name replaces it:
 
 ```text
 C:\skills\
@@ -131,15 +131,18 @@ description: Find out why a Windows service stopped or doesn't start. Use when t
 ```
 
 1. Create the folder and the file, and set `automcode.skills.folder` as shown.
-2. Choose **Diag**, type `/`, pick the skill and ask: `/windows-service-check why did the Print Spooler stop?`
-3. The chat names the skill it used. After `/skills on`, the AI picks fitting skills by itself; `/skills off` stops that.
+2. Ask in Diag: `/diag /windows-service-check why did the Print Spooler stop?` Or choose **Diag** first, type `/` and pick the skill.
+3. The chat names the skill it used.
 
 The rules that most often go wrong:
-- `name` is exactly the name of the folder: only lowercase letters, digits and hyphens.
-- `description` is required. It decides when the AI picks the skill, so say what the skill does and when to use it.
+- `name` is exactly the name of the folder: only lowercase letters, digits and hyphens. The names of modes and commands, such as `plan` or `undo`, are taken.
+- `description` is required. The menu shows it next to the name.
+- Longer material goes into more files in the same folder, such as `references/api.md`. Name them in the `SKILL.md`, and the model reads them when it needs them.
 - Scripts inside a skill are never run. The model can only read them.
 
-`/skills` lists the skills AutomCode found, and says for each folder it skipped what is wrong with it.
+`/skills` lists the modes and skills. Click a name to read exactly what the model is told. It also says for each folder it skipped what is wrong with it.
+
+To add a skill to AutomCode itself, put its folder into `examples/skills`. Nothing else has to change.
 
 ## Try it from source
 You need Node.js 22 or later and VS Code 1.106 or later.
@@ -174,7 +177,7 @@ You need Node.js 22 or later and VS Code 1.106 or later.
 
    Edits and deletes need Build mode. Commands run in Build, and a few that only read also in Diag (for example `run node --version`). The model `mock-notools:1b` has no tool support, so you can see how such a model gets the tools in text form.
 
-6. To try the records, look at `.automcode/transcripts/` in the project after the first message, or click the transcript button in the header. After three messages, `/compact` summarises the first one (the test server sends a fixed summary), and `/handoff` writes and opens a handoff document. Type `/` in the composer for the commands and your skills. To try a skill, choose the folder `examples/skills` of this repository there.
+6. To try the records, look at `.automcode/transcripts/` in the project after the first message, or click the transcript button in the header. After three messages, `/compact` summarises the first one (the test server sends a fixed summary), and `/handoff` writes and opens a handoff document. Type `/` in the composer for the modes, commands and skills, and `/skills` to read them.
 
 7. To try several servers, start **Run AutomCode (two mock servers)** instead. A second test server starts on port 1234 with the models `big-coder:30b` and `mock-planner:14b`, and AutomCode finds both. Set `"automcode.models": { "plan": "mock-planner:14b" }` in the test window's workspace settings: Plan replies then come from the second server, and the header shows it.
 

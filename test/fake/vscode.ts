@@ -228,6 +228,9 @@ export function webviewView(viewType: string) {
   };
   return { view: { viewType, visible: true, webview, onDidDispose: closed.event }, receive: (m: unknown) => received.fire(m), posted };
 }
+type ContentProvider = { provideTextDocumentContent(uri: Uri): unknown };
+/** the providers of virtual documents, by scheme */
+export const contentProviders = new Map<string, ContentProvider>();
 /** the chat views' providers, by view id */
 export const webviews = new Map<string, { resolveWebviewView(view: unknown): void }>();
 
@@ -267,7 +270,10 @@ export const workspace = {
   getConfiguration,
   asRelativePath: (p: string | Uri) => path.basename(typeof p === 'string' ? p : p.fsPath),
   openTextDocument: async (uri: Uri) => ({ uri }),
-  registerTextDocumentContentProvider: () => new Disposable(),
+  registerTextDocumentContentProvider: (scheme: string, provider: ContentProvider) => {
+    contentProviders.set(scheme, provider);
+    return new Disposable(() => void contentProviders.delete(scheme));
+  },
   onDidChangeConfiguration: events.configuration.event,
   onDidChangeWorkspaceFolders: events.folders.event,
   onDidGrantWorkspaceTrust: events.trusted.event,

@@ -155,6 +155,15 @@ export interface CardItem {
   choice?: string;
 }
 
+/** A mode or a skill in the list of /skills. */
+export interface NoticeEntry {
+  /** the heading it stands under: "Modes", "Your skills", "Built-in skills" */
+  group: string;
+  /** without the "/" */
+  name: string;
+  hint: string;
+}
+
 /** A quiet line from AutomCode itself, e.g. "Undid the change to src/a.ts." */
 export interface NoticeItem {
   kind: 'notice';
@@ -164,6 +173,8 @@ export interface NoticeItem {
   details?: string;
   /** the details stay closed behind this text until it is clicked, e.g. "Show the summary" */
   label?: string;
+  /** what /skills lists: a click on a name opens its instructions */
+  entries?: NoticeEntry[];
   /** a button that asks for another skills folder */
   action?: 'chooseSkillsFolder';
 }
@@ -207,13 +218,11 @@ export interface RecordsInfo {
   last: boolean;
 }
 
-/** The skills folder: none is set, it isn't there, it can't be read, or it was read. */
+/** The user's own skills folder: none is set, it isn't there, it can't be read, or it was read. */
 export type SkillFolderState = 'unset' | 'missing' | 'unreadable' | 'read';
 
 /** What the slash menu shows of the skills. */
 export interface SkillsInfo {
-  /** automatic skills: the AI picks the ones that fit each message */
-  on: boolean;
   folder: SkillFolderState;
   /** the skills that can be used, by name */
   list: { name: string; description: string }[];
@@ -226,7 +235,7 @@ export interface ViewState {
   busy: boolean;
   pins: Pin[];
   auto: boolean;
-  /** automatic skills, and the skills for the slash menu */
+  /** the skills for the slash menu */
   skills: SkillsInfo;
   /** per mode: why tools are off or limited, if they are */
   toolsNotes: Partial<Record<Mode, string>>;
@@ -274,9 +283,11 @@ export type ViewToHost =
   | { type: 'openDiff'; id: string }
   | { type: 'openFile'; path: string }
   | { type: 'setAuto'; auto: boolean }
-  /** the slash menu opened: read the skills folder again */
+  /** the slash menu opened: read the skills again */
   | { type: 'listSkills' }
   | { type: 'chooseSkillsFolder' }
+  /** a name in the list of /skills: show the mode's or the skill's instructions */
+  | { type: 'openInstructions'; name: string }
   | { type: 'pickFiles' }
   | { type: 'unpin'; path: string }
   | { type: 'showFocus' }

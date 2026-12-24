@@ -80,6 +80,7 @@ const thread = new Thread({
   onOpenDiff: (id) => post({ type: 'openDiff', id }),
   onOpenFile: (path) => post({ type: 'openFile', path }),
   onChooseSkillsFolder: () => post({ type: 'chooseSkillsFolder' }),
+  onOpenInstructions: (name) => post({ type: 'openInstructions', name }),
   onRendered: keepBottom,
 });
 

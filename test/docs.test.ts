@@ -11,9 +11,18 @@ const manifest = JSON.parse(read('package.json'));
 const settings: Record<string, { type: string }> = manifest.contributes.configuration.properties;
 const commands: { command: string; category?: string; title: string }[] = manifest.contributes.commands;
 
+test('every built-in skill can be used and is in the .vsix', async () => {
+  const { skills, problems } = await scanSkills(path.resolve('examples/skills'));
+  assert.deepEqual(problems, []);
+  assert.ok(skills.length > 0);
+  // the later line wins in .vscodeignore, as in .gitignore
+  const ignored = read('.vscodeignore').split('\n');
+  assert.ok(ignored.indexOf('!examples/skills/**') > ignored.indexOf('examples/**'));
+  assert.match(read('src/extension.ts'), /builtInSkills: vscode\.Uri\.joinPath\(context\.extensionUri, 'examples', 'skills'\)\.fsPath/);
+});
+
 test('the example skill loads, and the README shows it as it is', async () => {
   const dir = path.resolve('examples/skills');
-  assert.deepEqual((await scanSkills(dir)).problems, []);
   const skill = await loadSkill(path.join(dir, 'windows-service-check'), 'windows-service-check');
   assert.ok('name' in skill, JSON.stringify(skill));
   assert.match(skill.description, /^Find out why a Windows service stopped or doesn't start\. Use when /);

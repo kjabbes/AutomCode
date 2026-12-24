@@ -32,6 +32,7 @@ AutomCode is a VS Code coding agent that talks only to an LLM server you control
 | Drag and drop | A native Focus view under the chat takes drops from the Explorer, editor tabs and the file manager. The chat itself takes drops from the Explorer and editor tabs where VS Code passes them on (with Shift), and pins only what is inside the workspace. | VS Code blocks drags into webviews, while tree views get every dragged item through the stable API (section 14). |
 | Diag mode | Finds problems in code and on this PC, and has no tool that changes a file. For this PC it writes scripts (0.7.0): the card shows the whole script, and it runs after Run. In Auto, a script runs by itself when the check finds only commands that read. It never connects to another computer: for one, it writes a script into the chat, which the user runs there and pastes back. | A model can only write text, so running a check is the extension's job. The user sees every script that could do more than read, before it runs, and the tool gains no remote access. |
 | Links | A link the user passes on is read after a card for each new host: one GET through the guard, no cookies or keys, https for public hosts, redirects only on the same host. A web page becomes text (headings, lists, links, code, tables). An OpenAPI or Swagger JSON becomes an overview, with details by operation, schema or filter; other JSON gets its shape. The copy stays in the chat. | Passing a link is the user's act, and the card shows the full link, so it is the consent. A copy in the chat means no request per question, and the model gets short, masked parts. (Section 14.1.) |
+| Modes and skills | One `/` menu for both, built in and readable. A mode is code: its rights, its model and its text. A skill is only text, a folder with a `SKILL.md`, and it is used when the user calls it by name. | The user sees and reads everything the model is told. No switch, no extra request, and no text file that could widen what the model may do. |
 | Checkpoints | Pre-images of touched files in extension storage, no shadow git. | Fast on any repo size, no nested-repo problems, no `reset --hard`. |
 | License | MIT. | Permissive; matches the dependencies. |
 
@@ -77,16 +78,18 @@ AutomCode/
 │  ├─ context/                paths.ts (focus boundary, `~` in folder settings), tree.ts (ignore-aware walker), tokens.ts (estimate and
 │  │                          calibration), compact.ts (what is summarised, and how)
 │  ├─ secrets/filter.ts
-│  ├─ skills/skills.ts        reads the skills folder, picks the skills for a message, bounds their text (section 22)
+│  ├─ skills/                 skills.ts (reads and checks a folder of skills, bounds their text), library.ts (the sources
+│  │                          skills come from, and which one wins a name) (section 22)
 │  ├─ host/profile.ts         the OS, the shell and the common tools on PATH, for the system prompt
 │  ├─ shared/                 used by both sides: think.ts (<think> handling), dropData.ts (reading a drop),
-│  │                          slash.ts (what a "/" means: commands, skill calls, the rows of the slash menu)
+│  │                          slash.ts (what a "/" means: modes, commands, skill calls, the rows of the slash menu)
 │  ├─ transcript/             record.ts (what a chat keeps, the transcript), handoff.ts, writer.ts (atomic,
 │  │                          debounced), location.ts (where; a new .automcode/ ignores itself), slug.ts (names)
 │  └─ ui/                     view.ts (WebviewViewProvider for both chat views), protocol.ts, diffDocs.ts, html.ts,
 │                             serverCommands.ts (model picker, Assign Models, Manage LLMs, Add LLM Server, API keys),
 │                             modelSettings.ts (what a choice writes into which settings file),
-│                             focusView.ts (the Focus tree and its drops), drops.ts (checks dropped paths)
+│                             focusView.ts (the Focus tree and its drops), drops.ts (checks dropped paths),
+│                             instructionDocs.ts (opens the text of a mode or a skill from /skills)
 ├─ webview/
 │  ├─ main.ts                 entry, message router, state
 │  ├─ components/             header.ts, thread.ts (messages, tool rows, cards), composer.ts (chips, modes, Auto,
@@ -96,7 +99,7 @@ AutomCode/
 ├─ test/                      unit and session tests (*.test.ts); fake/vscode.ts stands in for the editor's API
 ├─ scripts/                   mock-llm.mjs, smoke-llm.mjs (tries AutomCode with a real model), contrast.mjs,
 │                             check-network.mjs with lib/network-scan.mjs, icon.mjs (draws media/icon.png)
-├─ examples/skills/           the example skill the README explains; not in the .vsix
+├─ examples/skills/           the built-in skills, one folder each; the only part of examples/ in the .vsix
 ├─ media/                     automcode.svg (Activity Bar and Secondary Side Bar), icon.png (the extension icon,
 │                             256 px, white on #524932 like the Marketplace header; vsce rejects SVG icons)
 └─ .vscode/                   launch.json (F5), tasks.json (watch)
@@ -298,7 +301,7 @@ Nothing is written before the last step. The key is stored right before the entr
 | `search_code(query, path?, regex?)` | ✓ | ✓ | ✓ | no prompt inside the focus | no prompt inside the focus |
 | `ask_user(question, options[], recommended?)` | ✓ | ✓ | ✓ | question card | question card |
 | `read_link(url?, operation?, schema?, filter?, part?, section?, find?)` | ✓ | ✓ | ✓ | card for each new host, then the copy in the chat | same |
-| `read_skill(name, path?)`, only while automatic skills are on or once a skill was called (section 22) | ✓ | ✓ | ✓ | no prompt | no prompt |
+| `read_skill(name, path?)`, only once a skill was called (section 22) | ✓ | ✓ | ✓ | no prompt | no prompt |
 | `replace_in_file(path, edits[{search, replace}])` | – | – | ✓ | diff card | applied, with checkpoint |
 | `write_file(path, content)` | – | – | ✓ | diff card | applied, with checkpoint |
 | `delete_file(path)` | – | – | ✓ | confirm card | applied, with checkpoint |
@@ -620,7 +623,7 @@ Paste a link into the chat and AutomCode reads it: a web page, a Markdown or tex
 | `exec.shell` | `powershell` | `powershell` or `pwsh` |
 | `transcripts.folder` | `""` | A fixed folder for transcripts and handoff documents: an absolute path, or one that starts with `~`. Empty = `.automcode/` in the workspace (section 16) |
 | `agent.maxIterations` | `25` | Model calls per user turn |
-| `skills.folder` | `""` | The folder with your skills, one folder per skill: an absolute path, or one that starts with `~` (section 22) |
+| `skills.folder` | `""` | Optional: a folder with skills of the user's own, one folder per skill, next to the built-in ones: an absolute path, or one that starts with `~` (section 22) |
 
 **Machine scope:** `servers`, `server.url`, `server.apiStyle`, `hiddenModels`, `network.allowedHosts`, `auto.scope`, `auto.safeCommands`, `auto.deniedCommands`, `exec.shell`, `transcripts.folder` and `skills.folder` are declared with `"scope": "machine"`, so only user settings count. A workspace's `.vscode/settings.json` can't point AutomCode at another server, widen the allowlist, make more commands run by themselves, send the transcripts elsewhere or bring its own skills. `model` and `models` may differ per workspace, but they can only choose among the servers in the user settings.
 
@@ -645,7 +648,7 @@ Paste a link into the chat and AutomCode reads it: a web page, a Markdown or tex
 - AutomCode: Compact Context
 - AutomCode: Use as Context (also in the editor title bar of a transcript or handoff document)
 
-**Slash commands in the composer:** `/compact`, `/handoff`, `/new`, `/undo`, `/skills`, `/skills on` and `/skills off`. Typing `/` into the empty composer lists them with the skills (section 22): the arrow keys choose, Enter runs a command or puts a skill's name into the field, Tab completes and Escape closes the list. Commands work without a model, and a command itself is never sent to the model or written to the transcript as a message. A skill needs a model, and its message goes there as typed. `src/shared/slash.ts` decides for both sides what a text that starts with `/` is.
+**Slash commands in the composer:** the modes `/ask`, `/plan`, `/build` and `/diag`, and the commands `/compact`, `/handoff`, `/new`, `/skills` and `/undo`. Typing `/` into the empty composer lists them with the skills (section 22): the arrow keys choose, Enter switches the mode, runs a command or puts a skill's name into the field, Tab completes and Escape closes the list. A text behind a mode's name is sent in that mode, as if its button had been clicked first. A mode's name alone and the commands work without a model, and are never sent to it or written to the transcript as a message. A skill needs a model, and its message goes there as typed. `src/shared/slash.ts` decides for both sides what a text that starts with `/` is.
 
 ## 18. Webview
 - **CSP:** `default-src 'none'; script-src 'nonce-<random>'; style-src ${webview.cspSource}; font-src 'none'`
@@ -661,10 +664,10 @@ Paste a link into the chat and AutomCode reads it: a web page, a Markdown or tex
   - Every code block has a Copy button; copying goes through the host's clipboard API.
   - Links render as text buttons. Opening one goes through the host, and external URLs need confirmation.
 - **Messages** are typed in `src/ui/protocol.ts`, which both sides import:
-  - **Webview to host:** `ready`, `send {text, mode}`, `stop`, `retry {mode}`, `newChat`, `decide {id, choice, text?}`, `undo {id}`, `openDiff {id}`, `openFile {path}`, `setAuto`, `listSkills`, `chooseSkillsFolder`, `pickFiles`, `unpin {path}`, `showFocus`, `drop {uris, paths}`, `selectModel`, `findServer`, `addServer`, `setApiKey`, `openSettings`, `copy {text}`, `openLink {url}`, `openTranscript`, `createHandoff`, `compact`.
-  - **Host to webview:** `snapshot`, `status` (with each mode's server and model), `appearance`, `itemAdd`, `itemUpdate`, `itemDelta`, `itemRemove`, `busy`, `cleared`, `pins`, `auto`, `skills` (automatic skills on or off, the state of the folder, and the skills with their descriptions), `mode`, `toolsNotes` (one note per mode), `context` (the context line: tokens used, size, estimated or counted, AUTOMCODE.md, the server's notes, whether there is something to compact; missing until the first reply) and `records` (whether this chat's transcript and an earlier one exist).
-  - **Thread items:** user and assistant messages, tool rows (with the card they wait for), plan and pause cards, and notice lines, which can hold more text (the summary of a compaction, the overview of `/skills`) and a button that chooses another skills folder.
-- **Decisions are checked on the host:** `decide` must name an open card and one of the choices that card offers (`CHOICES` in `protocol.ts`). Anything else is ignored, and Stop answers every open card with "stop". `openFile` only opens a path that a tool row or a pin shows. `drop` must be two arrays of strings, at most 200 entries in all, and pins only paths inside the workspace (section 14).
+  - **Webview to host:** `ready`, `send {text, mode}`, `stop`, `retry {mode}`, `newChat`, `decide {id, choice, text?}`, `undo {id}`, `openDiff {id}`, `openFile {path}`, `setAuto`, `listSkills`, `chooseSkillsFolder`, `openInstructions {name}`, `pickFiles`, `unpin {path}`, `showFocus`, `drop {uris, paths}`, `selectModel`, `findServer`, `addServer`, `setApiKey`, `openSettings`, `copy {text}`, `openLink {url}`, `openTranscript`, `createHandoff`, `compact`.
+  - **Host to webview:** `snapshot`, `status` (with each mode's server and model), `appearance`, `itemAdd`, `itemUpdate`, `itemDelta`, `itemRemove`, `busy`, `cleared`, `pins`, `auto`, `skills` (the state of the user's folder, and the skills with their descriptions), `mode`, `toolsNotes` (one note per mode), `context` (the context line: tokens used, size, estimated or counted, AUTOMCODE.md, the server's notes, whether there is something to compact; missing until the first reply) and `records` (whether this chat's transcript and an earlier one exist).
+  - **Thread items:** user and assistant messages, tool rows (with the card they wait for), plan and pause cards, and notice lines, which can hold more text (the summary of a compaction), the list of `/skills` with a button per mode and skill, and a button that chooses another skills folder.
+- **Decisions are checked on the host:** `decide` must name an open card and one of the choices that card offers (`CHOICES` in `protocol.ts`). Anything else is ignored, and Stop answers every open card with "stop". `openFile` only opens a path that a tool row or a pin shows, and `openInstructions` takes a name, never a path: only a mode or a skill that is there opens. `drop` must be two arrays of strings, at most 200 entries in all, and pins only paths inside the workspace (section 14).
 
 ## 19. Design system
 ### 19.1 Tokens (`webview/styles/tokens.css`)
@@ -872,12 +875,13 @@ body.vscode-high-contrast-light[data-look] {
   - **Transcript and Handoff** are hidden while the chat is empty, and disabled until the transcript exists; Handoff also while a reply runs (section 16).
   - **Narrow sidebar:** under about 340 px the focus badge shows only its pin (its tooltip names the pins) and the buttons get narrower, so the model name keeps its room.
 - **Context line** (section 14): a 2 px bar above the composer, the Compact link and the percentage in tabular figures.
-- **Slash menu:** typing `/` into the empty composer opens a list above the composer card, in two groups. Typing on filters both.
-  - **Commands:** `/compact`, `/handoff`, `/new` and `/undo`, each with an icon and a hint.
-  - **Skills:** the row that turns automatic skills on or off, then each skill with its description. Without a skills folder there is one row instead, "Choose a skills folder…".
+- **Slash menu:** typing `/` into the empty composer opens a list above the composer card, in three groups. Typing on filters all of them.
+  - **Modes:** `/ask`, `/plan`, `/build` and `/diag`, with the text of the footer buttons' tooltips.
+  - **Commands:** `/compact`, `/handoff`, `/new`, `/skills` and `/undo`, each with an icon and a hint.
+  - **Skills:** each skill with its description. While the user has no skills folder, the last row is "Choose a skills folder…".
   - The hints end in "…" in a narrow sidebar. A long list scrolls, and the row the keyboard chose stays in view; a mouse that only rests on the list chooses nothing.
   - It is a listbox with labelled groups, and the text field points to it with `aria-controls` and `aria-activedescendant`.
-- **Notices with more text:** a compaction has a "Show the summary" toggle that opens the summary as Markdown, with a line on its left. The overview of `/skills` shows at once. A notice about a skills folder without a usable skill offers another folder.
+- **Notices with more text:** a compaction has a "Show the summary" toggle that opens the summary as Markdown, with a line on its left. `/skills` lists the modes, the user's skills and the built-in ones under their headings; each name is a button that opens its text. What was skipped in the user's folder stands below. Without a usable skill of the user's own it offers a folder.
 - **Reply meta:** a reply from a mode's own model (`automcode.models`) names the model and server in its meta line, e.g. `big-coder:30b · gpu`.
 - **Tool rows:** a chevron (only when there are details), the tool's icon, the title and a quiet meta, with row actions on the right (Open file, Open diff, Undo).
   - Running: the icon pulses in the accent colour; a running command also says "running…".
@@ -1019,7 +1023,7 @@ Drop overlay over the chat
   - Hardening (Phase 5):
     - Fuzz (`fuzz.test.ts`, seeded): random streams in each API style, with odd field types, broken JSON, broken UTF-8 and chunks cut anywhere. Each ends with exactly one `done`, every event has the right types, and an error never shows a raw JavaScript message. Random arguments for `validateCall` and random text for the tool-block parser never throw, and a valid call always has arguments of the right types.
     - The regex worker (`lineMatch.test.ts`): the lines that match, a new worker after a timeout, `(a+)+$` ended at its limit while the event loop keeps running, and Stop.
-    - The slash menu (`slash.test.ts`): what a text that starts with `/` is, the rows for each state of the skills, and which row is selected.
+    - The slash menu (`slash.test.ts`): what a text that starts with `/` is, the rows of the three groups, and which row is selected.
     - Windows names: `key.pem.`, `credentials.json ` and `x.pem::$DATA` count as secret files, and a path segment that ends in a dot or a space is refused.
     - The walker: a folder with more files than the count limit stops early (`capped`), and a junction is never followed.
     - Embedding models: names and Ollama families, and the default model skips them while a model that can chat is there.
@@ -1047,13 +1051,15 @@ Drop overlay over the chat
   - A secret file named by its 8.3 short name still gets the card, and `search_code` on it skips it (Windows only; skipped where the volume has no short names).
   - `search_code` with `(a+)+$` ends with an error after 2 s, and the event loop keeps running meanwhile.
 - **Session tests (0.6.0 and later):**
-  - Skills: the AI step picks one for a message, automatic skills are off by default, and a folder without a usable skill is explained once.
-  - Skills called with `/name`: used without the AI step while automatic skills are off, only in the message that names them, also without further text. Any other text with a `/` stays an ordinary message, a skipped skill is named with its reason, and `read_skill` reaches only what was called.
-  - `/skills`, `/skills on` and `/skills off` without a server, without a folder and with a folder that is missing.
+  - Modes chosen with `/`: the text behind the name goes out in that mode and with its model, nothing of the mode before is left in the request, and the name alone needs no server.
+  - Skills without rights: a `SKILL.md` that asks for tools, a mode or Auto changes nothing but the text of the message.
+  - Built-in skills: used without a folder, replaced by the user's skill of the same name, and named when that one can't be used.
+  - Skills called with `/name`: used only in the message that names them, also without further text, and without an extra request. Any other text with a `/` stays an ordinary message, a skipped skill is named with its reason, and `read_skill` reaches only what was called.
+  - `/skills` without a server, without a folder and with a folder that is missing, and what opens behind each name.
   - Two things at once: New chat during a reply, with an open card or during a compaction; Stop while a server is searched for; two messages sent together; quick model changes; a double click on Undo.
   - What is learned about a model is learned again after a search, for a server that comes back and in a new chat.
 - **Tests with a stand-in for VS Code** (`test/fake/vscode.ts`, which replaces the `vscode` module in the test build):
-  - The extension (`extension.test.ts`): activation registers every command, the chat page gets the state, a settings change searches again or only chooses the models anew, the picker for pins, and the dialog for the skills folder.
+  - The extension (`extension.test.ts`): activation registers every command, the chat page gets the state, a settings change searches again or only chooses the models anew, the picker for pins, the dialog for the skills folder, and the texts that `/skills` opens.
   - The server commands (`serverCommands.test.ts`): Add LLM Server up to its last step and left before it, Add Anyway, a refused key, Set API Key, the model picker, and which settings file a choice is written to. From 0.7.0 also Assign Models to Modes, hiding a model, and removing a server, with the question for a replacement.
   - The settings (`settings.test.ts`): a fresh install reads the defaults of `package.json`, and values out of range never reach the session.
 - **Tools** (`tools.test.ts`): one call at a time, without a session: a file that changed while its card was open, Stop before a write, Undo of a delete, what a search leaves out, and a secret in the live output of a command.
@@ -1076,7 +1082,7 @@ Drop overlay over the chat
   - The tests run against it, and so does the F5 window with "Run AutomCode (mock server)".
 - **Contrast:** `scripts/contrast.mjs` checks every token pair against the targets in section 19.1.
 - **Network scan:** `scripts/check-network.mjs` fails if any file in `src/` or `webview/` other than `net/guard.ts` opens a connection, or any other than `exec/run.ts` starts a process.
-- **Documents:** `manifest.test.ts` compares the design tokens in section 19.1 with `tokens.css`. `docs.test.ts` loads the example skill and compares it with the README, and checks that every setting, command, snippet and link in the README and the guide exists and works.
+- **Documents:** `manifest.test.ts` compares the design tokens in section 19.1 with `tokens.css`. `docs.test.ts` loads every built-in skill, checks that they get into the `.vsix`, compares the one the README shows with its file, and checks that every setting, command, snippet and link in the README and the guide exists and works.
 - **F5:** `.vscode/launch.json` has three configurations, and all of them disable other extensions in the test window:
   - "Run AutomCode (mock server)" starts the esbuild watch and the mock LLM first.
   - "Run AutomCode (two mock servers)" also starts a second mock on port 1234 (OpenAI style, models `big-coder:30b` and `mock-planner:14b`), so discovery finds two servers.
@@ -1313,7 +1319,7 @@ Drop overlay over the chat
 - Review: `type CREDEN~1.JSO` ran by itself in Auto, because `type` is a safe command and the short name hid `credentials.json`. Rule 6 of section 12 closes this.
 
 ### Skills and host environment (0.6.0)
-Built on 090f920, and brought up to date for 0.7.0, which replaced the switch and the pinned skills (see [Skills through `/`](#skills-through--070)). Decisions from the user: automatic skills are off by default, and turning them on needs a folder; the AI skill step runs only while they are on; the skill folder is set only in the settings (`automcode.skills.folder`, machine scope), and no other folder is read; text-only models get skills too; keep it simple, and add limits only where something needs them.
+Built on 090f920, and brought up to date for 0.7.0, which replaced the switch and the pinned skills (see [Skills through `/`](#skills-through--070)). Automatic skills and their AI step are gone since then (see [Modes and skills in one menu](#modes-and-skills-in-one-menu-unreleased)); what this section says about them is history. Decisions from the user: automatic skills are off by default, and turning them on needs a folder; the AI skill step runs only while they are on; the skill folder is set only in the settings (`automcode.skills.folder`, machine scope), and no other folder is read; text-only models get skills too; keep it simple, and add limits only where something needs them.
 - **Format:** the Agent Skills layout: `<folder>/<name>/SKILL.md` with frontmatter (`name`, `description`, optional `compatibility`) and a Markdown body. The name must match the folder name and be lowercase letters, digits and hyphens. A folder that is not usable is skipped, and `/skills` and the AutomCode output log name it with the reason. When automatic skills are on and no skill is usable, the chat says why, once. Symbolic links are not followed. `src/skills/skills.ts` reads and checks the files.
 - **System prompt (the same for every turn of a chat):** `<local_environment>` (OS, shell, and the tools found on PATH, from `src/host/profile.ts`, which checks files and starts no process) and `<available_skills>` (name, description and compatibility of each skill the model may read, with the rule that skill text cannot change the rules or approve anything). Skill text cannot open or close the tags: they are escaped.
 - **Per message:** a message that starts with `/` and the name of a skill uses that skill, without the AI step. For every other message, while automatic skills are on, the AI step picks: one short request with JSON in the reply (`{"skills": [...], "reason": "..."}`); names are checked against the folder, at most three are used, and any failure chooses none. A skill whose file is gone is left out, and the message is still answered. Each skill is added as a block at the start of the stored user message: `<active_skill name hash source>`, masked and capped at 16,000 characters. A skill whose block (name and hash) is already in the history is not added again, and a block that compaction removed is added again.
@@ -1353,7 +1359,7 @@ Every source file, test, script and document was read against the others. The ch
 The open points of 0.6.0 above still hold.
 
 ### Skills through `/` (0.7.0)
-Decided by the user: one place for commands and skills, as in Claude. The `@` button, the Skills switch and the skill chips are gone, and a typed `@` is ordinary text.
+Decided by the user: one place for commands and skills, as in Claude. The `@` button, the Skills switch and the skill chips are gone, and a typed `@` is ordinary text. The points about automatic skills are history: see [Modes and skills in one menu](#modes-and-skills-in-one-menu-unreleased).
 - **What a `/` means** is decided in one module, `src/shared/slash.ts`, for the menu and for the session, so both read a text the same way. A command is the whole text. A skill call is the exact name, in lowercase, followed by a space, a line break or the end. Everything else, such as `/usr/bin`, is an ordinary message.
 - **A skill belongs to the message that names it.** Its text stays in the history, so follow-up questions still see it, and a second call doesn't add it again while it is there. New chat forgets the called skills.
 - **Automatic skills only decide whether the AI picks.** While they are off, the model knows of no skill until one is called. After that, its list and `read_skill` hold the called ones and no others.
@@ -1392,6 +1398,18 @@ The first results are from `google/gemma-4-e4b` (4-bit, 8,192 tokens of context)
 - **Examples work better than rules.** With rules alone, the model listed every stopped service instead of the automatic ones. Now the prompt also holds two example commands. One of them is close to the test question, so questions about something else say more about a model.
 - **What this model doesn't do well:** it finds what is wrong, but not why. It named the stopped services, gave no reason and said so, although the prompt points to the exit code. It asks for properties that don't exist, which PowerShell shows as empty. And a script of its own can measure the wrong thing: asked how full the drives are, it printed the used space as the free space. The row under the answer holds the script, so the user can see that.
 - **A card can still come up in Auto** when a script uses something that isn't on the list, even if it only reads. That was the one run of seven that didn't work.
+
+### Modes and skills in one menu (Unreleased)
+Decided by the user: modes and skills in one `/` menu, built in, readable, without a switch, and skills as modular as in Claude Code.
+- **A mode is code, a skill is text.** What the model may do comes from `toolsFor(mode)` in `src/agent/tools.ts` and from the cards. From a `SKILL.md` only `name`, `description`, `compatibility` and the body are read, so a field such as `allowed-tools` does nothing. A `/` counts only in what the user sends, never in a skill or a reply.
+- **A mode's text stays in the system prompt.** `/diag …` sends the text behind the name, and the message keeps no trace of the prefix. In the history, "never change anything" would still hold after a switch to Build.
+- **The button and `/name` are one switch.** The session answers `/plan` with the `mode` event that "Build this plan" uses too, so the footer, the header and the model of the mode follow.
+- **Only `/name` uses a skill.** The AI step, its extra request and the switch are gone. The catalog in the system prompt and `read_skill` hold the skills this chat called.
+- **A new skill needs no code.** It is a folder with a `SKILL.md`, and more files if it needs them. The menu, `/skills`, `/name` and `read_skill` find it, and the tests check every built-in one.
+- **A new source is one entry** in `skillSources()` in `src/skills/library.ts`: a folder, a heading and whether it opens read-only. Today there are two, the user's folder and the built-in skills, and the first one wins a name. The workspace is no source on purpose: a project must not bring its own instructions.
+- **Names are reserved.** A skill can't have the name of a mode or a command. If the user's skill of a name can't be used, the built-in one steps in and the chat says so.
+- **Built-in skills are `examples/skills`:** one file for the README, the tests and the `.vsix`, no copy. Whatever is added there ships.
+- **`/skills` shows what the model is told.** `modeDocument` in `src/agent/prompts.ts` builds a mode's text with the functions that build the prompt, so it can't get out of date. Modes and built-in skills open read-only, because the first are generated and an update replaces the second.
 
 ## 23. Risks and open points
 - **One real model has been tried** (0.7.0, `google/gemma-4-e4b` in LM Studio, over its OpenAI-compatible API). Ollama's and Anthropic's API styles, larger models and long chats have been tested against the mock server only. `npm run smoke` tries any model on your own server.

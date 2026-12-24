@@ -87,8 +87,6 @@ export interface ChatRequest {
   idleMs: number;
   /** native tool definitions; left out when the model gets no tools or uses the text format */
   tools?: ToolSpec[];
-  /** a cap on the reply in tokens, for short helper requests: num_predict for Ollama, max_tokens elsewhere */
-  maxTokens?: number;
 }
 
 export type DoneReason = 'stop' | 'length' | 'tool_calls' | 'aborted' | 'error';

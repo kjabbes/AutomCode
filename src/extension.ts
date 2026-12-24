@@ -15,6 +15,7 @@ import type { HostHooks } from './tools/execute';
 import { DiffDocs } from './ui/diffDocs';
 import { byWorkspace, localPaths } from './ui/drops';
 import { FocusTree, NOT_LOCAL } from './ui/focusView';
+import { InstructionDocs } from './ui/instructionDocs';
 import type { Pin } from './ui/protocol';
 import { addServer, assignModels, clearApiKey, manageLlms, selectModel, ServerCommandDeps, setApiKey } from './ui/serverCommands';
 import { ChatView } from './ui/view';
@@ -35,6 +36,7 @@ export function activate(context: vscode.ExtensionContext): void {
     log: (m) => log.info(m),
     workspace: readWorkspace,
     storageDir,
+    builtInSkills: vscode.Uri.joinPath(context.extensionUri, 'examples', 'skills').fsPath,
     hooks: {
       ...editorHooks(),
       openRecord: (file, kind) => openRecord(file, kind),
@@ -43,6 +45,7 @@ export function activate(context: vscode.ExtensionContext): void {
   });
   active = session;
   const diffs = new DiffDocs();
+  const instructions = new InstructionDocs(session);
 
   const openSettings = async (): Promise<void> => {
     // the ID comes from the manifest: publisher.name
@@ -172,6 +175,7 @@ export function activate(context: vscode.ExtensionContext): void {
     decided: (id) => void diffs.close(id),
     openTranscript,
     createHandoff,
+    openInstructions: (name) => instructions.open(name),
   });
   session.attach((event) => view.post(event));
   const focusTree = new FocusTree(session, () => readWorkspace().roots);
@@ -189,6 +193,7 @@ export function activate(context: vscode.ExtensionContext): void {
   context.subscriptions.push(
     log,
     diffs.register(),
+    instructions.register(),
     focusTree,
     launcher,
     launcher.onDidChangeVisibility(openFromLauncher),

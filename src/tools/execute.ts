@@ -24,7 +24,7 @@ import { classifyCommand, classifyDiagCommand, CommandPolicy, PathCheck, Verdict
 import { runCommand, systemVariables } from '../exec/run';
 import { classifyHost, createGuardedFetch, isAllowlisted } from '../net/guard';
 import { isSensitiveFile, MASK, maskKeyBlocks, maskSecrets, maskSecretsKeepingLines } from '../secrets/filter';
-import { bodyForModel, escapeTags, MAX_FILE, parseSkill, scanSkills } from '../skills/skills';
+import { bodyForModel, escapeTags, loadSkill, MAX_FILE, parseSkill, SkillMeta } from '../skills/skills';
 import type { Approval, ToolItem } from '../ui/protocol';
 import { matchLines, SlowPatternError, WorkerMatcher } from './lineMatch';
 
@@ -52,10 +52,8 @@ export interface ToolEnv {
   base: string;
   /** false in an untrusted workspace: executeTool then runs nothing, whichever tool was asked for */
   trusted: boolean;
-  /** the folder of skills from automcode.skills.folder; empty when read_skill has none to read */
-  skillFolder: string;
-  /** the only skills read_skill may read; without it, every skill in the folder */
-  skillNames?: ReadonlySet<string>;
+  /** the skills read_skill may read: the ones the user called in this chat */
+  skills: readonly SkillMeta[];
   workspaceRoots: readonly string[];
   focus: Focus;
   auto: boolean;
@@ -724,10 +722,11 @@ async function runDiagScriptTool({ purpose, script }: ToolArgs['run_diag_script'
  * like any other file the model reads, and a script is shown, never run.
  */
 async function readSkillTool(args: ToolArgs['read_skill'], env: ToolEnv): Promise<ToolOutcome> {
-  if (!env.skillFolder) return fail('No skill folder is set. The user sets it in the AutomCode settings (automcode.skills.folder).', 'no folder');
-  const skills = (await scanSkills(env.skillFolder)).skills.filter((s) => env.skillNames?.has(s.name) ?? true);
-  const skill = skills.find((s) => s.name === args.name);
-  if (!skill) return fail(`No skill called "${args.name}". Skills: ${skills.map((s) => s.name).join(', ') || 'none'}.`, 'not found');
+  const skill = env.skills.find((s) => s.name === args.name);
+  if (!skill) return fail(`No skill called "${args.name}". Skills: ${env.skills.map((s) => s.name).join(', ') || 'none'}.`, 'not found');
+  // the folder can change during a turn, so it is checked again
+  const now = await loadSkill(skill.dir, skill.name).catch(() => ({ problem: "SKILL.md can't be read" }));
+  if ('problem' in now) return fail(`The skill ${skill.name} can't be used any more: ${now.problem}.`, 'not found');
   if (!args.path) {
     const text = await readFile(path.join(skill.dir, 'SKILL.md'), 'utf8');
     const parsed = parseSkill(text);

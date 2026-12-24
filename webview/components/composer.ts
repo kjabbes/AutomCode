@@ -1,5 +1,5 @@
-import { commandIn, rowToSelect, SlashRow, slashRows, slashWord } from '../../src/shared/slash';
-import type { Mode, Pin, SkillsInfo } from '../../src/ui/protocol';
+import { commandIn, MODE_HINT, rowToSelect, SlashRow, slashRows, slashWord } from '../../src/shared/slash';
+import { Mode, MODE_LABEL, MODES, Pin, SkillsInfo } from '../../src/ui/protocol';
 import { h, setHidden } from '../dom';
 import { icon } from '../icons';
 
@@ -8,7 +8,7 @@ export interface ComposerActions {
   onStop(): void;
   onMode(mode: Mode): void;
   onAuto(auto: boolean): void;
-  /** the slash menu opened: the skills folder is read again */
+  /** the slash menu opened: the skills are read again */
   onListSkills(): void;
   onChooseSkillsFolder(): void;
   onDraft(text: string): void;
@@ -16,14 +16,14 @@ export interface ComposerActions {
   onOpenPin(path: string): void;
 }
 
-const MODES: { id: Mode; label: string; hint: string; placeholder: string }[] = [
-  { id: 'ask', label: 'Ask', hint: 'Ask: questions and explanations. AutomCode reads, but changes nothing.', placeholder: 'Ask about your code…' },
-  { id: 'plan', label: 'Plan', hint: 'Plan: a step-by-step plan before any code', placeholder: 'Describe what you want to plan…' },
-  { id: 'build', label: 'Build', hint: 'Build: change files and run commands', placeholder: 'Describe what to build…' },
-  { id: 'diag', label: 'Diag', hint: 'Diag: find problems in code or on this PC. Reads files and runs checks; a script that could change something always asks.', placeholder: 'Describe the problem, or what to check…' },
-];
+const PLACEHOLDER: Record<Mode, string> = {
+  ask: 'Ask about your code…',
+  plan: 'Describe what you want to plan…',
+  build: 'Describe what to build…',
+  diag: 'Describe the problem, or what to check…',
+};
 
-/** A command runs without a model, so it works while no server answers. A skill needs one. */
+/** A command, or a mode's name alone, runs without a model, so it works while no server answers. A skill needs one. */
 const isCommand = (text: string): boolean => commandIn(text) !== undefined;
 
 const MANUAL_HINT = 'Manual: every file change and command waits for your OK. Click for Auto.';
@@ -51,7 +51,7 @@ export class Composer {
   private menuItems: { row: SlashRow; el: HTMLElement }[] = [];
   private menuIndex = -1;
   /** what the menu lists as skills; the host sends it when the menu opens */
-  private skills: SkillsInfo = { on: false, folder: 'read', list: [] };
+  private skills: SkillsInfo = { folder: 'read', list: [] };
   /** "/" was typed and the menu not closed since: a list of skills that arrives now belongs into it */
   private slashTyping = false;
   private mode: Mode = 'ask';
@@ -64,12 +64,12 @@ export class Composer {
     this.input.addEventListener('input', () => this.onInput());
     this.input.addEventListener('keydown', (ev) => this.onKey(ev));
     this.input.addEventListener('blur', () => this.closeSlash());
-    this.menu = h('div', { class: 'slash-menu hidden', id: 'slash-menu', role: 'listbox', 'aria-label': 'Commands and skills' });
+    this.menu = h('div', { class: 'slash-menu hidden', id: 'slash-menu', role: 'listbox', 'aria-label': 'Modes, commands and skills' });
 
     const modes = h('div', { class: 'modes', role: 'group', 'aria-label': 'Mode' });
     for (const m of MODES) {
-      const btn = h('button', { class: 'mode-btn', type: 'button', title: m.hint, 'aria-pressed': 'false', onclick: () => this.setMode(m.id, true) }, m.label);
-      this.modeButtons.set(m.id, btn);
+      const btn = h('button', { class: 'mode-btn', type: 'button', title: `${MODE_LABEL[m]}: ${MODE_HINT[m]}`, 'aria-pressed': 'false', onclick: () => this.setMode(m, true) }, MODE_LABEL[m]);
+      this.modeButtons.set(m, btn);
       modes.append(btn);
     }
 
@@ -120,11 +120,11 @@ export class Composer {
   setMode(mode: Mode, notify: boolean): void {
     this.mode = mode;
     for (const [id, btn] of this.modeButtons) btn.setAttribute('aria-pressed', String(id === mode));
-    this.input.placeholder = MODES.find((m) => m.id === mode)?.placeholder ?? '';
+    this.input.placeholder = PLACEHOLDER[mode];
     if (notify) this.actions.onMode(mode);
   }
 
-  /** Automatic skills and the skills for the slash menu. An open menu shows the news and keeps its selection. */
+  /** The skills for the slash menu. An open menu shows the news and keeps its selection. */
   setSkills(skills: SkillsInfo): void {
     this.skills = skills;
     if (this.slashTyping) this.showSlash(false);
@@ -183,7 +183,7 @@ export class Composer {
     return this.menuItems.length > 0;
   }
 
-  /** After typing: opens, filters or closes the menu. The skills folder is read again each time "/" is typed. */
+  /** After typing: opens, filters or closes the menu. The skills are read again each time "/" is typed. */
   private updateSlash(): void {
     const before = this.slashTyping;
     this.slashTyping = slashWord(this.input.value) !== undefined;
@@ -191,7 +191,7 @@ export class Composer {
     this.showSlash(true);
   }
 
-  /** The commands and skills that fit what stands in the field, in two groups. */
+  /** The modes, commands and skills that fit what stands in the field, in three groups. */
   private showSlash(typed: boolean): void {
     const rows = slashRows(this.input.value, this.skills);
     if (rows.length === 0) {
@@ -218,7 +218,7 @@ export class Composer {
       return { row, el };
     });
     this.menu.replaceChildren(
-      ...(['Commands', 'Skills'] as const).flatMap((name) => {
+      ...(['Modes', 'Commands', 'Skills'] as const).flatMap((name) => {
         const items = this.menuItems.filter((x) => x.row.group === name).map((x) => x.el);
         return items.length > 0 ? [h('div', { class: 'slash-group', role: 'group', 'aria-label': name }, h('div', { class: 'slash-head', 'aria-hidden': 'true' }, name), ...items)] : [];
       }),
@@ -254,8 +254,8 @@ export class Composer {
   }
 
   /**
-   * Puts the row's text into the field, with the cursor behind it. `run` sends a command right away;
-   * a skill waits for the user's request. The row without a skills folder asks for one.
+   * Puts the row's text into the field, with the cursor behind it. `run` sends a mode or a
+   * command right away; a skill waits for the user's request. The row without a skills folder asks for one.
    */
   private pickSlash(i: number, run = true): void {
     const row = this.menuItems[i]?.row;

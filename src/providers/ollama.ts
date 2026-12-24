@@ -149,7 +149,7 @@ export class OllamaProvider implements Provider {
         model: req.model,
         stream: true,
         messages: [...(req.system ? [{ role: 'system', content: req.system }] : []), ...toOllamaMessages(req.messages)],
-        options: { num_ctx: req.contextWindow, temperature: req.temperature, ...(req.maxTokens ? { num_predict: req.maxTokens } : {}) },
+        options: { num_ctx: req.contextWindow, temperature: req.temperature },
         ...(req.tools?.length ? { tools: req.tools.map((t) => ({ type: 'function', function: t })) } : {}),
       },
     });

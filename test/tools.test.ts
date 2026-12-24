@@ -35,7 +35,7 @@ async function toolEnv(root: string, answer: (card: Approval) => string | Promis
     resultChars: 40_000,
     base: root,
     trusted: true,
-    skillFolder: '',
+    skills: [],
     workspaceRoots: [root],
     focus: await Focus.create([root]),
     auto: false,

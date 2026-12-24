@@ -214,7 +214,6 @@ export class OpenAiProvider implements Provider {
         stream: true,
         ...(usage ? { stream_options: { include_usage: true } } : {}),
         temperature: req.temperature,
-        ...(req.maxTokens ? { max_tokens: req.maxTokens } : {}),
         messages: [...(req.system ? [{ role: 'system', content: req.system }] : []), ...toOpenAiMessages(req.messages)],
         ...(req.tools?.length ? { tools: req.tools.map((t) => ({ type: 'function', function: t })) } : {}),
       },

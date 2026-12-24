@@ -124,7 +124,7 @@ export class AnthropicProvider implements Provider {
       body: {
         model: req.model,
         stream: true,
-        max_tokens: req.maxTokens ?? MAX_TOKENS,
+        max_tokens: MAX_TOKENS,
         // the Messages API takes 0 to 1; the settings allow up to 2
         temperature: Math.min(1, req.temperature),
         system: req.system || undefined,
