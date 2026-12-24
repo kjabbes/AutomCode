@@ -191,7 +191,7 @@ The **AutomCode** output channel (**View › Output**, then AutomCode) logs each
 | "Not run: your reply hit the output limit …" | The model wrote more than the server lets it in one reply. It usually retries in parts; a larger output limit in the server's settings helps. |
 | "The regular expression took longer than 2 s on one file" | The model searched with a pattern that backtracks without end. It usually retries with a simpler one. |
 | "… ends in a dot or a space, which Windows drops" | Windows would open a different file than the name says, so AutomCode refuses the path. The model retries with the plain name. |
-| "Skills are on, but … has no skill to use" | The message names the reason for each folder, for example a `name` that isn't the folder's name. The **AutomCode** output channel lists them all. |
+| "Skills are on, but …" | The message says what is missing: no folder is set, the folder doesn't exist, or it has no usable skill. In that case it names the reason for each folder, for example a `name` that isn't the folder's name. The **AutomCode** output channel lists them all. |
 | "… changed in the meantime, so nothing was written" | The file changed on disk while its card was open. The model reads it again and makes the change anew. |
 | The chat doesn't pin a file you drop on it | Hold **Shift** while you drop, or drop it on the Focus view instead. |
 

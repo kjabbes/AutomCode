@@ -25,7 +25,7 @@ import { allowedHostsFor, isHidden, modelsOf, planRoutes, readServers, resolveRe
 import { ChatMessage, contextOverflow, Endpoint, isNoSystemRoleError, isNoToolsError, ModelInfo, Provider, ToolCall } from '../providers/types';
 import { isSensitiveFile, maskSecrets } from '../secrets/filter';
 import { findTools, hostBlock } from '../host/profile';
-import { activeBlock, catalogText, hasBlock, parseRoute, parseSkill, routerMessages, scanSkills, SkillMeta } from '../skills/skills';
+import { activeBlock, catalogText, hasBlock, noSkillsReason, parseRoute, parseSkill, routerMessages, scanSkills, SkillMeta } from '../skills/skills';
 import { stripThinking, visibleText } from '../shared/think';
 import { Decision, executeTool, HostHooks, MAX_FILE_BYTES, ToolEnv, ToolOutcome, toolTitle } from '../tools/execute';
 import { conversationText, HANDOFF_SYSTEM, renderHandoff } from '../transcript/handoff';
@@ -1047,18 +1047,16 @@ export class ChatSession {
   private async loadCatalog(signal: AbortSignal): Promise<SkillMeta[]> {
     if (!this.skillsOn) return [];
     const folder = this.deps.settings().skillsFolder;
-    const { skills, problems } = await scanSkills(folder);
+    const scan = await scanSkills(folder);
     if (signal.aborted) return [];
-    const log = problems.length > 0 ? `Not usable as skills in ${folder}: ${problems.join('; ')}` : '';
+    const log = scan.problems.length > 0 ? `Not usable as skills in ${folder}: ${scan.problems.join('; ')}` : '';
     if (log && log !== this.skillsLog) this.deps.log(log);
     this.skillsLog = log;
-    const more = problems.length > 3 ? `; and ${problems.length - 3} more (see the AutomCode output log)` : '';
-    const reasons = problems.length > 0 ? `: ${problems.slice(0, 3).join('; ')}${more}` : '';
-    const why = folder ? `${folder} has no skill to use${reasons}` : 'automcode.skills.folder is empty';
-    const note = skills.length > 0 ? undefined : `Skills are on, but ${why}.`;
+    const why = noSkillsReason(folder, scan);
+    const note = why && `Skills are on, but ${why}.`;
     if (note && note !== this.skillsNote) this.notice(note);
     this.skillsNote = note;
-    return skills;
+    return scan.skills;
   }
 
   /**
@@ -1070,6 +1068,8 @@ export class ChatSession {
     if (this.catalog.length === 0) return;
     const last = [...this.conversation].reverse().find((m) => m.role === 'user' && m.request);
     if (!last || last.role !== 'user') return;
+    // the message as the user typed it: after Retry, `last` may hold skill texts already
+    const typed = [...this._items].reverse().find((i): i is UserItem => i.kind === 'user')?.text ?? last.content;
     const names = new Set(this.catalog.map((s) => s.name));
     const size = this.contextSizeOf(route);
     const present = this.history().map((m) => (typeof m.content === 'string' ? m.content : '')).join('\n');
@@ -1079,7 +1079,7 @@ export class ChatSession {
     if (open.length > 0) {
       try {
         // half the context for the list, at 4 characters per token; temperature 0, and room for a model that thinks first
-        const msgs = routerMessages(this.catalog, last.content, Math.max(2000, size * 2 - last.content.length));
+        const msgs = routerMessages(this.catalog, typed, Math.max(2000, size * 2 - typed.length));
         const picked = parseRoute(await this.complete(route, msgs.system, msgs.user, signal, { temperature: 0, maxTokens: 1024 }), names);
         if (picked === undefined) this.deps.log('The skill router answered without a list of skills; only the skills picked with @ apply.');
         routed = picked ?? [];

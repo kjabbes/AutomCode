@@ -1795,6 +1795,19 @@ test('a skill picked with @ is in every message of the chat, with no router call
   assert.match(bodyText(lastBody()), /<active_skill name="git-review" hash="[0-9a-f]{12}" source="pinned">/);
 });
 
+test('after Retry the router judges the message again, not the skill texts that are already in it', async () => {
+  const skillsRoot = await project({ 'pdf-helper/SKILL.md': `${PDF_SKILL}${'Merge the pages. '.repeat(200)}\n`, 'git-review/SKILL.md': GIT_SKILL });
+  const { session } = await makeSession({ root: await project(), settings: { skillsFolder: skillsRoot } });
+  session.setSkills(true);
+  await session.send('merge it with pdf-helper [fail]', 'ask');
+  assert.equal(replies(session).at(-1)?.status, 'error');
+  assert.match(bodyText(lastBody()), /<active_skill name="pdf-helper"/);
+  const from = mock.stats.bodies.length;
+  await session.retry('ask');
+  const router = mock.stats.bodies.slice(from).find((b) => /You choose which skills fit a request/.test(JSON.stringify(b.messages?.[0] ?? '')));
+  assert.equal(router?.messages?.at(-1)?.content, 'merge it with pdf-helper [fail]\n\nWhich skills fit this request? Reply with the JSON only.');
+});
+
 test('the skills switch is off by default: no router call, no skill text, no catalog in the system prompt', async () => {
   const skillsRoot = await project({ 'pdf-helper/SKILL.md': PDF_SKILL });
   const root = await project({ 'notes.txt': 'x\n' });
@@ -1813,17 +1826,17 @@ test('with the switch on and no skill to use, the chat says why, once', async ()
   session.setSkills(true);
   await session.send('hello', 'ask');
   await session.send('hello again', 'ask');
-  assert.deepEqual(notices(), [`Skills are on, but ${skillsRoot} has no skill to use: pdf-helper: name "pdf" is not the folder name "pdf-helper".`]);
+  assert.deepEqual(notices(), [`Skills are on, but the skills folder ${skillsRoot} has no usable skill: pdf-helper: name "pdf" is not the folder name "pdf-helper".`]);
 
   settings.skillsFolder = path.join(skillsRoot, 'gone');
   await session.send('hello', 'ask');
-  assert.match(lastNotice(session) ?? '', /gone has no skill to use: the folder can't be read\.$/);
+  assert.equal(lastNotice(session), `Skills are on, but the skills folder ${settings.skillsFolder} doesn't exist.`);
   settings.skillsFolder = await project({ 'a/x.txt': '', 'b/x.txt': '', 'c/x.txt': '', 'd/x.txt': '' });
   await session.send('hello', 'ask');
   assert.match(lastNotice(session) ?? '', /: a: no SKILL\.md; b: no SKILL\.md; c: no SKILL\.md; and 1 more \(see the AutomCode output log\)\.$/);
   settings.skillsFolder = '';
   await session.send('hello', 'ask');
-  assert.equal(lastNotice(session), 'Skills are on, but automcode.skills.folder is empty.');
+  assert.equal(lastNotice(session), 'Skills are on, but no skills folder is set: automcode.skills.folder takes an absolute path, or one that starts with ~.');
 
   // another chat hears it again; with the switch off there is nothing to say
   session.newChat();

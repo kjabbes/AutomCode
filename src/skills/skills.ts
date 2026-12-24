@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { lstat, readdir, readFile } from 'node:fs/promises';
+import { lstat, readdir, readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { maskSecrets } from '../secrets/filter';
 
@@ -26,14 +26,20 @@ const MAX_BODY = 16_000;
 /** A reference or asset read through read_skill, in characters. */
 const MAX_FILE = 64_000;
 const NAME = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+const A_LINK = "a link, and AutomCode doesn't follow links out of the skills folder";
 /** The tags AutomCode writes around skill text: skill text must not be able to close or open one. */
 const TAG = /<(\/?)(active_skill|available_skills|local_environment)/gi;
 
-/** A quoted YAML value without its quotes and escapes; any other value as it is. */
-function unquote(value: string): string {
-  if (/^"[\s\S]*"$/.test(value) && value.length > 1) return value.slice(1, -1).replace(/\\(["\\/])/g, '$1');
-  if (/^'[\s\S]*'$/.test(value) && value.length > 1) return value.slice(1, -1).replace(/''/g, "'");
-  return value;
+/**
+ * A YAML value without its quotes and escapes, and without a comment behind it (`pdf-helper # like this`).
+ * Text of several words keeps its " #": there it is rather "see issue #12" than a comment.
+ */
+function plainValue(value: string): string {
+  const double = /^"((?:[^"\\]|\\[\s\S])*)"(?:\s+#.*)?$/.exec(value);
+  if (double) return double[1].replace(/\\(["\\/])/g, '$1');
+  const single = /^'((?:[^']|'')*)'(?:\s+#.*)?$/.exec(value);
+  if (single) return single[1].replace(/''/g, "'");
+  return /^([^\s#]\S*)\s+#.*$/.exec(value)?.[1] ?? value;
 }
 
 /**
@@ -52,9 +58,10 @@ export function parseSkill(text: string): { fields: Record<string, string>; body
     const first = kv[2].trim();
     const rest: string[] = [];
     while (i + 1 < lines.length && (lines[i + 1] === '' || /^\s/.test(lines[i + 1]))) rest.push(lines[++i].trim());
-    if (/^\|[+-]?$/.test(first)) fields[kv[1]] = rest.join('\n').trim();
-    else if (/^>[+-]?$/.test(first)) fields[kv[1]] = rest.filter(Boolean).join(' ');
-    else fields[kv[1]] = unquote([first, ...rest].filter(Boolean).join(' '));
+    const block = /^([|>])[1-9+-]{0,2}(?:\s+#.*)?$/.exec(first)?.[1];
+    if (block === '|') fields[kv[1]] = rest.join('\n').trim();
+    else if (block === '>') fields[kv[1]] = rest.filter(Boolean).join(' ');
+    else fields[kv[1]] = plainValue([first, ...rest].filter(Boolean).join(' '));
   }
   return { fields, body: src.slice(m[0].length) };
 }
@@ -63,13 +70,18 @@ export function parseSkill(text: string): { fields: Record<string, string>; body
 export async function loadSkill(dir: string, folderName: string): Promise<SkillMeta | { problem: string }> {
   const file = path.join(dir, 'SKILL.md');
   const st = await lstat(file).catch(() => undefined);
+  if (st?.isSymbolicLink()) return { problem: `SKILL.md is ${A_LINK}` };
   if (!st || !st.isFile()) return { problem: 'no SKILL.md' };
   if (st.size > MAX_SKILL_FILE) return { problem: 'SKILL.md is larger than 256 KB' };
-  const text = await readFile(file, 'utf8');
+  const buf = await readFile(file);
+  // Windows PowerShell's ">" and Out-File write UTF-16
+  if (/^(?:\xff\xfe|\xfe\xff)/.test(buf.toString('latin1', 0, 2))) return { problem: 'SKILL.md is UTF-16 text; save it as UTF-8' };
+  const text = buf.toString('utf8');
   const parsed = parseSkill(text);
   if ('error' in parsed) return { problem: parsed.error };
   const name = parsed.fields.name ?? '';
-  if (!NAME.test(name) || name.length > 64) return { problem: `name "${name}" is not lowercase letters, digits and hyphens (max 64)` };
+  if (!name) return { problem: 'no name' };
+  if (!NAME.test(name) || name.length > 64) return { problem: `name "${oneLine(name, 80)}" is not lowercase letters, digits and hyphens (max 64)` };
   if (name !== folderName) return { problem: `name "${name}" is not the folder name "${folderName}"` };
   const description = (parsed.fields.description ?? '').trim();
   if (!description) return { problem: 'no description' };
@@ -110,28 +122,52 @@ function skillLines(skills: readonly SkillMeta[], maxChars: number, withCompatib
   return lines;
 }
 
-/** Every skill in the folder, sorted by name, and why the other folders hold none. */
-export async function scanSkills(folder: string): Promise<{ skills: SkillMeta[]; problems: string[] }> {
-  if (!folder) return { skills: [], problems: [] };
+/** What the skills folder holds. */
+export interface SkillScan {
+  /** no folder is set, it isn't there, it can't be read, or it was read */
+  folder: 'unset' | 'missing' | 'unreadable' | 'read';
+  /** sorted by name */
+  skills: SkillMeta[];
+  /** why the rest of the folder holds no usable skill, one "name: reason" each */
+  problems: string[];
+}
+
+/** Every skill in the folder, and why the other folders in it hold none. */
+export async function scanSkills(folder: string): Promise<SkillScan> {
+  if (!folder) return { folder: 'unset', skills: [], problems: [] };
   let entries;
   try {
     entries = await readdir(folder, { withFileTypes: true });
   } catch {
-    return { skills: [], problems: ["the folder can't be read"] };
+    const there = await stat(folder).catch(() => undefined);
+    return { folder: there ? 'unreadable' : 'missing', skills: [], problems: [] };
   }
   const skills: SkillMeta[] = [];
   const problems: string[] = [];
   for (const entry of entries) {
     // .git and other hidden folders
     if (entry.name.startsWith('.')) continue;
+    // the folder of one skill was chosen instead of the folder that holds the skills
+    if (entry.name === 'SKILL.md') problems.push('SKILL.md: not in a folder of its own (if this is the folder of one skill, choose the folder above it)');
     // the skills folder is the one the user chose, and a link can lead anywhere
-    if (entry.isSymbolicLink()) problems.push(`${entry.name}: a link, and AutomCode doesn't follow links out of the skills folder`);
+    else if (entry.isSymbolicLink()) problems.push(`${entry.name}: ${A_LINK}`);
     if (!entry.isDirectory()) continue;
     const loaded = await loadSkill(path.join(folder, entry.name), entry.name).catch(() => ({ problem: "SKILL.md can't be read" }));
     if ('problem' in loaded) problems.push(`${entry.name}: ${loaded.problem}`);
     else skills.push(loaded);
   }
-  return { skills: skills.sort((a, b) => a.name.localeCompare(b.name)), problems };
+  return { folder: 'read', skills: skills.sort((a, b) => a.name.localeCompare(b.name)), problems: problems.sort((a, b) => a.localeCompare(b)) };
+}
+
+/** Why there is no skill to use, as a clause; undefined when there is one. Names the first few folders that hold none. */
+export function noSkillsReason(folder: string, scan: SkillScan): string | undefined {
+  if (scan.skills.length > 0) return undefined;
+  if (scan.folder === 'unset') return 'no skills folder is set: automcode.skills.folder takes an absolute path, or one that starts with ~';
+  if (scan.folder === 'missing') return `the skills folder ${folder} doesn't exist`;
+  if (scan.folder === 'unreadable') return `the skills folder ${folder} can't be read`;
+  const more = scan.problems.length > 3 ? `; and ${scan.problems.length - 3} more (see the AutomCode output log)` : '';
+  const reasons = scan.problems.length > 0 ? `: ${scan.problems.slice(0, 3).join('; ')}${more}` : '';
+  return `the skills folder ${folder} has no usable skill${reasons}`;
 }
 
 /** Escapes the tags in text that is skill text (names, descriptions, bodies). */
