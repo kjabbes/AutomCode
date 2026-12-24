@@ -316,6 +316,18 @@ test('linksIn finds http and https links, drops the punctuation after them, and 
     ['https://a.example/x.json', 'http://b.example/y'],
   );
   assert.deepEqual(linksIn('no links here'), []);
+  // a bracket that belongs to the address stays; the one around it goes
+  assert.deepEqual(linksIn('(see https://wiki.example/Foo_(bar)) or [doc](https://a.example/x), https://a.example/y_(z).'), [
+    'https://wiki.example/Foo_(bar)',
+    'https://a.example/x',
+    'https://a.example/y_(z)',
+  ]);
+  // two places of one page are one link
+  assert.deepEqual(linksIn('https://a.example/doc#setup and https://a.example/doc#usage'), ['https://a.example/doc']);
+  // a long row of brackets doesn't hold up the chat
+  const start = Date.now();
+  assert.deepEqual(linksIn(`https://a.example/x${')'.repeat(200_000)}`), ['https://a.example/x']);
+  assert.ok(Date.now() - start < 1000, `${Date.now() - start} ms`);
 });
 
 // ---------- reading a link ----------
@@ -358,6 +370,22 @@ test('a link is read with one GET, and its text comes back', async () => {
   assert.ok(got.ok);
   assert.equal(got.text, body);
   assert.equal(got.bytes, Buffer.byteLength(body));
+});
+
+test('a page in another encoding is read with it, from the header or from the page itself', async () => {
+  const latin1 = (html: string): Buffer => Buffer.from(html, 'latin1');
+  const s = await serve((req, res) => {
+    res.writeHead(200, { 'content-type': req.url === '/header' ? 'text/html; charset=ISO-8859-1' : req.url === '/odd' ? 'text/html; charset=no-such' : 'text/html' });
+    res.end(req.url === '/odd' ? 'Größe' : latin1(`<meta http-equiv="content-type" content="text/html; ${req.url === '/meta' ? 'charset=windows-1252' : ''}"><p>Größe</p>`));
+  });
+  const read = async (p: string): Promise<string> => {
+    const got = await readLink(createGuardedFetch(() => []), new URL(s.base + p), never);
+    return got.ok ? got.text : got.error;
+  };
+  assert.match(await read('/header'), /<p>Größe<\/p>/);
+  assert.match(await read('/meta'), /<p>Größe<\/p>/);
+  assert.equal(await read('/odd'), 'Größe', 'an unknown name means UTF-8');
+  s.close();
 });
 
 test('an error answer and a login wall are reported, not read', async () => {

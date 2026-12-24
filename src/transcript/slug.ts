@@ -16,6 +16,7 @@ const MAX_LENGTH = 40;
 export function slugify(text: string): string {
   const folded = maskSecrets(text)
     .text.toLowerCase()
+    .normalize('NFC')
     .replace(/[äöüßæœøłđðþ]/g, (c) => FOLD[c] ?? c)
     .normalize('NFKD')
     .replace(/[\u0300-\u036f]/g, '');

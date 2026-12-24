@@ -1,5 +1,46 @@
 # Changelog
 
+## 0.6.1
+A review of the whole project: fixes only, no new features.
+
+**Privacy and safety**
+- **Passwords with special characters.** A password with a quote, a bracket, `;`, `,` or `#` in it was masked only in part or not at all, also in a `.env` file. It is masked whole now. So are `KEY=value` inside a line (`docker run -e DB_PASSWORD=…`), JSON inside a JSON string, a private key whose start or end is cut off, and the live output of a running command.
+- **Code stays readable.** Lines such as `this.password = password;` or `if (user.password === password)` reached the model masked, so it couldn't edit them. A line that only names a secret is no longer masked.
+- **A file that changed while its card was open** isn't written over; the model reads it again. Nothing is written after Stop, and Undo of a delete brings the file back as it was when it was deleted.
+- **Commands in Auto:** options can't hide a denied command. If you list all of `git` as safe, `git -C . push` and `git -c …` ask now.
+- **Network:** `host:80` in `automcode.network.allowedHosts` allows only port 80; before, it allowed every port. A redirect from https back to http is refused.
+
+**Chat**
+- **New chat during a reply** ends that reply. Nothing of it reaches the new chat, and its transcript says that it was stopped. New chat also clears the skills picked with `@`.
+- **Stop** also works while AutomCode looks for a server, and between two steps.
+- Two messages sent at once, a double click on Undo and quick changes of the model no longer get in each other's way.
+- Failed calls in one reply count as one try, so AutomCode pauses later. A reply that only offers work, or waits for your OK, no longer gets "Go ahead".
+- A newer plan closes the card of the older one, and **Keep planning** works while a reply runs.
+- The model keeps the full tool output of your last three requests. Before, AutomCode's own notes counted as requests, so it was shortened too early.
+
+**Servers and models**
+- A model picked for a chat or a mode is saved where it counts. When the workspace had its own value, the choice had no effect before.
+- **Add LLM Server** keeps the API key you typed also with **Add Anyway**, and leaves nothing behind when you press Esc.
+- **Find LLM Server**, and a server that comes back, learn again which models take tools and how much context they have.
+- A server that stays silent for five minutes gets a message that says so: `automcode.timeoutSec` can't go beyond that.
+- Anthropic-style servers: tokens from the prompt cache count in the context line.
+
+**Files, search and links**
+- A file with mixed line endings keeps them, and a file that isn't valid UTF-8 is refused instead of damaged.
+- A search says what it left out: more hits, large files, and what it had no time for.
+- The nearest `.gitignore` decides, as in git. A file called `build` is listed, and so is an ignored folder that you pin or name.
+- The `@` picker says when a folder has more than 5,000 entries, and Esc ends its search.
+- Web pages in other character sets are read correctly, and links to two parts of one page are one link.
+- A very long line, or many brackets after a link, no longer blocks the chat.
+
+**Skills**
+- `automcode.skills.folder` can start with `~`, as the guide says. A value in the frontmatter can go on over several lines.
+- When Skills are on and no skill can be used, the chat says why. The output log names every folder that can't be used.
+
+**Documents and tests**
+- [ARCHITECTURE.md](ARCHITECTURE.md), the guide and the README match the code again.
+- The extension's own commands, settings and pickers are tested too, with a stand-in for VS Code.
+
 ## 0.6.0
 Skills, every model gets the tools, small contexts, and a security review.
 - **New extension ID:** `visualgate.automcode` (it was `kjabbes.automcode`). VS Code sees it as a new extension, so uninstall the old one first, then set your API keys again. Your `automcode.*` settings stay.
@@ -17,7 +58,7 @@ Skills, every model gets the tools, small contexts, and a security review.
 - **Commands in Auto:** a character outside plain ASCII asks, because PowerShell reads curly quotes and dashes as quotes and parameters. Parentheses and commas count as shell syntax, so `dir (rm …)` asks. `--output` and `git -O` ask. `node --version --run x` asks: a version check takes no other argument. A bare file name outside a narrower focus asks, as a link does.
 - **Build and test commands** (`npm test`, `npm run build`, `dotnet test`, `npx tsc --noEmit`) are no longer in the default Auto list: they run the project's own code. List them in `automcode.auto.safeCommands` to let Auto run them.
 - **Masking:** a key counts as secret when its name ends in a secret word, so `token_type` and `tokenizer` stay readable. JSON members, `DB_PASS`, indexed keys, `Authorization` schemes, `Bearer` tokens, secrets in a URL's query string, Stripe and npm tokens, PGP blocks and trailing comments are masked. Search matches the masked text, and a private key's body is masked in the hits.
-- **Untrusted workspace:** no tool runs there, `read_link` included. Undo, the `.gitignore` card and pin sizing no longer touch the disk there.
+- **Untrusted workspace:** no tool runs there, `read_link` included. Undo and pin sizing no longer touch the disk there.
 - **API keys over plain http:** a warning once per server.
 - **Node 22 or later** (`engines.node`, `@types/node`).
 - **Colours:** the status colours pass on every surface, hover included.

@@ -2,7 +2,7 @@
 
 A coding agent for VS Code that runs against your own LLM server: on your PC, on your network, or one you reach over HTTPS. It reads your code, plans changes, edits files and runs commands, and every step waits for your OK unless you turn on Auto. It works with any chat model: a model without native tool calls gets the tools in text form, and a small context gets a smaller prompt.
 
-**Status: version 0.6.0.** Everything below works and is covered by about 450 tests against a mock server; tests with real models come next. There is no release to download yet: you build the `.vsix` yourself (see [Install](#install)). [GUIDE.md](GUIDE.md) is the how-to for every feature.
+**Status: version 0.6.1.** Everything below works and is covered by more than 500 tests against a mock server; tests with real models come next. There is no release to download yet: you build the `.vsix` yourself (see [Install](#install)). [GUIDE.md](GUIDE.md) is the how-to for every feature.
 
 <img width="1204" height="676" alt="image" src="https://github.com/user-attachments/assets/a483119f-08f9-4a65-a8ea-831d22787cc2" />
 
@@ -19,7 +19,7 @@ A coding agent for VS Code that runs against your own LLM server: on your PC, on
 
 ## Features
 Available now:
-- **Servers.** Ollama, LM Studio, llama.cpp, vLLM and other OpenAI-compatible or Anthropic-Messages-compatible servers. Servers on this PC are found automatically, and any other server takes one settings entry. Models that would run in a provider's cloud are hidden and refused.
+- **Servers.** Ollama, LM Studio, llama.cpp, vLLM and other OpenAI-compatible or Anthropic-Messages-compatible servers. Servers on this PC are found automatically, and any other server takes one settings entry. Models that would run in a provider's cloud are refused.
 - **A model per mode.** Several servers can be connected at once, and each mode can use its own model, for example a large model for plans and a fast one for building. The header always shows which server and model answer.
 - **Chat.** A calm chat in light and dark with four modes: Ask, Plan, Build and Diag. Replies stream in and can be stopped at any time. It sits on the right, in the Secondary Side Bar, or on the left (see [The chat on the right or the left](#the-chat-on-the-right-or-the-left)).
 - **Focus.** Drag files and folders onto the Focus view under the chat, or pin them with `@` or with **Add to Chat** in the Explorer or an editor tab. The model gets a tree of each pinned folder and works inside the focus. Anything outside it needs your OK.
@@ -46,7 +46,7 @@ npm install
 npm run package
 ```
 
-Then install `automcode-0.6.0.vsix`: in the Extensions view, click **…** › **Install from VSIX…**, or run `code --install-extension automcode-0.6.0.vsix`. If you have 0.5.0 or earlier, uninstall it first: the extension ID changed to `visualgate.automcode`. [GUIDE.md](GUIDE.md) covers connecting a server, the modes, Manual and Auto, the records and troubleshooting.
+Then install `automcode-0.6.1.vsix`: in the Extensions view, click **…** › **Install from VSIX…**, or run `code --install-extension automcode-0.6.1.vsix`. If you have 0.5.0 or earlier, uninstall it first: the extension ID changed to `visualgate.automcode`. [GUIDE.md](GUIDE.md) covers connecting a server, the modes, Manual and Auto, the records and troubleshooting.
 
 ## The chat on the right or the left
 The chat opens in the **Secondary Side Bar** on the right, so the Explorer keeps its place on the left. The AutomCode icon in the Activity Bar opens it there. The side bar on the left then shows a short note with **Open Chat** and **Move Chat Here**. **Ctrl+Alt+B** (**Cmd+Alt+B** on macOS) shows and hides the Secondary Side Bar, and **AutomCode: Open Chat** brings the chat up from anywhere.

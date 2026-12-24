@@ -47,7 +47,6 @@ export interface ServerStatus {
   /** ollama | lmstudio | llamacpp | openai | anthropic */
   flavor?: string;
   model?: string;
-  /** number of usable (local) models on all connected servers */
   /** cloud models the servers offer that AutomCode refuses */
   blockedCount?: number;
   /** base URLs that were probed (offline state) */

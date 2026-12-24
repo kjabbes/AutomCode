@@ -1,7 +1,7 @@
 import path from 'node:path';
 import * as vscode from 'vscode';
 import { ChatSession } from './chat/session';
-import { samePath } from './context/paths';
+import { folderLabel, samePath } from './context/paths';
 import { walk } from './context/tree';
 import { pruneCheckpoints } from './edits/checkpoints';
 import { ApiKeyStore } from './keys';
@@ -17,7 +17,6 @@ import { FocusTree, NOT_LOCAL } from './ui/focusView';
 import type { Pin } from './ui/protocol';
 import { addServer, clearApiKey, selectModel, ServerCommandDeps, setApiKey } from './ui/serverCommands';
 import { ChatView } from './ui/view';
-
 
 /** The session of the window, so deactivate can write the transcript's last steps. */
 let active: ChatSession | undefined;
@@ -251,6 +250,7 @@ export function activate(context: vscode.ExtensionContext): void {
     }),
     vscode.workspace.onDidGrantWorkspaceTrust(() => {
       session.refreshToolsNotes();
+      void session.estimatePins();
       void session.refreshRecords();
     }),
   );
@@ -312,6 +312,9 @@ function editorHooks(): HostHooks {
 
 type PathItem = vscode.QuickPickItem & { file?: string; skill?: string };
 
+/** The most files and folders the @ picker lists per workspace folder. */
+const MAX_LISTED = 5000;
+
 /** The @ button: pick files and folders of the workspace to pin. */
 async function pickFiles(session: ChatSession): Promise<void> {
   const ws = readWorkspace();
@@ -327,6 +330,17 @@ async function pickFiles(session: ChatSession): Promise<void> {
   qp.canSelectMany = true;
   qp.matchOnDescription = true;
   qp.busy = true;
+  // Esc also ends the search for files, and Enter counts once the list is there
+  const closed = new AbortController();
+  const picked = new Promise<readonly PathItem[]>((resolve) => {
+    qp.onDidAccept(() => {
+      if (!qp.busy) resolve(qp.selectedItems.length > 0 ? qp.selectedItems : qp.activeItems);
+    });
+    qp.onDidHide(() => {
+      closed.abort();
+      resolve([]);
+    });
+  });
   qp.show();
   const pinned = session.pinList;
   const pinnedSkills = session.skillPinNames;
@@ -337,9 +351,13 @@ async function pickFiles(session: ChatSession): Promise<void> {
     iconPath: new vscode.ThemeIcon('book'),
   }));
   for (const root of ws.roots) {
-    const prefix = ws.roots.length > 1 ? `${path.basename(root)}/` : '';
-    if (ws.roots.length > 1) items.push({ label: `${path.basename(root)}/`, description: 'workspace folder', file: root, iconPath: vscode.ThemeIcon.Folder });
-    const result = await walk(root, { maxDepth: 12, maxEntries: 5000, excludes: ws.excludes }).catch(() => undefined);
+    const prefix = ws.roots.length > 1 ? folderLabel(root) : '';
+    if (prefix) items.push({ label: prefix, description: 'workspace folder', file: root, iconPath: vscode.ThemeIcon.Folder });
+    const result = await walk(root, { maxDepth: 12, maxEntries: MAX_LISTED, excludes: ws.excludes, signal: closed.signal }).catch(() => undefined);
+    if (closed.signal.aborted) break;
+    if (result && result.more > 0) {
+      qp.placeholder = `Only the first ${MAX_LISTED.toLocaleString('en-US')} files and folders are listed. For others, use Add to Chat in the Explorer.`;
+    }
     for (const e of result?.entries ?? []) {
       const file = path.join(root, ...e.rel.split('/'));
       items.push({
@@ -350,12 +368,11 @@ async function pickFiles(session: ChatSession): Promise<void> {
       });
     }
   }
-  qp.items = items;
-  qp.busy = false;
-  const chosen = await new Promise<readonly PathItem[]>((resolve) => {
-    qp.onDidAccept(() => resolve(qp.selectedItems.length > 0 ? qp.selectedItems : qp.activeItems));
-    qp.onDidHide(() => resolve([]));
-  });
+  if (!closed.signal.aborted) {
+    qp.items = items;
+    qp.busy = false;
+  }
+  const chosen = await picked;
   qp.dispose();
   for (const item of chosen) if (item.skill) session.pinSkill(item.skill, true);
   const files = chosen.filter((i): i is PathItem & { file: string } => typeof i.file === 'string');
@@ -390,7 +407,7 @@ async function showFocus(session: ChatSession): Promise<void> {
         iconPath: p.kind === 'folder' ? vscode.ThemeIcon.Folder : vscode.ThemeIcon.File,
         file: p.path,
       }))
-    : roots.map((r) => ({ label: `${path.basename(r)}/`, description: 'workspace folder', iconPath: vscode.ThemeIcon.Folder }));
+    : roots.map((r) => ({ label: folderLabel(r), description: 'workspace folder', iconPath: vscode.ThemeIcon.Folder }));
   items.push({ label: '', kind: vscode.QuickPickItemKind.Separator }, { label: '$(add) Pin files or folders…', action: 'pick' });
   if (pins.length) items.push({ label: '$(clear-all) Unpin all', action: 'clear' });
   const pick = await vscode.window.showQuickPick(items, {

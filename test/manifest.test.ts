@@ -26,8 +26,8 @@ test('the default command lists in package.json match the code', () => {
 });
 
 test('settings that could widen access are machine-scoped, so a workspace cannot set them', () => {
-  // transcripts.folder too: a workspace must not send transcripts somewhere else
-  for (const key of ['servers', 'server.url', 'server.apiStyle', 'network.allowedHosts', 'auto.scope', 'auto.safeCommands', 'auto.deniedCommands', 'exec.shell', 'transcripts.folder']) {
+  // the two folders too: a workspace must not send transcripts somewhere else, nor bring its own skills
+  for (const key of ['servers', 'server.url', 'server.apiStyle', 'network.allowedHosts', 'auto.scope', 'auto.safeCommands', 'auto.deniedCommands', 'exec.shell', 'transcripts.folder', 'skills.folder']) {
     assert.equal(props[`automcode.${key}`]?.scope, 'machine', key);
   }
 });
@@ -228,6 +228,27 @@ test('Esc stops a reply with one message, and in the slash menu it only closes t
   assert.equal(composer.match(/actions\.onStop\(\)/g)?.length, 1);
   // the menu keeps its Esc from reaching main.ts
   assert.match(composer, /case 'Escape':\s*ev\.stopPropagation\(\);/);
+});
+
+test('ARCHITECTURE.md shows the design tokens as they are in tokens.css', () => {
+  /** token → value, per selector; a comment or the spaces around a value don't count */
+  const read = (css: string): Map<string, string> => {
+    const out = new Map<string, string>();
+    for (const [, selector, body] of css.replace(/\/\*[\s\S]*?\*\//g, '').matchAll(/([^{}]+)\{([^}]*)\}/g)) {
+      for (const [, name, value] of body.matchAll(/(--[\w-]+)\s*:\s*([^;]+);/g)) out.set(`${selector.trim().replace(/\s+/g, ' ')} ${name}`, value.trim().replace(/\s+/g, ' '));
+    }
+    return out;
+  };
+  const real = read(readFileSync('webview/styles/tokens.css', 'utf8'));
+  const shown = read(/```css\n([\s\S]*?)```/.exec(readFileSync('ARCHITECTURE.md', 'utf8'))?.[1] ?? '');
+  assert.ok(shown.size > 60, `only ${shown.size} tokens found`);
+  for (const [token, value] of shown) assert.equal(value, real.get(token), token);
+});
+
+test('the "@" that opened the picker goes once something is picked, a skill as well as a file', () => {
+  const composer = readFileSync('webview/components/composer.ts', 'utf8');
+  assert.match(composer, /setPins\(pins: Pin\[\]\): void \{\s*if \(pins\.length > this\.pinCount\) this\.dropPendingAt\(\);/);
+  assert.match(composer, /setSkillPins\(names: string\[\]\): void \{\s*if \(names\.length > this\.skillChips\.childElementCount\) this\.dropPendingAt\(\);/);
 });
 
 test('the welcome offers the last transcript in every state: with the quick actions, or in a row of its own', () => {

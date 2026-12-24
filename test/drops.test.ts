@@ -141,4 +141,7 @@ test('Focus view labels: relative paths, folder names for workspace folders, ful
   assert.equal(pinLabel(path.join(web, 'src'), 'folder', [app, web]), 'web/src/');
   const elsewhere = path.resolve('/notes/todo.md');
   assert.equal(pinLabel(elsewhere, 'file', [app]), elsewhere);
+  // a whole drive as the workspace folder has no name of its own
+  const drive = path.parse(app).root;
+  assert.equal(pinLabel(drive, 'folder', [drive]), drive);
 });

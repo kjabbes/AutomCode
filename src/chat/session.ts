@@ -11,7 +11,7 @@ import type { LoadedLink } from '../link/classify';
 import { linksIn, MAX_LINKS_PER_MESSAGE } from '../link/read';
 import { pagePromptText } from '../page/page';
 import { compactionCut, SUMMARY_SYSTEM, summaryInput, summaryMessage } from '../context/compact';
-import { displayPath, Focus, isInside, pinLabel, samePath } from '../context/paths';
+import { displayPath, Focus, folderLabel, isInside, pinLabel, samePath } from '../context/paths';
 import { promptChars, TokenMeter } from '../context/tokens';
 import { isBinaryBuffer, renderTree, walk } from '../context/tree';
 import { CheckpointStore } from '../edits/checkpoints';
@@ -24,7 +24,7 @@ import { isSensitiveFile, maskSecrets } from '../secrets/filter';
 import { findTools, hostBlock } from '../host/profile';
 import { activeBlock, catalogText, hasBlock, parseRoute, parseSkill, routerMessages, scanSkills, SkillMeta } from '../skills/skills';
 import { stripThinking, visibleText } from '../shared/think';
-import { Decision, executeTool, HostHooks, ToolEnv, ToolOutcome, toolTitle } from '../tools/execute';
+import { Decision, executeTool, HostHooks, MAX_FILE_BYTES, ToolEnv, ToolOutcome, toolTitle } from '../tools/execute';
 import { conversationText, HANDOFF_SYSTEM, renderHandoff } from '../transcript/handoff';
 import { handoffDir, prepareRoot, RecordRoot, recordRoot, transcriptsDir } from '../transcript/location';
 import { renderTranscript, SessionRecord } from '../transcript/record';
@@ -83,7 +83,6 @@ export interface WorkspaceInfo {
   newFileEol: '\n' | '\r\n';
 }
 
-/** What the session tells the UI. */
 /** What only the editor can do for the session, on top of the tools' hooks. */
 export interface SessionHooks extends HostHooks {
   /** opens a transcript or handoff document; a new handoff also offers "Use as Context" */
@@ -163,6 +162,23 @@ function messageOf(e: unknown): string {
 
 const clone = <T>(v: T): T => structuredClone(v);
 
+/** Waits for `work`, but no longer than until Stop. */
+function untilStop(work: Promise<void>, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const stop = (): void => resolve();
+    signal.addEventListener('abort', stop, { once: true });
+    work.then(resolve, reject).finally(() => signal.removeEventListener('abort', stop));
+  });
+}
+
+/** What a server's answers taught about a model it has loaded. */
+interface Load {
+  /** the context size asked for when this was learned; it says nothing about another size */
+  requested: number;
+  contextLength?: number;
+  notes: string[];
+}
+
 /**
  * One chat: server connection, model choice, the thread the user sees, the conversation the
  * model sees, tools with their approvals, pins and Undo. Has no VS Code dependency, so tests
@@ -177,10 +193,13 @@ export class ChatSession {
   private source: 'servers' | 'url' | 'discover' = 'discover';
   private probed: string[] = [];
   private configProblems: string[] = [];
-  /** route notes already shown in this chat; cleared when the routes change */
+  /** route notes already shown in this chat; one that no longer applies is forgotten */
   private readonly shownNotes = new Set<string>();
   private controller?: AbortController;
+  /** turns that New chat cut off: what is left of them must not reach the new chat */
+  private readonly abandoned = new WeakSet<AbortSignal>();
   private discoverySeq = 0;
+  private routeSeq = 0;
   /** the running search, so a message sent meanwhile waits for it */
   private searching?: Promise<void>;
   /** when the last search finished */
@@ -199,12 +218,17 @@ export class ChatSession {
   private readonly pinnedSkills = new Set<string>();
   /** the skills of the current turn, from the folder in the settings */
   private catalog: SkillMeta[] = [];
-  /** the <local_environment> block, computed once per chat so the system prompt stays the same */
-  private hostText?: string;
+  /** what the chat was last told about the skills folder, and what the log was */
+  private skillsNote?: string;
+  private skillsLog = '';
+  /** the <local_environment> block, computed once per chat and shell so the system prompt stays the same */
+  private hostText?: { shell: string; text: string };
   private readonly pinInfo = new Map<string, { kind: 'file' | 'folder'; tokens?: number }>();
   private readonly pending = new Map<string, { kind: PendingKind; finish(d: Decision): void }>();
   private readonly diffs = new Map<string, { file: string; before: string; after: string }>();
   private readonly checkpointOf = new Map<string, string>();
+  /** rows whose Undo is running */
+  private readonly undoing = new Set<string>();
   private readonly toolSupport = new Map<string, boolean>();
   /** models whose chat template has no system role: their instructions go into the first user message */
   private readonly noSystemRole = new Set<string>();
@@ -222,9 +246,9 @@ export class ChatSession {
   private lastRecords: RecordsInfo = { transcript: false, last: false };
   private readonly meter = new TokenMeter();
   /** the last request to the model, for the context line */
-  private lastPrompt?: { key: string; systemChars: number; toolsChars: number; size: number; memory: boolean };
-  /** what the server reported about a loaded model (Ollama), by model */
-  private readonly loaded = new Map<string, { contextLength?: number; notes: string[] }>();
+  private lastPrompt?: { key: string; systemChars: number; toolsChars: number; size: number; requested: number; memory: boolean };
+  /** what the servers reported about their loaded models, by model */
+  private readonly loaded = new Map<string, Load>();
   /** links read in this chat, by address: API descriptions and web pages */
   private readonly links = new Map<string, LoadedLink>();
   /** hosts the user allowed with "Allow for this chat" */
@@ -259,7 +283,6 @@ export class ChatSession {
   get items(): ThreadItem[] {
     return clone(this._items);
   }
-  /** the default model */
   /** where the servers came from: automcode.servers, automcode.server.url, or loopback discovery */
   get serverSource(): 'servers' | 'url' | 'discover' {
     return this.source;
@@ -294,10 +317,15 @@ export class ChatSession {
 
   /**
    * Connects to the configured servers, or with none configured to every server on the usual
-   * loopback ports, and chooses the model of each mode.
+   * loopback ports, and chooses the model of each mode. What was learned about their models is
+   * learned again: the user may have loaded one with more context, or updated a server.
    */
-  async findServer(): Promise<void> {
-    const run = this.discover();
+  findServer(): Promise<void> {
+    return this.search(true);
+  }
+
+  private async search(relearn: boolean): Promise<void> {
+    const run = this.discover(relearn);
     this.searching = run;
     try {
       await run;
@@ -313,19 +341,26 @@ export class ChatSession {
    * VS Code, or one that came back, is found without "Find server".
    */
   private async reconnectIfNeeded(mode: Mode): Promise<void> {
-    if (this.searching) {
-      await this.searching;
-      return;
-    }
+    if (await this.searchDone()) return;
     const down = this.servers.some((x) => !x.provider);
-    if (!this.routeFor(mode) || (down && Date.now() - this.probedAt > REPROBE_MS)) await this.findServer();
+    if (!this.routeFor(mode) || (down && Date.now() - this.probedAt > REPROBE_MS)) await this.search(false);
   }
 
-  private async discover(): Promise<void> {
+  /** Waits until no search is running, also when a newer one replaces the first. False when none was. */
+  private async searchDone(): Promise<boolean> {
+    if (!this.searching) return false;
+    while (this.searching) await this.searching;
+    return true;
+  }
+
+  private async discover(relearn: boolean): Promise<void> {
     const seq = ++this.discoverySeq;
     this.setStatus({ state: 'searching' });
     const s = this.deps.settings();
-    const keys = await this.deps.apiKeys();
+    const keys = await this.deps.apiKeys().catch((e: unknown) => {
+      this.deps.log(`Couldn't read the stored API keys: ${messageOf(e)}. Looking for servers without them.`);
+      return {} as Record<string, string>;
+    });
     const list = readServers(s);
     let states: ServerState[];
     let probed: string[];
@@ -342,6 +377,13 @@ export class ChatSession {
     }
     if (seq !== this.discoverySeq) return;
 
+    if (relearn) {
+      this.forgetModels();
+    } else {
+      // a server that was down may be a restarted one, so it is learned again too
+      const wasUp = new Set(this.servers.filter((x) => x.provider).map((x) => x.entry.baseUrl));
+      for (const x of states) if (x.provider && !wasUp.has(x.entry.baseUrl)) this.forgetModels(x.entry.baseUrl);
+    }
     this.servers = states;
     this.source = list.source;
     this.probed = probed;
@@ -360,8 +402,22 @@ export class ChatSession {
 
   /** Called when automcode.model or automcode.models changes: chooses the models again. */
   async reroute(): Promise<void> {
+    await this.searchDone(); // it may have read the settings before the change
     if (this._status.state !== 'connected') return;
     await this.applyRoutes(this.discoverySeq);
+  }
+
+  /** Drops what was learned about the models of one server, or of all. */
+  private forgetModels(baseUrl?: string): void {
+    const drop = (known: Map<string, unknown> | Set<string>): void => {
+      for (const key of [...known.keys()]) {
+        if (baseUrl === undefined || key.startsWith(`${baseUrl}/`) || key.startsWith(`${baseUrl}|`)) known.delete(key);
+      }
+    };
+    drop(this.toolSupport);
+    drop(this.noSystemRole);
+    drop(this.loaded);
+    drop(this.checkedContext);
   }
 
   /** Entries that share an address and API are probed once and share the model list. */
@@ -396,6 +452,7 @@ export class ChatSession {
   }
 
   private async applyRoutes(seq: number): Promise<void> {
+    const run = ++this.routeSeq;
     const s = this.deps.settings();
     const plan = planRoutes(this.servers.map(viewOf), s.model, s.models);
     const choices = [plan.default, ...Object.values(plan.modes)].filter((c): c is RouteChoice => c !== undefined);
@@ -403,10 +460,12 @@ export class ChatSession {
       const provider = this.servers[c.index]?.provider;
       if (provider) await this.detectTools(provider, c.model);
     }
-    if (seq !== this.discoverySeq) return;
+    // a newer search or a newer choice counts, however long the servers took to answer
+    if (seq !== this.discoverySeq || run !== this.routeSeq) return;
     this.plan = plan;
-    this.shownNotes.clear();
-    for (const note of new Set(choices.flatMap((c) => (c.note ? [c.note] : [])))) this.deps.log(note);
+    const notes = new Set(choices.flatMap((c) => (c.note ? [c.note] : [])));
+    for (const note of this.shownNotes) if (!notes.has(note)) this.shownNotes.delete(note);
+    for (const note of notes) this.deps.log(note);
     this.setStatus(this.composeStatus());
     this.refreshToolsNotes();
   }
@@ -547,6 +606,11 @@ export class ChatSession {
 
   // ---------- thread ----------
 
+  /** New chat was pressed while this turn ran. */
+  private gone(signal: AbortSignal): boolean {
+    return this.abandoned.has(signal);
+  }
+
   private add(item: ThreadItem): void {
     this._items.push(item);
     this.record?.saw(item.id);
@@ -555,6 +619,8 @@ export class ChatSession {
   }
 
   private update(item: ThreadItem): void {
+    // a step of the chat before this one still ends; the view would show it as a new item
+    if (!this._items.includes(item)) return;
     this.recordFile?.touch();
     this.emit({ type: 'itemUpdate', item: clone(item) });
   }
@@ -579,15 +645,15 @@ export class ChatSession {
   }
 
   /**
-   * The conversation for the model: tool output older than the last 3 user turns shrinks to one
-   * line, neighbouring user messages merge, and it always starts with a user message.
+   * The conversation for the model: tool output from before the user's last 3 requests shrinks to
+   * one line, neighbouring user messages merge, and it always starts with a user message.
    */
   history(): ChatMessage[] {
     const conv = this.conversation;
-    let users = 0;
+    let requests = 0;
     let cut = 0;
     for (let i = conv.length - 1; i >= 0; i--) {
-      if (conv[i].role === 'user' && ++users === 3) {
+      if (conv[i].request && ++requests === 3) {
         cut = i;
         break;
       }
@@ -613,39 +679,40 @@ export class ChatSession {
 
   // ---------- user actions ----------
 
+  /** Nothing here waits before turn() marks the chat as busy, so two messages at once can't both start. */
   async send(text: string, mode: Mode): Promise<void> {
     const content = text.trim();
     if (!content || this.controller) return;
-    if (await this.slashCommand(content)) return;
+    const command = this.slashCommand(content);
+    if (command) return command;
     this.startRecord(content, mode);
     this.add({ kind: 'user', id: randomUUID(), text: content, mode });
     const notes = this.notes.splice(0);
-    this.lastMode = mode;
     this.remember({ role: 'user', content: notes.length ? `${notes.map((n) => `[${n}]`).join('\n')}\n\n${content}` : content, request: true });
     await this.turn(mode);
   }
 
-  private async slashCommand(text: string): Promise<boolean> {
-    const cmd = /^\/(\w+)\s*$/.exec(text)?.[1]?.toLowerCase();
-    if (cmd === 'undo') {
-      await this.undoLast();
-      return true;
+  /** Runs a command; undefined when the text is none, so it goes to the model. */
+  private slashCommand(text: string): Promise<void> | undefined {
+    switch (/^\/(\w+)\s*$/.exec(text)?.[1]?.toLowerCase()) {
+      case 'undo':
+        return this.undoLast();
+      case 'new':
+        this.newChat();
+        return Promise.resolve();
+      case 'compact':
+        return this.compact();
+      case 'handoff':
+        return this.handoffCommand();
+      default:
+        return undefined;
     }
-    if (cmd === 'new') {
-      this.newChat();
-      return true;
-    }
-    if (cmd === 'compact') {
-      await this.compact();
-      return true;
-    }
-    if (cmd === 'handoff') {
-      const result = await this.createHandoff();
-      if (result.file) await this.deps.hooks?.openRecord?.(result.file, 'handoff');
-      else if (result.problem) this.notice(result.problem);
-      return true;
-    }
-    return false;
+  }
+
+  private async handoffCommand(): Promise<void> {
+    const result = await this.createHandoff();
+    if (result.file) await this.deps.hooks?.openRecord?.(result.file, 'handoff');
+    else if (result.problem) this.notice(result.problem);
   }
 
   /** Runs the last request again, replacing a failed or stopped reply. */
@@ -667,7 +734,9 @@ export class ChatSession {
   }
 
   newChat(): void {
+    // Stop answers the open cards while the old chat is still here, so its transcript has the answers
     this.stop();
+    if (this.controller) this.abandoned.add(this.controller.signal);
     for (const [id, p] of this.pending) {
       if (p.kind === 'plan') this.pending.delete(id);
     }
@@ -683,7 +752,17 @@ export class ChatSession {
     this.linkAsked.clear();
     this.checkpoints = new CheckpointStore(this.deps.storageDir);
     this.lastPrompt = undefined;
+    this.shownNotes.clear();
+    this.skillsNote = undefined;
+    this.hostText = undefined;
+    // a model may be loaded with another context by now
+    this.loaded.clear();
+    this.checkedContext.clear();
     this.setAuto(false);
+    if (this.pinnedSkills.size > 0) {
+      this.pinnedSkills.clear();
+      this.emitSkills();
+    }
     this.emit({ type: 'cleared' });
     this.emitContext();
     void this.refreshRecords();
@@ -700,7 +779,7 @@ export class ChatSession {
     if (!p) return false;
     if (!(CHOICES[p.kind] as readonly string[]).includes(choice)) return false;
     if (p.kind === 'question' && !text?.trim()) return false;
-    if (p.kind === 'plan' && this.controller) return false;
+    if (choice === 'build' && this.controller) return false;
     p.finish({ choice, text: text?.trim() });
     return true;
   }
@@ -718,25 +797,31 @@ export class ChatSession {
     }
     const item = this._items.find((i): i is ToolItem => i.id === id && i.kind === 'tool');
     const checkpoint = this.checkpointOf.get(id);
-    if (!item || !checkpoint || item.undo !== 'available') return;
+    // the second click of a double click would find the file "changed", by the first
+    if (!item || !checkpoint || item.undo !== 'available' || this.undoing.has(id)) return;
     const rel = item.path ? displayPath(item.path, this.base()) : 'the file';
+    const { checkpoints, record } = this; // New chat replaces both
+    this.undoing.add(id);
     try {
-      if (await this.checkpoints.changedSince(checkpoint)) {
+      if (await checkpoints.changedSince(checkpoint)) {
         const ok = await this.deps.hooks?.confirm?.(`${rel} changed after this step. Undo anyway? The later changes to it are lost.`, 'Undo anyway');
         if (!ok) return;
       }
-      await this.checkpoints.restore(checkpoint);
+      await checkpoints.restore(checkpoint);
     } catch (e) {
       this.notice(`Couldn't undo the change to ${rel}: ${messageOf(e)}`);
       return;
+    } finally {
+      this.undoing.delete(id);
     }
     item.undo = 'done';
     item.state = 'undone';
-    const n = this.record?.checkpointOf(item.id);
-    this.record?.decision(`Undo: ${item.title}${n ? ` (checkpoint ${n})` : ''}`);
+    const n = record?.checkpointOf(item.id);
+    record?.decision(`Undo: ${item.title}${n ? ` (checkpoint ${n})` : ''}`);
+    this.deps.log(`Undid ${item.title}.`);
+    if (!this._items.includes(item)) return; // the model of a new chat knows nothing of the change
     this.update(item);
     this.notes.push(`The user undid your change to ${rel}; it is back to how it was before that step.`);
-    this.deps.log(`Undid ${item.title}.`);
   }
 
   async undoLast(): Promise<void> {
@@ -762,7 +847,7 @@ export class ChatSession {
     return this.pins.map((p) => {
       const info = this.pinInfo.get(p);
       const kind = info?.kind ?? 'folder';
-      return { path: p, label: kind === 'folder' ? `${path.basename(p)}/` : path.basename(p), kind, tokens: info?.tokens };
+      return { path: p, label: kind === 'folder' ? folderLabel(p) : path.basename(p), kind, tokens: info?.tokens };
     });
   }
 
@@ -784,7 +869,8 @@ export class ChatSession {
       const abs = path.resolve(raw);
       if (this.pins.some((p) => samePath(p, abs))) continue;
       const st = await stat(abs).catch(() => undefined);
-      if (!st) continue;
+      // pinned twice at once: the other call may have come first
+      if (!st || this.pins.some((p) => samePath(p, abs))) continue;
       this.pins.push(abs);
       this.pinInfo.set(abs, { kind: st.isDirectory() ? 'folder' : 'file' });
       added++;
@@ -810,9 +896,10 @@ export class ChatSession {
   }
 
   /** "Add to focus": without pins the focus was every workspace folder, so those become pins first. */
-  private async addToFocus(abs: string): Promise<void> {
+  private async addToFocus(abs: string): Promise<Focus> {
     if (this.pins.length === 0) await this.addPins(this.deps.workspace().roots);
     await this.addPins([abs]);
+    return Focus.create(this.focusRoots());
   }
 
   /** "Use as Context" on a transcript or handoff: the file joins the focus, which only grows, as with Add to focus. */
@@ -820,7 +907,8 @@ export class ChatSession {
     await this.addToFocus(path.resolve(file));
   }
 
-  private async estimatePins(): Promise<void> {
+  /** Sizes the pins that have no size yet: after pinning, and once the workspace is trusted. */
+  async estimatePins(): Promise<void> {
     const ws = this.deps.workspace();
     // the size of a pinned folder is read from its listing and ignore files: not in an untrusted workspace
     if (!ws.trusted) return;
@@ -869,6 +957,11 @@ export class ChatSession {
       } else if (isSensitiveFile(pin)) {
         add(`${rel} (may contain secrets: read it with read_file, and the user decides)`);
       } else {
+        const size = (await stat(pin).catch(() => undefined))?.size ?? 0;
+        if (size > MAX_FILE_BYTES) {
+          add(`${rel} (${Math.round(size / 1048576)} MB: too large to read; search_code and read_file can't open it either)`);
+          continue;
+        }
         const buf = await readFile(pin).catch(() => undefined);
         if (!buf) continue;
         if (isBinaryBuffer(buf)) {
@@ -934,11 +1027,25 @@ export class ChatSession {
     return this.catalog.length > 0 ? names : names.filter((n) => n !== 'read_skill');
   }
 
-  /** The skills in the folder for this turn; none while the switch is off or no folder is set. */
-  private async loadCatalog(): Promise<SkillMeta[]> {
+  /**
+   * The skills in the folder for this turn; none while the switch is off. The log names every folder
+   * that holds no usable skill; the chat says so once when there is nothing to use at all.
+   */
+  private async loadCatalog(signal: AbortSignal): Promise<SkillMeta[]> {
     if (!this.skillsOn) return [];
     const folder = this.deps.settings().skillsFolder;
-    return folder ? (await scanSkills(folder)).skills : [];
+    const { skills, problems } = await scanSkills(folder);
+    if (signal.aborted) return [];
+    const log = problems.length > 0 ? `Not usable as skills in ${folder}: ${problems.join('; ')}` : '';
+    if (log && log !== this.skillsLog) this.deps.log(log);
+    this.skillsLog = log;
+    const more = problems.length > 3 ? `; and ${problems.length - 3} more (see the AutomCode output log)` : '';
+    const reasons = problems.length > 0 ? `: ${problems.slice(0, 3).join('; ')}${more}` : '';
+    const why = folder ? `${folder} has no skill to use${reasons}` : 'automcode.skills.folder is empty';
+    const note = skills.length > 0 ? undefined : `Skills are on, but ${why}.`;
+    if (note && note !== this.skillsNote) this.notice(note);
+    this.skillsNote = note;
+    return skills;
   }
 
   /**
@@ -980,12 +1087,20 @@ export class ChatSession {
     // the new skill texts share a quarter of the context
     const each = Math.floor(size / fresh.length);
     const blocks: string[] = [];
+    const used: string[] = [];
     for (const { skill, source } of fresh) {
-      const parsed = parseSkill(await readFile(path.join(skill.dir, 'SKILL.md'), 'utf8'));
-      blocks.push(activeBlock(skill, 'body' in parsed ? parsed.body : '', source, each));
+      // the file can change or go between the look into the folder and now
+      const text = await readFile(path.join(skill.dir, 'SKILL.md'), 'utf8').catch(() => '');
+      const parsed = parseSkill(text);
+      if (!('body' in parsed)) {
+        this.deps.log(`Left out the skill ${skill.name}: its SKILL.md can't be read any more.`);
+        continue;
+      }
+      blocks.push(activeBlock(skill, parsed.body, source, each));
+      used.push(skill.name);
     }
+    if (signal.aborted || blocks.length === 0) return;
     last.content = `${blocks.join('\n\n')}\n\n${last.content}`;
-    const used = fresh.map((p) => p.skill.name);
     this.notice(`Skills for this message: ${used.join(', ')}`);
   }
 
@@ -993,8 +1108,9 @@ export class ChatSession {
     // focus, AUTOMCODE.md and links share one budget: a quarter of the context at 4 characters per token, at most 64,000
     let room = Math.min(64_000, this.contextSizeOf(route));
     const ctx: PromptContext = { mode, format, tools: this.toolsOf(mode) };
-    this.hostText ??= hostBlock(this.deps.settings().shell, findTools());
-    ctx.host = this.hostText;
+    const { shell } = this.deps.settings();
+    if (this.hostText?.shell !== shell) this.hostText = { shell, text: hostBlock(shell, findTools()) };
+    ctx.host = this.hostText.text;
     // a tenth of the context for the catalog
     ctx.skills = catalogText(this.catalog, Math.floor(this.contextSizeOf(route) * 0.4), format !== 'none');
     if (format === 'none') {
@@ -1059,48 +1175,29 @@ export class ChatSession {
 
   private async turn(mode: Mode): Promise<void> {
     const controller = new AbortController();
+    const { signal } = controller;
+    const transcript = this.recordFile; // after New chat, this is another one
+    const start = this._items.length;
     this.controller = controller;
+    this.lastMode = mode;
     this.turnCache = undefined;
     this.emit({ type: 'busy', busy: true });
     let route: Route | undefined;
     try {
-      await this.reconnectIfNeeded(mode);
-      this.catalog = await this.loadCatalog();
-      const picked = this.routeFor(mode);
-      route = picked;
-      await this.readLinks(mode, controller.signal);
-      if (!picked) {
-        const item: AssistantItem = { kind: 'assistant', id: randomUUID(), text: '', status: 'error', mode, error: this.noRouteProblem() };
-        this.add(item);
-        return;
-      }
-      if (picked.note && !this.shownNotes.has(picked.note)) {
-        this.shownNotes.add(picked.note);
-        this.notice(picked.note);
-      }
-      await this.activateSkills(picked, controller.signal);
-      const s = this.deps.settings();
-      const host: TurnHost = {
-        mode,
-        signal: controller.signal,
-        maxIterations: s.maxIterations,
-        toolsOn: () => this.toolFormat(picked) !== 'none',
-        callModel: () => this.callModel(mode, picked, controller.signal),
-        runTool: (call) => this.runTool(call, mode, controller.signal),
-        remember: (m) => this.remember(m),
-        pause: (text) => this.pause(text, controller.signal),
-        planCard: () => this.planCard(),
-      };
-      await runTurn(host);
+      route = await this.answer(mode, signal);
     } catch (e) {
       this.deps.log(`The turn failed: ${messageOf(e)}`);
-      this.record?.problem(`Something went wrong: ${messageOf(e)}`);
-      this.notice(`Something went wrong: ${messageOf(e)}`);
+      if (!this.gone(signal)) {
+        this.record?.problem(`Something went wrong: ${messageOf(e)}`);
+        this.notice(`Something went wrong: ${messageOf(e)}`);
+      }
     } finally {
+      if (signal.aborted && !this.gone(signal)) this.sayStopped(mode, start);
       if (this.controller === controller) this.controller = undefined;
       this.emit({ type: 'busy', busy: false });
     }
-    await this.recordFile?.flush();
+    if (this.gone(signal)) transcript?.touch(); // how the last step ended
+    await transcript?.flush();
     // also after a refused reply: LM Studio loads the model first, maybe with less context than the prompt needs
     if (route && !this.lostServer) void this.checkContext(route);
     // the header should say so now, not at the next message
@@ -1108,6 +1205,49 @@ export class ChatSession {
       this.lostServer = false;
       void this.findServer();
     }
+  }
+
+  /** The turn's work: finds the model, reads links, adds skills, then runs the agent loop. Returns the model used. */
+  private async answer(mode: Mode, signal: AbortSignal): Promise<Route | undefined> {
+    await untilStop(this.reconnectIfNeeded(mode), signal);
+    if (signal.aborted) return undefined;
+    this.catalog = await this.loadCatalog(signal);
+    const route = this.routeFor(mode);
+    if (signal.aborted) return route;
+    if (!route) {
+      this.add({ kind: 'assistant', id: randomUUID(), text: '', status: 'error', mode, error: this.noRouteProblem() });
+      return undefined;
+    }
+    this.recordRoute(route);
+    await this.readLinks(mode, signal);
+    if (signal.aborted) return route;
+    if (route.note && !this.shownNotes.has(route.note)) {
+      this.shownNotes.add(route.note);
+      this.notice(route.note);
+    }
+    await this.activateSkills(route, signal);
+    const host: TurnHost = {
+      mode,
+      signal,
+      maxIterations: this.deps.settings().maxIterations,
+      toolsOn: () => this.toolFormat(route) !== 'none',
+      callModel: () => this.callModel(mode, route, signal),
+      runTool: (call) => this.runTool(call, mode, signal),
+      remember: (m) => {
+        if (!this.gone(signal)) this.remember(m);
+      },
+      pause: (text) => this.pause(text, signal),
+      planCard: () => this.planCard(),
+    };
+    await runTurn(host);
+    return route;
+  }
+
+  /** Stop between two steps shows nothing by itself, so the chat says that the turn ended there. */
+  private sayStopped(mode: Mode, start: number): void {
+    const last = this._items.length > start ? this._items[this._items.length - 1] : undefined;
+    const shown = last?.kind === 'card' || (last?.kind === 'tool' && last.state === 'stopped') || (last?.kind === 'assistant' && last.status !== 'done');
+    if (!shown) this.add({ kind: 'assistant', id: randomUUID(), text: '', status: 'stopped', mode });
   }
 
   /** Why a turn has no model, after looking again: what was probed, and what to do. */
@@ -1141,8 +1281,14 @@ export class ChatSession {
   private contextSizeOf(route: Route): number {
     const reported = route.server.models.find((m) => m.id === route.model)?.contextLength;
     const size = route.server.entry.contextWindow ?? reported ?? this.deps.settings().contextWindow;
-    const loaded = this.loaded.get(this.toolKey(route.provider, route.model))?.contextLength;
+    const loaded = this.loadOf(route)?.contextLength;
     return loaded && loaded < size ? loaded : size;
+  }
+
+  /** What was learned about the loaded model, unless another context size is requested by now. */
+  private loadOf(route: Route): Load | undefined {
+    const load = this.loaded.get(this.toolKey(route.provider, route.model));
+    return load?.requested === this.contextWindowOf(route) ? load : undefined;
   }
 
   private uniqueCallId(id: string): string {
@@ -1167,7 +1313,14 @@ export class ChatSession {
     const messages = format === 'native' ? history : toTextConversation(history);
     const key = this.toolKey(provider, model);
     const chars = promptChars(system, messages, tools);
-    this.lastPrompt = { key, systemChars: system.length, toolsChars: tools ? JSON.stringify(tools).length : 0, size: this.contextSizeOf(route), memory: Boolean(this.turnCache?.memory) };
+    this.lastPrompt = {
+      key,
+      systemChars: system.length,
+      toolsChars: tools ? JSON.stringify(tools).length : 0,
+      size: this.contextSizeOf(route),
+      requested: this.contextWindowOf(route),
+      memory: Boolean(this.turnCache?.memory),
+    };
     const item: AssistantItem = { kind: 'assistant', id: randomUUID(), text: '', status: 'streaming', mode, model, server: route.server.entry.name };
     if (route.routed) item.routed = true;
     this.add(item);
@@ -1196,7 +1349,7 @@ export class ChatSession {
         if (ev.type === 'text') {
           raw += ev.delta;
           item.text = raw;
-          this.emit({ type: 'itemDelta', id: item.id, delta: ev.delta });
+          if (!this.gone(signal)) this.emit({ type: 'itemDelta', id: item.id, delta: ev.delta });
         } else if (ev.type === 'tool_call') {
           calls.push(ev.call);
         } else if (ev.type === 'usage') {
@@ -1218,14 +1371,20 @@ export class ChatSession {
       error = status === 'error' ? messageOf(e) : undefined;
     }
     this.deps.log(`Reply ${status} after ${Date.now() - started} ms${usage}${calls.length ? `, ${calls.length} tool call(s)` : ''}${error ? `: ${error}` : ''}`);
+    if (this.gone(signal)) {
+      // only the old chat's transcript still shows this reply
+      item.status = status;
+      item.error = error;
+      return { status: 'stopped', text: '', calls: [] };
+    }
 
     // the model can't take tool definitions: remember that and ask again without them
-    if (status === 'error' && format === 'native' && mayRetry && isNoToolsError(error)) {
-      this.toolSupport.set(this.toolKey(provider, model), false);
+    if (status === 'error' && format === 'native' && isNoToolsError(error)) {
+      this.toolSupport.set(key, false);
       this.deps.log(`${model} doesn't support native tools; using the text tool format.`);
       this.remove(item.id);
       this.refreshToolsNotes();
-      return this.callModel(mode, route, signal, false);
+      return this.callModel(mode, route, signal, mayRetry);
     }
     // a chat template without a system role: from now on the instructions go into the first user message
     if (status === 'error' && isNoSystemRoleError(error) && !this.noSystemRole.has(key)) {
@@ -1240,8 +1399,7 @@ export class ChatSession {
       const size = this.contextSizeOf(route);
       const limit = overflow.limit && overflow.limit < size ? overflow.limit : Math.floor(size * 0.75);
       const why = `${model} refused a prompt as too long for its context, so AutomCode counts with ${limit.toLocaleString('en-US')} tokens.`;
-      const seen = this.loaded.get(key);
-      this.loaded.set(key, { contextLength: limit, notes: [...(seen?.notes ?? []), why] });
+      this.loaded.set(key, { requested: this.contextWindowOf(route), contextLength: limit, notes: [...(this.loadOf(route)?.notes ?? []), why] });
       this.deps.log(why);
       this.remove(item.id);
       this.turnCache = undefined; // the pins and AUTOMCODE.md get the smaller budget too
@@ -1292,6 +1450,7 @@ export class ChatSession {
     }
     const { title, path: file } = toolTitle(v.call, this.base());
     const item: ToolItem = { kind: 'tool', id: randomUUID(), tool: v.call.name, title, state: 'running', path: file };
+    const record = this.record; // after New chat, the step still belongs to the old transcript
     this.add(item);
     let outcome: ToolOutcome;
     try {
@@ -1306,8 +1465,8 @@ export class ChatSession {
     item.approval = undefined;
     if (outcome.checkpoint) {
       item.undo = 'available';
-      this.checkpointOf.set(item.id, outcome.checkpoint);
-      this.record?.applied(item.id);
+      if (!this.gone(signal)) this.checkpointOf.set(item.id, outcome.checkpoint);
+      record?.applied(item.id);
     }
     this.update(item);
     // results are masked already, so cutting one to the budget can't leave half a secret
@@ -1385,9 +1544,9 @@ export class ChatSession {
   }
 
   private pause(text: string, signal: AbortSignal): Promise<'continue' | 'stop'> {
+    if (signal.aborted) return Promise.resolve('stop');
     const card: CardItem = { kind: 'card', id: randomUUID(), card: 'pause', text, state: 'open' };
     this.add(card);
-    if (signal.aborted) return Promise.resolve('stop');
     return new Promise((resolve) => {
       const finish = (d: Decision): void => {
         this.pending.delete(card.id);
@@ -1404,8 +1563,18 @@ export class ChatSession {
     });
   }
 
-  /** "Build this plan" switches to Build and asks the model to carry out the plan above. */
+  /**
+   * "Build this plan" switches to Build and asks the model to carry out the plan above. That is the
+   * latest plan, so a new one closes the card of the plan before it.
+   */
   private planCard(): void {
+    for (const old of this._items) {
+      if (old.kind !== 'card' || old.card !== 'plan' || old.state !== 'open') continue;
+      this.pending.delete(old.id);
+      old.state = 'closed';
+      old.choice = 'keep';
+      this.update(old);
+    }
     const card: CardItem = { kind: 'card', id: randomUUID(), card: 'plan', state: 'open' };
     this.add(card);
     this.pending.set(card.id, {
@@ -1428,19 +1597,20 @@ export class ChatSession {
   private async checkContext(route: Route): Promise<void> {
     const { provider, model } = route;
     const key = this.toolKey(provider, model);
-    if (!provider.loadedInfo || this.checkedContext.has(key)) return;
-    this.checkedContext.add(key);
     const requested = this.contextWindowOf(route);
+    const check = `${key}|${requested}`; // a changed setting can load the model with another size
+    if (!provider.loadedInfo || this.checkedContext.has(check)) return;
+    this.checkedContext.add(check);
     try {
       const info = await provider.loadedInfo(model, AbortSignal.timeout(3000));
       if (!info) {
         // not loaded (yet): look again after the next reply
-        this.checkedContext.delete(key);
+        this.checkedContext.delete(check);
         return;
       }
       // a size learned from a refusal stays, if it is smaller
-      const before = this.loaded.get(key);
-      const seen = { contextLength: before?.contextLength, notes: [...(before?.notes ?? [])] };
+      const before = this.loadOf(route);
+      const seen: Load = { requested, contextLength: before?.contextLength, notes: [...(before?.notes ?? [])] };
       const n = (v: number): string => v.toLocaleString('en-US');
       if (info.contextLength && info.contextLength < requested) {
         seen.contextLength = Math.min(info.contextLength, seen.contextLength ?? info.contextLength);
@@ -1466,12 +1636,13 @@ export class ChatSession {
   private contextInfo(): ContextInfo | undefined {
     const p = this.lastPrompt;
     if (!p || this.conversation.length === 0) return undefined;
+    const load = this.loaded.get(p.key);
     return {
       used: this.meter.tokens(p.key, p.systemChars + p.toolsChars + promptChars('', this.history())),
       size: p.size,
       estimated: !this.meter.calibrated(p.key),
       memory: p.memory,
-      notes: [...(this.loaded.get(p.key)?.notes ?? [])],
+      notes: load?.requested === p.requested ? [...load.notes] : [],
       canCompact: compactionCut(this.conversation) > 0,
     };
   }
@@ -1592,7 +1763,7 @@ export class ChatSession {
       summary = maskSecrets(await this.complete(route, SUMMARY_SYSTEM, `The conversation so far:\n\n${summaryInput(older, budget)}`, signal)).text;
     } catch (e) {
       if (signal.aborted) {
-        this.notice('Stopped the compaction. The context is as it was.');
+        if (!this.gone(signal)) this.notice('Stopped the compaction. The context is as it was.');
         return 'failed';
       }
       const why = `Couldn't compact the context: ${messageOf(e)}`;
@@ -1643,7 +1814,7 @@ export class ChatSession {
       slug: slugify(first),
       focus: this.focusLabel(),
       model: route?.model ?? 'none',
-      endpoint: route ? this.endpointLabel(route.server) : 'not connected',
+      endpoint: route ? this.endpointLabel(route.server) : NOT_CONNECTED,
       mode,
     });
     const items = this._items; // this chat's items: a new chat gets a new array
@@ -1663,6 +1834,14 @@ export class ChatSession {
       if (file) this.deps.log(`Transcript: ${file}`);
       return this.refreshRecords();
     });
+  }
+
+  /** A chat that started without a server gets its model into the transcript's header once one answers. */
+  private recordRoute(route: Route): void {
+    const meta = this.record?.meta;
+    if (meta?.endpoint !== NOT_CONNECTED) return;
+    meta.model = route.model;
+    meta.endpoint = this.endpointLabel(route.server);
   }
 
   /** Writes what is left and forgets the chat's transcript; it becomes the last one. */
@@ -1777,6 +1956,9 @@ const shortResult = (summary: string): string => `[${summary} · output removed 
 
 /** With a server down, a message looks for it again at most this often (ms), so typing doesn't wait on a probe each time. */
 const REPROBE_MS = 30_000;
+
+/** The endpoint in a transcript whose chat started without a server. */
+const NOT_CONNECTED = 'not connected';
 
 function tokensLabel(n: number): string {
   return n < 1000 ? String(n) : n < 10_000 ? `${(n / 1000).toFixed(1)}k` : `${Math.round(n / 1000)}k`;

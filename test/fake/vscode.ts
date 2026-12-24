@@ -1,0 +1,282 @@
+/**
+ * Stands in for the vscode module in the tests: esbuild.mjs points `import 'vscode'` here. It has
+ * only what AutomCode uses. Settings come from package.json's defaults, then `config`; the answers
+ * to pickers, inputs and messages come from `ui`.
+ */
+import { readFileSync } from 'node:fs';
+import { stat } from 'node:fs/promises';
+import path from 'node:path';
+import { pathToFileURL, fileURLToPath } from 'node:url';
+
+type Listener<T> = (e: T) => unknown;
+
+export class Disposable {
+  constructor(private readonly undo: () => void = () => undefined) {}
+  static from(...parts: { dispose(): unknown }[]): Disposable {
+    return new Disposable(() => parts.forEach((p) => p.dispose()));
+  }
+  dispose(): void {
+    this.undo();
+  }
+}
+
+export class EventEmitter<T> {
+  private readonly listeners = new Set<Listener<T>>();
+  readonly event = (listener: Listener<T>): Disposable => {
+    this.listeners.add(listener);
+    return new Disposable(() => void this.listeners.delete(listener));
+  };
+  fire(e: T): void {
+    for (const l of [...this.listeners]) l(e);
+  }
+  dispose(): void {
+    this.listeners.clear();
+  }
+}
+
+export class Uri {
+  private constructor(
+    readonly scheme: string,
+    readonly path: string,
+    readonly query: string,
+  ) {}
+  static file(p: string): Uri {
+    return new Uri('file', pathToFileURL(p).pathname, '');
+  }
+  static from(o: { scheme: string; path?: string; query?: string }): Uri {
+    return new Uri(o.scheme, o.path ?? '', o.query ?? '');
+  }
+  static parse(s: string): Uri {
+    const u = new URL(s);
+    return new Uri(u.protocol.slice(0, -1), u.pathname, u.search.slice(1));
+  }
+  static joinPath(base: Uri, ...parts: string[]): Uri {
+    return new Uri(base.scheme, path.posix.join(base.path, ...parts), base.query);
+  }
+  get fsPath(): string {
+    return this.scheme === 'file' ? fileURLToPath(`file://${this.path}`) : this.path;
+  }
+  toString(): string {
+    return `${this.scheme}:${this.path}${this.query ? `?${this.query}` : ''}`;
+  }
+}
+
+export const ConfigurationTarget = { Global: 1, Workspace: 2, WorkspaceFolder: 3 } as const;
+export const QuickPickItemKind = { Separator: -1, Default: 0 } as const;
+export const ProgressLocation = { SourceControl: 1, Window: 10, Notification: 15 } as const;
+export const DiagnosticSeverity = { Error: 0, Warning: 1, Information: 2, Hint: 3 } as const;
+export const FileType = { Unknown: 0, File: 1, Directory: 2, SymbolicLink: 64 } as const;
+export const TreeItemCollapsibleState = { None: 0, Collapsed: 1, Expanded: 2 } as const;
+
+export class ThemeIcon {
+  static readonly File = new ThemeIcon('file');
+  static readonly Folder = new ThemeIcon('folder');
+  constructor(readonly id: string) {}
+}
+export class TreeItem {
+  constructor(
+    readonly label: string,
+    readonly collapsibleState: number,
+  ) {}
+}
+export class TabInputTextDiff {
+  constructor(
+    readonly original: Uri,
+    readonly modified: Uri,
+  ) {}
+}
+
+// ---------- settings ----------
+
+type Settings = Record<string, unknown>;
+const contributed = (JSON.parse(readFileSync('package.json', 'utf8')) as { contributes: { configuration: { properties: Record<string, { default?: unknown }> } } }).contributes.configuration.properties;
+
+/** The user's and the workspace's settings by full name, e.g. 'automcode.model'. */
+export const config: { user: Settings; workspace: Settings } = { user: {}, workspace: {} };
+
+const isObject = (v: unknown): v is Settings => typeof v === 'object' && v !== null && !Array.isArray(v);
+
+function getConfiguration(section: string) {
+  const at = (key: string): string => `${section}.${key}`;
+  const inspect = (key: string) => ({
+    key: at(key),
+    defaultValue: contributed[at(key)]?.default,
+    globalValue: config.user[at(key)],
+    workspaceValue: config.workspace[at(key)],
+  });
+  return {
+    inspect,
+    // a workspace value wins; objects are merged, as VS Code does
+    get(key: string, fallback?: unknown): unknown {
+      const { defaultValue, globalValue, workspaceValue } = inspect(key);
+      const set = [defaultValue, globalValue, workspaceValue].filter((v) => v !== undefined);
+      if (set.length === 0) return fallback;
+      return set.every(isObject) ? Object.assign({}, ...set) : set[set.length - 1];
+    },
+    async update(key: string, value: unknown, target: number): Promise<void> {
+      const store = target === ConfigurationTarget.Workspace ? config.workspace : config.user;
+      if (value === undefined) delete store[at(key)];
+      else store[at(key)] = value;
+      events.configuration.fire({ affectsConfiguration: (s: string) => at(key) === s || at(key).startsWith(`${s}.`) });
+    },
+  };
+}
+
+// ---------- what the user does ----------
+
+type Item = { label: string } & Record<string, unknown>;
+type Options = { title?: string; placeHolder?: string; prompt?: string } & Record<string, unknown>;
+
+/** Answers for the dialogs, and what they showed. Each answer defaults to closing the dialog. */
+export const ui = {
+  pick: (_items: Item[], _options: Options): Item | undefined => undefined,
+  input: (_options: Options): string | undefined => undefined,
+  /** the button pressed on a message */
+  button: (_message: string, _buttons: string[]): string | undefined => undefined,
+  folder: undefined as string | undefined,
+  messages: [] as string[],
+  /** commands the extension ran, with their arguments */
+  ran: [] as unknown[][],
+};
+
+export const events = {
+  configuration: new EventEmitter<{ affectsConfiguration(section: string): boolean }>(),
+  folders: new EventEmitter<void>(),
+  trusted: new EventEmitter<void>(),
+  diagnostics: new EventEmitter<{ uris: Uri[] }>(),
+};
+
+/** Everything back to a fresh window with one trusted folder, or none. */
+export function reset(folder?: string): void {
+  config.user = {};
+  config.workspace = {};
+  ui.pick = () => undefined;
+  ui.input = () => undefined;
+  ui.button = () => undefined;
+  ui.folder = undefined;
+  ui.messages = [];
+  ui.ran = [];
+  workspace.workspaceFolders = folder ? [{ uri: Uri.file(folder), name: path.basename(folder), index: 0 }] : undefined;
+  workspace.isTrusted = true;
+  quickPicks.length = 0;
+  registered.clear();
+}
+
+async function message(text: string, ...rest: unknown[]): Promise<string | undefined> {
+  ui.messages.push(text);
+  return ui.button(text, rest.filter((r): r is string => typeof r === 'string'));
+}
+
+/** A picker made with createQuickPick: the test accepts or hides it. */
+export class QuickPick {
+  title = '';
+  placeholder = '';
+  canSelectMany = false;
+  matchOnDescription = false;
+  busy = false;
+  items: Item[] = [];
+  selectedItems: Item[] = [];
+  activeItems: Item[] = [];
+  shown = false;
+  private readonly accepted = new EventEmitter<void>();
+  private readonly hidden = new EventEmitter<void>();
+  readonly onDidAccept = this.accepted.event;
+  readonly onDidHide = this.hidden.event;
+  show(): void {
+    this.shown = true;
+  }
+  accept(...labels: string[]): void {
+    this.selectedItems = this.items.filter((i) => labels.includes(i.label));
+    this.accepted.fire();
+  }
+  hide(): void {
+    if (!this.shown) return;
+    this.shown = false;
+    this.hidden.fire();
+  }
+  dispose(): void {
+    this.hide();
+  }
+}
+/** the pickers shown so far */
+export const quickPicks: QuickPick[] = [];
+/** the commands the extension registered */
+export const registered = new Map<string, (...args: never[]) => unknown>();
+
+/** A webview view as VS Code hands it over: `receive` is what the page sends, `posted` what it gets. */
+export function webviewView(viewType: string) {
+  const received = new EventEmitter<unknown>();
+  const closed = new EventEmitter<void>();
+  const posted: { type: string }[] = [];
+  const webview = {
+    options: {},
+    html: '',
+    cspSource: 'vscode-resource:',
+    asWebviewUri: (u: Uri) => u,
+    onDidReceiveMessage: received.event,
+    postMessage: async (m: { type: string }) => posted.push(m) > 0,
+  };
+  return { view: { viewType, visible: true, webview, onDidDispose: closed.event }, receive: (m: unknown) => received.fire(m), posted };
+}
+/** the chat views' providers, by view id */
+export const webviews = new Map<string, { resolveWebviewView(view: unknown): void }>();
+
+const treeView = () => ({ visible: false, selection: [], message: undefined, onDidChangeVisibility: new EventEmitter<void>().event, dispose: () => undefined });
+
+export const window = {
+  activeTextEditor: undefined as { document: { uri: Uri } } | undefined,
+  tabGroups: { all: [], close: async () => true },
+  showQuickPick: async (items: Item[], options: Options = {}) => ui.pick(items, options),
+  showInputBox: async (options: Options = {}) => ui.input(options),
+  showInformationMessage: message,
+  showWarningMessage: message,
+  showErrorMessage: message,
+  showOpenDialog: async () => (ui.folder ? [Uri.file(ui.folder)] : undefined),
+  showTextDocument: async (uri: Uri) => void ui.ran.push(['showTextDocument', uri.fsPath]),
+  withProgress: async <T>(_options: unknown, task: () => Promise<T>) => task(),
+  createQuickPick: () => {
+    const qp = new QuickPick();
+    quickPicks.push(qp);
+    return qp;
+  },
+  createOutputChannel: () => ({ info: () => undefined, warn: () => undefined, dispose: () => undefined }),
+  createTreeView: treeView,
+  registerWebviewViewProvider: (id: string, provider: { resolveWebviewView(view: unknown): void }) => {
+    webviews.set(id, provider);
+    return new Disposable(() => void webviews.delete(id));
+  },
+};
+
+export const workspace = {
+  workspaceFolders: undefined as { uri: Uri; name: string; index: number }[] | undefined,
+  isTrusted: true,
+  textDocuments: [] as { uri: Uri; isDirty: boolean; save(): Promise<boolean> }[],
+  getConfiguration,
+  asRelativePath: (p: string | Uri) => path.basename(typeof p === 'string' ? p : p.fsPath),
+  openTextDocument: async (uri: Uri) => ({ uri }),
+  registerTextDocumentContentProvider: () => new Disposable(),
+  onDidChangeConfiguration: events.configuration.event,
+  onDidChangeWorkspaceFolders: events.folders.event,
+  onDidGrantWorkspaceTrust: events.trusted.event,
+  fs: {
+    stat: async (uri: Uri) => ({ type: (await stat(uri.fsPath)).isDirectory() ? FileType.Directory : FileType.File }),
+  },
+};
+
+export const commands = {
+  registerCommand: (id: string, run: (...args: never[]) => unknown) => {
+    registered.set(id, run);
+    return new Disposable(() => void registered.delete(id));
+  },
+  executeCommand: async (id: string, ...args: unknown[]) => void ui.ran.push([id, ...args]),
+};
+
+export const languages = {
+  getDiagnostics: () => [],
+  onDidChangeDiagnostics: events.diagnostics.event,
+};
+
+export const env = {
+  clipboard: { writeText: async (text: string) => void ui.ran.push(['copy', text]) },
+  openExternal: async () => true,
+};

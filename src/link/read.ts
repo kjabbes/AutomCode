@@ -68,7 +68,8 @@ export async function readLink(
       }
       return fail(`The server answered ${res.status}${res.statusText ? ` ${res.statusText}` : ''}.`);
     }
-    const contentType = (res.headers.get('content-type') ?? '').split(';')[0].trim().toLowerCase();
+    const header = res.headers.get('content-type') ?? '';
+    const contentType = header.split(';')[0].trim().toLowerCase();
     const refusal = refuseBinary(contentType);
     if (refusal) {
       await res.body?.cancel().catch(() => undefined);
@@ -81,7 +82,7 @@ export async function readLink(
     }
     const data = await readCapped(res, maxBytes);
     if (!data) return fail(tooLarge);
-    return { ok: true, text: new TextDecoder().decode(data), bytes: data.byteLength, contentType };
+    return { ok: true, text: decodeBody(data, header), bytes: data.byteLength, contentType };
   } catch (e) {
     if (signal.aborted) return { ok: false, error: 'Stopped.', stopped: true };
     if (e instanceof NetworkBlockedError) return fail(e.message);
@@ -90,6 +91,17 @@ export async function readLink(
   } finally {
     clearTimeout(timeout);
     signal.removeEventListener('abort', stop);
+  }
+}
+
+/** The text of a body in the encoding its header names, or an HTML page itself near its start; else UTF-8. */
+function decodeBody(data: Uint8Array, header: string): string {
+  const named = /charset\s*=\s*["']?([\w-]+)/i;
+  const label = named.exec(header)?.[1] ?? /<meta\s[^>]*?charset\s*=\s*["']?([\w-]+)/i.exec(new TextDecoder('latin1').decode(data.subarray(0, 1024)))?.[1];
+  try {
+    return new TextDecoder(label).decode(data);
+  } catch {
+    return new TextDecoder().decode(data);
   }
 }
 
@@ -118,13 +130,35 @@ async function readCapped(res: Response, max: number): Promise<Uint8Array | unde
   return out;
 }
 
+const count = (text: string, char: string): number => text.split(char).length - 1;
+
+/** A link without the punctuation after it. A closing bracket stays when it was opened inside the link: Foo_(bar). */
+function trimLink(raw: string): string {
+  // how many closing brackets were never opened, per kind
+  const extra = new Map(['()', '[]', '{}'].map(([open, close]) => [close, count(raw, close) - count(raw, open)]));
+  let end = raw.length;
+  for (; end > 0; end--) {
+    const last = raw[end - 1];
+    const unopened = extra.get(last);
+    if (unopened === undefined ? !/[.,;:!?]/.test(last) : unopened <= 0) break;
+    if (unopened !== undefined) extra.set(last, unopened - 1);
+  }
+  return raw.slice(0, end);
+}
+
+/** The address a link is read and kept by: without its #part, which only the reader's browser uses. */
+export function pageAddress(link: URL): URL {
+  const page = new URL(link.href);
+  page.hash = '';
+  return page;
+}
+
 /** The http and https links in a text, normalized by the URL class, in the order they appear. */
 export function linksIn(text: string): string[] {
   const seen = new Set<string>();
   for (const m of text.matchAll(/https?:\/\/[^\s<>"'`]+/gi)) {
-    const raw = m[0].replace(/[).,;:!?\]}]+$/, '');
     try {
-      seen.add(new URL(raw).href);
+      seen.add(pageAddress(new URL(trimLink(m[0]))).href);
     } catch {
       // not a link
     }

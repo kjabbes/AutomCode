@@ -48,6 +48,11 @@ test('a LAN host needs an allowlist entry, with a matching port if one is given'
   assert.equal(checkUrl(url, ['192.168.1.20:11434']).ok, true);
   assert.equal(checkUrl(url, ['192.168.1.20:8080']).ok, false);
   assert.equal(checkUrl(url, ['192.168.1.21']).ok, false);
+  // port 80 is the default of http, but an entry that names it means only that port
+  assert.equal(checkUrl(url, ['192.168.1.20:80']).ok, false);
+  assert.equal(checkUrl('http://192.168.1.20/api/tags', ['192.168.1.20:80']).ok, true);
+  assert.equal(checkUrl('http://[fd00::1]:11434/', ['[fd00::1]']).ok, true);
+  assert.equal(checkUrl('http://[fd00::1]:11434/', ['[fd00::1]:80']).ok, false);
 });
 
 test('a public host needs an allowlist entry and https', () => {
@@ -103,6 +108,26 @@ test('a redirect to another host is refused before it can get the key or the pro
   } finally {
     server.close();
     other.close();
+  }
+});
+
+test('a redirect from https to http is refused: the key and the prompt would travel unencrypted', async () => {
+  const real = globalThis.fetch;
+  const sent: string[] = [];
+  const answers: Record<string, string> = { 'https://nas.local/v1/models': 'http://nas.local/v1/models', 'http://nas.local/docs': 'https://nas.local/docs' };
+  globalThis.fetch = (async (url: URL | string) => {
+    sent.push(String(url));
+    const to = answers[String(url)];
+    return to ? new Response(null, { status: 302, headers: { location: to } }) : new Response('ok');
+  }) as typeof fetch;
+  try {
+    const guarded = createGuardedFetch(() => ['nas.local']);
+    await assert.rejects(guarded('https://nas.local/v1/models'), { name: 'NetworkBlockedError', message: /without encryption/ });
+    assert.deepEqual(sent, ['https://nas.local/v1/models']);
+    // the other way round is what a server that switched to https does
+    assert.equal(await (await guarded('http://nas.local/docs')).text(), 'ok');
+  } finally {
+    globalThis.fetch = real;
   }
 });
 

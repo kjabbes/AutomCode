@@ -102,6 +102,27 @@ test('denied commands always ask, wherever they appear', () => {
   assert.equal(classifyCommand('npx tsc --noEmit --watch', listed, { base, inside: (p) => isInside(p, base) }).safe, true);
 });
 
+test('options cannot hide a denied command, also when the user lists the whole program', () => {
+  const listed = { safe: [...DEFAULT_SAFE_COMMANDS, 'git', 'npm', 'git push --dry-run'], denied: DEFAULT_DENIED_COMMANDS };
+  const check = (c: string) => classifyCommand(c, listed, { base, inside: (p) => isInside(p, base) });
+  for (const [c, reason] of [
+    ['git -C . push', /"git push" always asks/],
+    ['git --no-pager push', /"git push"/],
+    ['git -C src checkout -q -- app.ts', /"git checkout --"/],
+    ['git branch -q -D feature', /"git branch -D"/],
+    ['npm --prefix . install left-pad', /"npm install"/],
+    ['git -c core.sshCommand=calc fetch', /git -c can name a program to run/],
+    ['git --exec-path=tools status', /can name a program/],
+  ] as [string, RegExp][]) {
+    assert.match(check(c).reason, reason, c);
+  }
+  assert.match(check(`git ${'-q '.repeat(20_000)}push`).reason, /"git push"/, 'however many options there are');
+  // the word somewhere else is no such command, -c after git's command is an option of that command, and an entry of the user's own still counts
+  for (const c of ['git log --grep push', 'git -C src log', 'git --no-pager log', 'git log -c', 'npm run install-hooks', 'git push --dry-run']) {
+    assert.equal(check(c).safe, true, `${c}: ${check(c).reason}`);
+  }
+});
+
 test('chaining, redirection and expansion always ask', () => {
   for (const c of ['npm test; git push', 'npm test && git push', 'npm test || echo x', 'npm test | Out-File x', 'npm run build > out.txt', 'npm test < in.txt', 'git log $(whoami)', 'git status `whoami`', 'git status @(1,2)', 'git status ${env:PATH}', 'npm test\ngit push']) {
     const v = verdict(c);

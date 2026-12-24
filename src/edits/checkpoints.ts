@@ -21,7 +21,8 @@ const KEEP_DAYS = 14;
 
 const hash = (buf: Buffer | undefined): string => (buf ? createHash('sha256').update(buf).digest('hex') : ABSENT);
 
-async function readIfExists(p: string): Promise<Buffer | undefined> {
+/** A file's bytes, or undefined when there is no such file. Any other problem, such as a locked file, throws. */
+export async function readIfExists(p: string): Promise<Buffer | undefined> {
   try {
     return await readFile(p);
   } catch (e) {

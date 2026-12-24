@@ -4,7 +4,7 @@ import { Appearance } from './protocol';
 
 /**
  * The webview page. The CSP has no connect-src, so the page can't reach any network;
- * scripts need the per-load nonce, styles and images come only from the extension.
+ * scripts need the per-load nonce, styles come only from the extension, and images and fonts are blocked.
  */
 export function renderHtml(webview: vscode.Webview, extensionUri: vscode.Uri, appearance: Appearance): string {
   const nonce = randomBytes(16).toString('hex');

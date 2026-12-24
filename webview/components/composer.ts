@@ -65,7 +65,7 @@ export class Composer {
   private busy = false;
   private ready = false;
   private pinCount = 0;
-  /** where an "@" was typed that opened the picker; removed once something is pinned */
+  /** where an "@" was typed that opened the picker; removed once something is picked */
   private pendingAt = -1;
 
   constructor(private readonly actions: ComposerActions) {
@@ -153,6 +153,7 @@ export class Composer {
 
   /** The skills picked with @: one chip each, with an x to unpin. */
   setSkillPins(names: string[]): void {
+    if (names.length > this.skillChips.childElementCount) this.dropPendingAt();
     this.skillChips.replaceChildren();
     for (const name of names) {
       this.skillChips.append(
@@ -306,7 +307,7 @@ export class Composer {
     return true;
   }
 
-  /** The "@" that opened the picker has done its job once a pin arrives. */
+  /** The "@" that opened the picker has done its job once a pin or a skill arrives. */
   private dropPendingAt(): void {
     const at = this.pendingAt;
     this.pendingAt = -1;

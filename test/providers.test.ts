@@ -552,6 +552,61 @@ test('anthropic: a server that ignored stream: true still gives its whole messag
   });
 });
 
+test('anthropic: a tool call whose block is never closed still arrives', async () => {
+  const body = sse(
+    { type: 'message_start', message: { usage: { input_tokens: 9 } } },
+    { type: 'content_block_start', index: 0, content_block: { type: 'tool_use', id: 'toolu_1', name: 'read_file', input: {} } },
+    { type: 'content_block_delta', index: 0, delta: { type: 'input_json_delta', partial_json: '{"path":"a.ts"}' } },
+    { type: 'message_delta', delta: { stop_reason: 'tool_use' }, usage: { output_tokens: 4 } },
+    { type: 'message_stop' },
+  );
+  await withServer(answer('text/event-stream', body), async (url) => {
+    const { events, last } = await run('anthropic', request('hi', { tools: TOOLS }), undefined, url);
+    assert.deepEqual(callsOf(events), [{ id: 'toolu_1', name: 'read_file', args: { path: 'a.ts' } }]);
+    assert.deepEqual(last, { type: 'done', reason: 'tool_calls' });
+  });
+});
+
+test('anthropic: the prompt tokens a server read from its cache count too', async () => {
+  // input_tokens alone is only the new part, and the context estimate would learn from it
+  const body = sse(
+    { type: 'message_start', message: { usage: { input_tokens: 40, cache_read_input_tokens: 900, cache_creation_input_tokens: 60 } } },
+    { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'Hi.' } },
+    { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 4 } },
+    { type: 'message_stop' },
+  );
+  await withServer(answer('text/event-stream', body), async (url) => {
+    const { events } = await run('anthropic', request('hi'), undefined, url);
+    assert.deepEqual(events.filter((e) => e.type === 'usage'), [{ type: 'usage', input: 1000, output: 4 }]);
+  });
+});
+
+test('an Ollama model list with holes is read as far as it goes', async () => {
+  const listed = async (body: unknown): Promise<string[]> => {
+    let ids: string[] = [];
+    await withServer(answer('application/json', JSON.stringify(body)), async (url) => {
+      ids = (await createProvider({ baseUrl: url, style: 'ollama', flavor: 'ollama' }, net).listModels()).map((m) => m.id);
+    });
+    return ids;
+  };
+  assert.deepEqual(await listed({ models: [null, { name: 'a:1b' }, 5, { model: 'b:1b', details: null }, { name: 7 }] }), ['a:1b', 'b:1b']);
+  assert.deepEqual(await listed({ models: { name: 'a:1b' } }), []);
+  assert.deepEqual(await listed(null), []);
+});
+
+test("a wait that Node's own limit ends is a timeout, not an unreachable server", async () => {
+  for (const code of ['UND_ERR_HEADERS_TIMEOUT', 'UND_ERR_BODY_TIMEOUT']) {
+    const silent = async (): Promise<Response> => {
+      throw new TypeError('fetch failed', { cause: Object.assign(new Error('Headers Timeout Error'), { code }) });
+    };
+    const events: StreamEvent[] = [];
+    for await (const ev of createProvider({ baseUrl: 'http://127.0.0.1:1', style: 'openai', flavor: 'openai' }, silent).chat(request('hi'), new AbortController().signal)) events.push(ev);
+    const last = events.at(-1);
+    assert.equal(last?.type === 'done' && last.code, 'timeout', code);
+    assert.match(last ? messageOf(last) : '', /No reply from 127\.0\.0\.1:1 for 5 minutes/, code);
+  }
+});
+
 test('a JSON error with status 200 is an error, in either shape', async () => {
   const openAiShape = JSON.stringify({ error: { message: 'model is still loading' } });
   const anthropicShape = JSON.stringify({ type: 'error', error: { type: 'overloaded_error', message: 'model is still loading' } });

@@ -14,42 +14,43 @@ export interface HtmlText {
   text: string;
 }
 
-const NAMED: Record<string, string> = {
-  amp: '&',
-  lt: '<',
-  gt: '>',
-  quot: '"',
-  apos: "'",
-  nbsp: ' ',
-  copy: '©',
-  reg: '®',
-  trade: '™',
-  mdash: '—',
-  ndash: '–',
-  hellip: '…',
-  lsquo: '‘',
-  rsquo: '’',
-  ldquo: '“',
-  rdquo: '”',
-  laquo: '«',
-  raquo: '»',
-  middot: '·',
-  bull: '•',
-  times: '×',
-  larr: '←',
-  rarr: '→',
-  euro: '€',
-  pound: '£',
-};
+/** HTML's names for the characters 160 to 255, in order. Their case counts: &Uuml; is Ü, &uuml; is ü. */
+const LATIN1 =
+  'nbsp iexcl cent pound curren yen brvbar sect uml copy ordf laquo not shy reg macr deg plusmn sup2 sup3 acute micro para middot cedil sup1 ordm raquo frac14 frac12 frac34 iquest ' +
+  'Agrave Aacute Acirc Atilde Auml Aring AElig Ccedil Egrave Eacute Ecirc Euml Igrave Iacute Icirc Iuml ETH Ntilde Ograve Oacute Ocirc Otilde Ouml times Oslash Ugrave Uacute Ucirc Uuml Yacute THORN szlig ' +
+  'agrave aacute acirc atilde auml aring aelig ccedil egrave eacute ecirc euml igrave iacute icirc iuml eth ntilde ograve oacute ocirc otilde ouml divide oslash ugrave uacute ucirc uuml yacute thorn yuml';
+
+const NAMED = new Map<string, string>([
+  ...LATIN1.split(' ').map((name, i): [string, string] => [name, String.fromCharCode(160 + i)]),
+  ['nbsp', ' '],
+  ['shy', ''],
+  ['amp', '&'],
+  ['lt', '<'],
+  ['gt', '>'],
+  ['quot', '"'],
+  ['apos', "'"],
+  ['trade', '™'],
+  ['mdash', '—'],
+  ['ndash', '–'],
+  ['hellip', '…'],
+  ['lsquo', '‘'],
+  ['rsquo', '’'],
+  ['ldquo', '“'],
+  ['rdquo', '”'],
+  ['bull', '•'],
+  ['larr', '←'],
+  ['rarr', '→'],
+  ['euro', '€'],
+]);
 
 /** Decodes the character references of a text: &amp; &#39; &#x2014; and the common named ones. */
 export function decodeEntities(s: string): string {
-  return s.replace(/&(#[xX][0-9a-fA-F]+|#\d+|[a-zA-Z]+);/g, (whole, body: string) => {
+  return s.replace(/&(#[xX][0-9a-fA-F]+|#\d+|[a-zA-Z]+\d*);/g, (whole, body: string) => {
     if (body[0] === '#') {
       const code = body[1] === 'x' || body[1] === 'X' ? parseInt(body.slice(2), 16) : parseInt(body.slice(1), 10);
       return Number.isFinite(code) && code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : whole;
     }
-    return NAMED[body.toLowerCase()] ?? whole;
+    return NAMED.get(body) ?? NAMED.get(body.toLowerCase()) ?? whole;
   });
 }
 
@@ -235,7 +236,7 @@ export function htmlToText(input: string, base: string): HtmlText {
       flush();
     } else if (name === 'meta') {
       const key = (attrs.get('name') ?? attrs.get('property') ?? '').toLowerCase();
-      const content = collapse(decodeEntities(attrs.get('content') ?? ''));
+      const content = collapse(attrs.get('content') ?? '');
       if (!content) return;
       if (!description && (key === 'description' || key === 'og:description')) description = content;
       if (!title && key === 'og:title') title = content;

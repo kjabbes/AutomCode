@@ -86,48 +86,50 @@ export class OllamaProvider implements Provider {
   }
 
   async listModels(signal?: AbortSignal): Promise<ModelInfo[]> {
-    const data = await requestJson<{ models?: OllamaTagModel[] }>(this.net, joinUrl(this.endpoint.baseUrl, '/api/tags'), {
+    const data = await requestJson<unknown>(this.net, joinUrl(this.endpoint.baseUrl, '/api/tags'), {
       headers: this.headers(),
       signal,
     });
-    return (data.models ?? [])
-      .filter((m) => m.name ?? m.model)
-      .map((m) => {
-        const id = (m.name ?? m.model) as string;
-        const family = typeof m.details?.family === 'string' ? m.details.family : undefined;
-        const embedding = looksLikeEmbeddingModel(id, family);
-        const info: ModelInfo = {
-          id,
-          remote: isRemoteOllamaModel(m),
-          detail: [embedding ? 'embedding model' : undefined, m.details?.parameter_size, m.details?.quantization_level].filter(Boolean).join(' · ') || undefined,
-        };
-        if (embedding) info.chat = false;
-        return info;
-      });
+    return listOf(objectOf(data)?.models).flatMap((item) => {
+      const m = objectOf(item) as OllamaTagModel | undefined;
+      const id = textOf(m?.name) ?? textOf(m?.model);
+      if (!m || !id) return [];
+      const embedding = looksLikeEmbeddingModel(id, textOf(m.details?.family));
+      const info: ModelInfo = {
+        id,
+        remote: isRemoteOllamaModel(m),
+        detail: [embedding ? 'embedding model' : undefined, m.details?.parameter_size, m.details?.quantization_level].filter(Boolean).join(' · ') || undefined,
+      };
+      if (embedding) info.chat = false;
+      return [info];
+    });
   }
 
   /** /api/show lists a model's capabilities; "tools" means it takes tool definitions. */
   async supportsTools(model: string, signal?: AbortSignal): Promise<boolean | undefined> {
-    const data = await requestJson<{ capabilities?: unknown }>(this.net, joinUrl(this.endpoint.baseUrl, '/api/show'), {
+    const data = await requestJson<unknown>(this.net, joinUrl(this.endpoint.baseUrl, '/api/show'), {
       method: 'POST',
       headers: this.headers(),
       body: { model },
       signal,
     });
-    return Array.isArray(data.capabilities) ? data.capabilities.includes('tools') : undefined;
+    const capabilities = objectOf(data)?.capabilities;
+    return Array.isArray(capabilities) ? capabilities.includes('tools') : undefined;
   }
 
   /** Context size and GPU fit of a loaded model, from /api/ps. */
   async loadedInfo(model: string, signal?: AbortSignal): Promise<{ contextLength?: number; partialOffload: boolean } | undefined> {
-    const data = await requestJson<{ models?: OllamaPsModel[] }>(this.net, joinUrl(this.endpoint.baseUrl, '/api/ps'), {
+    const data = await requestJson<unknown>(this.net, joinUrl(this.endpoint.baseUrl, '/api/ps'), {
       headers: this.headers(),
       signal,
     });
     const named = (name: unknown): boolean => typeof name === 'string' && sameModel(name, model);
-    const m = (data.models ?? []).find((x) => named(x.name) || named(x.model));
+    const m = listOf(objectOf(data)?.models)
+      .map((item) => objectOf(item) as OllamaPsModel | undefined)
+      .find((x) => named(x?.name) || named(x?.model));
     if (!m) return undefined;
     const partialOffload = typeof m.size === 'number' && typeof m.size_vram === 'number' && m.size_vram < m.size;
-    return { contextLength: m.context_length, partialOffload };
+    return { contextLength: countOf(m.context_length), partialOffload };
   }
 
   chat(req: ChatRequest, signal: AbortSignal): AsyncGenerator<StreamEvent> {

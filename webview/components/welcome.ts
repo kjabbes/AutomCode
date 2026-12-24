@@ -117,7 +117,7 @@ export function createWelcome(actions: WelcomeActions) {
     }
     body.append(list);
     if (s.blockedCount) {
-      body.append(h('p', { class: 'hint' }, `${s.blockedCount} cloud model${s.blockedCount > 1 ? 's are' : ' is'} hidden: AutomCode only uses models that run on your server.`));
+      body.append(h('p', { class: 'hint' }, `${s.blockedCount} cloud model${s.blockedCount > 1 ? "s can't" : " can't"} be used: AutomCode only uses models that run on your server.`));
     }
     // other servers that don't work right now
     for (const w of s.warnings ?? []) body.append(h('p', { class: 'hint warn-hint' }, icon('alert'), h('span', null, w)));

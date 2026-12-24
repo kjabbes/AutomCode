@@ -42,6 +42,8 @@ const targets = tests
         format: 'esm',
         platform: 'node',
         target: 'node20',
+        // VS Code provides this module only inside the editor
+        alias: { vscode: './test/fake/vscode.ts' },
         sourcemap: 'inline',
         minify: false,
       },

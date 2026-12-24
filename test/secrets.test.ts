@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { isSensitiveFile, MASK, maskSecrets, maskSecretsKeepingLines } from '../src/secrets/filter';
+import { isSensitiveFile, MASK, maskKeyBlocks, maskSecrets, maskSecretsKeepingLines } from '../src/secrets/filter';
 
 test('files that typically hold secrets are recognized', () => {
   for (const name of ['.env', '.env.local', 'config/.env.production', 'server.pem', 'tls.key', 'cert.pfx', 'id_rsa', 'id_ed25519.pub', 'credentials.json', 'secrets.yaml', '.npmrc', '.netrc', 'vault.kdbx', 'C:\\proj\\.git-credentials']) {
@@ -128,12 +128,138 @@ test('code and prose that only look like secrets stay readable', () => {
   for (const text of readable) assert.equal(masked(text), text, text);
 });
 
+test('a password may hold quotes, brackets, commas, a # or a ;: it is masked whole', () => {
+  const cases: [string, string][] = [
+    // a .env file: all that follows the = is the value
+    ['DB_PASSWORD=p@ss;word1', `DB_PASSWORD=${MASK}`],
+    ['PASSWORD=p@ss;word1', `PASSWORD=${MASK}`],
+    ["PASSWORD=it's-secret", `PASSWORD=${MASK}`],
+    ['DB_PASSWORD=abc#def,ghi(1)', `DB_PASSWORD=${MASK}`],
+    ['DB_PASSWORD=(abc)x!', `DB_PASSWORD=${MASK}`],
+    ['DB_PASSWORD=xY7(k)', `DB_PASSWORD=${MASK}`],
+    ['DB_PASSWORD=$ecret!23', `DB_PASSWORD=${MASK}`],
+    ['API_KEY=a;b;c;d # prod', `API_KEY=${MASK} # prod`],
+    ['.env:1:API_KEY=a;b;c;d', `.env:1:API_KEY=${MASK}`],
+    ['+DB_PASSWORD=p@ss;word1', `+DB_PASSWORD=${MASK}`],
+    ['db.password=ab,cd;ef', `db.password=${MASK}`],
+    ['password=$2b$10$abcdefghijk', `password=${MASK}`],
+    ['password = xY7(k9', `password = ${MASK}`],
+    ['password: p@ss;word1', `password: ${MASK}`],
+    ["password: abc'def123", `password: ${MASK}`],
+    ['API_TOKEN: ab;cd,ef', `API_TOKEN: ${MASK}`],
+    // in quotes, with the other quote or an escaped one inside
+    [`"password": "it's-secret-1"`, `"password": "${MASK}"`],
+    [`{"password": "abc\\"def-ghi", "n": 1}`, `{"password": "${MASK}", "n": 1}`],
+    [`password = "pa'ss1234"`, `password = "${MASK}"`],
+    [`password: 'don\\'t-tell-1',`, `password: '${MASK}',`],
+    [`$password = "C:\\dir\\"`, `$password = "${MASK}"`],
+    // JSON inside a JSON string, as in a log
+    ['{"body": "{\\"password\\": \\"hunter22xy\\"}"}', `{"body": "{\\"password\\": \\"${MASK}\\"}"}`],
+    // connection strings end a value at the ;
+    ['Password=xY(7;Server=db', `Password=${MASK};Server=db`],
+    ['"Password=xY(7;Server=db"', `"Password=${MASK};Server=db"`],
+    ['Server=db;Password=xY(7;Encrypt=true', `Server=db;Password=${MASK};Encrypt=true`],
+    ['user=me password=hunter22, dbname=x', `user=me password=${MASK}`],
+    // KEY=value inside a line
+    ['docker run -e DB_PASSWORD=hunter22 app', `docker run -e DB_PASSWORD=${MASK} app`],
+    ['set "API_KEY=abcd1234"', `set "API_KEY=${MASK}"`],
+    ['Environment=API_TOKEN=abcd1234', `Environment=API_TOKEN=${MASK}`],
+    ['terraform apply -var password=hunter22xy', `terraform apply -var password=${MASK}`],
+    [`write('.env', 'API_KEY=abcd1234\\nDEBUG=true\\n')`, `write('.env', 'API_KEY=${MASK}\\nDEBUG=true\\n')`],
+  ];
+  for (const [text, expected] of cases) assert.equal(masked(text), expected, text);
+  assert.equal(maskSecrets('DB_PASSWORD=p@ss;word1').count, 1);
+  assert.equal(maskSecrets('a\nAPI_KEY=abcd1234\n').count, 1, 'one line is one secret, whichever rule finds it');
+});
+
+test('code that handles a password stays readable: a masked line could not be edited any more', () => {
+  const readable = [
+    'const password = getPassword();',
+    'const password = await hash(input.password);',
+    'const password = req.body.password;',
+    'const password = await prompt({',
+    'this.password = password;',
+    'self.password = password',
+    'self.token = token',
+    'user.password = hashedPassword;',
+    'password = get_password()',
+    'password = request.form["password"]',
+    'password=os.environ["DB_PW"],',
+    'login(password=pw, user=x)',
+    'api_key = api_key',
+    'token = token2;',
+    'if (user.password === password) {',
+    'if (password == null) return;',
+    'string password = args[1];',
+    '$password = Read-Host -AsSecureString',
+    "$password = $_POST['password'];",
+    'password := getPassword()',
+    'password: string | null',
+    'password: Promise<string>',
+    'password: user.password',
+    'password: z.string().min(8),',
+    'password: (v) => v.length > 8,',
+    "apiKey: config.get('key').value",
+    'DB_PASSWORD: config.password,',
+    'DB_PASSWORD = settings.DB_PASSWORD',
+    'SECRET_KEY=config("SECRET_KEY")',
+    'client(url, API_KEY=API_KEY)',
+    'client(url, API_KEY=os.environ["API_KEY"], timeout=5)',
+    'DB_PASSWORD=${DB_PW}',
+    'DB_PASSWORD=$DB_PW',
+    'TOKEN=$(cat token.txt)',
+    'UPDATE users SET password = ?, salt = ? WHERE id = ?',
+    'UPDATE users SET password = :password WHERE id = 1',
+    'WHERE password = @Password AND x = 1',
+    'Password: 8+ characters, one digit',
+    'PWD=/home/me/app',
+  ];
+  for (const text of readable) assert.equal(masked(text), text, text);
+  // a word without any sign of code can be the password
+  for (const text of ['password = supersecret', 'password: supersecret', 'password=hunter22xy', 'DB_PASSWORD=my_password', 'PWD=hunter22']) {
+    assert.match(masked(text), /«masked»$/, text);
+  }
+  assert.equal(masked('password = supersecret; // todo'), `password = ${MASK}; // todo`);
+});
+
 test('a private key in a search keeps its line count: the body lines are masked, the numbering holds', () => {
   const pem = 'x\n-----BEGIN RSA PRIVATE KEY-----\nMIIEvQIBADANBg\nabcd\n-----END RSA PRIVATE KEY-----\ny';
   assert.equal(
     maskSecretsKeepingLines(pem),
     `x\n-----BEGIN RSA PRIVATE KEY-----\n${MASK}\n${MASK}\n-----END RSA PRIVATE KEY-----\ny`,
   );
+});
+
+test('the end of a private key is masked too when its start is missing', () => {
+  // Get-Content key.txt -Tail 4, or the last 64 KB of a long output
+  const tail = 'listening on port 5432\nc2VjcmV0LWtleS1ib2R5LWxpbmUtMQ==\nabcd\n-----END PRIVATE KEY-----\ndone';
+  assert.equal(masked(tail), `listening on port 5432\n${MASK}\n${MASK}\n-----END PRIVATE KEY-----\ndone`);
+  assert.equal(maskSecrets(tail).count, 1, 'one key');
+  assert.equal(maskSecretsKeepingLines(tail), masked(tail));
+  // a hunk of git diff that begins inside the key
+  assert.equal(masked('-c2VjcmV0LWtleS1ib2R5\n+QUJDREVGR0hJSktMTU5P\n -----END RSA PRIVATE KEY-----'), `${MASK}\n${MASK}\n -----END RSA PRIVATE KEY-----`);
+  // a public certificate isn't a secret, and neither is the text above an END line
+  for (const text of ['c2VjcmV0LWtleS1ib2R5\n-----END CERTIFICATE-----', 'The file ends with:\n-----END PRIVATE KEY-----']) assert.equal(masked(text), text);
+});
+
+test('maskKeyBlocks masks only the key blocks of a whole file, line by line', () => {
+  const file = `API_KEY=abcd1234efgh\n-----BEGIN PRIVATE KEY-----\nc2VjcmV0LWtleQ==\nabcd\n-----END PRIVATE KEY-----\n`;
+  assert.equal(maskKeyBlocks(file), `API_KEY=abcd1234efgh\n-----BEGIN PRIVATE KEY-----\n${MASK}\n${MASK}\n-----END PRIVATE KEY-----\n`);
+});
+
+test('a very long line is masked in no time, whatever it holds', () => {
+  // one line of a hostile or generated file must not hang VS Code; these shapes took minutes at this size
+  const parts = ['x-key-', 'X-Key', 'a+b.c-', 'token[1]', 'API_KEY=a #', '-----BEGIN PRIVATE KEY-----', 'c2VjcmV0'];
+  parts.push('password=a;', 'password = a,', 'token:"', `"token": 'a\\`, 'API_KEY=a ', 'password: a|');
+  const lines = parts.map((part): [string, string] => [part, part.repeat(Math.ceil(300_000 / part.length))]);
+  // a value that is one long run of the same mark
+  for (const mark of [',', ' ', ';', '(', '\\', '|', '"']) lines.push([`a run of ${mark}`, `password = a${mark.repeat(300_000)}x`], [`: and a run of ${mark}`, `token: a${mark.repeat(300_000)}x`]);
+  for (const [part, line] of lines) {
+    const from = performance.now();
+    maskSecrets(line);
+    maskSecretsKeepingLines(`${line}\n-----END PRIVATE KEY-----`);
+    assert.ok(performance.now() - from < 5000, `${part}: ${Math.round(performance.now() - from)} ms`);
+  }
 });
 
 test('KEY=value lines after a diff or list marker are masked: git diff, show and log -p run in Auto and Diag', () => {

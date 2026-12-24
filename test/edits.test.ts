@@ -32,11 +32,23 @@ test('line endings and the BOM survive a decode/encode round trip', () => {
   assert.equal(lf.eol, '\n');
 });
 
+test('a file that mixes line endings keeps them on every line that stays', () => {
+  const dec = decodeText(Buffer.from('a\r\nb\nc\r\nd\ne\r\n'));
+  assert.ok(dec.ok);
+  assert.equal(dec.text, 'a\nb\nc\nd\ne\n');
+  assert.equal(encodeText(dec.text, dec).toString(), 'a\r\nb\nc\r\nd\ne\r\n', 'nothing changed');
+  // only the edited line and the new one take the file's usual ending
+  assert.equal(encodeText('a\nb\nC\nnew\nd\ne\n', dec).toString(), 'a\r\nb\nC\r\nnew\r\nd\ne\r\n');
+  assert.equal(encodeText('b\nd', dec).toString(), 'b\nd');
+});
+
 test('only UTF-8 files are edited', () => {
   const utf16 = decodeText(Buffer.from([0xff, 0xfe, 0x61, 0x00]));
   assert.equal(utf16.ok, false);
   const latin1 = decodeText(Buffer.from([0x63, 0x61, 0x66, 0xe9])); // "café" in Latin-1
   assert.equal(latin1.ok, false);
+  // a U+FFFD in the file doesn't hide the byte that isn't UTF-8: writing it back would lose the é
+  assert.equal(decodeText(Buffer.concat([Buffer.from('\uFFFD caf'), Buffer.from([0xe9])])).ok, false);
   assert.equal(decodeText(Buffer.from('caf\u00e9 \uFFFD', 'utf8')).ok, true, 'a real U+FFFD is fine');
 });
 
@@ -232,4 +244,14 @@ test('pruning keeps the 20 newest sessions and nothing older than 14 days', asyn
   assert.equal(left.length, 20);
   assert.equal(left.includes('s0'), false);
   assert.equal(left.includes('s21') || left.includes('s22'), false, 'the oldest beyond 20 go');
+});
+
+test('an edit that misses in a long file is answered at once', () => {
+  const file = Array.from({ length: 20_000 }, (_, i) => `    const value${i} = compute(${i}, 'abc', { deep: true });`).join('\n');
+  const search = Array.from({ length: 200 }, (_, i) => `const other${i} = compute(${i}, 'abc');`).join('\n');
+  const started = performance.now();
+  const r = applyEdits(file, [{ search, replace: 'x' }]);
+  assert.equal(r.ok, false);
+  const ms = performance.now() - started;
+  assert.ok(ms < 1000, `${Math.round(ms)} ms`); // the editor waits for it
 });

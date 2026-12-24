@@ -1,4 +1,5 @@
 import { realpath } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 
@@ -65,6 +66,14 @@ export async function canonical(p: string): Promise<string> {
   }
 }
 
+/** A folder from the settings: an absolute path, or one that starts with ~. Anything else is no folder. */
+export function expandFolder(raw: string): string | undefined {
+  const s = raw.trim();
+  if (!s) return undefined;
+  const expanded = s.replace(/^~(?=$|[\\/])/, os.homedir());
+  return path.isAbsolute(expanded) ? path.resolve(expanded) : undefined;
+}
+
 /** The folders and files AutomCode may work in without asking. */
 export class Focus {
   private constructor(
@@ -87,6 +96,12 @@ export class Focus {
   }
 }
 
+/** A folder by its own name: "src/". A whole drive has none, so it keeps its path: "D:\". */
+export function folderLabel(abs: string): string {
+  const name = path.basename(abs);
+  return name ? `${name}/` : abs;
+}
+
 /**
  * A pin as the Focus view lists it: "src/app.ts", "src/", the folder's name for a workspace folder,
  * "web/src/" with several workspace folders, and the full path outside them.
@@ -94,7 +109,7 @@ export class Focus {
 export function pinLabel(abs: string, kind: 'file' | 'folder', roots: readonly string[]): string {
   const root = roots.find((r) => isInside(abs, r));
   if (!root) return abs;
-  const name = `${path.basename(root)}/`;
+  const name = folderLabel(root);
   const rel = path.relative(root, abs).split(path.sep).join('/');
   if (rel === '') return name;
   return `${roots.length > 1 ? name : ''}${rel}${kind === 'folder' ? '/' : ''}`;

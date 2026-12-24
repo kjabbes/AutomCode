@@ -142,11 +142,22 @@ function startsWith(tokens: string[], entry: string[]): boolean {
   return entry.length > 0 && entry.length <= tokens.length && entry.every((w, i) => sameWord(tokens[i], w));
 }
 
-function containsSequence(tokens: string[], entry: string[]): boolean {
-  for (let i = 0; i + entry.length <= tokens.length; i++) {
-    if (entry.every((w, j) => sameWord(tokens[i + j], w))) return true;
+/**
+ * True when the words of a denied entry follow each other in the command from `at` on. Between two of
+ * them there may be options, each with a value of its own: `git -C . push` is a `git push`.
+ */
+function deniedAt(tokens: string[], at: number, entry: string[]): boolean {
+  if (entry.length === 0) return true;
+  for (let i = at; i < tokens.length; i++) {
+    if (sameWord(tokens[i], entry[0]) && deniedAt(tokens, i + 1, entry.slice(1))) return true;
+    const option = tokens[i].startsWith('-') || (tokens[i - 1] ?? '').startsWith('-');
+    if (!option) return false;
   }
   return false;
+}
+
+function containsDenied(tokens: string[], entry: string[]): boolean {
+  return entry.length > 0 && tokens.some((t, i) => sameWord(t, entry[0]) && deniedAt(tokens, i + 1, entry.slice(1)));
 }
 
 /**
@@ -201,8 +212,15 @@ export function classifyCommand(command: string, policy: CommandPolicy, opts: Pa
   const tokens = tokenize(cmd);
   // git diff --output=x (and the like) writes a file: no command may do that without a card
   if (tokens.some((t) => /^--output(=|$)/.test(t))) return { safe: false, reason: 'Needs your OK: --output writes a file.' };
-  // git -O<file> reads an order file, which can be outside the focus
-  if (/^git$/i.test(tokens[0] ?? '') && tokens.some((t) => /^-O/.test(t))) return { safe: false, reason: 'Needs your OK: -O reads an order file.' };
+  if (/^git$/i.test(tokens[0] ?? '')) {
+    // git -O<file> reads an order file, which can be outside the focus
+    if (tokens.some((t) => /^-O/.test(t))) return { safe: false, reason: 'Needs your OK: -O reads an order file.' };
+    // before git's own command, -c sets its configuration, which can name a program to run
+    let command = 1;
+    while (command < tokens.length && (tokens[command].startsWith('-') || tokens[command - 1].startsWith('-'))) command++;
+    const config = tokens.slice(1, command).find((t) => /^(?:-c$|--config-env|--exec-path)/.test(t));
+    if (config) return { safe: false, reason: `Needs your OK: git ${config} can name a program to run.` };
+  }
   const matched = policy.safe.map(words).filter((e) => startsWith(tokens, e));
   // a version check takes no other argument: `node --version --run script` would run a script
   const allowed = matched.filter((e) => !isVersionCheck(e) || tokens.length === e.length);
@@ -210,8 +228,8 @@ export function classifyCommand(command: string, policy: CommandPolicy, opts: Pa
     return { safe: false, reason: `Needs your OK: "${matched.find(isVersionCheck)?.join(' ')}" takes no other argument.` };
   }
   for (const deny of policy.denied.map(words)) {
-    if (!containsSequence(tokens, deny)) continue;
-    const extended = allowed.some((a) => a.length > deny.length && startsWith(a, deny));
+    if (!containsDenied(tokens, deny)) continue;
+    const extended = allowed.some((a) => a.length > deny.length && containsDenied(a, deny));
     if (!extended) return { safe: false, reason: `Needs your OK: "${deny.join(' ')}" always asks.` };
   }
   if (allowed.length === 0) return { safe: false, reason: `Needs your OK: "${tokens[0]}" isn't on the list of safe commands.` };

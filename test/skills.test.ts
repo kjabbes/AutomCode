@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
@@ -39,17 +39,32 @@ test('the frontmatter gives name, description and compatibility; block scalars a
   assert.equal(parsed.body, '# Body\n');
 });
 
+test('a value may go on over the next lines, quoted or not, as YAML allows', () => {
+  const description = (yaml: string): string | undefined => {
+    const parsed = parseSkill(`---\nname: x\n${yaml}\nlicense: MIT\n---\nBody\n`);
+    assert.ok('fields' in parsed);
+    assert.equal(parsed.fields.license, 'MIT', 'the next key is read again');
+    return parsed.fields.description;
+  };
+  assert.equal(description('description: Works with PDF files:\n  merges them,\n  and splits them.'), 'Works with PDF files: merges them, and splits them.');
+  assert.equal(description('description:\n  Starts on the next line.'), 'Starts on the next line.');
+  assert.equal(description('description: "Quoted: it says \\"merge\\"\n  and goes on."'), 'Quoted: it says "merge" and goes on.');
+  assert.equal(description("description: 'It''s quoted.'"), "It's quoted.");
+  assert.equal(description('description: "Not closed'), '"Not closed');
+});
+
 test('a file without frontmatter is not a skill', () => {
   assert.ok('error' in parseSkill('# just a document\n'));
 });
 
-test('a folder with valid skills lists them sorted; a broken folder is counted, not read', async () => {
+test('a folder with valid skills lists them sorted, and every other folder with the reason why not', async () => {
   const dir = await folder({
     'zeta/SKILL.md': skillText('zeta', 'Last one.'),
     'alpha/SKILL.md': skillText('alpha', 'First one.'),
     'wrong-name/SKILL.md': skillText('other-name', 'Name does not match the folder.'),
     'Bad_Name/SKILL.md': skillText('Bad_Name', 'Not a valid name.'),
     'no-file/notes.txt': 'nothing here',
+    '.git/HEAD': 'a hidden folder is none of ours',
     'loose.md': 'a file in the root is not a skill folder',
   });
   const result = await scanSkills(dir);
@@ -57,13 +72,21 @@ test('a folder with valid skills lists them sorted; a broken folder is counted, 
     result.skills.map((s) => s.name),
     ['alpha', 'zeta'],
   );
-  assert.equal(result.skipped, 3, 'the wrong name, the bad name and the folder without SKILL.md');
+  assert.deepEqual(result.problems.sort(), [
+    'Bad_Name: name "Bad_Name" is not lowercase letters, digits and hyphens (max 64)',
+    'no-file: no SKILL.md',
+    'wrong-name: name "other-name" is not the folder name "wrong-name"',
+  ]);
   assert.match(result.skills[0].hash, /^[0-9a-f]{12}$/);
 });
 
-test('no folder set means no skills, and a missing folder is not an error', async () => {
-  assert.deepEqual(await scanSkills(''), { skills: [], skipped: 0 });
-  assert.deepEqual(await scanSkills(path.join(tmpdir(), 'automcode-no-such-folder-xyz')), { skills: [], skipped: 0 });
+test('no folder set means no skills; a missing folder and a linked skill are named', async () => {
+  assert.deepEqual(await scanSkills(''), { skills: [], problems: [] });
+  assert.deepEqual(await scanSkills(path.join(tmpdir(), 'automcode-no-such-folder-xyz')), { skills: [], problems: ["the folder can't be read"] });
+  const elsewhere = await folder({ 'linked/SKILL.md': skillText('linked', 'Lies in another folder.') });
+  const dir = await folder({});
+  await symlink(path.join(elsewhere, 'linked'), path.join(dir, 'linked'), 'junction');
+  assert.deepEqual(await scanSkills(dir), { skills: [], problems: ["linked: a link, and AutomCode doesn't follow links out of the skills folder"] });
 });
 
 test('the catalog lists name and description, and skill text cannot open or close AutomCode tags', async () => {

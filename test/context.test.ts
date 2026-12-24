@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import os, { tmpdir } from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
-import { displayPath, Focus, isInside, pathProblem } from '../src/context/paths';
+import { displayPath, expandFolder, Focus, isInside, pathProblem } from '../src/context/paths';
 import { isBinaryBuffer, renderTree, walk } from '../src/context/tree';
 
 const temps: string[] = [];
@@ -54,6 +54,17 @@ test('isInside is exact about folder boundaries and case on Windows', () => {
   assert.equal(isInside('C:\\proj', 'C:\\proj', true), true);
 });
 
+test('a folder from the settings is an absolute path or starts with ~', () => {
+  assert.equal(expandFolder(''), undefined);
+  assert.equal(expandFolder('   '), undefined);
+  assert.equal(expandFolder('notes/ai'), undefined);
+  assert.equal(expandFolder('~other/notes'), undefined);
+  assert.equal(expandFolder('~'), path.resolve(os.homedir()));
+  assert.equal(expandFolder('~/notes'), path.join(os.homedir(), 'notes'));
+  const abs = path.join(tmpdir(), 'records');
+  assert.equal(expandFolder(` ${abs} `), abs);
+});
+
 test('the focus follows real paths, so .. cannot escape it', async () => {
   const root = await tree({ 'src/a.ts': 'a', 'secret.txt': 's' });
   const focus = await Focus.create([path.join(root, 'src')]);
@@ -90,6 +101,33 @@ test('the walk honours .gitignore, files.exclude and the always-skipped folders'
   assert.deepEqual(
     result.entries.map((e) => e.rel),
     ['src', 'vendor', '.gitignore', 'README.md', 'src/lib', 'src/.gitignore', 'src/app.ts', 'src/lib/util.ts'],
+  );
+});
+
+test('only folders are skipped by name: a file called build or bin is listed', async () => {
+  const root = await tree({ build: '#!/bin/sh', 'tools/bin': '', 'out/x.js': '', 'lib/a.min.js': '', '.git': 'gitdir: ../.git/worktrees/x' });
+  const result = await walk(root, { maxDepth: 3, maxEntries: 100 });
+  assert.deepEqual(
+    result.entries.map((e) => e.rel),
+    ['lib', 'tools', 'build', 'tools/bin'],
+  );
+});
+
+test('a folder that .gitignore or files.exclude hides can still be listed when it is asked for', async () => {
+  const root = await tree({ '.gitignore': 'generated/\n*.log\n', 'generated/api/client.ts': '', 'generated/.gitignore': 'tmp/\n', 'generated/tmp/x.ts': '', 'dist/app.js': '', 'dist/node_modules/x.js': '' });
+  const list = async (rel: string): Promise<string[]> => (await walk(path.join(root, rel), { maxDepth: 5, maxEntries: 100, ignoreBase: root, excludes: ['**/dist'] })).entries.map((e) => e.rel);
+  assert.deepEqual(await list('.'), ['.gitignore'], 'hidden in the walk of the project');
+  assert.deepEqual(await list('generated'), ['api', '.gitignore', 'api/client.ts'], 'its own .gitignore still counts');
+  assert.deepEqual(await list('generated/api'), ['client.ts']);
+  assert.deepEqual(await list('dist'), ['app.js']);
+});
+
+test('a nested .gitignore can bring back what the one above it ignores, as in git', async () => {
+  const root = await tree({ '.gitignore': '*.log\n', 'a.log': '', 'keep/.gitignore': '!important.log\n', 'keep/important.log': '', 'keep/other.log': '' });
+  const result = await walk(root, { maxDepth: 3, maxEntries: 100 });
+  assert.deepEqual(
+    result.entries.map((e) => e.rel),
+    ['keep', '.gitignore', 'keep/.gitignore', 'keep/important.log'],
   );
 });
 

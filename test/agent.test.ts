@@ -56,6 +56,7 @@ test('tool names from other agents map to ours', () => {
     grep: 'search_code',
   };
   for (const [raw, want] of Object.entries(cases)) assert.equal(normalizeToolName(raw), want, raw);
+  assert.equal(normalizeToolName('constructor'), 'constructor', 'a name every object has is no alias');
 });
 
 test('lenient JSON parsing repairs what small models get wrong', () => {
@@ -63,6 +64,14 @@ test('lenient JSON parsing repairs what small models get wrong', () => {
   assert.deepEqual(parseLenient('{"path": "a.ts",}'), { path: 'a.ts' });
   assert.deepEqual(parseLenient('"{\\"path\\": \\"a.ts\\"}"'), { path: 'a.ts' }, 'double-encoded');
   assert.throws(() => parseLenient('{path: a.ts'));
+});
+
+test('a repair leaves the text inside strings alone', () => {
+  // the raw line breaks force a repair, and the content itself has commas before closing brackets
+  const content = 'const a = [1, 2,\n];\nf({ a, });';
+  assert.deepEqual(parseLenient(`{"path": "a.ts", "content": "${content}",}`), { path: 'a.ts', content });
+  assert.deepEqual(parseLenient('{"search": "x, }", "replace": "y,  ]",\n}'), { search: 'x, }', replace: 'y,  ]' });
+  assert.deepEqual(parseLenient('{"a": "say \\"hi, }\\"", "b": [1, 2, ], }'), { a: 'say "hi, }"', b: [1, 2] });
 });
 
 test('arguments are repaired: aliases, wrappers and strings', () => {
@@ -158,6 +167,18 @@ test('announcements and plans are recognized', () => {
   assert.equal(announcesWork('Let me check the tests:'), true);
   assert.equal(announcesWork('I updated the config.'), false);
   assert.equal(announcesWork("I'll show it:\n```ts\nx\n```"), false);
+  // a dot in a file name or a version doesn't end the sentence
+  assert.equal(announcesWork("I'll update src/app.ts now."), true);
+  assert.equal(announcesWork('The cause is clear. Let me fix package.json and bump it to 1.2.3.'), true);
+  // offers and closing phrases are answers, not announcements
+  assert.equal(announcesWork("Done. Let me know if you'd like tests too."), false);
+  assert.equal(announcesWork('Let me know what you think.'), false);
+  assert.equal(announcesWork("If you want, I'll add tests."), false);
+  assert.equal(announcesWork("Tell me which one you prefer and I'll build it."), false);
+  // the model waits for the user, or leaves something alone: "go ahead" would answer in the user's place
+  assert.equal(announcesWork("This deletes the old table. I'll wait for your OK."), false);
+  assert.equal(announcesWork('I will change nothing until you confirm.'), false);
+  assert.equal(announcesWork('The tests already pass, so I will not change them.'), false);
   assert.equal(looksLikePlan('**Steps**\n- a'), true);
   assert.equal(looksLikePlan('1. Do this\n2. Then that'), true);
   assert.equal(looksLikePlan('Just an answer.'), false);
@@ -219,8 +240,12 @@ test('the same call three times in a row pauses', async () => {
   assert.match(r.pauses[0], /same tool call three times/);
 });
 
-test('argument order does not hide a repetition', () => {
+test('argument order, spacing and an alias do not hide a repetition', () => {
   assert.equal(callSignature({ name: 'x', args: { a: 1, b: [2, { c: 3, d: 4 }] } }), callSignature({ name: 'x', args: { b: [2, { d: 4, c: 3 }], a: 1 } }));
+  // OpenAI-compatible servers send the arguments as text
+  assert.equal(callSignature({ name: 'read_file', args: '{"path": "a.ts", "limit": 5}' }), callSignature({ name: 'readFile', args: '{"limit":5,"path":"a.ts",}' }));
+  assert.notEqual(callSignature({ name: 'read_file', args: '{"path": "a.ts"}' }), callSignature({ name: 'read_file', args: '{"path": "b.ts"}' }));
+  assert.equal(callSignature({ name: 'read_file', args: ' {"path": ' }), callSignature({ name: 'read_file', args: '{"path":' }), 'broken JSON counts as text');
 });
 
 test('three failures in a row pause with the last problem', async () => {
@@ -230,7 +255,24 @@ test('three failures in a row pause with the last problem', async () => {
     run: () => ({ failed: true, content: `Error: problem ${++n}` }),
   });
   assert.equal(r.ran.length, 3);
-  assert.match(r.pauses[0], /The last 3 tool calls failed\. Last problem: problem 3/);
+  assert.match(r.pauses[0], /The model's last 3 tries failed\. Last problem: problem 3/);
+});
+
+test('failed calls of one reply count as one try, so the model can correct itself', async () => {
+  const wrong = reply('', ['read_file', { path: 'a' }], ['read_file', { path: 'b' }], ['read_file', { path: 'c' }]);
+  const r = await loop({
+    replies: [wrong, reply('', ['read_file', { path: 'src/a' }]), reply('Done.')],
+    run: (call) => ((call.args as { path: string }).path.startsWith('src/') ? {} : { failed: true, content: 'Error: not found' }),
+  });
+  assert.deepEqual(r.pauses, []);
+  assert.equal(r.modelCalls, 3);
+  let n = 0;
+  const never = await loop({
+    replies: [1, 2, 3, 4].map((i) => reply('', ['read_file', { path: `a${i}` }], ['read_file', { path: `b${i}` }])),
+    run: () => ({ failed: true, content: `Error: problem ${++n}` }),
+  });
+  assert.equal(never.modelCalls, 3, 'the third failed try pauses');
+  assert.match(never.pauses[0], /problem 6/);
 });
 
 test('the iteration limit pauses, and Continue raises it', async () => {

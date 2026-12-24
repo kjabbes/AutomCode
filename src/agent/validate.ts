@@ -85,12 +85,21 @@ export function normalizeToolName(raw: string): string {
   let n = raw.trim().replace(/^functions?[.:]/i, '');
   n = n.replace(/([a-z0-9])([A-Z])/g, '$1_$2').replace(/[-\s]+/g, '_').toLowerCase();
   if (KNOWN.has(n)) return n;
-  return NAME_ALIASES[n] ?? NAME_ALIASES[n.replace(/_/g, '')] ?? n;
+  return aliasOf(NAME_ALIASES, n) ?? aliasOf(NAME_ALIASES, n.replace(/_/g, '')) ?? n;
 }
 
-/** Parses JSON the way models write it: in code fences, with trailing commas, sometimes twice encoded. */
-/** Escapes raw line breaks and tabs inside JSON strings: small models write file contents that way. */
-function escapeRawControls(text: string): string {
+/** Only the table's own entries: "constructor" is a name every object has. */
+function aliasOf(table: Record<string, string>, name: string): string | undefined {
+  return Object.hasOwn(table, name) ? table[name] : undefined;
+}
+
+/**
+ * Repairs what small models get wrong in JSON: a trailing comma before a closing bracket, and raw
+ * line breaks and tabs inside a string, which is how they write file contents. A comma inside a
+ * string stays: it is code that goes into a file.
+ */
+function repairJson(text: string): string {
+  const closing = /\s*[}\]]/y;
   let out = '';
   let inString = false;
   for (let i = 0; i < text.length; i++) {
@@ -101,18 +110,22 @@ function escapeRawControls(text: string): string {
       continue;
     }
     if (ch === '"') inString = !inString;
-    out += inString && ch === '\n' ? '\\n' : inString && ch === '\r' ? '\\r' : inString && ch === '\t' ? '\\t' : ch;
+    if (inString) {
+      out += ch === '\n' ? '\\n' : ch === '\r' ? '\\r' : ch === '\t' ? '\\t' : ch;
+      continue;
+    }
+    closing.lastIndex = i + 1;
+    if (ch !== ',' || !closing.test(text)) out += ch;
   }
   return out;
 }
 
+/** Parses JSON the way models write it: in code fences, with the mistakes above, sometimes twice encoded. */
 export function parseLenient(raw: string): unknown {
   let text = raw.trim();
   const fence = /^```[a-z]*\s*([\s\S]*?)\s*```$/i.exec(text);
   if (fence) text = fence[1].trim();
-  const commas = text.replace(/,\s*([}\]])/g, '$1');
-  const attempts = [text, commas, escapeRawControls(commas)];
-  for (const t of attempts) {
+  for (const t of [text, repairJson(text)]) {
     try {
       const v = JSON.parse(t) as unknown;
       return typeof v === 'string' && /^\s*[{[]/.test(v) ? parseLenient(v) : v;
@@ -192,7 +205,7 @@ function renameKeys(obj: Record<string, unknown>): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(obj)) {
     const lower = k.toLowerCase();
-    const key = KEY_ALIASES[lower] ?? lower;
+    const key = aliasOf(KEY_ALIASES, lower) ?? lower;
     if (!(key in out)) out[key] = v;
   }
   return out;

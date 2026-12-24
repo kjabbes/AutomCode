@@ -1,6 +1,7 @@
 import type { ChatMessage, ToolCall } from '../providers/types';
 import type { Mode } from '../ui/protocol';
 import { announcesWork, APPLY_NUDGE, looksLikePlan, NUDGE } from './prompts';
+import { normalizeToolName, parseLenient } from './validate';
 
 /** A message in the conversation plus what AutomCode keeps about it. */
 export type ConvMessage = ChatMessage & {
@@ -56,15 +57,26 @@ function stable(value: unknown): string {
   return JSON.stringify(value) ?? 'undefined';
 }
 
+/** OpenAI-compatible servers send the arguments as JSON text. */
+function parsedArgs(args: unknown): unknown {
+  if (typeof args !== 'string') return args;
+  try {
+    return parseLenient(args);
+  } catch {
+    return args.trim();
+  }
+}
+
+/** Two calls with the same signature ask for the same thing, however the model wrote them. */
 export function callSignature(call: Pick<ToolCall, 'name' | 'args'>): string {
-  return `${call.name}:${typeof call.args === 'string' ? call.args.trim() : stable(call.args)}`;
+  return `${normalizeToolName(call.name)}:${stable(parsedArgs(call.args))}`;
 }
 
 const firstLine = (s: string): string => s.replace(/^Error:\s*/, '').split('\n')[0].slice(0, 200);
 
 /**
  * One user turn: model call, tools, model call… until the model answers without a tool call.
- * Guards: an iteration limit, at most 2 automatic retries after failed calls, a stop after
+ * Guards: an iteration limit, at most 2 automatic retries after failed calls, a pause after
  * 3 identical calls in a row, and one nudge when a Build reply only announces work or only shows code.
  */
 export async function runTurn(h: TurnHost): Promise<void> {
@@ -99,6 +111,7 @@ export async function runTurn(h: TurnHost): Promise<void> {
 
     toolRan = true;
     let end = false;
+    let failedHere = false;
     for (const call of reply.calls) {
       if (end || h.signal.aborted) {
         const why = h.signal.aborted ? 'the user pressed Stop' : 'the user turned down an earlier step';
@@ -108,10 +121,13 @@ export async function runTurn(h: TurnHost): Promise<void> {
       const run = await h.runTool(call);
       h.remember({ role: 'tool', callId: call.id, name: call.name, content: run.content, summary: run.summary });
       if (run.failed) {
-        failures++;
+        // the model sees the errors of one reply together, so they count as one try
+        if (!failedHere) failures++;
+        failedHere = true;
         lastProblem = run.content;
       } else {
         failures = 0;
+        failedHere = false;
       }
       if (run.endTurn) end = true;
       recent.push(callSignature(call));
@@ -120,7 +136,7 @@ export async function runTurn(h: TurnHost): Promise<void> {
     if (end || h.signal.aborted) return;
 
     if (failures >= 3) {
-      if ((await h.pause(`The last ${failures} tool calls failed. Last problem: ${firstLine(lastProblem)}`)) !== 'continue') return;
+      if ((await h.pause(`The model's last ${failures} tries failed. Last problem: ${firstLine(lastProblem)}`)) !== 'continue') return;
       failures = 0;
     }
     if (recent.length === 3 && recent.every((s) => s === recent[0])) {

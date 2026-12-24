@@ -95,9 +95,17 @@ export const NUDGE = 'Go ahead: use the tools to do it now.';
 /** For a Build reply that shows code but changed nothing: small models often answer a change request that way. */
 export const APPLY_NUDGE = 'If the user asked for a change, apply it now with replace_in_file or write_file instead of showing the code.';
 
+const ANNOUNCES = /\b(?:I(?:['’]ll| will|['’]m going to| am going to)|let me)\b(?! not\b)/i;
+/** Work that waits for the user is an offer: "Let me know if…", "If you want, I'll add tests.", "I'll wait for your OK." */
+const OFFERS = /\b(?:(?:if|once|when|whenever|unless|until|after) you|let me know|(?:tell|give|send|show) me|please|wait)\b/i;
+
+/** True when the last sentence of a reply says what the model will do, so nothing has happened yet. */
 export function announcesWork(text: string): boolean {
   const tail = text.trim().slice(-400);
-  return /\b(?:I(?:'ll| will| am going to|'m going to)|Let me|Next,? I(?:'ll| will)|Now,? I(?:'ll| will))\b[^.?!]*(?:\.|:|…)?\s*$/i.test(tail) && !/```/.test(tail);
+  if (tail.includes('```') || tail.endsWith('?')) return false;
+  // a dot in a file name or a version number ends no sentence
+  const last = tail.split(/[.?!]\s+/).pop() ?? '';
+  return ANNOUNCES.test(last) && !OFFERS.test(last);
 }
 
 /** A Plan reply that looks like a plan (numbered steps) gets the "Build this plan" card. */

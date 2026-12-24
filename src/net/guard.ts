@@ -88,7 +88,8 @@ function defaultPort(protocol: string): string {
 
 /**
  * True if the URL's host is in the allowlist. An entry may be `host`, `host:port`
- * or a full URL; an entry without a port allows every port of that host.
+ * or a full URL. `host` alone allows every port of that host; a full URL without a port means
+ * the default port of http or https.
  */
 export function isAllowlisted(url: URL, allowedHosts: readonly string[]): boolean {
   const hostname = url.hostname.toLowerCase();
@@ -103,8 +104,10 @@ export function isAllowlisted(url: URL, allowedHosts: readonly string[]): boolea
       continue;
     }
     if (parsed.hostname.toLowerCase() !== hostname) continue;
-    const explicitPort = entry.includes('://') ? parsed.port || defaultPort(parsed.protocol) : parsed.port;
-    if (!explicitPort || explicitPort === port) return true;
+    // the URL class drops a default port, so the port of `host:80` is read from the text
+    const written = /:(\d+)$/.exec(entry.replace(/[/?#].*$/, ''))?.[1];
+    const entryPort = entry.includes('://') ? parsed.port || defaultPort(parsed.protocol) : written;
+    if (!entryPort || Number(entryPort) === Number(port)) return true;
   }
   return false;
 }
@@ -138,8 +141,9 @@ export function checkUrl(input: string | URL, allowedHosts: readonly string[]): 
 
 /**
  * Creates the guarded fetch used by every provider and link read. Redirects are followed by hand,
- * so each hop is checked against the same rules, and only to the host and port of the first
- * address: an LLM request carries the API key and the prompt, and each hop would receive both.
+ * so each hop is checked against the same rules, and only on the first address's host and port
+ * (http to https on the default ports counts as the same), never from https back to http: an LLM
+ * request carries the API key and the prompt, and each hop would receive both.
  */
 export function createGuardedFetch(allowedHosts: () => readonly string[]): NetFetch {
   return async (input, init = {}) => {
@@ -155,10 +159,14 @@ export function createGuardedFetch(allowedHosts: () => readonly string[]): NetFe
       if (res.status < 300 || res.status >= 400 || !location) return res;
       await res.body?.cancel().catch(() => undefined);
       if (hop >= MAX_REDIRECTS) throw new Error(`Too many redirects from ${input}.`);
-      current = new URL(location, current);
-      if (current.host !== first.host) {
-        throw new NetworkBlockedError(`${first.host} redirects to ${current.host}. AutomCode only contacts the address you gave; use that address instead.`, current.href);
+      const next = new URL(location, current);
+      if (next.host !== first.host) {
+        throw new NetworkBlockedError(`${first.host} redirects to ${next.host}. AutomCode only contacts the address you gave; use that address instead.`, next.href);
       }
+      if (current.protocol === 'https:' && next.protocol === 'http:') {
+        throw new NetworkBlockedError(`${first.host} redirects from https to http, so the request would travel without encryption. AutomCode doesn't follow it.`, next.href);
+      }
+      current = next;
       if (res.status === 303 || ((res.status === 301 || res.status === 302) && method === 'POST')) {
         method = 'GET';
         body = undefined;

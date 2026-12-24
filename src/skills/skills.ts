@@ -29,7 +29,17 @@ const NAME = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 /** The tags AutomCode writes around skill text: skill text must not be able to close or open one. */
 const TAG = /<(\/?)(active_skill|available_skills|local_environment)/gi;
 
-/** Parses the frontmatter of a SKILL.md. Only top-level `key: value` lines are read; block scalars (> and |) are joined. */
+/** A quoted YAML value without its quotes and escapes; any other value as it is. */
+function unquote(value: string): string {
+  if (/^"[\s\S]*"$/.test(value) && value.length > 1) return value.slice(1, -1).replace(/\\(["\\/])/g, '$1');
+  if (/^'[\s\S]*'$/.test(value) && value.length > 1) return value.slice(1, -1).replace(/''/g, "'");
+  return value;
+}
+
+/**
+ * Parses the frontmatter of a SKILL.md. Only top-level `key: value` lines are read; a value that goes
+ * on over the next, indented lines is joined, whether it is plain, quoted or a block scalar (> and |).
+ */
 export function parseSkill(text: string): { fields: Record<string, string>; body: string } | { error: string } {
   const src = text.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n');
   const m = /^---\n([\s\S]*?)\n---[ \t]*(?:\n|$)/.exec(src);
@@ -39,15 +49,12 @@ export function parseSkill(text: string): { fields: Record<string, string>; body
   for (let i = 0; i < lines.length; i++) {
     const kv = /^([A-Za-z][\w-]*):\s*(.*)$/.exec(lines[i]);
     if (!kv) continue;
-    let value = kv[2].trim();
-    if (/^[>|][+-]?$/.test(value)) {
-      const parts: string[] = [];
-      while (i + 1 < lines.length && (lines[i + 1] === '' || /^\s/.test(lines[i + 1]))) parts.push(lines[++i].trim());
-      value = (value.startsWith('>') ? parts.filter(Boolean).join(' ') : parts.join('\n')).trim();
-    } else if (/^(["']).*\1$/.test(value)) {
-      value = value.slice(1, -1);
-    }
-    fields[kv[1]] = value;
+    const first = kv[2].trim();
+    const rest: string[] = [];
+    while (i + 1 < lines.length && (lines[i + 1] === '' || /^\s/.test(lines[i + 1]))) rest.push(lines[++i].trim());
+    if (/^\|[+-]?$/.test(first)) fields[kv[1]] = rest.join('\n').trim();
+    else if (/^>[+-]?$/.test(first)) fields[kv[1]] = rest.filter(Boolean).join(' ');
+    else fields[kv[1]] = unquote([first, ...rest].filter(Boolean).join(' '));
   }
   return { fields, body: src.slice(m[0].length) };
 }
@@ -103,25 +110,28 @@ function skillLines(skills: readonly SkillMeta[], maxChars: number, withCompatib
   return lines;
 }
 
-/** Every skill in the folder, sorted by name. Folders that are not usable are counted, not read. */
-export async function scanSkills(folder: string): Promise<{ skills: SkillMeta[]; skipped: number }> {
-  if (!folder) return { skills: [], skipped: 0 };
+/** Every skill in the folder, sorted by name, and why the other folders hold none. */
+export async function scanSkills(folder: string): Promise<{ skills: SkillMeta[]; problems: string[] }> {
+  if (!folder) return { skills: [], problems: [] };
   let entries;
   try {
     entries = await readdir(folder, { withFileTypes: true });
   } catch {
-    return { skills: [], skipped: 0 };
+    return { skills: [], problems: ["the folder can't be read"] };
   }
   const skills: SkillMeta[] = [];
-  let skipped = 0;
+  const problems: string[] = [];
   for (const entry of entries) {
-    // a link out of the folder is not followed: the skill folder is the one the user chose
+    // .git and other hidden folders
+    if (entry.name.startsWith('.')) continue;
+    // the skills folder is the one the user chose, and a link can lead anywhere
+    if (entry.isSymbolicLink()) problems.push(`${entry.name}: a link, and AutomCode doesn't follow links out of the skills folder`);
     if (!entry.isDirectory()) continue;
-    const loaded = await loadSkill(path.join(folder, entry.name), entry.name).catch(() => ({ problem: 'could not be read' }));
-    if ('problem' in loaded) skipped++;
+    const loaded = await loadSkill(path.join(folder, entry.name), entry.name).catch(() => ({ problem: "SKILL.md can't be read" }));
+    if ('problem' in loaded) problems.push(`${entry.name}: ${loaded.problem}`);
     else skills.push(loaded);
   }
-  return { skills: skills.sort((a, b) => a.name.localeCompare(b.name)), skipped };
+  return { skills: skills.sort((a, b) => a.name.localeCompare(b.name)), problems };
 }
 
 /** Escapes the tags in text that is skill text (names, descriptions, bodies). */

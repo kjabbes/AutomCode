@@ -9,6 +9,8 @@ const BASE = 'https://docs.example.com/guide/start';
 
 test('entities are decoded; unknown ones and &#0; are left as they are', () => {
   assert.equal(decodeEntities('a &amp; b &#x41;&#66; &bogus; &lt;i&gt; &#0; &mdash;'), 'a & b AB &bogus; <i> &#0; —');
+  assert.equal(decodeEntities('&constructor; &toString;'), '&constructor; &toString;', 'names every object has are unknown too');
+  assert.equal(decodeEntities('&Uuml;ber f&uuml;r Gr&ouml;&szlig;e, caf&eacute;, 20&nbsp;&deg;C &plusmn; &frac12; &yuml;'), 'Über für Größe, café, 20 °C ± ½ ÿ');
 });
 
 test('the main part of a page is read; navigation, footer, scripts and styles are not', () => {
@@ -51,6 +53,10 @@ test('a table is read row by row, with its cells separated by bars', () => {
 test('broken markup is read as well as it can be: a stray < stays, a nested paragraph closes the first, a br is a line break', () => {
   const doc = htmlToText('<!-- hidden --><p>One <b>two<p>Three & four</p>\n<p>Five <br> six</p><script>alert("x")</script>a < b', BASE);
   assert.equal(doc.text, 'One two\n\nThree & four\n\nFive\nsix\n\na < b');
+});
+
+test('the description is decoded once, so a page about HTML keeps its entities', () => {
+  assert.equal(htmlToText('<head><meta name="description" content="Write &amp;lt;b&amp;gt; for &lt;b&gt;"></head><p>x</p>', BASE).description, 'Write &lt;b&gt; for <b>');
 });
 
 test('the title and the description come from the head, and Open Graph is the fallback', () => {

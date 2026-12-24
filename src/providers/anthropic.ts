@@ -76,6 +76,13 @@ function wholeEvents(body: Record<string, unknown>, raw: string): Record<string,
   return [{ type: 'message_start', message: body }, ...blocks, { type: 'message_delta', delta: { stop_reason: body.stop_reason }, usage: body.usage }];
 }
 
+/** All tokens of the prompt: input_tokens leaves out what the server read from or wrote to its cache. */
+function promptTokens(usage: Record<string, unknown> | undefined): number | undefined {
+  const input = countOf(usage?.input_tokens);
+  if (input === undefined) return undefined;
+  return input + (countOf(usage?.cache_read_input_tokens) ?? 0) + (countOf(usage?.cache_creation_input_tokens) ?? 0);
+}
+
 /** Servers that speak the Anthropic Messages API (/v1/messages), e.g. Ollama, LM Studio, llama.cpp. */
 export class AnthropicProvider implements Provider {
   constructor(
@@ -140,7 +147,7 @@ export class AnthropicProvider implements Provider {
         const type = textOf(data.type) ?? ev.event;
         const index = typeof data.index === 'number' ? data.index : 0;
         if (type === 'error' || data.error) throw new ProviderError(errorTextOf(data.error), 'http');
-        if (type === 'message_start') input = countOf(objectOf(objectOf(data.message)?.usage)?.input_tokens);
+        if (type === 'message_start') input = promptTokens(objectOf(objectOf(data.message)?.usage));
         const block = objectOf(data.content_block);
         if (type === 'content_block_start' && block?.type === 'tool_use') {
           const given = objectOf(block.input);
@@ -178,6 +185,10 @@ export class AnthropicProvider implements Provider {
       }
     }
     yield* think.close();
+    // a server that never sent the end of a block: the call is still there
+    for (const tool of tools.values()) {
+      if (tool.name.trim()) yield { type: 'tool_call', call: { id: tool.id, name: tool.name, args: parseArgs(tool.json) } };
+    }
     yield { type: 'done', reason };
   }
 }

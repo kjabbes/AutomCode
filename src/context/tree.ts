@@ -3,8 +3,8 @@ import { readdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { isInside } from './paths';
 
-/** Skipped everywhere: dependencies, build output, caches, VCS data and AutomCode's own folder. */
-export const ALWAYS_SKIPPED = new Set([
+/** Folders skipped everywhere: dependencies, build output, caches, VCS data and AutomCode's own folder. */
+const SKIPPED_FOLDERS = new Set([
   'node_modules',
   '.git',
   '.hg',
@@ -67,8 +67,9 @@ export const MAX_MORE = 5000;
 /** One collator for every sort: localeCompare with options builds a new one per comparison. */
 const byName = new Intl.Collator(undefined, { sensitivity: 'base' });
 
-function isSkippedName(name: string): boolean {
-  return ALWAYS_SKIPPED.has(name) || /\.min\.[a-z0-9]+$/i.test(name);
+/** The folder names count for folders only: a file can be called build. A worktree's .git is a file. */
+function isSkippedName(name: string, dir: boolean): boolean {
+  return dir ? SKIPPED_FOLDERS.has(name) : name === '.git' || /\.min\.[a-z0-9]+$/i.test(name);
 }
 
 async function readIgnoreFile(dir: string): Promise<Ignore | undefined> {
@@ -110,12 +111,11 @@ class IgnoreStack {
   }
 
   async ignored(abs: string, dir: boolean): Promise<boolean> {
-    const name = path.basename(abs);
-    if (isSkippedName(name)) return true;
+    if (isSkippedName(path.basename(abs), dir)) return true;
     if (!isInside(abs, this.base) || abs === this.base) return false;
     const relToBase = path.relative(this.base, abs).split(path.sep).join('/');
     if (this.excludes?.ignores(dir ? `${relToBase}/` : relToBase)) return true;
-    // check the .gitignore of every folder from the base down to the parent
+    // the .gitignore of every folder from the parent up to the base
     let folder = path.dirname(abs);
     const chain: string[] = [];
     while (isInside(folder, this.base)) {
@@ -129,7 +129,10 @@ class IgnoreStack {
       const ig = await this.forDir(f);
       if (!ig) continue;
       const rel = path.relative(f, abs).split(path.sep).join('/');
-      if (ig.ignores(dir ? `${rel}/` : rel)) return true;
+      // the nearest one decides, as in git: its "!name" brings back what a folder above ignores
+      const { ignored, unignored } = ig.test(dir ? `${rel}/` : rel);
+      if (ignored) return true;
+      if (unignored) return false;
     }
     return false;
   }
@@ -137,7 +140,10 @@ class IgnoreStack {
 
 /** Breadth-first walk, so a capped listing still shows every top-level folder. */
 export async function walk(root: string, opts: WalkOptions): Promise<WalkResult> {
-  const stack = new IgnoreStack(opts.ignoreBase ?? root, excludeMatcher(opts.excludes));
+  const excludes = excludeMatcher(opts.excludes);
+  let stack = new IgnoreStack(opts.ignoreBase ?? root, excludes);
+  // a hidden folder that is listed by name (a pin, or a path from the model) shows what is in it
+  if (opts.ignoreBase && opts.ignoreBase !== root && (await stack.ignored(root, true))) stack = new IgnoreStack(root, excludes);
   const entries: Entry[] = [];
   const cut = new Set<string>();
   let more = 0;

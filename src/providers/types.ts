@@ -83,7 +83,7 @@ export interface ChatRequest {
   temperature: number;
   /** requested context size in tokens (sent as num_ctx to Ollama) */
   contextWindow: number;
-  /** give up when no data arrives for this long */
+  /** give up when no data arrives for this long, or for three times as long before the first piece */
   idleMs: number;
   /** native tool definitions; left out when the model gets no tools or uses the text format */
   tools?: ToolSpec[];
@@ -124,13 +124,6 @@ export class ProviderError extends Error {
   }
 }
 
-/**
- * Servers answer this way when a model can't take tool definitions: Ollama says "… does not support
- * tools", vLLM started without tool parsing '"auto" tool choice requires --enable-auto-tool-choice …',
- * llama-server without --jinja "tools param requires --jinja flag", LiteLLM "… does not support
- * parameters: ['tools'] …", and other gateways "does not support tool calling" or "No endpoints found
- * that support tool use".
- */
 /** A chat template without a system role (Gemma 2, early Mistral templates on vLLM, TGI or llama-server). */
 export function isNoSystemRoleError(message: string | undefined): boolean {
   return /system role|role ['"]?system['"]? is not supported|roles must alternate/i.test(message ?? '');
@@ -148,6 +141,13 @@ export function contextOverflow(message: string | undefined): { limit?: number }
   return { limit: limit > 0 ? limit : undefined };
 }
 
+/**
+ * Servers answer this way when a model can't take tool definitions: Ollama says "… does not support
+ * tools", vLLM started without tool parsing '"auto" tool choice requires --enable-auto-tool-choice …',
+ * llama-server without --jinja "tools param requires --jinja flag", LiteLLM "… does not support
+ * parameters: ['tools'] …", and other gateways "does not support tool calling" or "No endpoints found
+ * that support tool use".
+ */
 export function isNoToolsError(message: string | undefined): boolean {
   return /does(?: not|n't) support tool|tools? (?:use |calling )?(?:are|is) not supported|support tool use|tool choice requires|enable-auto-tool-choice|requires --jinja|does not support parameters\b[^\]}]*\btools\b/i.test(
     message ?? '',

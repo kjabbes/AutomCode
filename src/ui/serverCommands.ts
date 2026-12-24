@@ -107,9 +107,17 @@ async function setDefault(list: ServerSummary[], server: ServerSummary, model: s
       `${model} is also on ${first}, which comes first in automcode.servers, so AutomCode uses that copy. To use the one on ${server.name}, set "model": "${model}" in its entry, then choose ${server.name} again.`,
     );
   }
+  await writeChoice(value);
+}
+
+/** Sets the default model, or one mode's, where it counts: a value the workspace has wins over the user's. */
+async function writeChoice(value: string, mode?: Mode): Promise<void> {
   const c = config();
-  const target = c.inspect<string>('model')?.workspaceValue !== undefined ? vscode.ConfigurationTarget.Workspace : vscode.ConfigurationTarget.Global;
-  await c.update('model', value, target);
+  const target = (inWorkspace: boolean) => (inWorkspace ? vscode.ConfigurationTarget.Workspace : vscode.ConfigurationTarget.Global);
+  if (!mode) return c.update('model', value, target(c.inspect('model')?.workspaceValue !== undefined));
+  const models = c.inspect<Record<string, unknown>>('models');
+  const inWorkspace = models?.workspaceValue?.[mode] !== undefined;
+  await c.update('models', { ...(inWorkspace ? models?.workspaceValue : models?.globalValue), [mode]: value }, target(inWorkspace));
 }
 
 const warnedPlainHttp = new Set<string>();
@@ -186,7 +194,7 @@ type UseItem = vscode.QuickPickItem & { use: 'default' | Mode | 'none' };
 
 /**
  * Asks for a URL (as the server's docs give it), the API key if the server wants one, and the model,
- * then adds the server to automcode.servers. Nothing is written before the last step.
+ * then adds the server to automcode.servers. Nothing is written before the last step, the key included.
  */
 export async function addServer(d: ServerCommandDeps): Promise<void> {
   const title = 'AutomCode: Add LLM Server';
@@ -219,16 +227,12 @@ export async function addServer(d: ServerCommandDeps): Promise<void> {
   const target: ProbeTarget = { baseUrl: location.baseUrl, apiPrefix: location.apiPrefix, apiStyle: location.style ?? 'auto', styleFixed: false };
   let key: string | undefined = (await d.keys.all())[location.baseUrl];
   let probe: ProbeOutcome = await connecting(host, () => probeServer(net, target, { key }));
-  let newKey = false;
+  let newKey: string | undefined;
   if (probe.needsKey) {
-    const entered = await askKey(host, host, location.baseUrl);
-    if (!entered) return;
-    key = entered;
+    newKey = await askKey(host, host, location.baseUrl);
+    if (!newKey) return;
+    key = newKey;
     probe = await connecting(host, () => probeServer(net, target, { key }));
-    if (probe.endpoint) {
-      await d.keys.set(location.baseUrl, entered);
-      newKey = true;
-    }
   }
 
   let models: ModelInfo[] = [];
@@ -288,7 +292,10 @@ export async function addServer(d: ServerCommandDeps): Promise<void> {
   const same = before.find((e) => e.baseUrl === location.baseUrl && e.apiPrefix === location.apiPrefix && e.model === model);
   if (same) {
     // adding it again is how some people fix a refused key, so the new key counts
-    if (newKey) await d.session.findServer();
+    if (newKey) {
+      await d.keys.set(location.baseUrl, newKey);
+      await d.session.findServer();
+    }
     void vscode.window.showInformationMessage(`This server is already in automcode.servers as ${same.name}.${newKey ? ' Its new API key is stored.' : ''}`);
     return;
   }
@@ -310,16 +317,18 @@ export async function addServer(d: ServerCommandDeps): Promise<void> {
   const entry: Record<string, string> = { url };
   if (model) entry.model = model;
   entry.name = name;
+  // the key first: the search that follows the new entry needs it
+  if (newKey) await d.keys.set(location.baseUrl, newKey);
   await c.update('servers', [...entries, entry], vscode.ConfigurationTarget.Global);
   if (fromServerUrl) {
     await c.update('server.url', undefined, vscode.ConfigurationTarget.Global);
     await c.update('server.apiStyle', undefined, vscode.ConfigurationTarget.Global);
   }
-  if (use === 'default' && before.length > 0) {
-    await c.update('model', name, vscode.ConfigurationTarget.Global);
-  } else if (use !== 'default' && use !== 'none') {
-    const current = c.inspect<Record<string, unknown>>('models')?.globalValue;
-    await c.update('models', { ...(current ?? {}), [use]: name }, vscode.ConfigurationTarget.Global);
+  // the only server is the default by itself, unless a model set earlier says otherwise
+  if (use === 'default') {
+    if (before.length > 0 || s.model) await writeChoice(name);
+  } else if (use !== 'none') {
+    await writeChoice(name, use);
   }
   void vscode.window.showInformationMessage(`Added ${name}${model ? ` with ${model}` : ''} to automcode.servers.`);
 }

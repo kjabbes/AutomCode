@@ -65,15 +65,16 @@ function reindent(replace: string[], search: string[], found: string[]): string[
  * lie above the region), and the lines carry no numbers, which small models copy into the search.
  */
 function closest(text: string, search: string[]): string {
-  const wanted = search.map(norm).filter((l) => l !== '');
-  if (wanted.length === 0) return '';
+  const wanted = search.map(norm);
+  if (wanted.every((l) => l === '')) return '';
   const fileLines = maskSecretsKeepingLines(text).split('\n');
+  const have = fileLines.map(norm); // once: the loops come back to each line for every search line
   let best = -1;
   let bestScore = 0;
-  for (let i = 0; i < fileLines.length; i++) {
+  for (let i = 0; i < have.length; i++) {
     let score = 0;
-    for (let j = 0; j < search.length && i + j < fileLines.length; j++) {
-      if (norm(fileLines[i + j]) !== '' && norm(fileLines[i + j]) === norm(search[j])) score++;
+    for (let j = 0; j < wanted.length && i + j < have.length; j++) {
+      if (have[i + j] !== '' && have[i + j] === wanted[j]) score++;
     }
     if (score > bestScore) {
       bestScore = score;
@@ -106,11 +107,13 @@ function applyOne(text: string, block: EditBlock, showClosest: boolean): OneResu
   // 2. line by line, ignoring indentation and spacing
   const fileLines = text.split('\n');
   const searchLines = trimBlankEdges(search.split('\n'));
+  const have = fileLines.map(norm);
+  const wanted = searchLines.map(norm);
   const matches: number[] = [];
-  for (let i = 0; i + searchLines.length <= fileLines.length; i++) {
+  for (let i = 0; i + wanted.length <= have.length; i++) {
     let all = true;
-    for (let j = 0; j < searchLines.length; j++) {
-      if (norm(fileLines[i + j]) !== norm(searchLines[j])) {
+    for (let j = 0; j < wanted.length; j++) {
+      if (have[i + j] !== wanted[j]) {
         all = false;
         break;
       }

@@ -1,6 +1,6 @@
 import { realpathSync } from 'node:fs';
 import type { Stats } from 'node:fs';
-import { mkdir, readFile, stat, unlink, writeFile } from 'node:fs/promises';
+import { mkdir, open, readFile, stat, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import type { ToolArgs, ValidCall } from '../agent/validate';
 import { findOperation, findSchema, operationText, outlineText, schemaProblem, schemaText } from '../api/render';
@@ -8,19 +8,19 @@ import { cut } from '../api/schema';
 import type { LoadedApi } from '../api/types';
 import { classifyLink } from '../link/classify';
 import type { LoadedLink } from '../link/classify';
-import { MAX_LINKS_PER_CHAT, readLink } from '../link/read';
+import { MAX_LINKS_PER_CHAT, pageAddress, readLink } from '../link/read';
 import { pageFind, pageOverview, pagePart, pageSection, pageTitle, partCount } from '../page/page';
 import type { LoadedPage } from '../page/page';
-import { canonical, displayPath, Focus, isInside, pathProblem } from '../context/paths';
+import { canonical, displayPath, Focus, IS_WINDOWS, isInside, pathProblem } from '../context/paths';
 import { isBinaryBuffer, renderTree, walk } from '../context/tree';
-import type { CheckpointStore } from '../edits/checkpoints';
+import { CheckpointStore, readIfExists } from '../edits/checkpoints';
 import { summarizeDiff } from '../edits/diff';
 import { applyEdits } from '../edits/matcher';
-import { countLines, decodeText, encodeText, findMaskedLines, findPlaceholders, toLf } from '../edits/text';
+import { countLines, decodeText, encodeText, findMaskedLines, findPlaceholders, TextFormat, toLf } from '../edits/text';
 import { classifyCommand, classifyDiagCommand, CommandPolicy, DIAG_COMMANDS, PathCheck, Verdict } from '../exec/policy';
 import { runCommand } from '../exec/run';
 import { classifyHost, createGuardedFetch, isAllowlisted } from '../net/guard';
-import { isSensitiveFile, MASK, maskSecrets, maskSecretsKeepingLines } from '../secrets/filter';
+import { isSensitiveFile, MASK, maskKeyBlocks, maskSecrets, maskSecretsKeepingLines } from '../secrets/filter';
 import { bodyForModel, escapeTags, MAX_FILE, parseSkill, scanSkills } from '../skills/skills';
 import type { Approval, ToolItem } from '../ui/protocol';
 import { matchLines, SlowPatternError, WorkerMatcher } from './lineMatch';
@@ -58,7 +58,6 @@ export interface ToolEnv {
   policy: CommandPolicy;
   /** Diag mode: nothing is changed, and only the commands of classifyDiagCommand run */
   readOnly: boolean;
-  /** links read in this chat, and the guarded GET for a link */
   /** the links read in this chat, by address: read_link adds to it */
   links: Map<string, LoadedLink>;
   /** hosts allowed for this chat only ("Allow for this chat"); read_link adds to it */
@@ -75,8 +74,8 @@ export interface ToolEnv {
   ask(approval: Approval): Promise<Decision>;
   /** live changes to the tool's row */
   update(patch: Partial<ToolItem>): void;
-  /** "Add to focus" on the outside-the-focus card */
-  addToFocus(file: string): Promise<void>;
+  /** "Add to focus" on the outside-the-focus card; the new focus also counts for the call that asked */
+  addToFocus(file: string): Promise<Focus>;
   /** keeps both versions of a change for the diff editor */
   rememberDiff(file: string, before: string, after: string): void;
 }
@@ -99,10 +98,17 @@ export interface ToolOutcome {
 const MAX_READ_LINES = 400;
 /** read_file cuts a longer line, such as a minified bundle's, after masking */
 const MAX_LINE_CHARS = 2000;
-const MAX_FILE_BYTES = 20 * 1024 * 1024;
+/** a larger file is not read */
+export const MAX_FILE_BYTES = 20 * 1024 * 1024;
 const MAX_SEARCH_FILE_BYTES = 1024 * 1024;
 const MAX_HITS = 50;
+/** a search stops after this many hits, folder entries or milliseconds, and says so */
+const MAX_COUNTED_HITS = 1000;
+const MAX_SEARCH_ENTRIES = 20_000;
+const SEARCH_TIMEOUT_MS = 15_000;
 const COMMAND_TIMEOUT_MS = 10 * 60 * 1000;
+/** A running command shows this much of the end of its output. */
+const LIVE_CHARS = 8000;
 
 const fail = (content: string, meta = 'error'): ToolOutcome => ({ content: `Error: ${content}`, state: 'error', meta, details: content, failed: true });
 const stopped = (): ToolOutcome => ({ content: 'Stopped: the user pressed Stop.', state: 'stopped', meta: 'stopped' });
@@ -157,7 +163,7 @@ async function resolvePath(raw: string, env: ToolEnv): Promise<Resolved | ToolOu
   if (d.choice !== 'once' && d.choice !== 'add') {
     return { content: `The user didn't allow access to ${rel}, which is outside the focus.`, state: 'rejected', meta: 'not allowed' };
   }
-  if (d.choice === 'add') await env.addToFocus(abs);
+  if (d.choice === 'add') env.focus = await env.addToFocus(abs);
   return { abs, rel };
 }
 
@@ -208,7 +214,8 @@ async function readFileTool(args: ToolArgs['read_file'], env: ToolEnv): Promise<
   const buf = await readFile(r.abs);
   if (isBinaryBuffer(buf)) return { content: `${r.rel} is a binary file; it can't be shown as text.`, state: 'done', meta: 'binary' };
   const text = toLf(buf.toString('utf8')).replace(/^\uFEFF/, '');
-  const lines = text === '' ? [] : text.split('\n');
+  // private keys are masked in the whole file first: an excerpt can begin in the middle of one
+  const lines = text === '' ? [] : maskKeyBlocks(text).split('\n');
   if (text.endsWith('\n')) lines.pop();
   const total = lines.length;
   if (total === 0) return { content: `${r.rel} is empty.`, state: 'done', meta: 'empty' };
@@ -225,15 +232,16 @@ async function readFileTool(args: ToolArgs['read_file'], env: ToolEnv): Promise<
   }
   const end = offset - 1 + slice.length;
   const masked = maskSecrets(slice.join('\n'));
+  const count = masked.count + (lines[offset - 1] !== text.split('\n', offset)[offset - 1] ? 1 : 0);
   const shown = masked.text
     .split('\n')
     .map((l) => (l.length > MAX_LINE_CHARS ? `${l.slice(0, MAX_LINE_CHARS)}… [line cut at ${MAX_LINE_CHARS} of ${l.length} characters]` : l))
     .join('\n');
   let content = `${r.rel} (lines ${offset}-${end} of ${total})\n${shown}`;
   if (end < total) content += `\n[Lines ${end + 1}-${total} not shown. Call read_file with offset=${end + 1} to read on.]`;
-  if (masked.count) content += `\n[${plural(masked.count, 'secret value')} masked.]`;
+  if (count) content += `\n[${plural(count, 'secret value')} masked.]`;
   const partial = offset > 1 || end < total;
-  return { content, state: 'done', meta: partial ? `lines ${offset}-${end} of ${total}` : plural(total, 'line'), masked: masked.count };
+  return { content, state: 'done', meta: partial ? `lines ${offset}-${end} of ${total}` : plural(total, 'line'), masked: count };
 }
 
 async function listFilesTool(args: ToolArgs['list_files'], env: ToolEnv): Promise<ToolOutcome> {
@@ -252,6 +260,17 @@ async function listFilesTool(args: ToolArgs['list_files'], env: ToolEnv): Promis
 
 function escapeRegExp(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/** Binary by its start, without reading a large file whole. */
+async function startsBinary(abs: string): Promise<boolean> {
+  const file = await open(abs, 'r');
+  try {
+    const { buffer, bytesRead } = await file.read(Buffer.alloc(8192), 0, 8192, 0);
+    return isBinaryBuffer(buffer.subarray(0, bytesRead));
+  } finally {
+    await file.close();
+  }
 }
 
 async function searchCodeTool(args: ToolArgs['search_code'], env: ToolEnv): Promise<ToolOutcome> {
@@ -273,16 +292,28 @@ async function searchCodeTool(args: ToolArgs['search_code'], env: ToolEnv): Prom
   let more = 0;
   let maskedHits = 0;
   let skippedSensitive = 0;
-  const deadline = Date.now() + 15_000;
+  let skippedLarge = 0;
+  /** why some files weren't searched; without it "no matches" would claim too much */
+  let incomplete = '';
+  const searched = new Set<string>();
+  const deadline = Date.now() + SEARCH_TIMEOUT_MS;
   // a pattern from the model runs in a worker, so one that backtracks forever can't hang VS Code
   const worker = args.regex ? new WorkerMatcher(re) : undefined;
-  const searchFile = async (abs: string): Promise<void> => {
-    if (isSensitiveFile(abs)) {
+  const searchFile = async (abs: string, sensitive = isSensitiveFile(abs)): Promise<void> => {
+    // pins can overlap: a folder, and a file in it
+    const key = IS_WINDOWS ? abs.toLowerCase() : abs;
+    if (searched.has(key)) return;
+    searched.add(key);
+    if (sensitive) {
       skippedSensitive++;
       return;
     }
     const st = await statOrUndefined(abs);
-    if (!st || !st.isFile() || st.size > MAX_SEARCH_FILE_BYTES) return;
+    if (!st || !st.isFile()) return;
+    if (st.size > MAX_SEARCH_FILE_BYTES) {
+      if (!(await startsBinary(abs).catch(() => true))) skippedLarge++;
+      return;
+    }
     const buf = await readFile(abs).catch(() => undefined);
     if (!buf || isBinaryBuffer(buf)) return;
     const original = toLf(buf.toString('utf8'));
@@ -305,20 +336,27 @@ async function searchCodeTool(args: ToolArgs['search_code'], env: ToolEnv): Prom
     }
   };
   try {
-    for (const root of roots) {
+    search: for (const root of roots) {
       const st = await statOrUndefined(root);
       if (!st) continue;
       if (st.isFile()) {
         // a path the model named: by its real name too (an 8.3 short name or a link)
-        if (await mayHoldSecrets(root)) skippedSensitive++;
-        else await searchFile(root);
+        await searchFile(root, await mayHoldSecrets(root));
         continue;
       }
-      const result = await walk(root, { maxDepth: 30, maxEntries: 20_000, ignoreBase: rootOf(root, env) ?? root, excludes: env.excludes, signal: env.signal });
+      const result = await walk(root, { maxDepth: 30, maxEntries: MAX_SEARCH_ENTRIES, ignoreBase: rootOf(root, env) ?? root, excludes: env.excludes, signal: env.signal });
+      if (result.more > 0) incomplete = `Only the first ${MAX_SEARCH_ENTRIES} files and folders of ${displayPath(root, env.base)} were searched: narrow the path.`;
       for (const e of result.entries) {
         if (env.signal.aborted) return stopped();
         if (e.dir) continue;
-        if (Date.now() > deadline || more > 1000) break;
+        if (hits.length + more > MAX_COUNTED_HITS) {
+          incomplete = 'The search stopped there: narrow the query or the path.';
+          break search;
+        }
+        if (Date.now() > deadline) {
+          incomplete = `The search stopped after ${SEARCH_TIMEOUT_MS / 1000} seconds, before it had read every file: narrow the path.`;
+          break search;
+        }
         await searchFile(path.join(root, ...e.rel.split('/')));
       }
     }
@@ -331,12 +369,16 @@ async function searchCodeTool(args: ToolArgs['search_code'], env: ToolEnv): Prom
   } finally {
     worker?.dispose();
   }
+  const total = hits.length + more;
+  const many = incomplete !== '' && total > MAX_COUNTED_HITS;
+  const counted = many ? `over ${MAX_COUNTED_HITS} hits` : plural(total, 'hit');
   let content = hits.length ? hits.join('\n') : `No matches for "${args.query}".`;
-  if (more) content += `\n[${MAX_HITS} of ${MAX_HITS + more} hits shown. Narrow the query or the path.]`;
+  if (more) content += `\n[${MAX_HITS} of ${counted} shown. ${incomplete || 'Narrow the query or the path.'}]`;
+  else if (incomplete) content += `\n[${incomplete}]`;
+  if (skippedLarge) content += `\n[${plural(skippedLarge, 'file')} over 1 MB ${skippedLarge === 1 ? 'was' : 'were'} not searched.]`;
   if (skippedSensitive) content += `\n[${plural(skippedSensitive, 'file')} that may hold secrets ${skippedSensitive === 1 ? 'was' : 'were'} not searched.]`;
   if (maskedHits) content += `\n[${plural(maskedHits, 'secret value')} masked.]`;
-  const total = hits.length + more;
-  return { content, state: 'done', meta: total === 0 ? 'no matches' : plural(total, 'hit'), masked: maskedHits };
+  return { content, state: 'done', meta: `${total === 0 ? 'no matches' : counted}${incomplete && !many ? ' · incomplete' : ''}`, masked: maskedHits };
 }
 
 async function askUserTool(args: ToolArgs['ask_user'], env: ToolEnv): Promise<ToolOutcome> {
@@ -347,7 +389,7 @@ async function askUserTool(args: ToolArgs['ask_user'], env: ToolEnv): Promise<To
 }
 
 /** Saves an editor's unsaved changes first, with the user's OK, so nothing of theirs is lost. */
-async function settleUnsaved(r: Resolved, env: ToolEnv): Promise<ToolOutcome | undefined> {
+async function settleUnsaved(r: Pick<Resolved, 'abs' | 'rel'>, env: ToolEnv): Promise<ToolOutcome | undefined> {
   if (!env.hooks.isDirty?.(r.abs)) return undefined;
   const d = await env.ask({ type: 'unsaved', path: r.rel });
   if (d.choice === 'stop') return stopped();
@@ -365,7 +407,7 @@ interface Change {
   before: Buffer | undefined;
   beforeText: string;
   afterText: string;
-  format: { eol: '\n' | '\r\n'; bom: boolean };
+  format: TextFormat;
 }
 
 /**
@@ -395,7 +437,16 @@ async function applyChange(c: Change, env: ToolEnv): Promise<ToolOutcome> {
     if (d.choice !== 'apply') return { content: `The user rejected the change to ${c.rel}. Nothing was changed.`, state: 'rejected', meta: 'rejected', endTurn: true };
   }
 
+  // the card can stay open for long: what the user typed or saved in the file meanwhile must not be lost
+  const unsaved = await settleUnsaved(c, env);
+  if (unsaved) return unsaved;
+  const now = await readIfExists(c.abs);
+  if (c.before ? !now?.equals(c.before) : now !== undefined) {
+    return fail(`${c.rel} changed in the meantime, so nothing was written. Read the file again and make the change in what it says now.`, 'file changed');
+  }
+
   const errorsBefore = isNew ? [] : ((await env.hooks.errors?.(c.abs, false).catch(() => [])) ?? []);
+  if (env.signal.aborted) return stopped(); // in Auto there was no card for Stop to answer
   const after = encodeText(c.afterText, c.format);
   await mkdir(path.dirname(c.abs), { recursive: true });
   const checkpoint = await env.checkpoints.save(c.abs, c.before, after);
@@ -404,8 +455,8 @@ async function applyChange(c: Change, env: ToolEnv): Promise<ToolOutcome> {
   let content = isNew ? `Created ${c.rel} (${plural(countLines(c.afterText), 'line')}).` : `Changed ${c.rel} (+${sum.added} −${sum.removed}).`;
   if (env.hooks.errors) {
     const strip = (e: string): string => e.replace(/^line \d+: /, '');
-    const now = await env.hooks.errors(c.abs, true).catch(() => []);
-    const fresh = now.filter((e) => !errorsBefore.some((b) => strip(b) === strip(e))).slice(0, 20);
+    const errorsNow = await env.hooks.errors(c.abs, true).catch(() => []);
+    const fresh = errorsNow.filter((e) => !errorsBefore.some((b) => strip(b) === strip(e))).slice(0, 20);
     // a diagnostic can quote the code it is about, a secret value included
     if (fresh.length) content += `\nErrors reported for ${c.rel} after the change:\n${maskSecrets(fresh.join('\n')).text}`;
   }
@@ -418,6 +469,7 @@ async function replaceInFileTool(args: ToolArgs['replace_in_file'], env: ToolEnv
   const st = await statOrUndefined(r.abs);
   if (!st) return fail(`${r.rel} doesn't exist. Use write_file to create it.`, 'not found');
   if (!st.isFile()) return fail(`${r.rel} isn't a file.`);
+  if (st.size > MAX_FILE_BYTES) return fail(`${r.rel} is too large to edit (${Math.round(st.size / 1048576)} MB).`);
   const unsaved = await settleUnsaved(r, env);
   if (unsaved) return unsaved;
   const buf = await readFile(r.abs);
@@ -469,7 +521,11 @@ async function deleteFileTool(args: ToolArgs['delete_file'], env: ToolEnv): Prom
     if (d.choice === 'stop') return stopped();
     if (d.choice !== 'delete') return { content: `The user kept ${r.rel}; it wasn't deleted.`, state: 'rejected', meta: 'kept', endTurn: true };
   }
-  const checkpoint = await env.checkpoints.save(r.abs, buf, undefined);
+  // read again after the card: Undo brings back what was deleted, not what the file held before
+  const last = await readIfExists(r.abs);
+  if (!last) return fail(`${r.rel} doesn't exist any more.`, 'not found');
+  if (env.signal.aborted) return stopped();
+  const checkpoint = await env.checkpoints.save(r.abs, last, undefined);
   await unlink(r.abs);
   return { content: `Deleted ${r.rel}.`, state: 'done', meta: 'deleted', checkpoint };
 }
@@ -498,7 +554,8 @@ async function runCommandTool(args: ToolArgs['run_command'], env: ToolEnv): Prom
   let timer: ReturnType<typeof setTimeout> | undefined;
   const flush = (): void => {
     timer = undefined;
-    env.update({ details: maskSecrets(live).text });
+    // masked first, then cut: of a secret cut in two, the second half would show
+    env.update({ details: maskSecrets(live).text.slice(-LIVE_CHARS) });
   };
   env.update({ meta: 'running…' });
   const res = await runCommand(args.command, {
@@ -507,7 +564,7 @@ async function runCommandTool(args: ToolArgs['run_command'], env: ToolEnv): Prom
     timeoutMs: COMMAND_TIMEOUT_MS,
     signal: env.signal,
     onOutput: (text) => {
-      live = (live + text).slice(-8000);
+      live = (live + text).slice(-8 * LIVE_CHARS);
       timer ??= setTimeout(flush, 250);
     },
   });
@@ -591,7 +648,7 @@ async function readLinkTool(args: ToolArgs['read_link'], env: ToolEnv): Promise<
   }
   let link: URL;
   try {
-    link = new URL(given);
+    link = pageAddress(new URL(given)); // another #part is the same page
   } catch {
     return fail(`"${given}" isn't a link.`, 'not a link');
   }

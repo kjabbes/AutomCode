@@ -13,7 +13,6 @@ interface UiState {
   draft: string;
 }
 
-
 const vscode = acquireVsCodeApi<UiState>();
 const saved = vscode.getState();
 const ui: UiState = {

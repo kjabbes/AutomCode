@@ -1,7 +1,6 @@
 import { mkdir, stat, writeFile } from 'node:fs/promises';
-import os from 'node:os';
 import path from 'node:path';
-import { isInside } from '../context/paths';
+import { expandFolder, isInside } from '../context/paths';
 
 /** Where a session's transcript and handoff documents go. */
 export interface RecordRoot {
@@ -19,14 +18,6 @@ export interface RootInput {
   trusted: boolean;
   /** VS Code's global storage for AutomCode */
   storageDir: string;
-}
-
-/** automcode.transcripts.folder: an absolute path, or one that starts with ~. Anything else is ignored. */
-export function expandFolder(raw: string): string | undefined {
-  const s = raw.trim();
-  if (!s) return undefined;
-  const expanded = s.replace(/^~(?=$|[\\/])/, os.homedir());
-  return path.isAbsolute(expanded) ? path.resolve(expanded) : undefined;
 }
 
 /**

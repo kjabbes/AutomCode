@@ -2,7 +2,7 @@
   "name": "automcode",
   "displayName": "AutomCode",
   "description": "A coding agent for VS Code that runs against your own LLM server. Any chat model, approvals for every change, no telemetry.",
-  "version": "0.6.0",
+  "version": "0.6.1",
   "publisher": "visualgate",
   "license": "MIT",
   "icon": "media/icon.png",
@@ -468,7 +468,7 @@
           "type": "number",
           "default": 120,
           "minimum": 10,
-          "description": "Seconds to wait for the next piece of a reply before giving up. Loading a large model can take a while."
+          "description": "Seconds to wait for the next piece of a reply before giving up. The first piece may take three times as long, because the server may still be loading the model. The connection itself ends after five minutes of silence, so values above 300 change nothing."
         },
         "automcode.network.allowedHosts": {
           "type": "array",
@@ -629,7 +629,7 @@
           "type": "string",
           "default": "",
           "scope": "machine",
-          "markdownDescription": "The folder with your skills: one folder per skill, each with a `SKILL.md` (the Agent Skills format). Only this folder is read. Scripts in a skill are never run. When the skills switch in the chat is turned on and this is empty, AutomCode asks for the folder."
+          "markdownDescription": "The folder with your skills: an absolute path, or one starting with `~`. It has one folder per skill, each with a `SKILL.md` (the Agent Skills format). Only this folder is read. Scripts in a skill are never run. When the skills switch in the chat is turned on and this is empty, AutomCode asks for the folder."
         },
         "automcode.transcripts.folder": {
           "type": "string",

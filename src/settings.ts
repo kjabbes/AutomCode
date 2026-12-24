@@ -1,5 +1,6 @@
 import * as vscode from 'vscode';
 import { SessionSettings, WorkspaceInfo } from './chat/session';
+import { expandFolder } from './context/paths';
 import { DEFAULT_DENIED_COMMANDS, DEFAULT_SAFE_COMMANDS } from './exec/policy';
 import { API_STYLES, ApiStyleSetting, readModeModels, readSummaryModel } from './providers/servers';
 import { Appearance } from './ui/protocol';
@@ -39,7 +40,7 @@ export function readSettings(): SessionSettings {
     shell: c.get<string>('exec.shell') === 'pwsh' ? 'pwsh' : 'powershell',
     maxIterations: Math.round(clamp(c.get('agent.maxIterations'), 1, 200, 25)),
     transcriptsFolder: (c.get<string>('transcripts.folder', '') ?? '').trim(),
-    skillsFolder: (c.get<string>('skills.folder', '') ?? '').trim(),
+    skillsFolder: expandFolder(c.get<string>('skills.folder', '') ?? '') ?? '',
     summaryModel: readSummaryModel(c.get<unknown>('models')),
   };
 }

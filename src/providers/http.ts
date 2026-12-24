@@ -44,6 +44,13 @@ export function toProviderError(e: unknown, url: string, timedOut: boolean, idle
     case 'UND_ERR_CONNECT_TIMEOUT':
     case 'ETIMEDOUT':
       return new ProviderError(`Connecting to ${host} timed out.`, 'unreachable');
+    case 'UND_ERR_HEADERS_TIMEOUT':
+    case 'UND_ERR_BODY_TIMEOUT':
+      // Node's fetch ends any silence after five minutes, whatever automcode.timeoutSec says
+      return new ProviderError(
+        `No reply from ${host} for 5 minutes, the longest AutomCode can wait. The server may still be loading the model or reading a long prompt: try again, or use a smaller model or context.`,
+        'timeout',
+      );
   }
   if (e instanceof Error && e.name === 'TimeoutError') {
     return new ProviderError(`${host} didn't answer in time.`, 'timeout');
@@ -122,7 +129,7 @@ export interface StreamRequest {
 /**
  * POSTs JSON and yields the response line by line. Gives up when no line arrives for `idleMs`, or for
  * three times that before the first line: the server may still be loading the model and reading the
- * prompt. Callers tell a Stop by their own `signal`.
+ * prompt. Node's fetch gives up after five minutes in any case. Callers tell a Stop by their own `signal`.
  */
 export async function* streamLines(net: NetFetch, req: StreamRequest): AsyncGenerator<string> {
   const idle = new AbortController();

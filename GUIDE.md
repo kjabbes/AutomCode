@@ -75,8 +75,9 @@ Run **AutomCode: Add LLM Server** and paste the URL from the server's docs. It c
 
 ### Models
 - **The default model** is the entry's `model`, else the first model the server lists that can chat. Models that turn text into vectors (embedding models such as `nomic-embed-text`) are skipped; AutomCode tells them by their name. **AutomCode: Select Model**, or a click on the header, picks another.
-- **Cloud models are refused.** Ollama can serve models that actually run on ollama.com (names ending in `-cloud`). AutomCode hides them and never sends them your code.
+- **Cloud models are refused.** Ollama can serve models that actually run on ollama.com (names ending in `-cloud`). AutomCode never picks them and never sends them your code; the model picker marks them with a cloud.
 - **A model per mode:** `"automcode.models": { "plan": "big-model", "build": "fast-model" }`. A value is a model name or the name of a server in `automcode.servers`. `"summary"` picks the model that writes compaction summaries.
+- **Where a choice goes:** picking a model writes your user settings. If the workspace sets its own `automcode.model`, the choice goes there, because that value counts.
 - **Per server:** an entry can set its own `contextWindow` and `temperature`, for a model that needs them. Summaries use that temperature too.
 
 ### Models without tool calls
@@ -135,9 +136,11 @@ A skill is a folder with a `SKILL.md` file that holds instructions for a kind of
    …
    ```
    The `name` must match the folder name: lowercase letters, digits and hyphens.
-2. Set the folder in your user settings: `"automcode.skills.folder": "C:\\skills"` (or a path that starts with `~`).
+2. Set the folder in your user settings: `"automcode.skills.folder": "C:\\skills"`. It is an absolute path, or one that starts with `~`.
 3. Turn on the **Skills** switch in the composer. It starts off in every window; with no folder set, it asks for one.
-4. Send your message. The model picks the skills that fit, and a notice names them. To use a skill for the whole chat, type **@** and choose it; × on its chip removes it.
+4. Send your message. The model picks the skills that fit, and a notice names them. To use a skill for the whole chat, type **@** and choose it; × on its chip removes it, and so does New chat.
+
+If a skill isn't offered, open the **AutomCode** output channel: it names each folder AutomCode can't use, with the reason.
 
 The model can read a skill's other files (for example `references/api.md`) with `read_skill`, but never files that may hold secrets, and it never runs a skill's scripts. With a small context, the skill list and skill texts are shortened to fit.
 
@@ -151,10 +154,10 @@ Every new chat starts in **Manual**: each edit, delete and command waits for you
 - files that may hold secrets
 
 ### Changes and Undo
-An edit shows a diff card with **Apply**, **Open diff** and **Reject**. **Open diff** shows it in VS Code's diff editor; saving there never applies anything. Each applied change can be undone step by step with **Undo** on the card, `/undo` or **AutomCode: Undo Last Change**. Undo covers AutomCode's file changes, not what a command did.
+An edit shows a diff card with **Apply**, **Open diff** and **Reject**. **Open diff** shows it in VS Code's diff editor; saving there never applies anything. Each applied change can be undone step by step with **Undo** on the card, `/undo` or **AutomCode: Undo Last Change**. Undo covers AutomCode's file changes, not what a command did. If a file changes on disk while its card is open, AutomCode doesn't write over it: the model reads the file again.
 
 ### Commands
-Commands run in PowerShell on Windows (`automcode.exec.shell`) and `/bin/sh` elsewhere, in the focus folder. **Stop** ends a command and the processes it started.
+Commands run in PowerShell on Windows (`automcode.exec.shell`) and `/bin/sh` elsewhere, always in the first workspace folder; the card names it. **Stop** ends a command and the processes it started. A command that asks for input gets none, so it needs its answers as arguments.
 
 ### Links
 Paste a link to a web page, a Markdown or text file, or an API description (an OpenAPI or Swagger JSON file). AutomCode asks once for each new host, reads the link with one GET request, and the model then answers from it. It never calls an API itself. PDFs, images and YAML files aren't read, and pages built with JavaScript show little.
@@ -182,12 +185,14 @@ The **AutomCode** output channel (**View › Output**, then AutomCode) logs each
 | "public hosts need https" | Use the server's `https://` address. |
 | "This server only offers cloud models" | Pull or load a model that runs locally. |
 | "… looks like an embedding model, which can't chat" | Load a chat model, or name one in `automcode.model`. |
-| A reply stops with "No reply from *host* for 120 s" | A large model can take a while to load. Raise `automcode.timeoutSec`. |
+| A reply stops with "No reply from *host* for …" | A large model can take a while to load. Raise `automcode.timeoutSec`; the first piece may take three times as long. After five minutes of silence the connection ends in any case, so load the model on the server first if it needs longer. |
 | The model forgets the start of a long file or chat | The context is too small. Raise `automcode.contextWindow` (sent to Ollama as `num_ctx`) or the context in your server's settings, or use `/compact`. |
 | "*model* has no native tool support, so it calls the tools in text form" | Nothing to do. If the model gets the text form wrong often, pick a model with tool calls. |
 | "Not run: your reply hit the output limit …" | The model wrote more than the server lets it in one reply. It usually retries in parts; a larger output limit in the server's settings helps. |
 | "The regular expression took longer than 2 s on one file" | The model searched with a pattern that backtracks without end. It usually retries with a simpler one. |
 | "… ends in a dot or a space, which Windows drops" | Windows would open a different file than the name says, so AutomCode refuses the path. The model retries with the plain name. |
+| "Skills are on, but … has no skill to use" | The message names the reason for each folder, for example a `name` that isn't the folder's name. The **AutomCode** output channel lists them all. |
+| "… changed in the meantime, so nothing was written" | The file changed on disk while its card was open. The model reads it again and makes the change anew. |
 | The chat doesn't pin a file you drop on it | Hold **Shift** while you drop, or drop it on the Focus view instead. |
 
 ## 9. Settings
@@ -200,7 +205,7 @@ All settings start with `automcode.`. The most used:
 | `models` | `{}` | A model per mode (`ask`, `plan`, `build`, `diag`), and `summary` for compaction summaries. |
 | `contextWindow` | `32768` | Context size to request, in tokens. |
 | `temperature` | `0.2` | Sampling temperature. |
-| `timeoutSec` | `120` | Seconds to wait for the next piece of a reply. |
+| `timeoutSec` | `120` | Seconds to wait for the next piece of a reply; the first may take three times as long. Values above 300 change nothing. |
 | `network.allowedHosts` | `[]` | More hosts AutomCode may contact. |
 | `auto.scope` | `editsAndSafeCommands` | What Auto may do without asking. |
 | `auto.safeCommands` | `git status`, `git diff`, `dir`, … | Commands Auto runs by itself. Build and test commands are not on it; add them if Auto should run them. |
@@ -208,7 +213,7 @@ All settings start with `automcode.`. The most used:
 | `exec.shell` | `powershell` | The shell for commands on Windows. |
 | `agent.maxIterations` | `25` | Model calls per request before AutomCode asks whether to go on. |
 | `transcripts.folder` | (empty) | A fixed folder for transcripts and handoff documents. |
-| `skills.folder` | (empty) | Your skills folder, one folder per skill. Machine setting. |
+| `skills.folder` | (empty) | Your skills folder, one folder per skill: an absolute path, or one that starts with `~`. |
 | `appearance.theme` | `claude` | The chat's look; `vscode` follows your VS Code theme. |
 | `appearance.font` | `sans` | The font for replies; `serif` is the other choice. |
 | `location` | `secondarySideBar` | Where the chat lives. |

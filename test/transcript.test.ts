@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
-import os, { tmpdir } from 'node:os';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
 import { MASK } from '../src/secrets/filter';
 import { conversationText, renderHandoff } from '../src/transcript/handoff';
-import { expandFolder, handoffDir, prepareRoot, recordRoot, transcriptsDir } from '../src/transcript/location';
+import { handoffDir, prepareRoot, recordRoot, transcriptsDir } from '../src/transcript/location';
 import { closeFences, RecordMeta, renderTranscript, SessionRecord } from '../src/transcript/record';
 import { claimFile, clock, day, fileStamp, slugify } from '../src/transcript/slug';
 import { RecordFile, writeAtomic } from '../src/transcript/writer';
@@ -29,6 +29,7 @@ const SECRET = 'ghp_1234567890abcdefghijABCDEFGHIJ1234';
 test('a slug keeps five words of the first prompt, in ASCII', () => {
   assert.equal(slugify('Fix the login bug in AuthService, please'), 'fix-the-login-bug-in');
   assert.equal(slugify('Größe der Übersicht ändern'), 'groesse-der-uebersicht-aendern');
+  assert.equal(slugify('A\u0308nderung im Menu\u0308'), 'aenderung-im-menue', 'also when a letter and its dots are two characters, as macOS writes them');
   assert.equal(slugify('Café crème brûlée for Søren'), 'cafe-creme-brulee-for-soren');
   assert.equal(slugify('  --  Refactor   src/utils.ts!  '), 'refactor-src-utils-ts');
 });
@@ -70,17 +71,6 @@ test('a taken name gets -2, -3, and the folder is created', async () => {
 });
 
 // ---------- where they go ----------
-
-test('automcode.transcripts.folder takes absolute paths and ~ only', () => {
-  assert.equal(expandFolder(''), undefined);
-  assert.equal(expandFolder('   '), undefined);
-  assert.equal(expandFolder('notes/ai'), undefined);
-  assert.equal(expandFolder('~other/notes'), undefined);
-  assert.equal(expandFolder('~'), path.resolve(os.homedir()));
-  assert.equal(expandFolder('~/notes'), path.join(os.homedir(), 'notes'));
-  const abs = path.join(tmpdir(), 'records');
-  assert.equal(expandFolder(` ${abs} `), abs);
-});
 
 test('transcripts go to the setting, the focus, the workspace or VS Code storage, in that order', () => {
   const a = path.join(tmpdir(), 'ws-a');
