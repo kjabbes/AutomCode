@@ -21,7 +21,7 @@ AutomCode is a VS Code coding agent that talks only to an LLM server you control
 |---|---|---|
 | Language | English only: UI, model replies, docs. No translation layer. | One string set to test; the project is public. |
 | LLM server | Any server, reached over HTTP. The API style is detected: Ollama native, OpenAI-compatible or Anthropic Messages. An optional API key is kept in VS Code SecretStorage. | The target server isn't fixed. Each of the three styles covers several servers. |
-| Several LLMs | From Phase 3b: several servers in `automcode.servers`, and a model per mode (Ask, Plan, Build, Diag) with `model` as the default. One model answers at a time. From Phase 4, `models.summary` can name the model for summaries and the handoff paragraph. | Modes differ: a large model can plan while a fast one builds, and local, LAN and remote servers can be mixed. |
+| Several LLMs | From Phase 3b: several servers in `automcode.servers`, and a model per mode (Ask, Plan, Build, Diag) with `model` as the default. One model answers at a time. From Phase 4, `models.summary` can name the model for summaries, the handoff paragraph and comparing notes. | Modes differ: a large model can plan while a fast one builds, and local, LAN and remote servers can be mixed. |
 | Adding a server | One entry: the URL as the server's docs give it, plus the model. The API, the path prefix and a short name are worked out from the URL, and a configured server needs no separate allowlist entry. | Setting up a server should take one change. The server list is machine-scoped like the allowlist, so naming a server there is the explicit step. |
 | Network | localhost always. LAN hosts only when allowlisted. Public hosts only when allowlisted, over HTTPS, and with a permanent "Remote" marker. | Local by default, while still allowing your own server elsewhere, but never silently. |
 | Look | Claude-inspired look with Sans, light or dark following VS Code. Serif replies and "Follow VS Code theme" are settings. High-contrast themes always use VS Code colours. | Sans reads best in a narrow panel full of code; high-contrast users need their theme. |
@@ -35,13 +35,14 @@ AutomCode is a VS Code coding agent that talks only to an LLM server you control
 | Diag mode | Finds problems in code and on this PC, and has no tool that changes a file. For this PC it writes scripts (0.7.0): the card shows the whole script, and it runs after Run. In Auto, a script runs by itself when the check finds only commands that read. It never connects to another computer: for one, it writes a script into the chat, which the user runs there and pastes back. | A model can only write text, so running a check is the extension's job. The user sees every script that could do more than read, before it runs, and the tool gains no remote access. |
 | Links | A link the user passes on is read after a card for each new host: one GET through the guard, no cookies or keys, https for public hosts, redirects only on the same host. A web page becomes text (headings, lists, links, code, tables). An OpenAPI or Swagger JSON becomes an overview, with details by operation, schema or filter; other JSON gets its shape. The copy stays in the chat. | Passing a link is the user's act, and the card shows the full link, so it is the consent. A copy in the chat means no request per question, and the model gets short, masked parts. (Section 14.1.) |
 | Modes and skills | One `/` menu for both. What a mode may do and its model are code and settings; its instructions, like a skill, are a `SKILL.md` in AutomCode's folder. A skill is used when the user calls it by name. | The user can read and change everything the model is told. No switch, no extra request, and no text file that could widen what the model may do. |
+| Project notes | `/remember` adds a note to the project's `AUTOMCODE.md`. The model only says which older notes the new one corrects, and code changes the file. Replacing one asks, in Auto only when there are several (section 14). | The notes stay a file that the user can read, edit and commit. A wrong answer can flag a note, but never write into the file. |
 | Checkpoints | Pre-images of touched files in AutomCode's cache, no shadow git. | Fast on any repo size, no nested-repo problems, no `reset --hard`. |
 | License | MIT. | Permissive; matches the dependencies. |
 
 ## 3. Principles
 1. **No telemetry code.** Nothing to switch off, because nothing exists.
 2. **One door to the network.** Every request goes through `net/guard.ts`, and a test fails the build if any other file opens a connection.
-3. **Deterministic first.** Slugs, handoff sections, command safety, trimming of old tool output: all plain code. The LLM is used only where language is the job (chat, compaction, the handoff summary paragraph).
+3. **Deterministic first.** Slugs, handoff sections, command safety, trimming of old tool output: all plain code. The LLM is used only where language is the job (chat, compaction, the handoff summary paragraph, comparing notes).
 4. **Small surface for small models.** 11 tools, at most 10 of them in one mode, 4 modes, one compact system prompt per mode.
 5. **Honest UI.** Show what is local and what is remote, what was masked, and what undo can't restore (shell side effects).
 6. **Flat and small.** One extension package, flat modules, 3 runtime dependencies.
@@ -73,6 +74,7 @@ AutomCode/
 │  │                          saved.ts (chats on disk, to open them again)
 │  ├─ agent/                  loop.ts, prompts.ts, tools.ts, validate.ts, toolText.ts
 │  ├─ tools/                  execute.ts (the tools: path checks, approvals, results for the model),
+│  │                          remember.ts (a note of /remember: the comparison, the card, the change),
 │  │                          lineMatch.ts (regex search in a worker thread, 2 s per file)
 │  ├─ link/, api/, page/      links pasted in the chat: what a link is, API descriptions, web pages (section 14.1)
 │  ├─ edits/                  text.ts (EOL, BOM, placeholders), matcher.ts, diff.ts, checkpoints.ts
@@ -80,7 +82,8 @@ AutomCode/
 │  ├─ diag/                   folder.ts (a chat's folder in the cache), parse.ts (a script as PowerShell's own
 │  │                          parser reads it), rate.ts (what a script would do), output.ts (padding of printed tables)
 │  ├─ context/                paths.ts (focus boundary, `~` in folder settings), tree.ts (ignore-aware walker), tokens.ts (estimate and
-│  │                          calibration), compact.ts (what is summarised, and how)
+│  │                          calibration), compact.ts (what is summarised, and how), notes.ts (the notes in
+│  │                          AUTOMCODE.md: which ones a new note corrects, and the changed file)
 │  ├─ secrets/filter.ts
 │  ├─ skills/                 skills.ts (reads and checks a folder of skills and a mode's file, bounds their text),
 │  │                          library.ts (the sources skills come from, and which one wins a name), defaults.ts (puts
@@ -289,7 +292,7 @@ Nothing is written before the last step. The key is stored right before the entr
 - **A script in a code block (Diag, 0.7.0)** stands for a call of `run_diag_script`, because many local models show a script instead of calling the tool. It counts when the reply has no tool call and exactly one block in the script language of this PC (`powershell`, `pwsh` or `ps1`; `sh` or `bash` elsewhere), and it takes the same way as a call, with the same check and the same card. It stays text when it starts with `# Remote:`, when it changes something (then it is probably the suggested fix), when it has a syntax error (a fix with a placeholder such as `<name>`), and when it already ran in this chat.
 - **Stop** works at any point of a turn: while a server search runs, while the model answers, between two steps and at a card. The chat then shows "Stopped", and nothing more is written.
 - **Rejections end the turn:** when you reject an edit, a delete, a command or a script, the model isn't called again. The other calls of the same reply are answered with "Not run: …", so the history stays valid. Denying access outside the focus or to a sensitive file only fails that call, and the loop goes on.
-- **Thinking:** `<think>` blocks are stripped from the visible answer and from the history. Reasoning that a server sends in a field of its own (`thinking`, `reasoning_content`, `reasoning`, an Anthropic thinking block) isn't kept either: the chat only shows that the model thinks. AutomCode sets no think option, so the model or its server decides whether it thinks.
+- **Thinking:** `<think>` blocks are stripped from the visible answer and from the history. Reasoning that a server sends in a field of its own (`thinking`, `reasoning_content`, `reasoning`, an Anthropic thinking block) isn't kept either: the chat only shows that the model thinks. In a chat, AutomCode sets no think option, so the model or its server decides whether it thinks. Only the comparison of notes (section 14) asks for an answer without thinking. For that, OpenAI style sends `reasoning_effort: "none"`, Ollama gets `think: false`, and Anthropic style sends nothing. When an OpenAI-style server refuses the field with HTTP 400 or 422, the request goes out again without it, and so do later ones to that model.
 - **System message:** exactly one, always first. Project memory and the focus summary are part of it.
 - **Tool support** is read from the server (Ollama `/api/show` capabilities) and cached per server and model. A server that answers a request with tools with HTTP 400 "does not support tools" marks the model, and the request is repeated without native tools. vLLM's answer when it runs without tool parsing ("auto" tool choice requires `--enable-auto-tool-choice` …) counts the same way.
 - **Without native tools** the model gets the text format below; the composer says so. AutomCode only chats, without tools, in an untrusted workspace, and without an open folder in every mode but Diag.
@@ -358,6 +361,7 @@ Nothing is written before the last step. The key is stored right before the entr
 - **Auto:**
   - **Where:** set by the Ⓐ button next to Send. While it is on, the button and the composer's border take the accent colour.
   - **Edits:** file edits and deletes inside the focus are applied directly. Each one gets a checkpoint and an Undo link. A change in AutomCode's own folder always asks, also when that folder is in the focus: the instructions of the modes are there, and a page the model reads must not get into them unseen.
+  - **Notes** (`/remember`, section 14): one older note inside the focus is replaced without a card, and the chat says which. Several always ask, because the model can be wrong about them.
   - **Commands** run without asking only if `auto.scope` is `editsAndSafeCommands` and `policy.ts` classifies them as safe, which requires all of:
     1. **Shape:** none of `;` `|` `<` `>` `` ` `` `&` `$` `{` `}` `(` `)` `,`, `@(` or a line break. This covers chaining, pipes, redirection, the call operator, variables, subexpressions, script blocks, and grouping. Parentheses and commas count too (0.6.0): `dir (rm -r src)` would otherwise hide `rm` inside one token, where the denylist can't see it. Any character outside plain ASCII asks too (0.6.0): PowerShell reads curly quotes and dashes as quotes and parameter prefixes (`type “.env”`, `type –Path:…`), which the word split and the path checks don't see.
     2. **Words:** the command is split like a shell would split it. Quotes group text inside a word, so `--format="%h %s"` is one word.
@@ -486,7 +490,17 @@ Nothing is written before the last step. The key is stored right before the entr
   - **Automatically:** before every request to the model, also between tool calls in a turn, when it would fill 85 % of the context.
   - **Nothing older:** "Nothing to compact yet" and no request. A summary alone is never summarised again.
   - **The thread and the transcript keep everything.** A notice marks the point ("Compacted the context: … (≈6.1k → ≈1.9k tokens)") and holds the summary behind "Show the summary". If the summary fails, a notice says why and the context stays as it was.
-- **Project memory:** `AUTOMCODE.md` in a pinned folder (or the workspace root) is loaded into the system prompt, the first 200 lines only, masked. The context line's tooltip says when it is loaded.
+- **Project memory:** `AUTOMCODE.md` is loaded into the system prompt, the first 200 lines only, masked. One in a pinned folder comes first, then the one of the project: the workspace folder of the first pin, as for the transcript (section 16), else the first workspace folder. The context line's tooltip says when it is loaded.
+- **`/remember <note>`** (`tools/remember.ts`, `context/notes.ts`) adds a note to this file and corrects the older ones:
+  - **A note** is a list item or a paragraph. The headings and items it stands below count too, because "Commit to main" below "Never" means the opposite. Headings, code, tables and quotes are no notes. A list behind the command is one note per item, each with a row and an Undo of its own.
+  - **No request** when the file has no notes yet, or when the new one is there already in the same words.
+  - **The comparison** is one request to the summary model, without tools and without the chat: the older notes with numbers, as many as fit into 60 % of the context, and the new one. The model names the topic of the new note first. Then it repeats each older note about this topic and adds one word: FINE, OUTDATED, REVERSED or SAME.
+  - **The answer** is read line by line. A line counts only when its words are those of the note with that number, because a small model mixes them up. Without any such line, and without NONE, the comparison has failed.
+  - **The change** is made by code, so nothing the model writes gets into the file. The new note takes the place of the first one it replaces, and the others go. A note that says the opposite can stand below "Never", where the new one would mean the wrong thing. So below a heading it gives no place, and the new note goes to the end of the section "Remembered", as it does when nothing is replaced. Every other line stays as it is, and the file is written like every change (section 13).
+  - **The card** (section 20.3) comes when an older note would be replaced. Adding needs none, because the user typed the note. Auto replaces one older note by itself, and asks about several.
+  - **A comparison that fails** (no model, an error, an unclear answer, or 90 s without the whole answer) doesn't stop the note: it is saved, and the chat says that it wasn't compared.
+  - **Two checks by code** follow: does the model get the new note, as a long file is cut, and which notes name a file or folder that isn't there? The chat says so, and leaves the notes as they are.
+  - **Not saved** without a folder, in an untrusted workspace, and when the text looks like a secret.
 
 ### 14.1 Links (`link/`, `api/`, `page/`)
 Paste a link into the chat and AutomCode reads it: a web page, a Markdown or text document, an OpenAPI or Swagger description, or another JSON answer. The model then works from what the link holds: the text of a page, or the endpoints of an API. AutomCode never calls an API's own endpoints.
@@ -547,7 +561,7 @@ Paste a link into the chat and AutomCode reads it: a web page, a Markdown or tex
 - **From before:** up to 0.7.0 transcripts were in `.automcode/` of the project, checkpoints in VS Code's storage and scripts in the temp folder. AutomCode leaves the first alone and cleans up the other two on activation by the same rules as the cache.
 
 **Transcripts and handoff documents**
-- **When:** a chat's first message starts its transcript. Slash commands don't count, so an empty chat has none.
+- **When:** a chat's first message starts its transcript. Slash commands don't count, so an empty chat has none. Notes of `/remember` from before that message are in the transcript once it starts.
 - **Location** (`transcript/location.ts`), first match wins, fixed for the chat at its first message:
   1. `automcode.transcripts.folder`, if set: an absolute path, or one that starts with `~`. It is machine-scoped, so a workspace can't send transcripts elsewhere.
   2. The folder of the project in AutomCode's own. The project is the workspace folder that holds the first pin inside the workspace, else the first workspace folder.
@@ -644,7 +658,7 @@ Paste a link into the chat and AutomCode reads it: a web page, a Markdown or tex
 | `server.url` | `""` | One server, used only while `servers` is empty |
 | `server.apiStyle` | `auto` | `auto`, `ollama`, `openai` or `anthropic`, for `server.url` |
 | `model` | `""` | The default for every mode: a model name or a server name. Empty = the first server's model (its entry's `model`, else the first local model it lists that can chat) |
-| `models` | `{}` | A model name or server name per mode: `ask`, `plan`, `build`, `diag` (section 8); and `summary`, for compaction summaries and the handoff paragraph (section 14). Without `summary`, the model of the chat's latest request writes them |
+| `models` | `{}` | A model name or server name per mode: `ask`, `plan`, `build`, `diag` (section 8); and `summary`, for compaction summaries, the handoff paragraph and comparing notes (section 14). Without `summary`, the model of the chat's latest request does this |
 | `hiddenModels` | `[]` | Names of models that no list offers and that AutomCode never chooses by itself (section 8). AutomCode: Manage LLMs fills it |
 | `contextWindow` | `32768` | Requested context (sent as `num_ctx` to Ollama), and the size the context line uses unless the server reports one (section 14). A server entry can set its own |
 | `temperature` | `0.2` | A server entry can set its own |
@@ -685,7 +699,7 @@ Paste a link into the chat and AutomCode reads it: a web page, a Markdown or tex
 - AutomCode: Compact Context
 - AutomCode: Use as Context (also in the editor title bar of a transcript or handoff document)
 
-**Slash commands in the composer:** the modes `/ask`, `/plan`, `/build` and `/diag`, and the commands `/compact`, `/handoff`, `/new`, `/skills` and `/undo`. Typing `/` into the empty composer lists them with the skills (section 22): the arrow keys choose, Enter switches the mode, runs a command or puts a skill's name into the field, Tab completes and Escape closes the list. A text behind a mode's name is sent in that mode, as if its button had been clicked first. A mode's name alone and the commands work without a model, and are never sent to it or written to the transcript as a message. A skill needs a model, and its message goes there as typed. `src/shared/slash.ts` decides for both sides what a text that starts with `/` is.
+**Slash commands in the composer:** the modes `/ask`, `/plan`, `/build` and `/diag`, and the commands `/compact`, `/handoff`, `/new`, `/remember`, `/skills` and `/undo`. Typing `/` into the empty composer lists them with the skills (section 22): the arrow keys choose, Enter switches the mode, runs a command or puts a skill's name or `/remember` into the field, Tab completes and Escape closes the list. A text behind a mode's name is sent in that mode, as if its button had been clicked first. `/remember` is the only command that takes a text (section 14). A mode's name alone and the commands work without a model, and are never sent to it or written to the transcript as a message. A skill needs a model, and its message goes there as typed. `src/shared/slash.ts` decides for both sides what a text that starts with `/` is.
 
 ## 18. Webview
 - **CSP:** `default-src 'none'; script-src 'nonce-<random>'; style-src ${webview.cspSource}; font-src 'none'`
@@ -704,7 +718,7 @@ Paste a link into the chat and AutomCode reads it: a web page, a Markdown or tex
   - **Webview to host:** `ready`, `send {text, mode}`, `stop`, `retry {mode}`, `newChat`, `showHistory`, `decide {id, choice, text?}`, `undo {id}`, `openDiff {id}`, `openFile {path}`, `setAuto`, `listSkills`, `openSkillsFolder`, `openInstructions {name}`, `pickFiles`, `unpin {path}`, `showFocus`, `drop {uris, paths}`, `selectModel`, `findServer`, `addServer`, `setApiKey`, `openSettings`, `copy {text}`, `openLink {url}`, `openTranscript`, `createHandoff`, `compact`.
   - **Host to webview:** `snapshot`, `status` (with each mode's server and model), `appearance`, `itemAdd`, `itemUpdate`, `itemDelta`, `itemRemove`, `busy`, `cleared`, `pins`, `auto`, `skills` (their names and descriptions), `mode`, `toolsNotes` (one note per mode), `context` (the context line: tokens used, size, estimated or counted, AUTOMCODE.md, the server's notes, whether there is something to compact; missing until the first reply) and `records` (whether this chat's transcript and an earlier one exist).
   - **Thread items:** user and assistant messages, tool rows (with the card they wait for), plan and pause cards, and notice lines, which can hold more text (the summary of a compaction), the list of `/skills` with a button per mode and skill, and a button that opens the skills folder.
-- **Decisions are checked on the host:** `decide` must name an open card and one of the choices that card offers (`CHOICES` in `protocol.ts`). Anything else is ignored, and Stop answers every open card with "stop". `openFile` only opens a path that a tool row or a pin shows, and `openInstructions` takes a name, never a path: only a mode or a skill that is there opens. `drop` must be two arrays of strings, at most 200 entries in all, and pins only paths inside the workspace (section 14).
+- **Decisions are checked on the host:** `decide` must name an open card and one of the choices that card offers (`CHOICES` in `protocol.ts`). Anything else is ignored, and Stop answers every open card with "stop". When a card lists several older notes, `text` has the places of the ticked ones, such as `0,2`. `openFile` only opens a path that a tool row or a pin shows, and `openInstructions` takes a name, never a path: only a mode or a skill that is there opens. `drop` must be two arrays of strings, at most 200 entries in all, and pins only paths inside the workspace (section 14).
 
 ## 19. Design system
 ### 19.1 Tokens (`webview/styles/tokens.css`)
@@ -843,7 +857,7 @@ body.vscode-high-contrast-light[data-look] {
 
 ### 19.3 Icons (`webview/icons.ts`)
 - **Format:** inline SVG, 24×24 viewBox shown at 16 px, `stroke="currentColor"`, `stroke-width="1.5"`, round caps and joins, no fills except Stop. The elements are built with `createElementNS` from path data, so there are no markup strings.
-- **Set:** `arrowUp` (send), `stop`, `auto` (an A in a circle), `plus` (new chat), `history` (a clock: the earlier chats), `pin`, `file`, `folder`, `lock`, `key`, `globe` (remote), `model`, `settings`, `refresh`, `help`, `info`, `alert`, `list`, `code`, `search`, `terminal`, `edit`, `trash`, `diff`, `undo`, `check`, `close`, `chevronRight`, `chevronDown`, `transcript`, `handoff`, `compact`, `book` (a skill), `send` (your own answer in a question card).
+- **Set:** `arrowUp` (send), `stop`, `auto` (an A in a circle), `plus` (new chat), `history` (a clock: the earlier chats), `pin`, `file`, `folder`, `lock`, `key`, `globe` (remote), `model`, `settings`, `refresh`, `help`, `info`, `alert`, `list`, `code`, `search`, `terminal`, `edit`, `trash`, `diff`, `undo`, `check`, `close`, `chevronRight`, `chevronDown`, `transcript`, `handoff`, `compact`, `book` (a skill), `bookmark` (a note of `/remember`), `send` (your own answer in a question card).
 
 ### 19.4 Accessibility
 - **Keyboard:** everything is reachable by keyboard, and focus is always visible (`--focus-ring` on `:focus-visible`).
@@ -914,7 +928,7 @@ body.vscode-high-contrast-light[data-look] {
 - **Context line** (section 14): a 2 px bar above the composer, the Compact link and the percentage in tabular figures.
 - **Slash menu:** typing `/` into the empty composer opens a list above the composer card, in three groups. Typing on filters all of them.
   - **Modes:** `/ask`, `/plan`, `/build` and `/diag`, with the text of the footer buttons' tooltips.
-  - **Commands:** `/compact`, `/handoff`, `/new`, `/skills` and `/undo`, each with an icon and a hint.
+  - **Commands:** `/compact`, `/handoff`, `/new`, `/remember`, `/skills` and `/undo`, each with an icon and a hint.
   - **Skills:** each skill with its description.
   - The hints end in "…" in a narrow sidebar. A long list scrolls, and the row the keyboard chose stays in view; a mouse that only rests on the list chooses nothing.
   - It is a listbox with labelled groups, and the text field points to it with `aria-controls` and `aria-activedescendant`.
@@ -995,7 +1009,8 @@ its card)                                    │ read. It can miss something, so
 - **Buttons:** the primary action uses the accent fill; secondary actions are text buttons.
 - **Width:** never more than 3 buttons per row, and labels never wrap. In a narrow sidebar the buttons move to a second line.
 - **Script card (0.7.0):** the whole script, never shortened; a long one scrolls inside the card. Below it, the check names what changes something ("Changes something") and what it doesn't know ("AutomCode doesn't know what this does").
-- **All cards:** edit (with a diff preview), delete, command, script, outside the focus, sensitive file, unsaved file, link, question, plan and pause. An applied change keeps its row with Open diff and Undo, instead of a separate "Applied" line. A decided plan card shrinks to one quiet line.
+- **Notes card (`/remember`):** the older notes below the reason ("Says the opposite", "Out of date", "Says the same"), then the new one. Buttons: Replace, Keep both, Cancel. Several older notes have a box each, all ticked; Replace takes the ticked ones and is off when none is. The diff opens from the row above.
+- **All cards:** edit (with a diff preview), delete, command, script, older notes, outside the focus, sensitive file, unsaved file, link, question, plan and pause. An applied change keeps its row with Open diff and Undo, instead of a separate "Applied" line. A decided plan card shrinks to one quiet line.
 
 ### 20.4 Focus view and drop overlay
 ```
@@ -1034,6 +1049,7 @@ Drop overlay over the chat
   - Context: the walker with ignore rules, tree rendering and history trimming.
     - The token estimate (Phase 4): characters per message and per request, calibration from the server's counts, and the percentage of the context.
     - Compaction (Phase 4): where the cut falls (the last two requests stay, nudges don't count as requests), the summary's input (clipped, masked, an earlier summary kept), and the message that replaces the older turns.
+    - The notes in `AUTOMCODE.md` (`notes.test.ts`): what is a note, the question to the model and what its answer flags, where a new note goes, that every other line stays, and which paths aren't there.
   - Manifest: settings defaults equal the code's defaults, security settings are machine-scoped, every command is registered with the right `when` clauses, and the server entry schema lists every field the code reads.
     - Both locations show one chat and one Focus view, with `when` clauses that match `automcode.location` and the IDs in the code.
     - Each move command shows only where it applies, and the Focus views have no welcome content.
@@ -1056,7 +1072,7 @@ Drop overlay over the chat
     - The implicit allowlist, with https for public hosts.
     - Resolving the default and each mode's model, with the fallback notes.
   - Providers (Phase 3b): probes of full endpoint URLs, a `/api` prefix, a server that needs a key and one without a model list, and loopback discovery with several servers.
-  - Providers (Phase 4): the token counts in each API style, `include_usage` sent to OpenAI-style servers and dropped after one refusal, and `max_model_len` read as the context size.
+  - Providers (Phase 4): the token counts in each API style, `include_usage` sent to OpenAI-style servers and dropped after one refusal, `max_model_len` read as the context size, and an answer without thinking, also from a server that refuses the field for it.
   - Hardening (Phase 5):
     - Fuzz (`fuzz.test.ts`, seeded): random streams in each API style, with odd field types, broken JSON, broken UTF-8 and chunks cut anywhere. Each ends with exactly one `done`, every event has the right types, and an error never shows a raw JavaScript message. Random arguments for `validateCall` and random text for the tool-block parser never throw, and a valid call always has arguments of the right types.
     - The regex worker (`lineMatch.test.ts`): the lines that match, a new worker after a timeout, `(a+)+$` ended at its limit while the event loop keeps running, and Stop.
@@ -1095,6 +1111,7 @@ Drop overlay over the chat
   - AutomCode's own folder: Auto asks before a change in it, and Undo says so when the cache was deleted.
   - Skills called with `/name`: used only in the message that names them, also without further text, and without an extra request. Any other text with a `/` stays an ordinary message, a skipped skill is named with its reason, and `read_skill` reaches only what was called.
   - `/skills` without a server and with a second folder that is missing or empty, and the file behind each name.
+  - `/remember`: a new file, the card and its answers, one and several older notes in Auto, a note that is there already, a comparison that fails, Stop and New chat meanwhile, a list, a secret, line endings and an unsaved editor, the right file with pins and with several folders open, and the two checks by code.
   - Two things at once: New chat during a reply, with an open card or during a compaction; Stop while a server is searched for; two messages sent together; quick model changes; a double click on Undo.
   - What is learned about a model is learned again after a search, for a server that comes back and in a new chat.
   - The history: an earlier chat with its thread, the request the model gets, its transcript, pins, Undo, an open plan and the called skills; a reply or a step cut off by New chat or by closing VS Code; a chat that is open in two windows; chats of other projects; and a chat that can't be saved.
@@ -1107,7 +1124,7 @@ Drop overlay over the chat
   - The check: scripts of every kind with the verdict each must get, among them every way around it that was found while it was built.
   - In a chat, with real PowerShell: card, run and answer with native calls, in the text format and from a code block; Auto with a script that reads, one that changes something, and one it doesn't know; `auto.scope` `edits`; Reject, Stop and a syntax error; umlauts, and a folder with a space and an apostrophe; masking; the environment of a script without a card; long, wide and short output.
   - The chat's folder: what may read it, links, and the cleanup after 7 days. The tests that need PowerShell run only on Windows.
-- **A real model** (`npm run smoke`, `scripts/smoke-llm.mjs`, 0.7.0): five questions, three times each, to a model on your own server, with the settings of a fresh install, in a temporary project. An answer counts only when it holds a fact the model can't know without the tools, such as a stopped service of this PC. Cards get fixed answers: Run only for a script the check rates as reading only, Apply only inside the temporary project. It isn't part of `npm test`, because a real model answers differently each time.
+- **A real model** (`npm run smoke`, `scripts/smoke-llm.mjs`, 0.7.0): five questions and a note for `/remember`, three times each, to a model on your own server, with the settings of a fresh install, in a temporary project. An answer counts only when it holds a fact the model can't know without the tools, such as a stopped service of this PC. For the note, the right line of `AUTOMCODE.md` has to change, and no other. Cards get fixed answers: Run only for a script the check rates as reading only, Apply and Replace only inside the temporary project. It isn't part of `npm test`, because a real model answers differently each time.
 - **Mock LLM** (`scripts/mock-llm.mjs`):
   - Speaks Ollama native, OpenAI SSE and Anthropic Messages SSE on loopback (`npm run mock`, port 11434).
   - A word in the last user message picks the scenario. Phase 2 has: `slow` (for the Stop test), `stall` (idle timeout), `fail` (connection dropped), `error` (HTTP 500), `flaky` (fails once, then works on Retry) and `think` (a `<think>` block). The model list includes a cloud model, which must be refused.
@@ -1115,9 +1132,9 @@ Drop overlay over the chat
   - **A model without tools:** `mock-notools:1b` has no `tools` capability, and a request with tools for it gets HTTP 400 "does not support tools", as real servers answer.
   - **Several servers (Phase 3b):** options and flags set the models (`--models`), the APIs (`--apis`), the path prefix (`--prefix`), a required API key (`--key`) and a missing model list (`--no-model-list`). Tests can then run differently shaped servers side by side on their own ports (`--port`).
   - **Records and tokens (Phase 4):**
-    - A summary or handoff request is recognised by its system prompt and answered with fixed text (`MOCK_SUMMARY`, `MOCK_APPROACH`), whatever the last message says.
+    - A summary or handoff request is recognised by its system prompt and answered with fixed text (`MOCK_SUMMARY`, `MOCK_APPROACH`), whatever the last message says. A comparison of notes is recognised the same way and answered by a few simple rules, which are in the file's header comment.
     - Every reply reports its prompt tokens as characters / 4, in the field of each API style. OpenAI style sends them in a usage chunk when the request asks with `stream_options`.
-    - Options for the tests: `tokenRatio` scales the counts, `contextLength` reports `max_model_len` in the model list as vLLM does, and `strictFields` refuses `stream_options` with HTTP 400 as some servers do.
+    - Options for the tests: `tokenRatio` scales the counts, `contextLength` reports `max_model_len` in the model list as vLLM does, and `strictFields` refuses `stream_options` and `reasoning_effort` with HTTP 400 as some servers do.
     - `tokenDelayMs: 0` streams without timers, so the session tests stay fast on Windows, where short timers wait about 15 ms.
   - The tests run against it, and so does the F5 window with "Run AutomCode (mock server)".
 - **Contrast:** `scripts/contrast.mjs` checks every token pair against the targets in section 19.1.
@@ -1421,7 +1438,7 @@ Decided by the user: the extension runs Diag's checks on this PC, a script that 
 - **No setting keeps a dead name.** Before a model or a server goes, one question names the modes that use it and asks what they use instead. Closing the list changes nothing.
 
 ### Tried with a real model (0.7.0)
-`npm run smoke` asks a model on the user's own server five things, three times each. It drives `ChatSession` without VS Code, in a temporary project, with the settings of a fresh install and fixed answers to the cards. An answer counts when it holds a fact that only the tools can give, such as the names of the services that are stopped on this PC. Whether a reason is right is for a person to judge.
+`npm run smoke` asks a model on the user's own server five things (a note for `/remember` came later), three times each. It drives `ChatSession` without VS Code, in a temporary project, with the settings of a fresh install and fixed answers to the cards. An answer counts when it holds a fact that only the tools can give, such as the names of the services that are stopped on this PC. Whether a reason is right is for a person to judge.
 
 The first results are from `google/gemma-4-e4b` (4-bit, 8,192 tokens of context) in LM Studio, on a laptop with 8 GB of graphics memory. The model called every tool natively, so the text form and the code-block fallback weren't needed.
 
@@ -1464,8 +1481,18 @@ Asked for by the user: a clock next to New chat that leads back into an earlier 
 - **Reading a chat checks it first.** A damaged file gives a message, and the open chat stays.
 - **The cost is small.** On the development PC, masking and writing a long chat (0.5 MB) took 30 ms, and a list of 500 chats 25 ms.
 
+### Notes with `/remember` (Unreleased)
+Asked for by the user: a command that remembers something for the project, and corrects older notes that are reversed or out of date. Before, `AUTOMCODE.md` could only be edited by hand. Section 14 describes how it works.
+- **The notes stay in `AUTOMCODE.md`,** which the user can read, edit and commit. There is no second memory next to it.
+- **The model judges, and code writes.** Whether "Use tabs" corrects "Indent with two spaces" is a question of language, so it needs a model. Everything else is plain code.
+- **An example in the question can do harm.** The first version had one with npm and yarn. For a note about the same thing, the tested model copied the answer of the example: 6 of 8 answers were wrong, and correct notes were flagged. Now the examples are about things that no software project has, the model names the topic first, and it has to repeat every note it flags.
+- **Measured** with that model, a local one with 4 billion parameters: 30 cases that were new to the question, three times each, gave 90 right answers, most in about a second. Other models can do worse.
+- **Several flagged notes always ask,** and each can be left out on the card. One wrong answer must not take out half of the file.
+- **With several folders open,** the notes of the project count, as for the transcript. Before, the model always got those of the first folder, also when the pins were in another.
+
 ## 23. Risks and open points
 - **Few real models have been tried** (first `google/gemma-4-e4b` in LM Studio, over its OpenAI-compatible API). Ollama's and Anthropic's API styles, larger models and long chats have been tested against the mock server only. `npm run smoke` tries any model on your own server.
+- **The comparison of `/remember` can be wrong:** it can flag a note that is still right, or miss one. The card, the line in the chat and Undo show what was replaced and bring it back. It has been measured with one small model.
 - **Embedding models are recognised by name.** One with an unusual name, on a server that doesn't report a family, can still become the default. `automcode.model` fixes that, and the model picker shows "embedding model" where the guess works.
 - **Commands see names, not files.** Rule 6 of section 12 looks up each argument on disk, but a command can still reach a file by a name it builds at run time, for example through a script it runs. Such commands are not on the safe list, so they ask.
 - **The README's screenshot** is loaded from GitHub when someone opens AutomCode's page in the Extensions view. VS Code does that, not AutomCode; the chat view itself loads nothing.

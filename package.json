@@ -435,11 +435,11 @@
             },
             "summary": {
               "type": "string",
-              "description": "Server name or model name that writes summaries: Compact Context and the handoff's \"Architecture and approach\" paragraph. Empty: the model of the latest request."
+              "description": "Server name or model name that writes summaries: Compact Context and the handoff's \"Architecture and approach\" paragraph. It also compares a new note of /remember with the older ones. Empty: the model of the latest request."
             }
           },
           "additionalProperties": false,
-          "markdownDescription": "A model for a mode, instead of the default `#automcode.model#`. Each value is the name of a server in `#automcode.servers#` (its model), or a model name. `{ \"plan\": \"gpu\" }` plans with the server named gpu. A mode whose server isn't connected uses the default and says so. `summary` names the model that writes summaries; without it, the model of the latest request does.\n\n[AutomCode: Assign Models to Modes](command:automcode.assignModels) writes this for you, and [AutomCode: Manage LLMs](command:automcode.manageLlms) takes models and servers off the lists."
+          "markdownDescription": "A model for a mode, instead of the default `#automcode.model#`. Each value is the name of a server in `#automcode.servers#` (its model), or a model name. `{ \"plan\": \"gpu\" }` plans with the server named gpu. A mode whose server isn't connected uses the default and says so. `summary` names the model that writes summaries and compares the notes of `/remember`; without it, the model of the latest request does.\n\n[AutomCode: Assign Models to Modes](command:automcode.assignModels) writes this for you, and [AutomCode: Manage LLMs](command:automcode.manageLlms) takes models and servers off the lists."
         },
         "automcode.hiddenModels": {
           "type": "array",

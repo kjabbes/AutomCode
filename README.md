@@ -16,7 +16,7 @@ It works with any chat model. A model without native tool calls gets the tools i
 - **Finds faults on this PC.** Diag writes short scripts that read services, event logs, disks or settings, runs them here after your OK, and answers from their output. For another computer, it writes a script that you run there.
 - **Stays in the focus.** That is the whole project until you pin files or folders: drag them onto the Focus view under the chat, or use **Add to Chat** in the Explorer or an editor tab. Anything outside needs your OK.
 - **Uses your models.** Ollama, LM Studio, llama.cpp, vLLM and other servers with an OpenAI-compatible or Anthropic-compatible API. Each mode can have a model of its own.
-- **Follows your instructions.** A [skill](#skills) holds the steps for one kind of task. An `AUTOMCODE.md` in the project root tells the model what it should always know, such as the build command, the code style or folders to leave alone.
+- **Follows your instructions.** A [skill](#skills) holds the steps for one kind of task. An `AUTOMCODE.md` in the project root tells the model what it should always know, such as the build command, the code style or folders to leave alone. [`/remember`](#project-notes) adds a note to it and corrects the older ones.
 - **Reads links you paste:** web pages, text documents and API descriptions (OpenAPI or Swagger JSON). It asks before it contacts a new host, and never calls an API itself. PDFs and images aren't read.
 - **Remembers your chats.** The clock at the top of the chat lists the project's earlier chats, also after a restart. Click one to [go on with it](#chat-history).
 - **Keeps a record.** Each chat is written to a Markdown transcript, and `/handoff` writes a document for the next session. A line above the text field shows how full the model's context is. Before it overflows, older turns are replaced by a summary.
@@ -66,6 +66,7 @@ Type `/` in the empty text field. The menu has the modes, the commands and the [
 | `/compact` | Replaces older turns with a summary, to free context |
 | `/handoff` | Writes a handoff document for the next session. **Use as Context** in its title bar starts a new chat with it |
 | `/new` | Starts a new chat. The old one stays in the [chat history](#chat-history) |
+| `/remember` | Adds the text behind it as a note to the project's `AUTOMCODE.md`, and corrects the older ones ([more](#project-notes)) |
 | `/skills` | Lists the modes and skills, and opens their files |
 | `/undo` | Undoes the last change |
 
@@ -78,7 +79,28 @@ Even in Auto, it asks before:
 - commands that run your project's own code, such as `npm test`, unless you [add them to the list](#auto)
 - `git push`, installs, network and system commands
 - changes outside the focus, or in AutomCode's own folder
+- replacing more than one older note after `/remember`
 - anything with files that may hold secrets
+
+### Project notes
+The model gets the file `AUTOMCODE.md` in your project with every message. `/remember` adds a note to it, and creates the file if there is none:
+
+```text
+/remember Use yarn, not npm
+```
+
+If there are older notes, the model compares them with the new one. A card then shows each note that says the opposite, is out of date or says the same:
+- **Replace** puts the new note in its place.
+- **Keep both** adds the new note and leaves the older one.
+- **Cancel** saves nothing.
+
+When no older note is in the way, the new one is saved without a card. **Undo** takes it back in both cases.
+
+- **In Auto,** a single older note is replaced without a card, and the chat says which one.
+- **The model only points at older notes.** Nothing it writes gets into the file.
+- **It can be wrong,** a small model more often than a large one, so read the card first.
+
+The guide has [the details](GUIDE.md#project-notes-automcodemd).
 
 ### Chat history
 The **clock** next to **+** lists the project's earlier chats, the latest first, also after a restart of VS Code. Click one to go on with it: the conversation, the mode, the pins and **Undo** are back, and the model knows what was said. **AutomCode: Chat History** shows the same list.
@@ -168,7 +190,7 @@ Run **AutomCode: Assign Models to Modes**, for example to give Diag a large mode
 "automcode.models": { "diag": "my-large-model" }
 ```
 
-The other keys are `ask`, `plan`, `build` and `summary`, which writes the summaries. A mode without a key uses the default model. The chat's header always shows which server and model answer.
+The other keys are `ask`, `plan`, `build` and `summary`, which writes the summaries and compares the notes of `/remember`. A mode without a key uses the default model. The chat's header always shows which server and model answer.
 
 ### Hide or remove models
 **AutomCode: Manage LLMs** hides models you don't use, shows them again, and removes servers from your list. If a mode uses one of them, it asks for a replacement first. Nothing is deleted on the server. Hidden models are kept in this setting:
@@ -287,13 +309,13 @@ Or one instruction per line. The test server then calls the tools the way a real
 
 Edits and deletes need Build mode. Commands run in Build, and a few that only read also in Diag (for example `run node --version`). The model `mock-notools:1b` has no tool support, so you can see how such a model gets the tools in text form.
 
-After three messages, `/compact` summarises the first one (the test server sends a fixed summary), and `/handoff` writes and opens a handoff document.
+After three messages, `/compact` summarises the first one (the test server sends a fixed summary), and `/handoff` writes and opens a handoff document. `/remember Use npm for everything` and then `/remember Use yarn, not npm` show the card for an older note.
 
 </details>
 
 ### Test it
 - `npm test` runs the unit and integration tests, the network-call scan and the colour contrast check.
-- `npm run smoke -- --url http://127.0.0.1:1234 --model <name>` tries AutomCode with a model on your own server: five questions, three times each, in a temporary project. It takes some minutes and prints how often each one worked.
+- `npm run smoke -- --url http://127.0.0.1:1234 --model <name>` tries AutomCode with a model on your own server: five questions and a note for `/remember`, three times each, in a temporary project. It takes some minutes and prints how often each one worked.
 
 ### Add a default skill
 Put its folder into `examples/skills`. Nothing else has to change: the tests check it, and AutomCode copies it into the user's skills folder.

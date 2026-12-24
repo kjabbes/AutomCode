@@ -1042,6 +1042,29 @@
   font-size: 12px;
 }
 
+.findings:has(input) {
+  padding-left: 0;
+  list-style: none;
+}
+
+.findings label {
+  display: flex;
+  gap: var(--space-2);
+  cursor: pointer;
+}
+
+.findings input {
+  flex: none;
+  margin: 2px 0 0;
+  accent-color: var(--accent);
+}
+
+/* without this, an empty box is white in a dark theme */
+.vscode-dark .findings input,
+.vscode-high-contrast:not(.vscode-high-contrast-light) .findings input {
+  color-scheme: dark;
+}
+
 .flow-card .approval-title {
   margin-bottom: var(--space-1);
 }
@@ -1453,7 +1476,7 @@
   bottom: calc(100% + var(--space-1));
   left: 0;
   z-index: 10;
-  max-height: min(50vh, 340px);
+  max-height: min(50vh, 366px); /* the modes, the commands and a first skill */
   padding: var(--space-1);
   overflow-y: auto;
   border: 1px solid var(--border-strong);

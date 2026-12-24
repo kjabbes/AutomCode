@@ -407,6 +407,41 @@ test('a server that refuses stream_options gets the request again without it, an
   });
 });
 
+test('think: false switches thinking off where the API can do that, and nothing is sent without it', async () => {
+  await withMock({ tokenDelayMs: 0 }, async (m) => {
+    const sent = async (style: ApiStyle, think?: false): Promise<Record<string, unknown>> => {
+      await run(style, { ...request('hello'), think }, undefined, m.url);
+      return m.stats.bodies.at(-1) ?? {};
+    };
+    assert.equal((await sent('openai', false)).reasoning_effort, 'none');
+    assert.equal((await sent('ollama', false)).think, false);
+    for (const style of ['openai', 'ollama', 'anthropic'] as const) {
+      const body = await sent(style);
+      assert.ok(!('reasoning_effort' in body) && !('think' in body), style);
+    }
+  });
+});
+
+test('a server that refuses both fields gets the request a third time, and from then on without them', async () => {
+  await withMock({ apis: ['openai'], strictFields: true, tokenDelayMs: 0 }, async (gw) => {
+    const provider = createProvider({ baseUrl: gw.url, style: 'openai', flavor: 'openai' }, net);
+    const chat = async (): Promise<string> => {
+      let text = '';
+      for await (const ev of provider.chat({ ...request('What does readConfig do?'), think: false }, new AbortController().signal)) {
+        if (ev.type === 'text') text += ev.delta;
+        if (ev.type === 'done' && ev.reason === 'error') throw new Error(ev.message);
+      }
+      return text;
+    };
+    assert.match(await chat(), /mock reply/);
+    assert.match(await chat(), /mock reply/);
+    assert.deepEqual(
+      gw.stats.bodies.map((b) => [b.stream_options !== undefined, b.reasoning_effort !== undefined]),
+      [[true, true], [false, true], [false, false], [false, false]],
+    );
+  });
+});
+
 test("vLLM's max_model_len becomes the model's context size", async () => {
   await withMock({ apis: ['openai'], contextLength: 65536 }, async (gw) => {
     const models = await createProvider({ baseUrl: gw.url, style: 'openai', flavor: 'openai' }, net).listModels();

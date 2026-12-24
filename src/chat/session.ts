@@ -11,6 +11,7 @@ import type { LoadedLink } from '../link/classify';
 import { linksIn, MAX_LINKS_PER_MESSAGE } from '../link/read';
 import { pagePromptText } from '../page/page';
 import { compactionCut, SUMMARY_SYSTEM, summaryInput, summaryMessage } from '../context/compact';
+import { COMPARE_SYSTEM, comparison, flaggedIn, FlaggedNote, missingPaths, Note, NOTES_FILE, NOTES_LINES, notesFrom, notesIn } from '../context/notes';
 import { displayPath, Focus, folderLabel, isInside, pinLabel, samePath } from '../context/paths';
 import { promptChars, TokenMeter } from '../context/tokens';
 import { isBinaryBuffer, renderTree, walk } from '../context/tree';
@@ -22,7 +23,7 @@ import { classifyHost, NetFetch } from '../net/guard';
 import { createProvider, discoverLocal, probeServer } from '../providers/discovery';
 import { allowedHostsFor, isHidden, modelsOf, planRoutes, readServers, resolveRef, RouteChoice, RoutePlan, ServerConfig, ServerEntry, ServerView } from '../providers/servers';
 import { ChatMessage, contextOverflow, Endpoint, isNoSystemRoleError, isNoToolsError, ModelInfo, Provider, ToolCall } from '../providers/types';
-import { isSensitiveFile, maskSecrets } from '../secrets/filter';
+import { isSensitiveFile, maskSecrets, maskSecretsKeepingLines } from '../secrets/filter';
 import { cacheFolder, makeFolder, scriptsFolder, skillsFolder } from '../home';
 import { findTools, hostBlock } from '../host/profile';
 import { callIn, commandIn, MODE_HINT, modeIn } from '../shared/slash';
@@ -30,7 +31,8 @@ import { defaultFiles, installDefaults } from '../skills/defaults';
 import { folderNotes, problemWith, readLibrary, Skill, SkillLibrary, skillSources } from '../skills/library';
 import { activeBlock, catalogText, hasBlock, parseSkill, readMode } from '../skills/skills';
 import { stripThinking, visibleText } from '../shared/think';
-import { Decision, executeTool, HostHooks, MAX_FILE_BYTES, ToolEnv, ToolOutcome, toolTitle } from '../tools/execute';
+import { Decision, executeTool, HostHooks, MAX_FILE_BYTES, titleText, ToolEnv, ToolOutcome, toolTitle } from '../tools/execute';
+import { rememberNote } from '../tools/remember';
 import { conversationText, HANDOFF_SYSTEM, renderHandoff } from '../transcript/handoff';
 import { chatsDir, handoffDir, prepareRoot, projectOf, RecordRoot, recordRoot, transcriptsDir } from '../transcript/location';
 import { renderTranscript, SessionRecord } from '../transcript/record';
@@ -56,6 +58,7 @@ import {
   SessionEvent,
   SkillEntry,
   ThreadItem,
+  ticked,
   ToolItem,
   ToolName,
   UserItem,
@@ -172,6 +175,8 @@ const clone = <T>(v: T): T => structuredClone(v);
 const ONLY_A_SKILL = '[The user called this skill without further text: do what it says.]';
 
 const HOW_TO_USE = 'Start a message with / and one of these names. Click a name to read or change its instructions.';
+
+const HOW_TO_REMEMBER = `Write the note behind the command, such as "/remember Run npm run build before each commit". It goes into ${NOTES_FILE}, which the model gets with every message, and older notes that no longer fit are corrected.`;
 
 /** Waits for `work`, but no longer than until Stop. */
 function untilStop(work: Promise<void>, signal: AbortSignal): Promise<void> {
@@ -755,6 +760,9 @@ export class ChatSession {
         return this.compact();
       case 'handoff':
         return this.handoffCommand();
+      case 'remember':
+        this.running = this.addNotes(command.note);
+        return this.running;
       case 'skills':
         return this.showSkills();
       case 'mode':
@@ -882,7 +890,8 @@ export class ChatSession {
     this.deps.log(`Undid ${item.title}.`);
     if (!this._items.includes(item)) return; // the model of a new chat knows nothing of the change
     this.update(item);
-    this.notes.push(`The user undid your change to ${rel}; it is back to how it was before that step.`);
+    // a note was no change of the model, and it gets the file anew with each message
+    if (item.tool !== 'remember') this.notes.push(`The user undid your change to ${rel}; it is back to how it was before that step.`);
   }
 
   async undoLast(): Promise<void> {
@@ -1039,20 +1048,127 @@ export class ChatSession {
     return `Focus: the user pinned these. Work inside them; anything else needs the user's OK.\n\n${parts.join('\n\n')}`;
   }
 
-  /** AUTOMCODE.md in a pinned folder or the project root: the first 200 lines, within `maxChars`. */
+  /** The pins and AUTOMCODE.md for the system prompt, within `room` characters. */
+  private async projectContext(room: number): Promise<{ focus?: string; memory?: string }> {
+    const focus = await this.focusSummary(Math.min(40_000, room));
+    return { focus, memory: await this.projectMemory(room - (focus?.length ?? 0)) };
+  }
+
+  /** AUTOMCODE.md: the first 200 lines, within `maxChars`. */
   private async projectMemory(maxChars: number): Promise<string | undefined> {
-    if (maxChars <= 0) return undefined;
-    const dirs = [...this.pins.filter((p) => this.pinInfo.get(p)?.kind === 'folder'), this.base()];
-    for (const dir of dirs) {
-      try {
-        const text = await readFile(path.join(dir, 'AUTOMCODE.md'), 'utf8');
-        const masked = maskSecrets(toLf(text).split('\n').slice(0, 200).join('\n')).text;
-        return masked.length > maxChars ? `${masked.slice(0, maxChars)}\n[… cut to save space]` : masked;
-      } catch {
-        // not there
-      }
+    const text = maxChars > 0 ? (await this.readNotes())?.text : undefined;
+    if (text === undefined) return undefined;
+    const masked = maskSecrets(text.split('\n').slice(0, NOTES_LINES).join('\n')).text;
+    return masked.length > maxChars ? `${masked.slice(0, maxChars)}\n[… cut to save space]` : masked;
+  }
+
+  /**
+   * Where AUTOMCODE.md can be: the pinned folders, then the project. That is the workspace folder of the first
+   * pin, as for the transcript, or a pinned folder outside the workspace, so no other project's notes count.
+   */
+  private notesFolders(): string[] {
+    const pinned = this.pins.filter((p) => this.pinInfo.get(p)?.kind === 'folder');
+    return [...pinned, projectOf(this.pins, [...this.deps.workspace().roots, ...pinned]) ?? this.base()];
+  }
+
+  /** The first AUTOMCODE.md of these folders; undefined when there is none. */
+  private async readNotes(): Promise<{ file: string; text: string } | undefined> {
+    for (const dir of this.notesFolders()) {
+      const file = path.join(dir, NOTES_FILE);
+      const text = await readFile(file, 'utf8').catch(() => undefined);
+      if (text !== undefined) return { file, text: toLf(text) };
     }
     return undefined;
+  }
+
+  // ---------- /remember ----------
+
+  /** /remember: each note gets a row of its own, with Undo. Without older notes to compare with, no model is asked. */
+  private async addNotes(typed: string): Promise<void> {
+    const notes = notesFrom(typed);
+    if (notes.length === 0) return this.notice(HOW_TO_REMEMBER);
+    const { text, count } = maskSecrets(typed);
+    const notSaved = `Not saved: "${oneSpace(text)}".`; // the field is empty by now
+    const off = this.toolsOffReason('ask');
+    if (off) return this.notice(`${notSaved} ${off}`);
+    if (count > 0) return this.notice(`${notSaved} This looks like a secret, and the model gets ${NOTES_FILE} with every message. If it is none, write the note into the file yourself.`);
+
+    const controller = new AbortController();
+    const { signal } = controller;
+    const files = [this.recordFile, this.chatFile]; // after New chat, these are others
+    this.controller = controller;
+    this.emit({ type: 'busy', busy: true });
+    try {
+      const file = (await this.readNotes())?.file ?? path.join(this.notesFolders().at(-1) as string, NOTES_FILE);
+      const saved: string[] = [];
+      while (notes.length > 0 && !signal.aborted) {
+        const note = notes.shift() as string;
+        if (await this.addNote(note, file, signal)) saved.push(note);
+      }
+      if (saved.length > 0) await this.checkNotes(saved, signal);
+      if (notes.length > 0 && !this.gone(signal)) this.notice(`Stopped. Not saved: ${notes.map((n) => `"${n}"`).join(', ')}`);
+    } finally {
+      if (this.controller === controller) this.controller = undefined;
+      this.emit({ type: 'busy', busy: false });
+    }
+    if (this.gone(signal)) for (const f of files) f?.touch(); // how the last step ended
+    await Promise.all(files.map((f) => f?.flush()));
+  }
+
+  /** One note on its row, which names the project when there can be a doubt. True when it was saved. */
+  private async addNote(note: string, file: string, signal: AbortSignal): Promise<boolean> {
+    const dir = path.dirname(file);
+    const where = samePath(dir, this.base()) && this.deps.workspace().roots.length === 1 ? '' : ` in ${path.basename(dir) || dir}:`;
+    const item: ToolItem = { kind: 'tool', id: randomUUID(), tool: 'remember', title: `Remember${where} ${titleText(note)}`, state: 'running', path: file };
+    if (!this._auto) this.record?.askedFor(item.id); // the command is the OK
+    const outcome = await this.runRow(item, 'build', signal, async (env) => {
+      const o = await rememberNote(note, file, env, (old) => this.compareNotes(old, note, signal));
+      // the row's title can be cut, and the field is empty by now
+      return o.state === 'done' ? o : { ...o, details: [o.details, note].filter(Boolean).join('\n\n') };
+    });
+    if (outcome.notice && !this.gone(signal)) this.noticeOnce(outcome.notice);
+    return outcome.checkpoint !== undefined;
+  }
+
+  /** Asks the model which older notes the new one corrects: one short request, without thinking where that can be switched off. */
+  private async compareNotes(old: readonly Note[], note: string, signal: AbortSignal): Promise<{ flagged: FlaggedNote[]; problem?: string }> {
+    const failed = (why: string): { flagged: FlaggedNote[]; problem: string } => {
+      this.deps.log(`A new note wasn't compared with the older ones. ${why}`);
+      return { flagged: [], problem: `Saved, but not compared with the older notes. ${why}` };
+    };
+    await untilStop(this.reconnectIfNeeded(this.lastMode), signal);
+    if (signal.aborted) return { flagged: [] };
+    const route = this.summaryRoute();
+    if (!route) return failed('No model is connected.');
+    const { text, asked } = comparison(old, note, Math.floor(this.contextSizeOf(route) * 4 * 0.6) - COMPARE_SYSTEM.length);
+    const limit = AbortSignal.timeout(COMPARE_MS);
+    let reply: string;
+    try {
+      reply = await this.complete(route, COMPARE_SYSTEM, text, AbortSignal.any([signal, limit]), false);
+    } catch (e) {
+      if (signal.aborted) return { flagged: [] };
+      return failed(limit.aborted ? `${route.model} took longer than ${COMPARE_MS / 1000} seconds.` : messageOf(e).replace(/[^.?!]$/, '$&.'));
+    }
+    const flagged = flaggedIn(reply, old.slice(0, asked));
+    if (!flagged) return failed(`The answer of ${route.model} wasn't clear.`);
+    this.deps.log(`Compared a new note with ${asked} older ones (${route.model}): ${flagged.length} flagged.`);
+    return asked < old.length ? { flagged, problem: `Compared with only ${asked} of the ${old.length} older notes: the context of ${route.model} holds no more.` } : { flagged };
+  }
+
+  /** By plain code: does the model get the new notes, and does the file name something that isn't there? The same finding shows once per chat. */
+  private async checkNotes(saved: readonly string[], signal: AbortSignal): Promise<void> {
+    const route = this.summaryRoute();
+    const { memory } = await this.projectContext(this.contextRoom(route ? this.contextSizeOf(route) : this.deps.settings().contextWindow));
+    const found = await this.readNotes();
+    if (!found || this.gone(signal)) return;
+    if (!saved.every((n) => memory?.includes(n))) {
+      this.noticeOnce(`${NOTES_FILE} is too long: the model gets only its first ${NOTES_LINES} lines, and less with a small context or large pins. What you just added stands behind that, so shorten the file.`);
+    }
+    const missing = await missingPaths(notesIn(maskSecretsKeepingLines(found.text)), [path.dirname(found.file), ...this.deps.workspace().roots]);
+    if (missing.length === 0 || this.gone(signal)) return;
+    const details = missing.slice(0, 10).map((m) => `- \`${m.path}\`: ${m.note.text}`).join('\n') + (missing.length > 10 ? `\n- and ${missing.length - 10} more` : '');
+    if (this._items.some((i) => i.kind === 'notice' && i.details === details)) return;
+    this.notice(`${NOTES_FILE} names files or folders that aren't there. Are these notes still right?`, { details });
   }
 
   // ---------- skills ----------
@@ -1180,9 +1296,13 @@ export class ChatSession {
     this.noticeOnce(`Skills for this message: ${skill.name}`);
   }
 
+  /** Focus, AUTOMCODE.md and links share this many characters: a quarter of the context at 4 per token, at most 64,000. */
+  private contextRoom(contextSize: number): number {
+    return Math.min(64_000, contextSize);
+  }
+
   private async buildSystemPrompt(mode: Mode, format: ToolFormat, route: Route): Promise<string> {
-    // focus, AUTOMCODE.md and links share one budget: a quarter of the context at 4 characters per token, at most 64,000
-    let room = Math.min(64_000, this.contextSizeOf(route));
+    let room = this.contextRoom(this.contextSizeOf(route));
     const ctx: PromptContext = { mode, text: this.modeText, format, tools: this.toolsOf(mode) };
     const { shell } = this.deps.settings();
     if (this.hostText?.shell !== shell) this.hostText = { shell, text: hostBlock(shell, findTools()) };
@@ -1192,10 +1312,7 @@ export class ChatSession {
     if (format === 'none') {
       ctx.toolsOff = this.noteFor(mode, route);
     } else {
-      if (!this.turnCache) {
-        const focus = await this.focusSummary(Math.min(40_000, room));
-        this.turnCache = { focus, memory: await this.projectMemory(room - (focus?.length ?? 0)) };
-      }
+      this.turnCache ??= await this.projectContext(room);
       ctx.focus = this.turnCache.focus;
       ctx.memory = this.turnCache.memory;
       room -= (ctx.focus?.length ?? 0) + (ctx.memory?.length ?? 0);
@@ -1538,6 +1655,31 @@ export class ChatSession {
     return { visible: found.visible, calls: [{ name: 'run_diag_script', args: { script: found.script } }] };
   }
 
+  /** Runs a step on a row of its own: what it waits for, how it ends, and its Undo. */
+  private async runRow(item: ToolItem, mode: Mode, signal: AbortSignal, run: (env: ToolEnv) => Promise<ToolOutcome>): Promise<ToolOutcome> {
+    const { record, checkpointOf } = this; // after New chat, the step still belongs to the old one
+    this.add(item);
+    let outcome: ToolOutcome;
+    try {
+      outcome = await run(await this.toolEnv(item, signal, mode));
+    } catch (e) {
+      outcome = { content: `Error: ${messageOf(e)}`, state: 'error', meta: 'error', details: messageOf(e), failed: true };
+    }
+    item.state = outcome.state;
+    item.meta = outcome.meta ?? item.meta;
+    item.details = outcome.details ?? item.details;
+    item.masked = outcome.masked || undefined;
+    item.approval = undefined;
+    if (outcome.checkpoint) {
+      item.undo = 'available';
+      checkpointOf.set(item.id, outcome.checkpoint);
+      record?.applied(item.id);
+    }
+    if (outcome.ran === 'auto') record?.ranInAuto(item.id);
+    this.update(item);
+    return outcome;
+  }
+
   private async runTool(call: ToolCall, mode: Mode, signal: AbortSignal): Promise<ToolRun> {
     if (call.cut) {
       const content = 'Not run: your reply hit the output limit before this call was complete. Write large files in parts: write_file with the first part, then replace_in_file to add the rest.';
@@ -1552,29 +1694,9 @@ export class ChatSession {
     }
     const { title, path: file } = toolTitle(v.call, this.base());
     const item: ToolItem = { kind: 'tool', id: randomUUID(), tool: v.call.name, title, state: 'running', path: file };
-    const { record, checkpointOf, ranScripts } = this; // after New chat, the step still belongs to the old one
-    this.add(item);
-    let outcome: ToolOutcome;
-    try {
-      outcome = await executeTool(v.call, await this.toolEnv(item, signal, mode));
-    } catch (e) {
-      outcome = { content: `Error: ${messageOf(e)}`, state: 'error', meta: 'error', details: messageOf(e), failed: true };
-    }
-    item.state = outcome.state;
-    item.meta = outcome.meta ?? item.meta;
-    item.details = outcome.details ?? item.details;
-    item.masked = outcome.masked || undefined;
-    item.approval = undefined;
-    if (outcome.checkpoint) {
-      item.undo = 'available';
-      checkpointOf.set(item.id, outcome.checkpoint);
-      record?.applied(item.id);
-    }
-    if (v.call.name === 'run_diag_script' && outcome.ran) {
-      ranScripts.add(oneSpace(v.call.args.script));
-      if (outcome.ran === 'auto') record?.ranInAuto(item.id);
-    }
-    this.update(item);
+    const { ranScripts } = this; // after New chat, the step still belongs to the old one
+    const outcome = await this.runRow(item, mode, signal, (env) => executeTool(v.call, env));
+    if (v.call.name === 'run_diag_script' && outcome.ran) ranScripts.add(oneSpace(v.call.args.script));
     // results are masked already, so cutting one to the budget can't leave half a secret
     const room = this.resultChars();
     const content = outcome.content.length > room ? `${outcome.content.slice(0, room)}\n[Cut to fit the model's context. Ask for a smaller part.]` : outcome.content;
@@ -1636,7 +1758,7 @@ export class ChatSession {
     if (signal.aborted) return Promise.resolve({ choice: 'stop' });
     item.state = 'waiting';
     item.approval = approval;
-    if (approval.type === 'edit' || approval.type === 'delete') this.record?.askedFor(item.id);
+    if (approval.type === 'edit' || approval.type === 'delete' || approval.type === 'notes') this.record?.askedFor(item.id);
     this.update(item);
     return new Promise((resolve) => {
       const finish = (d: Decision): void => {
@@ -1789,20 +1911,26 @@ export class ChatSession {
     return { system: '', messages: out };
   }
 
-  /** One request without tools and without a thread item, for summaries. Throws when it fails or comes back empty. */
-  private async complete(route: Route, system: string, user: string, signal: AbortSignal): Promise<string> {
+  /** One request without tools and without a thread item, for summaries and notes. Throws when it fails or comes back empty. */
+  private async complete(route: Route, system: string, user: string, signal: AbortSignal, think?: false): Promise<string> {
     const s = this.deps.settings();
+    const key = this.toolKey(route.provider, route.model);
     let raw = '';
     let failed: string | undefined;
     const events = route.provider.chat(
       // the same requested context as the chat, so Ollama doesn't load the model again for it
-      { model: route.model, ...this.systemFor(this.toolKey(route.provider, route.model), system, [{ role: 'user', content: user }]), temperature: route.server.entry.temperature ?? 0.2, contextWindow: this.contextWindowOf(route), idleMs: s.timeoutSec * 1000 },
+      { model: route.model, ...this.systemFor(key, system, [{ role: 'user', content: user }]), temperature: route.server.entry.temperature ?? 0.2, contextWindow: this.contextWindowOf(route), idleMs: s.timeoutSec * 1000, think },
       signal,
     );
     for await (const ev of events) {
       if (ev.type === 'text') raw += ev.delta;
       else if (ev.type === 'done' && ev.reason === 'aborted') failed = 'Stopped.';
       else if (ev.type === 'done' && ev.reason === 'error') failed = ev.message ?? 'The request failed.';
+    }
+    // a request before the first message can be the one that finds this out
+    if (isNoSystemRoleError(failed) && !this.noSystemRole.has(key)) {
+      this.noSystemRole.add(key);
+      return this.complete(route, system, user, signal, think);
     }
     if (failed) throw new Error(failed);
     const text = visibleText(raw).text.trim();
@@ -1931,6 +2059,11 @@ export class ChatSession {
       endpoint: route ? this.endpointLabel(route.server) : NOT_CONNECTED,
       mode,
     });
+    // a note of /remember can come before the first message
+    for (const id of this.checkpointOf.keys()) {
+      record.askedFor(id);
+      record.applied(id);
+    }
     const dir = chatsDir(this.deps.home, projectOf(this.pins, this.deps.workspace().roots));
     this.keepFiles(record, this.placeNow(), makeFolder(dir).then(() => newChatFile(dir)));
   }
@@ -2141,6 +2274,9 @@ const AUTO_COMPACT = 0.85;
 /** What the model sees of a tool result that had to give way. */
 const shortResult = (summary: string): string => `[${summary} · output removed to save space]`;
 
+/** Comparing a new note with the older ones may take this long (ms), loading the model included. Then the note is saved without it. */
+const COMPARE_MS = 90_000;
+
 /** With a server down, a message looks for it again at most this often (ms), so typing doesn't wait on a probe each time. */
 const REPROBE_MS = 30_000;
 
@@ -2198,6 +2334,12 @@ function describeDecision(a: Approval, d: Decision): string {
       return `Share ${a.path} with the model → ${word}`;
     case 'unsaved':
       return `Save ${a.path} first → ${word}`;
+    case 'notes': {
+      const quoted = (old: typeof a.old): string => old.map((o) => `"${oneLine(o.text)}"`).join(', ');
+      const some = ticked(a.old, d.text);
+      const answer = { apply: some.length < a.old.length ? `Replace ${quoted(some)}` : 'Replace', both: 'Keep both', reject: 'Cancel' }[d.choice] ?? word;
+      return `Remember "${oneLine(a.note)}" instead of ${quoted(a.old)} → ${answer}`;
+    }
     case 'question': {
       if (d.choice === 'stop') return `Question "${oneLine(a.question)}" → Stopped`;
       const answer = oneLine(d.text ?? '');

@@ -17,6 +17,16 @@ test('a command is the whole message', () => {
   assert.deepEqual(['skills', 'undo', 'skill', 'git-review'].map(isCommandName), [true, true, false, false]);
 });
 
+test('/remember is the one command with a text behind it', () => {
+  assert.deepEqual(commandIn('/remember Use tabs'), { name: 'remember', note: 'Use tabs' });
+  assert.deepEqual(commandIn(' /Remember\n- Use tabs\n- Use npm\n'), { name: 'remember', note: '- Use tabs\n- Use npm' });
+  assert.deepEqual(commandIn('/remember '), { name: 'remember', note: '' });
+  for (const text of ['/remembering x', '/remember-this x', '/remember/x', 'please /remember x']) assert.equal(commandIn(text), undefined, text);
+  assert.ok(isCommandName('remember'), 'no skill can take its name');
+  // the menu puts it into the field, for the note
+  assert.deepEqual(slashRows('/rem', skills).map((r) => [r.label, r.act, r.text]), [['/remember', 'insert', '/remember ']]);
+});
+
 test('a call is a name right behind the "/" at the start, up to a space or the end', () => {
   assert.deepEqual(callIn('/windows-service-check why did the spooler stop?'), { name: 'windows-service-check', rest: 'why did the spooler stop?' });
   assert.deepEqual(callIn('/windows-service-check'), { name: 'windows-service-check', rest: '' });
@@ -46,6 +56,7 @@ test('"/" opens three groups: the modes, the commands and every skill', () => {
     ['Commands', '/compact'],
     ['Commands', '/handoff'],
     ['Commands', '/new'],
+    ['Commands', '/remember'],
     ['Commands', '/skills'],
     ['Commands', '/undo'],
     ...NAMES.map((name) => ['Skills', `/${name}`]),

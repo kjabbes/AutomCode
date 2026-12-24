@@ -1,11 +1,13 @@
 # Changelog
 
 ## Unreleased
-Earlier chats can be opened again, modes and skills are in one `/` menu, and everything AutomCode writes is in one folder.
+Earlier chats can be opened again, `/remember` keeps the project's notes up to date, modes and skills are in one `/` menu, and everything AutomCode writes for itself is in one folder.
 
 - **Modes with `/`.** `/ask`, `/plan`, `/build` and `/diag` choose the mode, and a text behind the name is sent in it: `/plan add a login`. The buttons in the footer stay and do the same. Each mode keeps the model that is assigned to it.
-- **One folder.** Skills, transcripts, handoffs, Diag's scripts and the copies for Undo are in `%LOCALAPPDATA%\.automcode` (macOS and Linux: `~/.local/share/.automcode`): `skills` for all projects, `projects` with a folder for each project, and `cache` for what you can delete at any time. Nothing goes into a project, the temp folder or VS Code's storage any more.
+- **One folder.** Skills, transcripts, handoffs, Diag's scripts and the copies for Undo are in `%LOCALAPPDATA%\.automcode` (macOS and Linux: `~/.local/share/.automcode`): `skills` for all projects, `projects` with a folder for each project, and `cache` for what you can delete at any time. None of it goes into a project, the temp folder or VS Code's storage any more.
 - **Chat history.** The clock next to **New chat** lists the project's earlier chats, also after a restart of VS Code. Click one to go on with it: the conversation, what the model knew, the pins and **Undo** are back, and its transcript goes on. The trash can deletes a chat. Chats from before this version are only there as transcripts.
+- **`/remember`** adds a note to the project's `AUTOMCODE.md`, which the model gets with every message. If the file has older notes, the model compares them with the new one, and a card shows each that says the opposite, is out of date or says the same: **Replace**, **Keep both** or **Cancel**. In Auto, a single older note is replaced without a card, and the chat says which one. The chat also lists notes that name files which are gone.
+- **`AUTOMCODE.md` with several folders open:** the model gets the one of the project with your first pin. Before, it got the one of the first folder, also when you worked in another.
 - **Default skills.** `/windows-service-check` works right after the installation, without a setting. Your own skills go into the same folder, and `automcode.skills.folder` can name a second one.
 - **Everything can be read and changed.** `/skills` lists the modes and skills, and a click on a name opens its `SKILL.md`. For a mode, that is what the model is told in it. What a mode may do is not in the file and can't be changed there. An update renews the files you didn't change.
 - **Transcripts from before** stay in `.automcode/` in the project. AutomCode doesn't look there any more.
