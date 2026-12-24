@@ -18,7 +18,8 @@ export type ToolName =
   | 'replace_in_file'
   | 'write_file'
   | 'delete_file'
-  | 'run_command';
+  | 'run_command'
+  | 'run_diag_script';
 
 /** Which server and model answer in a mode. */
 export interface ModelRoute {
@@ -96,6 +97,8 @@ export type Approval =
   | { type: 'edit'; path: string; isNew: boolean; added: number; removed: number; diff: DiffLine[] }
   | { type: 'delete'; path: string; lines: number }
   | { type: 'command'; command: string; cwd: string; reason: string }
+  /** a script Diag wants to run on this PC, exactly as it would run, and what the check found in it (diag/rate.ts) */
+  | { type: 'script'; purpose: string; script: string; changing: string[]; unknown: string[]; problem?: string }
   | { type: 'outside'; path: string; outsideWorkspace: boolean }
   | { type: 'sensitive'; path: string }
   | { type: 'unsaved'; path: string }
@@ -108,6 +111,7 @@ export const CHOICES = {
   edit: ['apply', 'reject'],
   delete: ['delete', 'keep'],
   command: ['run', 'reject'],
+  script: ['run', 'reject'],
   outside: ['once', 'add', 'deny'],
   sensitive: ['send', 'skip'],
   unsaved: ['save', 'cancel'],

@@ -85,6 +85,11 @@ export class SessionRecord {
     return n;
   }
 
+  /** A script ran without a card. */
+  ranInAuto(id: string): void {
+    this.auto.add(id);
+  }
+
   checkpointOf(id: string): number | undefined {
     return this.checkpoints.get(id);
   }
@@ -131,6 +136,7 @@ export class SessionRecord {
       if (t.meta && !(t.state === 'error' && t.meta === 'error')) parts.push(t.meta);
       if (t.state === 'error') parts.push('failed');
       else if (t.state === 'stopped' && t.meta !== 'stopped') parts.push('stopped');
+      if (this.auto.has(t.id)) parts.push('ran in Auto');
     }
     if (t.masked) parts.push(`${t.masked} secret${t.masked === 1 ? '' : 's'} masked`);
     return parts.join(' · ');

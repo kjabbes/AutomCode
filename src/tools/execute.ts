@@ -3,6 +3,8 @@ import type { Stats } from 'node:fs';
 import { mkdir, open, readFile, stat, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import type { ToolArgs, ValidCall } from '../agent/validate';
+import type { ChatFolder } from '../diag/folder';
+import { rateScript } from '../diag/rate';
 import { findOperation, findSchema, operationText, outlineText, schemaProblem, schemaText } from '../api/render';
 import { cut } from '../api/schema';
 import type { LoadedApi } from '../api/types';
@@ -17,8 +19,8 @@ import { CheckpointStore, readIfExists } from '../edits/checkpoints';
 import { summarizeDiff } from '../edits/diff';
 import { applyEdits } from '../edits/matcher';
 import { countLines, decodeText, encodeText, findMaskedLines, findPlaceholders, TextFormat, toLf } from '../edits/text';
-import { classifyCommand, classifyDiagCommand, CommandPolicy, DIAG_COMMANDS, PathCheck, Verdict } from '../exec/policy';
-import { runCommand } from '../exec/run';
+import { classifyCommand, classifyDiagCommand, CommandPolicy, PathCheck, Verdict } from '../exec/policy';
+import { runCommand, systemVariables } from '../exec/run';
 import { classifyHost, createGuardedFetch, isAllowlisted } from '../net/guard';
 import { isSensitiveFile, MASK, maskKeyBlocks, maskSecrets, maskSecretsKeepingLines } from '../secrets/filter';
 import { bodyForModel, escapeTags, MAX_FILE, parseSkill, scanSkills } from '../skills/skills';
@@ -58,6 +60,8 @@ export interface ToolEnv {
   policy: CommandPolicy;
   /** Diag mode: nothing is changed, and only the commands of classifyDiagCommand run */
   readOnly: boolean;
+  /** Diag mode: the chat's own folder in the temp folder. Scripts run there, and the tools that read may look into it */
+  scratch?: ChatFolder;
   /** the links read in this chat, by address: read_link adds to it */
   links: Map<string, LoadedLink>;
   /** hosts allowed for this chat only ("Allow for this chat"); read_link adds to it */
@@ -93,6 +97,8 @@ export interface ToolOutcome {
   endTurn?: boolean;
   /** counts toward the limit of automatic correction retries */
   failed?: boolean;
+  /** a script ran: by itself in Auto, or because the user pressed Run */
+  ran?: 'auto' | 'asked';
 }
 
 const MAX_READ_LINES = 400;
@@ -109,12 +115,22 @@ const SEARCH_TIMEOUT_MS = 15_000;
 const COMMAND_TIMEOUT_MS = 10 * 60 * 1000;
 /** A running command shows this much of the end of its output. */
 const LIVE_CHARS = 8000;
+/** A row keeps this much of the output. */
+const DETAIL_CHARS = 20_000;
+/** The output of a script that is kept in its file, in bytes. */
+const MAX_SCRIPT_OUTPUT = 1024 * 1024;
 
 const fail = (content: string, meta = 'error'): ToolOutcome => ({ content: `Error: ${content}`, state: 'error', meta, details: content, failed: true });
 const stopped = (): ToolOutcome => ({ content: 'Stopped: the user pressed Stop.', state: 'stopped', meta: 'stopped' });
 
 function plural(n: number, word: string): string {
   return `${n} ${word}${n === 1 ? '' : 's'}`;
+}
+
+/** One line of what the model typed, for a row's title. The row is on screen, so a secret in it is masked too. */
+function titleText(text: string): string {
+  const t = maskSecrets(text.replace(/\s+/g, ' ')).text;
+  return t.length > 80 ? `${t.slice(0, 77)}…` : t;
 }
 
 /** The row title for a call: "Read src/app.ts", "Run npm test". */
@@ -140,22 +156,23 @@ export function toolTitle(call: ValidCall, base: string): { title: string; path?
       return { title: `Read skill ${call.args.name}` };
     case 'read_link':
       return { title: `Read ${linkAddressTitle(call.args.url)}` };
-    case 'run_command': {
-      // the row is on screen: a secret the model typed into the command is masked here too
-      const c = maskSecrets(call.args.command.replace(/\s+/g, ' ')).text;
-      return { title: `Run ${c.length > 80 ? `${c.slice(0, 77)}…` : c}` };
-    }
+    case 'run_command':
+      return { title: `Run ${titleText(call.args.command)}` };
+    case 'run_diag_script':
+      return { title: `Script: ${titleText(call.args.purpose)}` };
   }
 }
 
 type Resolved = { abs: string; rel: string };
 
 /** Checks a path from the model and asks before anything outside the focus. */
-async function resolvePath(raw: string, env: ToolEnv): Promise<Resolved | ToolOutcome> {
+async function resolvePath(raw: string, env: ToolEnv, reading = false): Promise<Resolved | ToolOutcome> {
   const problem = pathProblem(raw, { allowUnc: env.base.startsWith('\\\\') });
   if (problem) return fail(problem);
   const abs = path.resolve(env.base, raw);
   const rel = displayPath(abs, env.base);
+  const scratch = reading ? await inScratch(raw, abs, env) : undefined;
+  if (scratch) return scratch;
   if (await env.focus.contains(abs)) return { abs, rel };
   const outsideWorkspace = !env.workspaceRoots.some((r) => isInside(abs, r));
   const d = await env.ask({ type: 'outside', path: rel, outsideWorkspace });
@@ -165,6 +182,20 @@ async function resolvePath(raw: string, env: ToolEnv): Promise<Resolved | ToolOu
   }
   if (d.choice === 'add') env.focus = await env.addToFocus(abs);
   return { abs, rel };
+}
+
+/**
+ * The chat's own folder, for the tools that read. The result of a script names its output file without a
+ * folder, so a bare name counts too, unless the project has a file of that name.
+ */
+async function inScratch(raw: string, abs: string, env: ToolEnv): Promise<Resolved | undefined> {
+  if (!env.scratch) return undefined;
+  const own = path.join(env.scratch.dir, raw);
+  const bare = path.basename(raw) === raw && !(await statOrUndefined(abs)) && (await statOrUndefined(own)) !== undefined;
+  const file = bare ? own : abs;
+  if (!(await env.scratch.holds(file))) return undefined;
+  if (bare) env.update({ path: file });
+  return { abs: file, rel: displayPath(file, env.scratch.dir) };
 }
 
 const isOutcome = (r: Resolved | ToolOutcome): r is ToolOutcome => 'state' in r;
@@ -200,7 +231,7 @@ function rootOf(abs: string, env: ToolEnv): string | undefined {
 }
 
 async function readFileTool(args: ToolArgs['read_file'], env: ToolEnv): Promise<ToolOutcome> {
-  const r = await resolvePath(args.path, env);
+  const r = await resolvePath(args.path, env, true);
   if (isOutcome(r)) return r;
   const st = await statOrUndefined(r.abs);
   if (!st) return fail(`${r.rel} doesn't exist.`, 'not found');
@@ -245,7 +276,7 @@ async function readFileTool(args: ToolArgs['read_file'], env: ToolEnv): Promise<
 }
 
 async function listFilesTool(args: ToolArgs['list_files'], env: ToolEnv): Promise<ToolOutcome> {
-  const r = await resolvePath(args.path ?? '.', env);
+  const r = await resolvePath(args.path ?? '.', env, true);
   if (isOutcome(r)) return r;
   const st = await statOrUndefined(r.abs);
   if (!st) return fail(`${r.rel} doesn't exist.`, 'not found');
@@ -282,11 +313,12 @@ async function searchCodeTool(args: ToolArgs['search_code'], env: ToolEnv): Prom
   }
   let roots: string[];
   if (args.path) {
-    const r = await resolvePath(args.path, env);
+    const r = await resolvePath(args.path, env, true);
     if (isOutcome(r)) return r;
     roots = [r.abs];
   } else {
-    roots = [...env.focus.roots];
+    // with no folder open and nothing pinned, there is only what the scripts of this chat printed
+    roots = env.focus.roots.length === 0 && env.scratch ? [env.scratch.dir] : [...env.focus.roots];
   }
   const hits: string[] = [];
   let more = 0;
@@ -538,7 +570,7 @@ async function runCommandTool(args: ToolArgs['run_command'], env: ToolEnv): Prom
     verdict = classifyDiagCommand(args.command, where);
     if (!verdict.safe) {
       const why = verdict.reason.replace(/^Needs your OK: /, '');
-      return fail(`Diag mode only runs read-only commands: ${DIAG_COMMANDS.join(', ')}. This one isn't allowed: ${why}`, 'not in Diag');
+      return fail(`In Diag, run_command only runs read-only commands, one per call. This one isn't allowed: ${why} For a check that only reads, use run_diag_script.`, 'not in Diag');
     }
   } else {
     verdict = classifyCommand(args.command, env.policy, where);
@@ -546,40 +578,127 @@ async function runCommandTool(args: ToolArgs['run_command'], env: ToolEnv): Prom
   const runsByItself = env.auto && env.autoScope === 'editsAndSafeCommands' && verdict.safe;
   if (!runsByItself) {
     // the card shows the command with secrets masked; the user approves the command that runs
-    const d = await env.ask({ type: 'command', command: maskSecrets(args.command).text, cwd: displayPath(env.base, path.dirname(env.base)), reason: verdict.reason });
+    const cwd = env.workspaceRoots.length === 0 ? "this chat's temporary folder" : displayPath(env.base, path.dirname(env.base));
+    const d = await env.ask({ type: 'command', command: maskSecrets(args.command).text, cwd, reason: verdict.reason });
     if (d.choice === 'stop') return stopped();
     if (d.choice !== 'run') return { content: "The user didn't run this command.", state: 'rejected', meta: 'not run', endTurn: true };
   }
-  let live = '';
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const flush = (): void => {
-    timer = undefined;
-    // masked first, then cut: of a secret cut in two, the second half would show
-    env.update({ details: maskSecrets(live).text.slice(-LIVE_CHARS) });
-  };
+  const live = liveOutput(env, (text) => text);
   env.update({ meta: 'running…' });
   const res = await runCommand(args.command, {
     cwd: env.base,
     shell: env.shell,
     timeoutMs: COMMAND_TIMEOUT_MS,
     signal: env.signal,
-    onOutput: (text) => {
-      live = (live + text).slice(-8 * LIVE_CHARS);
-      timer ??= setTimeout(flush, 250);
-    },
+    plainErrors: env.readOnly,
+    onOutput: live.add,
   });
-  clearTimeout(timer);
+  live.end();
   if (res.error) return fail(res.error);
   // masked first, then cut to the result budget: the model gets the end, and no secret half-masked
   const masked = maskSecrets(res.output.trimEnd());
   const output = masked.text.slice(-env.resultChars) || '(no output)';
-  const details = masked.text.slice(-20_000) || '(no output)';
+  const details = masked.text.slice(-DETAIL_CHARS) || '(no output)';
   const note = res.truncated || masked.text.length > env.resultChars ? ' (only the end of the output is shown)' : '';
   if (res.stopped) return { content: `Stopped by the user. Output so far:\n${output}`, state: 'stopped', meta: 'stopped', details, masked: masked.count };
   if (res.timedOut) {
     return { content: `The command didn't finish within ${COMMAND_TIMEOUT_MS / 60000} minutes and was stopped. Output so far${note}:\n${output}`, state: 'error', meta: 'timed out', details, masked: masked.count };
   }
   return { content: `Exit code ${res.exitCode ?? 'unknown'}${note}\n${output}`, state: 'done', meta: `exit ${res.exitCode ?? '?'}`, details, masked: masked.count };
+}
+
+/** Shows the end of a running command's output on its row, four times a second at most. */
+function liveOutput(env: ToolEnv, details: (output: string) => string): { add(text: string): void; end(): void } {
+  let live = '';
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const flush = (): void => {
+    timer = undefined;
+    // masked first, then cut: of a secret cut in two, the second half would show
+    env.update({ details: details(maskSecrets(live).text.slice(-LIVE_CHARS)) });
+  };
+  return {
+    add: (text) => {
+      live = (live + text).slice(-8 * LIVE_CHARS);
+      timer ??= setTimeout(flush, 250);
+    },
+    end: () => clearTimeout(timer),
+  };
+}
+
+/** PowerShell and sh each quote a path in their own way; PowerShell also takes the curly quotes for a quote. */
+const quoted = (file: string): string => (IS_WINDOWS ? `& '${file.replace(/['\u2018-\u201b]/g, '$&$&')}'` : `sh '${file.replace(/'/g, "'\\''")}'`);
+
+/** The start of a long output, up to the end of a line, and a note about the rest. */
+function startOf(text: string, maxChars: number, rest: (nextLine: number) => string): string {
+  if (text.length <= maxChars) return text || '(no output)';
+  const end = text.lastIndexOf('\n', maxChars);
+  const shown = text.slice(0, end > 0 ? end : maxChars);
+  const lines = countLines(shown);
+  return `${shown}\n[Lines 1-${lines} of ${countLines(text)} shown. ${rest(lines + 1)}]`;
+}
+
+/**
+ * run_diag_script: a script that examines this PC (ARCHITECTURE.md, section 11). It is rated first. In Auto
+ * a script that only reads runs by itself; every other one waits for the user, who sees all of it. What
+ * runs is a file with exactly the rated text; a script the user turned down leaves none.
+ */
+async function runDiagScriptTool({ purpose, script }: ToolArgs['run_diag_script'], env: ToolEnv): Promise<ToolOutcome> {
+  const { scratch } = env;
+  if (!scratch) return fail('Scripts only run in Diag mode.', 'not in this mode');
+  env.update({ meta: 'checking…', details: script });
+  const rating = await rateScript(script, { base: scratch.dir, realPath: realPathOrUndefined }, { shell: env.shell, signal: env.signal });
+  if (env.signal.aborted) return { ...stopped(), details: script };
+  const alone = env.auto && env.autoScope === 'editsAndSafeCommands' && rating.verdict === 'readonly';
+  if (!alone) {
+    // not masked: the user approves what runs, and a part that looks like a secret could be the harmful one
+    const d = await env.ask({ type: 'script', purpose, script, changing: rating.changing, unknown: rating.unknown, problem: rating.problem });
+    if (d.choice === 'stop') return { ...stopped(), details: script };
+    if (d.choice !== 'run') return { content: "The user didn't run this script.", state: 'rejected', meta: 'not run', details: script, endTurn: true };
+  }
+
+  const saved = await scratch.save(purpose, script);
+  const withScript = (output: string, title = 'Output'): string => `${script}\n\n── ${title} ──\n${output}`;
+  const live = liveOutput(env, (output) => withScript(output));
+  env.update({ meta: 'running…', path: saved.file });
+  const res = await runCommand(quoted(saved.file), {
+    cwd: scratch.dir,
+    shell: env.shell,
+    timeoutMs: COMMAND_TIMEOUT_MS,
+    signal: env.signal,
+    maxChars: MAX_SCRIPT_OUTPUT,
+    plainErrors: true,
+    env: alone ? systemVariables() : undefined,
+    onOutput: live.add,
+  });
+  live.end();
+  const ran = alone ? 'auto' : 'asked';
+  if (res.error) return { ...fail(res.error), ran };
+  if (res.exitCode !== 0 && /PSSecurityException|about_Execution_Policies/.test(res.output) && res.output.includes(path.basename(saved.file))) {
+    const why = "Windows didn't run the script: a policy on this PC allows only signed scripts. AutomCode doesn't work around it.";
+    return { ...fail(`${why} Tell the user. Single commands such as Get-Service still work with run_command.`, 'blocked by a policy'), details: `${why}\n\n${script}`, ran };
+  }
+
+  // masked first, then cut: no secret ends up half-masked in the file or in the result
+  const masked = maskSecrets(res.output.trimEnd());
+  const bytes = Buffer.from(masked.text, 'utf8');
+  await scratch.create(); // the script may have removed it
+  await writeFile(saved.output, bytes.length > MAX_SCRIPT_OUTPUT ? bytes.subarray(0, MAX_SCRIPT_OUTPUT) : bytes, { mode: 0o600 });
+  const note = res.truncated ? ' (the output was longer than 1 MB, so its start is missing)' : '';
+  // room for the exit code and the notes, so the session doesn't cut the result a second time
+  const output = startOf(
+    masked.text,
+    Math.max(200, env.resultChars - 500),
+    (next) => `For the rest, call read_file with path "${path.basename(saved.output)}" and offset ${next}, or search_code with that path.`,
+  );
+  const shown = startOf(masked.text, DETAIL_CHARS, () => `All of it is in ${saved.output}`);
+  const result = { masked: masked.count, ran } as const;
+  if (res.stopped) return { ...result, content: `Stopped by the user${note}. Output so far:\n${output}`, state: 'stopped', meta: 'stopped', details: withScript(shown) };
+  if (res.timedOut) {
+    const why = `The script didn't finish within ${COMMAND_TIMEOUT_MS / 60000} minutes and was stopped.`;
+    return { ...result, content: `${why} Output so far${note}:\n${output}`, state: 'error', meta: 'timed out', details: `${why}\n\n${withScript(shown)}` };
+  }
+  const exit = res.exitCode ?? 'unknown';
+  return { ...result, content: `Exit code ${exit}${note}\n${output}`, state: 'done', meta: `exit ${exit}`, details: withScript(shown, `Output, exit code ${exit}`) };
 }
 
 /**
@@ -761,6 +880,8 @@ export async function executeTool(call: ValidCall, env: ToolEnv): Promise<ToolOu
       return deleteFileTool(call.args, env);
     case 'run_command':
       return runCommandTool(call.args, env);
+    case 'run_diag_script':
+      return runDiagScriptTool(call.args, env);
     case 'read_link':
       return readLinkTool(call.args, env);
     case 'read_skill':

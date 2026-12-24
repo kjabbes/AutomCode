@@ -27,11 +27,12 @@ const TOOL_ICONS: Record<ToolName | 'unknown', IconName> = {
   write_file: 'edit',
   delete_file: 'trash',
   run_command: 'terminal',
+  run_diag_script: 'terminal',
   unknown: 'alert',
 };
 
 /** Rows whose file can be opened from the row. */
-const OPENS_FILE = new Set<ToolName | 'unknown'>(['read_file', 'replace_in_file', 'write_file']);
+const OPENS_FILE = new Set<ToolName | 'unknown'>(['read_file', 'replace_in_file', 'write_file', 'run_diag_script']);
 
 const STATE_WORDS: Partial<Record<ToolItem['state'], string>> = {
   waiting: 'waiting for you',
@@ -302,7 +303,8 @@ export class Thread {
     p.actions.replaceChildren();
     const done = t.state !== 'waiting' && t.state !== 'running';
     if (t.path && OPENS_FILE.has(t.tool) && t.state !== 'error' && (t.tool === 'read_file' || done)) {
-      p.actions.append(this.rowButton('file', `Open ${t.title.replace(/^\S+\s/, '')}`, () => this.actions.onOpenFile(t.path as string)));
+      const label = t.tool === 'run_diag_script' ? 'Open the script' : `Open ${t.title.replace(/^\S+\s/, '')}`;
+      p.actions.append(this.rowButton('file', label, () => this.actions.onOpenFile(t.path as string)));
     }
     if (t.diff && t.state !== 'error') {
       p.actions.append(this.rowButton('diff', 'Open diff', () => this.actions.onOpenDiff(t.id)));
@@ -367,6 +369,16 @@ export class Thread {
           head('Run this command?'),
           h('pre', { class: 'approval-cmd' }, h('code', null, a.command)),
           note(`In ${a.cwd}. ${a.reason}`),
+          row(this.choice(t.id, 'Run', 'run', true), this.choice(t.id, 'Reject', 'reject')),
+        );
+        break;
+      case 'script':
+        card.append(
+          head('Run this script on this PC?', plural(a.script.split('\n').length, 'line')),
+          note(a.purpose),
+          h('pre', { class: 'approval-cmd script', role: 'group', 'aria-label': 'The script', tabindex: 0 }, h('code', null, a.script)),
+          ...scriptFindings(a),
+          note('It runs on this PC with your rights.'),
           row(this.choice(t.id, 'Run', 'run', true), this.choice(t.id, 'Reject', 'reject')),
         );
         break;
@@ -488,6 +500,15 @@ export class Thread {
       if (href) this.actions.onLink(href);
     }
   }
+}
+
+/** What the check found in a script. The check can miss something, so nothing here says that a script is safe. */
+function scriptFindings(a: Extract<Approval, { type: 'script' }>): HTMLElement[] {
+  const list = (title: string, items: readonly string[]): HTMLElement[] =>
+    items.length ? [h('p', { class: 'findings-title' }, title), h('ul', { class: 'findings' }, ...items.map((i) => h('li', null, h('code', null, i))))] : [];
+  if (a.problem) return [h('p', { class: 'approval-note' }, `AutomCode couldn't check the script. ${a.problem}`)];
+  const found = [...list('Changes something', a.changing), ...list("AutomCode doesn't know what this does", a.unknown)];
+  return found.length ? found : [h('p', { class: 'approval-note' }, 'The check found only commands that read. It can miss something, so read the script.')];
 }
 
 function diffPreview(lines: DiffLine[]): HTMLElement {

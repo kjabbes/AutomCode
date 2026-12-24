@@ -1,10 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import { readdir, readFile, stat } from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import { ConvMessage, ModelReply, runTurn, ToolRun, TurnHost } from '../agent/loop';
 import { PromptContext, systemPrompt, ToolFormat } from '../agent/prompts';
 import { TOOL_SPECS, toolsFor } from '../agent/tools';
-import { parseTextToolCalls, toTextConversation } from '../agent/toolText';
+import { diagScriptIn, ParsedText, parseTextToolCalls, toTextConversation } from '../agent/toolText';
 import { validateCall } from '../agent/validate';
 import { promptOutline } from '../api/render';
 import type { LoadedLink } from '../link/classify';
@@ -14,6 +15,8 @@ import { compactionCut, SUMMARY_SYSTEM, summaryInput, summaryMessage } from '../
 import { displayPath, Focus, folderLabel, isInside, pinLabel, samePath } from '../context/paths';
 import { promptChars, TokenMeter } from '../context/tokens';
 import { isBinaryBuffer, renderTree, walk } from '../context/tree';
+import { ChatFolder } from '../diag/folder';
+import { rateScript } from '../diag/rate';
 import { CheckpointStore } from '../edits/checkpoints';
 import { toLf } from '../edits/text';
 import { classifyHost, NetFetch } from '../net/guard';
@@ -101,6 +104,8 @@ export interface SessionDeps {
   hooks?: SessionHooks;
   /** loopback ports to search when no server is configured; tests set their own */
   ports?: readonly number[];
+  /** the temp folder that holds the scripts of Diag (default: the system's); tests set their own */
+  tempDir?: string;
 }
 
 /** A server as the model picker and the key commands see it. */
@@ -236,6 +241,10 @@ export class ChatSession {
   private callSeq = 0;
   private notes: string[] = [];
   private checkpoints: CheckpointStore;
+  /** this chat's own folder in the temp folder: Diag's scripts and their output */
+  private scratch: ChatFolder;
+  /** the scripts that ran in this chat: one that comes back in a code block isn't offered again */
+  private readonly ranScripts = new Set<string>();
   private turnCache?: { focus?: string; memory?: string };
   /** this chat's transcript: from its first message on */
   private record?: SessionRecord;
@@ -260,6 +269,11 @@ export class ChatSession {
 
   constructor(private readonly deps: SessionDeps) {
     this.checkpoints = new CheckpointStore(deps.storageDir);
+    this.scratch = this.newScratch();
+  }
+
+  private newScratch(): ChatFolder {
+    return new ChatFolder(this.deps.tempDir ?? os.tmpdir());
   }
 
   /** The views get every session event through this one sink. */
@@ -563,22 +577,23 @@ export class ChatSession {
 
   // ---------- tools on or off ----------
 
-  private toolsOffReason(): string | undefined {
+  private toolsOffReason(mode: Mode): string | undefined {
     const ws = this.deps.workspace();
-    if (ws.roots.length === 0) return "No folder is open, so AutomCode can't read or change files. Open a folder to use the tools.";
+    // Diag examines the PC, which needs no folder
+    if (ws.roots.length === 0 && mode !== 'diag') return "No folder is open, so AutomCode can't read or change files. Open a folder to use the tools.";
     if (!ws.trusted) return "This workspace isn't trusted, so AutomCode's tools are off. Trust the workspace to let it read and change files.";
     return undefined;
   }
 
-  private toolFormat(route: Route | undefined): ToolFormat {
-    if (this.toolsOffReason()) return 'none';
+  private toolFormat(mode: Mode, route: Route | undefined): ToolFormat {
+    if (this.toolsOffReason(mode)) return 'none';
     if (route && this.toolSupport.get(this.toolKey(route.provider, route.model)) === false) return 'text';
     return 'native';
   }
 
-  /** Why the tools are off or limited for this route, for the UI and the model. */
-  private noteFor(route: Route | undefined): string | undefined {
-    const off = this.toolsOffReason();
+  /** Why the tools are off or limited in a mode with this route, for the UI and the model. */
+  private noteFor(mode: Mode, route: Route | undefined): string | undefined {
+    const off = this.toolsOffReason(mode);
     if (off) return off;
     if (route && this.toolSupport.get(this.toolKey(route.provider, route.model)) === false) {
       return `${route.model} has no native tool support, so it calls the tools in text form.`;
@@ -588,7 +603,7 @@ export class ChatSession {
 
   /** Why the tools are off or limited in a mode. */
   toolsNote(mode: Mode): string | undefined {
-    return this.noteFor(this.routeFor(mode));
+    return this.noteFor(mode, this.routeFor(mode));
   }
 
   toolsNotes(): Partial<Record<Mode, string>> {
@@ -751,6 +766,8 @@ export class ChatSession {
     this.chatHosts.clear();
     this.linkAsked.clear();
     this.checkpoints = new CheckpointStore(this.deps.storageDir);
+    this.scratch = this.newScratch();
+    this.ranScripts.clear();
     this.lastPrompt = undefined;
     this.shownNotes.clear();
     this.skillsNote = undefined;
@@ -835,8 +852,9 @@ export class ChatSession {
 
   // ---------- focus ----------
 
+  /** Relative paths and commands start in the project, or without one in this chat's temp folder. */
   private base(): string {
-    return this.deps.workspace().roots[0] ?? process.cwd();
+    return this.deps.workspace().roots[0] ?? this.scratch.dir;
   }
 
   private focusRoots(): string[] {
@@ -942,6 +960,7 @@ export class ChatSession {
       left -= t.length;
     };
     if (this.pins.length === 0) {
+      if (ws.roots.length === 0) return 'No folder is open, so there are no project files.';
       for (const root of ws.roots.slice(0, 3)) {
         const r = await walk(root, { maxDepth: 2, maxEntries: 150, excludes: ws.excludes });
         const label = displayPath(root, base);
@@ -1114,7 +1133,7 @@ export class ChatSession {
     // a tenth of the context for the catalog
     ctx.skills = catalogText(this.catalog, Math.floor(this.contextSizeOf(route) * 0.4), format !== 'none');
     if (format === 'none') {
-      ctx.toolsOff = this.noteFor(route);
+      ctx.toolsOff = this.noteFor(mode, route);
     } else {
       if (!this.turnCache) {
         const focus = await this.focusSummary(Math.min(40_000, room));
@@ -1230,7 +1249,7 @@ export class ChatSession {
       mode,
       signal,
       maxIterations: this.deps.settings().maxIterations,
-      toolsOn: () => this.toolFormat(route) !== 'none',
+      toolsOn: () => this.toolFormat(mode, route) !== 'none',
       callModel: () => this.callModel(mode, route, signal),
       runTool: (call) => this.runTool(call, mode, signal),
       remember: (m) => {
@@ -1302,7 +1321,7 @@ export class ChatSession {
   private async callModel(mode: Mode, route: Route, signal: AbortSignal, mayRetry = true): Promise<ModelReply> {
     const { provider, model } = route;
     const s = this.deps.settings();
-    const format = this.toolFormat(route);
+    const format = this.toolFormat(mode, route);
     const names = this.toolsOf(mode);
     const system = await this.buildSystemPrompt(mode, format, route);
     const tools = format === 'native' ? names.map((n) => TOOL_SPECS[n]) : undefined;
@@ -1411,7 +1430,8 @@ export class ChatSession {
     // text format, or a model that wrote a tool block although it had native tools
     const thought = stripThinking(raw).text;
     if (status === 'done' && calls.length === 0 && format !== 'none') {
-      const parsed = parseTextToolCalls(thought);
+      let parsed = parseTextToolCalls(thought);
+      if (parsed.calls.length === 0 && mode === 'diag' && !cutOff) parsed = await this.scriptInReply(thought, signal);
       if (parsed.calls.length > 0) {
         calls = parsed.calls.map((c) => ({ id: '', name: c.name, args: c.args }));
         clean = parsed.visible;
@@ -1436,6 +1456,19 @@ export class ChatSession {
     return { status, text: clean, calls };
   }
 
+  /**
+   * A Diag reply that shows a script instead of calling run_diag_script: the script takes the way of the
+   * tool, with the same check and the same card. Not when it changes something, because then it is probably
+   * the suggested fix, and not when it already ran in this chat.
+   */
+  private async scriptInReply(text: string, signal: AbortSignal): Promise<ParsedText> {
+    const found = diagScriptIn(text);
+    if (!found || this.ranScripts.has(oneSpace(found.script))) return { visible: text, calls: [] };
+    const rating = await rateScript(found.script, { base: this.scratch.dir, realPath: () => undefined }, { shell: this.deps.settings().shell, signal });
+    if (rating.verdict === 'changing' || signal.aborted) return { visible: text, calls: [] };
+    return { visible: found.visible, calls: [{ name: 'run_diag_script', args: { script: found.script } }] };
+  }
+
   private async runTool(call: ToolCall, mode: Mode, signal: AbortSignal): Promise<ToolRun> {
     if (call.cut) {
       const content = 'Not run: your reply hit the output limit before this call was complete. Write large files in parts: write_file with the first part, then replace_in_file to add the rest.';
@@ -1454,7 +1487,7 @@ export class ChatSession {
     this.add(item);
     let outcome: ToolOutcome;
     try {
-      outcome = await executeTool(v.call, await this.toolEnv(item, signal, mode === 'diag'));
+      outcome = await executeTool(v.call, await this.toolEnv(item, signal, mode));
     } catch (e) {
       outcome = { content: `Error: ${messageOf(e)}`, state: 'error', meta: 'error', details: messageOf(e), failed: true };
     }
@@ -1467,6 +1500,10 @@ export class ChatSession {
       item.undo = 'available';
       if (!this.gone(signal)) this.checkpointOf.set(item.id, outcome.checkpoint);
       record?.applied(item.id);
+    }
+    if (v.call.name === 'run_diag_script' && outcome.ran) {
+      if (!this.gone(signal)) this.ranScripts.add(oneSpace(v.call.args.script));
+      if (outcome.ran === 'auto') record?.ranInAuto(item.id);
     }
     this.update(item);
     // results are masked already, so cutting one to the budget can't leave half a secret
@@ -1485,9 +1522,12 @@ export class ChatSession {
     return Math.min(48_000, this.lastPrompt?.size ?? this.deps.settings().contextWindow);
   }
 
-  private async toolEnv(item: ToolItem, signal: AbortSignal, readOnly: boolean): Promise<ToolEnv> {
+  private async toolEnv(item: ToolItem, signal: AbortSignal, mode: Mode): Promise<ToolEnv> {
     const s = this.deps.settings();
     const ws = this.deps.workspace();
+    const { scratch } = this;
+    // without a project, relative paths and commands start there
+    if (mode === 'diag' && ws.trusted && ws.roots.length === 0) await scratch.create();
     return {
       resultChars: this.resultChars(),
       base: this.base(),
@@ -1498,7 +1538,8 @@ export class ChatSession {
       auto: this._auto,
       autoScope: s.autoScope,
       policy: { safe: s.safeCommands, denied: s.deniedCommands },
-      readOnly,
+      readOnly: mode === 'diag',
+      scratch: mode === 'diag' ? scratch : undefined,
       links: this.links,
       chatHosts: this.chatHosts,
       allowedHosts: allowedHostsFor(s),
@@ -1981,8 +2022,10 @@ const CHOICE_WORDS: Record<string, string> = {
   stop: 'Stopped',
 };
 
+const oneSpace = (s: string): string => s.replace(/\s+/g, ' ').trim();
+
 const oneLine = (s: string, max = 120): string => {
-  const t = s.replace(/\s+/g, ' ').trim();
+  const t = oneSpace(s);
   return t.length > max ? `${t.slice(0, max - 1)}…` : t;
 };
 
@@ -1996,6 +2039,8 @@ function describeDecision(a: Approval, d: Decision): string {
       return `Delete ${a.path} → ${word}`;
     case 'command':
       return `Run "${oneLine(a.command)}" → ${word}`;
+    case 'script':
+      return `Script "${oneLine(a.purpose)}" → ${word}`;
     case 'outside':
       return `Access to ${a.path} → ${word}`;
     case 'network':

@@ -10,6 +10,7 @@ export interface ToolArgs {
   write_file: { path: string; content: string };
   delete_file: { path: string };
   run_command: { command: string };
+  run_diag_script: { purpose: string; script: string };
   read_link: { url?: string; operation?: string; schema?: string; filter?: string; part?: number; section?: string; find?: string };
   read_skill: { name: string; path?: string };
 }
@@ -76,9 +77,31 @@ const NAME_ALIASES: Record<string, ToolName> = {
   execute_command: 'run_command',
   terminal: 'run_command',
   powershell: 'run_command',
+  diag_script: 'run_diag_script',
+  diagnostic_script: 'run_diag_script',
+  run_diag: 'run_diag_script',
+  run_diagnostic: 'run_diag_script',
+  run_diagnostic_script: 'run_diag_script',
+  run_script: 'run_diag_script',
+  execute_script: 'run_diag_script',
+  run_powershell: 'run_diag_script',
+  run_powershell_script: 'run_diag_script',
+  powershell_script: 'run_diag_script',
 };
 
-const KNOWN = new Set<string>(['read_file', 'list_files', 'search_code', 'ask_user', 'read_link', 'read_skill', 'replace_in_file', 'write_file', 'delete_file', 'run_command']);
+const KNOWN = new Set<string>([
+  'read_file',
+  'list_files',
+  'search_code',
+  'ask_user',
+  'read_link',
+  'read_skill',
+  'replace_in_file',
+  'write_file',
+  'delete_file',
+  'run_command',
+  'run_diag_script',
+]);
 
 /** "functions.readFile", "Read-File" and "read" all become read_file. */
 export function normalizeToolName(raw: string): string {
@@ -251,6 +274,16 @@ function editBlocks(args: Record<string, unknown>): EditBlock[] | string {
   return out;
 }
 
+/** The script without the code fence some models put around it. */
+function unfenced(script: string): string {
+  return (/^\s*```[^\n]*\n([\s\S]*?)\n?[ \t]*```\s*$/.exec(script)?.[1] ?? script).trimEnd();
+}
+
+/** What a script without a purpose says about itself: its first comment, except for #Requires, #region and #! */
+function purposeOf(script: string): string {
+  return /^[ \t]*#+[ \t]+(\S.*)$/m.exec(script)?.[1] ?? 'Check this PC';
+}
+
 function required(value: string | undefined, name: string, tool: string): string | undefined {
   return value === undefined || value.trim() === '' ? `${tool} needs "${name}".` : undefined;
 }
@@ -364,6 +397,14 @@ export function validateCall(rawName: string, rawArgs: unknown, allowed: readonl
       const error = required(command, 'command', tool);
       if (error) return { ok: false, name, error };
       return { ok: true, call: { name: tool, args: { command: (command as string).trim() } } };
+    }
+    case 'run_diag_script': {
+      // renameKeys has turned "script" into "command", and "code" into "content"
+      const script = unfenced(asString(a.command) ?? asString(a.content) ?? '');
+      const error = required(script, 'script', tool);
+      if (error) return { ok: false, name, error };
+      const given = [a.purpose, a.description, a.reason, a.title].map(asString).find((p) => p?.trim());
+      return { ok: true, call: { name: tool, args: { purpose: (given ?? purposeOf(script)).replace(/\s+/g, ' ').trim(), script } } };
     }
   }
 }

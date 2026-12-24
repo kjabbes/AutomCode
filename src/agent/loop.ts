@@ -77,7 +77,8 @@ const firstLine = (s: string): string => s.replace(/^Error:\s*/, '').split('\n')
 /**
  * One user turn: model call, tools, model call… until the model answers without a tool call.
  * Guards: an iteration limit, at most 2 automatic retries after failed calls, a pause after
- * 3 identical calls in a row, and one nudge when a Build reply only announces work or only shows code.
+ * 3 identical calls in a row, and one nudge when a Build or Diag reply only announces work, or a Build
+ * reply only shows code.
  */
 export async function runTurn(h: TurnHost): Promise<void> {
   let calls = 0;
@@ -99,8 +100,10 @@ export async function runTurn(h: TurnHost): Promise<void> {
     if (reply.status !== 'done') return;
 
     if (reply.calls.length === 0) {
-      const nudge = announcesWork(reply.text) ? NUDGE : !toolRan && reply.text.includes('```') ? APPLY_NUDGE : undefined;
-      if (h.mode === 'build' && h.toolsOn() && !nudged && nudge) {
+      let nudge: string | undefined;
+      if ((h.mode === 'build' || h.mode === 'diag') && announcesWork(reply.text)) nudge = NUDGE;
+      else if (h.mode === 'build' && !toolRan && reply.text.includes('```')) nudge = APPLY_NUDGE;
+      if (nudge && h.toolsOn() && !nudged) {
         nudged = true;
         h.remember({ role: 'user', content: nudge });
         continue;

@@ -1,3 +1,4 @@
+import { IS_WINDOWS } from '../context/paths';
 import type { ToolSpec } from '../providers/types';
 import type { Mode, ToolName } from '../ui/protocol';
 
@@ -122,19 +123,35 @@ export const TOOL_SPECS: Record<ToolName, ToolSpec> = {
     description: 'Run one command in the project root and get its output and exit code. Run one command per call.',
     parameters: { type: 'object', properties: { command: { type: 'string' } }, required: ['command'] },
   },
+  run_diag_script: {
+    name: 'run_diag_script',
+    description: `Run a ${IS_WINDOWS ? 'PowerShell' : 'shell (sh)'} script on this PC to examine it: services, processes, event logs, disks, network, settings. Returns the exit code and the output. The script only reads and prints text; the user may have to approve it.`,
+    parameters: {
+      type: 'object',
+      properties: {
+        purpose: { type: 'string', description: 'What the script finds out, in one sentence' },
+        script: {
+          type: 'string',
+          description: IS_WINDOWS ? 'The complete script. The output is 120 columns wide, so prefer Format-List for long values. Write paths in full' : 'The complete script',
+        },
+      },
+      required: ['purpose', 'script'],
+    },
+  },
 };
 
 const READ_TOOLS: ToolName[] = ['read_file', 'list_files', 'search_code', 'ask_user', 'read_link', 'read_skill'];
-const ALL_TOOLS: ToolName[] = [...READ_TOOLS, 'replace_in_file', 'write_file', 'delete_file', 'run_command'];
+const BUILD_TOOLS: ToolName[] = [...READ_TOOLS, 'replace_in_file', 'write_file', 'delete_file', 'run_command'];
 
 /**
- * Ask and Plan only read; Build can change files and run commands. Diag reads and may run commands
- * too, but only the fixed read-only list in exec/policy.ts (classifyDiagCommand); it never gets the write tools.
+ * Ask and Plan only read; Build can change files and run commands. Diag reads, runs single commands from
+ * the fixed read-only list in exec/policy.ts (classifyDiagCommand), and is the only mode with
+ * run_diag_script, where the user decides about everything but reading. It never gets the write tools.
  */
 export function toolsFor(mode: Mode): ToolName[] {
-  if (mode === 'build') return ALL_TOOLS;
-  if (mode === 'diag') return [...READ_TOOLS, 'run_command'];
+  if (mode === 'build') return BUILD_TOOLS;
+  if (mode === 'diag') return [...READ_TOOLS, 'run_command', 'run_diag_script'];
   return READ_TOOLS;
 }
 
-export const CHANGING_TOOLS = new Set<ToolName>(['replace_in_file', 'write_file', 'delete_file', 'run_command']);
+export const CHANGING_TOOLS = new Set<ToolName>(['replace_in_file', 'write_file', 'delete_file', 'run_command', 'run_diag_script']);

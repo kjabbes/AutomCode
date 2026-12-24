@@ -6,6 +6,7 @@ import { validateCall } from '../src/agent/validate';
 import type { NetFetch } from '../src/net/guard';
 import { createProvider } from '../src/providers/discovery';
 import type { ApiStyle, ChatRequest, StreamEvent } from '../src/providers/types';
+import type { ToolName } from '../src/ui/protocol';
 
 // Seeded, so a failure comes back the same way: the seed is in the message.
 
@@ -196,7 +197,7 @@ test('Anthropic streams: whatever a server sends, one clean done and well-typed 
   await fuzzProvider('anthropic', anthropicLines, 400);
 });
 
-const NAMES = ['read_file', 'readFile', 'functions.read_file', 'list_files', 'search_code', 'grep', 'replace_in_file', 'write_file', 'delete_file', 'run_command', 'ask_user', 'read_link', 'launch_rocket', '', ' ', 'READ-FILE'];
+const NAMES = ['read_file', 'readFile', 'functions.read_file', 'list_files', 'search_code', 'grep', 'replace_in_file', 'write_file', 'delete_file', 'run_command', 'run_diag_script', 'ask_user', 'read_link', 'launch_rocket', '', ' ', 'READ-FILE'];
 
 function randomArgs(r: Rand): unknown {
   const v = randomValue(r);
@@ -216,7 +217,7 @@ function randomArgs(r: Rand): unknown {
 }
 
 test('validateCall never throws, and a valid call has arguments of the right types', () => {
-  const allowed = toolsFor('build');
+  const allowed: ToolName[] = [...toolsFor('build'), 'run_diag_script'];
   for (let seed = 1; seed <= 4000; seed++) {
     const r = random(seed);
     const name = chance(r, 0.8) ? pick(r, NAMES) : randomString(r);
@@ -251,6 +252,9 @@ test('validateCall never throws, and a valid call has arguments of the right typ
         break;
       case 'run_command':
         assert.ok(isStr(a.command), `seed ${seed}`);
+        break;
+      case 'run_diag_script':
+        assert.ok(isStr(a.purpose) && isStr(a.script) && a.script !== '', `seed ${seed}`);
         break;
       case 'ask_user':
         assert.ok(isStr(a.question) && (a.options === undefined || (Array.isArray(a.options) && (a.options as unknown[]).every(isStr))), `seed ${seed}`);

@@ -1037,6 +1037,33 @@
   overflow-wrap: anywhere;
 }
 
+/* a script is shown whole, however long it is */
+.approval-cmd.script {
+  max-height: 280px;
+  overflow: auto;
+}
+
+.findings-title {
+  margin: 0;
+  font-size: var(--text-small);
+  font-weight: 600;
+  color: var(--text);
+}
+
+.findings {
+  max-height: 160px;
+  margin: 2px 0 var(--space-2);
+  padding-left: 18px;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  color: var(--text-muted);
+}
+
+.findings code {
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+
 .flow-card .approval-title {
   margin-bottom: var(--space-1);
 }

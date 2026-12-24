@@ -1,8 +1,10 @@
+import os from 'node:os';
 import path from 'node:path';
 import * as vscode from 'vscode';
 import { ChatSession } from './chat/session';
 import { folderLabel, samePath } from './context/paths';
 import { walk } from './context/tree';
+import { pruneChatFolders } from './diag/folder';
 import { pruneCheckpoints } from './edits/checkpoints';
 import { ApiKeyStore } from './keys';
 import { createGuardedFetch } from './net/guard';
@@ -256,6 +258,7 @@ export function activate(context: vscode.ExtensionContext): void {
   );
 
   void pruneCheckpoints(storageDir).catch((e: unknown) => log.warn(`Couldn't clean up old checkpoints: ${String(e)}`));
+  void pruneChatFolders(os.tmpdir()).catch((e: unknown) => log.warn(`Couldn't clean up old scripts of Diag: ${String(e)}`));
   void session.findServer();
   void session.refreshRecords();
 }

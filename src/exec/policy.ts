@@ -12,11 +12,12 @@ export interface CommandPolicy {
 }
 
 /**
- * The only commands Diag mode runs (ARCHITECTURE.md, section 11). Every entry must only read:
- * Diag runs nothing else. Fixed in code, not read from automcode.auto.safeCommands, so a wider
- * setting can't add writes to Diag. No npm test or build here: they write files.
+ * Commands Auto runs by itself. Every entry must only read, because Diag builds on this list. Build
+ * and test commands run the project's own code (its scripts, its tests, its build steps) with the
+ * full environment, so they are not here: add one to automcode.auto.safeCommands to let Auto run it
+ * without asking.
  */
-export const DIAG_COMMANDS: readonly string[] = [
+export const DEFAULT_SAFE_COMMANDS: readonly string[] = [
   'git status',
   'git diff',
   'git log',
@@ -34,13 +35,35 @@ export const DIAG_COMMANDS: readonly string[] = [
   'python --version',
 ];
 
+/** What Diag may ask this PC on top: PowerShell commands that only read. A script may use them too (diag/rate.ts). */
+export const DIAG_SYSTEM_COMMANDS: readonly string[] = [
+  'Get-Service',
+  'Get-Process',
+  'Get-WinEvent',
+  'Get-EventLog',
+  'Get-HotFix',
+  'Get-ComputerInfo',
+  'Get-NetTCPConnection',
+  'Get-NetIPConfiguration',
+  'Get-NetAdapter',
+  'Get-DnsClientServerAddress',
+  'Get-Volume',
+  'Get-PSDrive',
+  'Get-ScheduledTask',
+  'Get-ScheduledTaskInfo',
+];
+
 /**
- * Commands Auto runs by itself: the Diag list. A wider default would be [...DIAG_COMMANDS, 'x'],
- * never an entry added to DIAG_COMMANDS. Build and test commands run the project's own code (its
- * scripts, its tests, its build steps) with the full environment, so they are not here: add one
- * to automcode.auto.safeCommands to let Auto run it without asking.
+ * The only commands Diag mode runs with run_command (ARCHITECTURE.md, section 11). Fixed in code, not
+ * read from automcode.auto.safeCommands, so a wider setting can't add writes to Diag.
  */
-export const DEFAULT_SAFE_COMMANDS: readonly string[] = DIAG_COMMANDS;
+export const DIAG_COMMANDS: readonly string[] = [...DEFAULT_SAFE_COMMANDS, ...DIAG_SYSTEM_COMMANDS];
+
+/** The parameters, with their aliases, that send a command to another computer or sign in as someone else. */
+const REMOTE_PARAMETERS = ['computername', 'cn', 'cimsession', 'session', 'credential', 'pscomputername', 'servername', '__server', 'ipaddress', 'storagefileserver'];
+
+/** PowerShell takes any beginning of a parameter's name, so -Comp and -C count too. */
+export const isRemoteParameter = (name: string): boolean => name !== '' && REMOTE_PARAMETERS.some((p) => p.startsWith(name.toLowerCase()));
 
 export const DEFAULT_DENIED_COMMANDS = [
   'git push',
@@ -266,10 +289,18 @@ export function classifyCommand(command: string, policy: CommandPolicy, opts: Pa
 
 /**
  * Diag mode: a command runs only if it is on DIAG_COMMANDS and passes the same checks as every other
- * command (shape, denied entries, paths inside the focus). Anything else is refused without a card.
+ * command (shape, denied entries, paths inside the focus). Anything else is refused without a card,
+ * and so is a system command that asks another computer.
  */
 export function classifyDiagCommand(command: string, opts: PathCheck): Verdict {
   // classifyCommand refuses --output for every mode, so a Diag command can't write a file either
   const verdict = classifyCommand(command, { safe: DIAG_COMMANDS, denied: DEFAULT_DENIED_COMMANDS }, opts);
-  return verdict.safe ? { safe: true, reason: 'Read-only: on the Diag list of commands that only read.' } : verdict;
+  if (!verdict.safe) return verdict;
+  const [name, ...args] = tokenize(command.trim());
+  if (DIAG_SYSTEM_COMMANDS.some((c) => sameWord(c, name))) {
+    // -ComputerName srv, -Cn srv and -ComputerName:srv
+    const remote = args.find((a) => a.startsWith('-') && isRemoteParameter(a.slice(1).replace(/:.*$/, '')));
+    if (remote) return { safe: false, reason: `Needs your OK: ${remote} reaches another computer or signs in as someone else.` };
+  }
+  return { safe: true, reason: 'Read-only: on the Diag list of commands that only read.' };
 }

@@ -6,7 +6,7 @@ import path from 'node:path';
 import { after, test } from 'node:test';
 import { Focus, isInside } from '../src/context/paths';
 import { CheckpointStore } from '../src/edits/checkpoints';
-import { classifyCommand, classifyDiagCommand, DEFAULT_DENIED_COMMANDS, DEFAULT_SAFE_COMMANDS, DIAG_COMMANDS, tokenize } from '../src/exec/policy';
+import { classifyCommand, classifyDiagCommand, DEFAULT_DENIED_COMMANDS, DEFAULT_SAFE_COMMANDS, DIAG_COMMANDS, DIAG_SYSTEM_COMMANDS, tokenize } from '../src/exec/policy';
 import type { ValidCall } from '../src/agent/validate';
 import { runCommand } from '../src/exec/run';
 import { MASK } from '../src/secrets/filter';
@@ -26,8 +26,39 @@ test('Diag runs only read-only commands from its own list', () => {
   for (const c of ['npm test', 'npm run build', 'dotnet build', 'npx tsc --noEmit', 'Remove-Item x', 'git reset --hard']) {
     assert.equal(diag(c).safe, false, c);
   }
-  // one list: Auto's default runs what Diag runs
-  assert.deepEqual(DEFAULT_SAFE_COMMANDS, DIAG_COMMANDS);
+});
+
+test("Diag also reads the system, and Auto's default list for Build doesn't grow with it", () => {
+  for (const c of DIAG_SYSTEM_COMMANDS) {
+    assert.equal(diag(c).safe, true, c);
+    assert.equal(verdict(c).safe, false, `${c} asks in Build`);
+  }
+  assert.deepEqual(DIAG_COMMANDS, [...DEFAULT_SAFE_COMMANDS, ...DIAG_SYSTEM_COMMANDS]);
+  assert.equal(DEFAULT_SAFE_COMMANDS.length, 15);
+  assert.equal(diag('Get-WinEvent -LogName System -MaxEvents 20').safe, true);
+  // a script can ask for a class that does more than read, so this one goes through the check of scripts
+  assert.equal(diag('Get-CimInstance Win32_OperatingSystem').safe, false);
+});
+
+test('Diag refuses to query another computer or to sign in as someone else, however the parameter is written', () => {
+  for (const c of [
+    'Get-Service -ComputerName srv1',
+    'Get-Service -Comp srv1',
+    'Get-Service -c srv1',
+    'Get-Service -CN srv1',
+    'Get-Service -ComputerName:srv1',
+    'Get-WinEvent -LogName System -Credential admin',
+    'Get-WinEvent -LogName System -cred:admin',
+    'Get-NetAdapter -CimSession srv1',
+    'Get-NetAdapter -CimS srv1',
+    'Get-NetAdapter -Session srv1',
+    'Get-NetAdapter -s srv1',
+  ]) {
+    assert.equal(diag(c).safe, false, c);
+    assert.match(diag(c).reason, /another computer|as someone else/, c);
+  }
+  assert.equal(diag('Get-HotFix \u2013ComputerName srv1').safe, false, 'PowerShell takes a long dash for a hyphen');
+  assert.equal(diag('Get-Service -DisplayName Spooler').safe, true, 'other parameters stay');
 });
 
 test('Diag refuses a command that writes a file, leaves the focus, chains or reaches a provider', () => {

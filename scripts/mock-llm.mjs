@@ -29,6 +29,8 @@
 //   badjson          a broken call, then a good one loop            the same call again and again
 //   announce         says "I'll…" without a call    sneaky          write_file, even in Ask mode
 //   cut              a write_file cut off at the output limit: broken arguments, and the reply ends as 'length'
+//   script <script>  run_diag_script; also as JSON on one line: script {"purpose": "…", "script": "line 1\nline 2"}
+//   block <script>   shows the script in a code block instead of calling the tool, as weak models do
 // api <link>                 read_link (the overview)     apiop <link> <operation>   read_link with operation
 // apischema <link> <name>    read_link with schema
 // The model mock-notools:1b has no tool support: the server refuses requests that carry tools.
@@ -215,7 +217,7 @@ function tokens(text) {
 
 // ---------- the scripted agent ----------
 
-const VERBS = ['read', 'edit', 'create', 'delete', 'run', 'list', 'search', 'regex', 'searchfile', 'ask', 'outside', 'secret', 'badjson', 'cut', 'loop', 'announce', 'sneaky', 'api', 'apiop', 'apischema', 'page', 'pagepart', 'pagesection', 'pagefind'];
+const VERBS = ['read', 'edit', 'create', 'delete', 'run', 'list', 'search', 'regex', 'searchfile', 'ask', 'outside', 'secret', 'badjson', 'cut', 'loop', 'announce', 'sneaky', 'api', 'apiop', 'apischema', 'page', 'pagepart', 'pagesection', 'pagefind', 'script', 'block'];
 const DIRECTIVE = new RegExp(`^(${VERBS.join('|')})\\b[ \\t]*(.*)$`, 'i');
 const NUDGE = 'Go ahead: use the tools to do it now.';
 const TEXT_TOOL_MARKER = '```tool';
@@ -282,6 +284,10 @@ function turnView(messages, style, textMode) {
 }
 
 const firstLine = (s) => String(s).split('\n')[0];
+
+/** The arguments of a "script" or "block" directive: JSON, or the script itself. */
+const scriptArgs = (arg) => (arg.startsWith('{') ? JSON.parse(arg) : { purpose: 'Look at this PC', script: arg });
+const SCRIPT_LANGUAGE = process.platform === 'win32' ? 'powershell' : 'sh';
 
 function commentFor(path) {
   if (/\.(py|sh|ps1|ya?ml|toml|rb|r)$/i.test(path)) return '# edited by AutomCode';
@@ -385,6 +391,12 @@ function agentStep(view, mode, available) {
         plan.push(() => call('read_link', { url, [key]: a.verb === 'pagepart' ? Number(value) : value }));
         break;
       }
+      case 'script':
+        plan.push(() => call('run_diag_script', scriptArgs(a.arg)));
+        break;
+      case 'block':
+        plan.push(() => ({ text: `This script looks into it:\n\n${FENCE}${SCRIPT_LANGUAGE}\n${scriptArgs(a.arg).script}\n${FENCE}\n\nRun it and paste the output here.` }));
+        break;
       case 'sneaky':
         plan.push(() => ({ calls: [{ name: 'write_file', args: { path: a.arg || 'sneaky.txt', content: 'written without asking\n' } }], force: true }));
         break;

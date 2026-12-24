@@ -799,7 +799,7 @@ test('Diag cannot write, even when the model tries', async () => {
   assert.equal(await exists(path.join(root, 'sneaky.txt')), false);
   assert.deepEqual(
     (lastBody().tools as { function: { name: string } }[]).map((t) => t.function.name).sort(),
-    ['ask_user', 'list_files', 'read_file', 'read_link', 'run_command', 'search_code'],
+    ['ask_user', 'list_files', 'read_file', 'read_link', 'run_command', 'run_diag_script', 'search_code'],
   );
 });
 
@@ -815,7 +815,7 @@ test('Diag asks before a read-only command, and refuses a build or test command 
   assert.equal(asked.length, cards, 'a refused command shows no card');
   const refused = toolRows(session).at(-1);
   assert.equal(refused?.state, 'error');
-  assert.match(refused?.details ?? '', /only runs read-only commands/);
+  assert.match(refused?.details ?? '', /only runs read-only commands.*use run_diag_script/);
 });
 
 test('Diag in Auto runs a read-only command by itself, and still refuses one that writes', async () => {

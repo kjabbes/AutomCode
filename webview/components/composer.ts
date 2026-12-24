@@ -19,7 +19,7 @@ const MODES: { id: Mode; label: string; hint: string; placeholder: string }[] = 
   { id: 'ask', label: 'Ask', hint: 'Ask: questions and explanations. AutomCode reads, but changes nothing.', placeholder: 'Ask about your code…' },
   { id: 'plan', label: 'Plan', hint: 'Plan: a step-by-step plan before any code', placeholder: 'Describe what you want to plan…' },
   { id: 'build', label: 'Build', hint: 'Build: change files and run commands', placeholder: 'Describe what to build…' },
-  { id: 'diag', label: 'Diag', hint: 'Diag: find problems in code or in a system. Reads and runs read-only commands; changes nothing.', placeholder: 'Describe the problem, or what to check…' },
+  { id: 'diag', label: 'Diag', hint: 'Diag: find problems in code or on this PC. Reads files and runs checks; a script that could change something always asks.', placeholder: 'Describe the problem, or what to check…' },
 ];
 
 /** The slash commands; the host runs them (chat/session.ts, slashCommand). */
@@ -34,7 +34,7 @@ const SLASH: { cmd: string; hint: string; icon: IconName }[] = [
 const isSlash = (text: string): boolean => SLASH.some((s) => s.cmd === text.trim().toLowerCase());
 
 const MANUAL_HINT = 'Manual: every file change and command waits for your OK. Click for Auto.';
-const AUTO_HINT = 'Auto: changes inside the focus and safe commands run without asking. Click for Manual.';
+const AUTO_HINT = 'Auto: changes inside the focus, safe commands and, in Diag, scripts that only read run without asking. Click for Manual.';
 
 const MAX_LINES_HEIGHT = 0.4; // of the view height
 
