@@ -112,7 +112,7 @@ What a mode may do is fixed in AutomCode, and no text can change it. What the mo
 ### Composer
 The footer has the modes on the left, and **Ⓐ** (Auto) and **Send** on the right.
 - **Enter** sends, **Shift+Enter** starts a new line, **Esc** stops a reply.
-- **/** in the empty field opens a menu with the [modes](#modes) (`/ask`, `/plan`, `/build`, `/diag`), the commands (`/compact`, `/handoff`, `/new`, `/skills`, `/undo`) and the [skills](#skills). Typing on filters it. The arrow keys and Enter choose, Tab completes and Esc closes it.
+- **/** in the empty field opens a menu with the [modes](#modes) (`/ask`, `/plan`, `/build`, `/diag`), the commands (`/compact`, `/handoff`, `/new`, `/remember`, `/skills`, `/undo`) and the [skills](#skills). Typing on filters it. The arrow keys and Enter choose, Tab completes and Esc closes it.
 - **Stop** keeps what arrived so far. **Retry** on a failed reply sends the request again.
 
 ### New chat and chat history
@@ -134,6 +134,21 @@ The model works inside the **focus**: the files and folders you pin. Pin them wi
 
 ### Project notes: AUTOMCODE.md
 Put an `AUTOMCODE.md` in the project root or in a pinned folder to tell the model what it should always know: the build command, the code style, folders to leave alone. AutomCode adds its first 200 lines to the system prompt of every request, masked like any other file.
+
+**`/remember` adds a note from the chat** and corrects the older ones, for example `/remember Use yarn, not npm`:
+1. If the file has notes already, the model compares them with the new one in one short request. Without older notes, no model is asked.
+2. When an older note doesn't fit any more, a card shows it with the reason: **Says the opposite**, **Out of date** or **Says the same**.
+3. **Replace** puts the new note in its place. **Keep both** adds the new note and leaves the older one. **Cancel** saves nothing. When the card shows several older notes, untick the ones that should stay.
+
+- **Which file:** the one the model reads, so `AUTOMCODE.md` in a pinned folder comes before the one in the project root. If there is none, AutomCode creates it in the project root. New notes stand below the heading "Remembered".
+- **Several folders open:** the project is the folder with your first pin, or the first folder when nothing is pinned. The row names it: "Remember in web: …".
+- **Several notes:** write them as a list, one line each with a `-` in front. Each note gets a row of its own, with **Open diff** and **Undo**.
+- **In Auto,** a single older note is replaced without a card, and the chat says which one. Several always ask.
+- **The model can be wrong,** a small one more often than a large one. It only points at older notes, and nothing it writes gets into the file.
+- **Which model:** the one for `summary` in `automcode.models`, else the one of your latest message.
+- **Without a model** the note is saved too, and the chat says that it wasn't compared.
+- **Files that are gone:** the chat also lists the notes that name a file or folder that isn't there. It leaves them as they are.
+- **What isn't saved:** a note that looks like a password or key, because the model gets the file with every message. In a workspace you haven't trusted, or without a folder, nothing is saved.
 
 ## 5. Working with the agent
 ### Plan, then build
@@ -206,6 +221,7 @@ Every new chat starts in **Manual**: each edit, delete, command and script waits
 - `git push`, `git reset`, installs, deletes, network and system commands (`automcode.auto.deniedCommands`)
 - commands that chain, redirect or use wildcards
 - changes outside the focus
+- more than one older note that `/remember` would replace
 - files that may hold secrets, and AutomCode's own folder with its instructions
 
 ### Changes and Undo
@@ -272,6 +288,8 @@ The **AutomCode** output channel (**View › Output**, then AutomCode) logs each
 | "The skills folder … doesn't exist", "… can't be read" or "… has no usable skill" | This is the second folder, from `automcode.skills.folder`. Correct the setting or empty it; the skills in AutomCode's own folder work without it. |
 | "AutomCode uses the skill in its own folder instead of yours, …" | The skill of that name in the second folder can't be used, for the reason in the message. Repair its `SKILL.md`, and it counts again. |
 | "The instructions of … in your skills folder can't be used" | The file of that mode is broken, for the reason in the message, so AutomCode takes its own text. Type `/skills` and click the mode to repair it, or delete the file to get the original back. |
+| "Saved, but not compared with the older notes. …" | The model couldn't be asked, for the reason in the message. The note is in `AUTOMCODE.md`. To compare it later, undo it and send it again. |
+| `/remember` shows an older note that is still right | Click **Keep both**, or untick that note. If it happens often, try a larger model for `summary` in `automcode.models`. |
 | "Couldn't undo the change to …: its copy from before the change is gone" | The cache was deleted since. Git or VS Code's Timeline may still have the earlier version. |
 | "… changed in the meantime, so nothing was written" | The file changed on disk while its card was open. The model reads it again and makes the change anew. |
 | "Windows didn't run the script: a policy on this PC allows only signed scripts" | The administrator of this PC allows only signed scripts, and AutomCode doesn't work around that. Single commands such as `Get-Service` still work in Diag. |
@@ -286,7 +304,7 @@ All settings start with `automcode.`. The most used:
 |---|---|---|
 | `servers` | `[]` | Your LLM servers, in order. The first one's model is the default. |
 | `model` | (empty) | The default model for every mode, or the name of a server. |
-| `models` | `{}` | A model per mode (`ask`, `plan`, `build`, `diag`), and `summary` for compaction summaries. |
+| `models` | `{}` | A model per mode (`ask`, `plan`, `build`, `diag`), and `summary` for summaries and for comparing the notes of `/remember`. |
 | `hiddenModels` | `[]` | Models you don't use: no list offers them, and AutomCode never picks one by itself. |
 | `contextWindow` | `32768` | Context size to request, in tokens. |
 | `temperature` | `0.2` | Sampling temperature. |

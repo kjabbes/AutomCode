@@ -37,8 +37,11 @@
 // The model mock-notools:1b has no tool support: the server refuses requests that carry tools.
 //
 // AutomCode's summary and handoff requests (recognised by their system prompts) get a fixed mock
-// summary or paragraph. Every reply reports prompt tokens as characters / 4 (times tokenRatio), and
-// OpenAI streams carry them when the request asks with stream_options.
+// summary or paragraph. When /remember compares notes, "not npm" in the new note reverses an old one
+// that names npm, the same words say the same, and another end behind the same first three words is
+// out of date; "unclear" gets an answer that says nothing, and the words above pick a scenario.
+// Every reply reports prompt tokens as characters / 4 (times tokenRatio), and OpenAI streams carry
+// them when the request asks with stream_options.
 import http from 'node:http';
 
 export const MOCK_MODELS = [
@@ -176,11 +179,31 @@ export const MOCK_SUMMARY = [
 export const MOCK_APPROACH =
   'The work happened in a small TypeScript project with one module per concern. AutomCode read the affected files first and changed them in small, reviewed steps. This is a mock paragraph from the AutomCode test server.';
 
-/** AutomCode's own requests that aren't chat turns: a summary for compaction, or the handoff paragraph. */
-function specialReply(system) {
+/** AutomCode's own requests that aren't chat turns: a summary for compaction, the handoff paragraph, or the notes of /remember. */
+function specialReply(system, user) {
   if (/summarise the earlier part of a coding conversation/.test(system)) return { kind: 'summary', text: MOCK_SUMMARY };
   if (/one section of a handoff document/.test(system)) return { kind: 'handoff', text: MOCK_APPROACH };
+  if (/keep the notes of a software project up to date/.test(system)) return compareNotes(user);
   return undefined;
+}
+
+/** The lines of the old notes that the new one corrects, each with a word. `scene`: its words can pick a scenario. */
+function compareNotes(user) {
+  const [, list = '', scene = ''] = /Old notes:\n([\s\S]*)\n\nNew note:\n([\s\S]*)$/.exec(user) ?? [];
+  const words = (s) => s.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
+  const fresh = words(scene);
+  const against = fresh.filter((_, i) => fresh[i - 1] === 'not');
+  const verdict = (old) => {
+    if (old.every((w) => fresh.includes(w)) && old.length === fresh.length) return 'SAME';
+    if (against.some((w) => old.includes(w))) return 'REVERSED';
+    return old.length > 3 && old.slice(0, 3).join() === fresh.slice(0, 3).join() ? 'OUTDATED' : undefined;
+  };
+  const lines = list.split('\n').flatMap((line) => {
+    const [, n, text] = /^(\d+)\. (.*)$/.exec(line) ?? [];
+    const word = n && verdict(words(text));
+    return word ? [`${line} = ${word}`] : [];
+  });
+  return { kind: 'notes', scene, text: fresh.includes('unclear') ? 'That depends on the project.' : lines.join('\n') || 'NONE' };
 }
 
 /** Roughly what a server counts as prompt tokens: characters / 4, times `ratio` for another tokenizer. */
@@ -456,7 +479,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
  *   (vllm, the default), as n_ctx in /props (llamacpp), or in /api/v1/models for a model that a
  *   request has loaded, which then refuses a longer request with HTTP 400 (lmstudio), or only in that
  *   refusal, worded as vLLM words it (error); strictFields:
- *   refuses stream_options with HTTP 400, as strict servers do.
+ *   refuses stream_options and reasoning_effort with HTTP 400, as strict servers do.
  */
 export async function startMockServer({
   port = 11434,
@@ -577,11 +600,15 @@ export async function startMockServer({
       sendJson(res, 400, errorBody(style, why));
       return undefined;
     }
-    const special = specialReply(system);
+    const user = normalize(messages, style, false).at(-1)?.text ?? '';
+    // without a system role, the instructions stand in front of the user's text
+    const special = specialReply(system || user, user);
     if (special) {
       stats.special[special.kind] = (stats.special[special.kind] ?? 0) + 1;
       log(`${style} ${body.model} ${special.kind}`);
-      return { agent: false, text: special.text, calls: [], kind: 'normal', delay: tokenDelayMs };
+      const { kind } = scenario(special.scene ?? '', system);
+      if (failFirst(res, kind, style)) return undefined;
+      return { agent: false, text: special.text, reasoning: kind === 'reason' ? 'Comparing the notes first.' : undefined, calls: [], kind, delay: kind === 'slow' ? slowDelayMs : tokenDelayMs };
     }
     const mode = modeOf(system);
     const textMode = system.includes(TEXT_TOOL_MARKER);
@@ -671,9 +698,10 @@ export async function startMockServer({
 
     if (serves('openai') && req.method === 'POST' && api('/chat/completions')) {
       const body = await readBody(req);
-      if (strictFields && body.stream_options !== undefined) {
+      const unknown = strictFields && ['stream_options', 'reasoning_effort'].find((field) => body[field] !== undefined);
+      if (unknown) {
         stats.bodies.push(body);
-        return sendJson(res, 400, { error: { message: 'Unrecognized request argument supplied: stream_options' } });
+        return sendJson(res, 400, { error: { message: `Unrecognized request argument supplied: ${unknown}` } });
       }
       const messages = body.messages ?? [];
       const system = messages.find((m) => m.role === 'system')?.content ?? '';

@@ -1,4 +1,4 @@
-import type { Approval, AssistantItem, CardItem, DiffLine, NoticeItem, ThreadItem, ToolItem, ToolName } from '../../src/ui/protocol';
+import { type Approval, type AssistantItem, type CardItem, type DiffLine, FLAG_LABEL, type NoteFlag, type NoticeItem, type RowTool, type ThreadItem, type ToolItem } from '../../src/ui/protocol';
 import { visibleText } from '../../src/shared/think';
 import { h, setHidden } from '../dom';
 import { icon, IconName } from '../icons';
@@ -19,7 +19,7 @@ export interface ThreadActions {
   onRendered(): void;
 }
 
-const TOOL_ICONS: Record<ToolName | 'unknown', IconName> = {
+const TOOL_ICONS: Record<RowTool, IconName> = {
   read_file: 'file',
   list_files: 'folder',
   search_code: 'search',
@@ -31,11 +31,12 @@ const TOOL_ICONS: Record<ToolName | 'unknown', IconName> = {
   delete_file: 'trash',
   run_command: 'terminal',
   run_diag_script: 'terminal',
+  remember: 'bookmark',
   unknown: 'alert',
 };
 
 /** Rows whose file can be opened from the row. */
-const OPENS_FILE = new Set<ToolName | 'unknown'>(['read_file', 'replace_in_file', 'write_file', 'run_diag_script']);
+const OPENS_FILE = new Set<RowTool>(['read_file', 'replace_in_file', 'write_file', 'run_diag_script', 'remember']);
 
 const STATE_WORDS: Partial<Record<ToolItem['state'], string>> = {
   waiting: 'waiting for you',
@@ -322,7 +323,7 @@ export class Thread {
     p.actions.replaceChildren();
     const done = t.state !== 'waiting' && t.state !== 'running';
     if (t.path && OPENS_FILE.has(t.tool) && t.state !== 'error' && (t.tool === 'read_file' || done)) {
-      const label = t.tool === 'run_diag_script' ? 'Open the script' : `Open ${t.title.replace(/^\S+\s/, '')}`;
+      const label = t.tool === 'run_diag_script' ? 'Open the script' : t.tool === 'remember' ? 'Open the notes' : `Open ${t.title.replace(/^\S+\s/, '')}`;
       p.actions.append(this.rowButton('file', label, () => this.actions.onOpenFile(t.path as string)));
     }
     if (t.diff && t.state !== 'error') {
@@ -422,6 +423,20 @@ export class Thread {
           row(this.choice(t.id, 'Save and go on', 'save', true), this.choice(t.id, 'Cancel', 'cancel')),
         );
         break;
+      case 'notes': {
+        // of several, each can be left out: the model can be wrong about one
+        const boxes = a.old.length > 1 ? a.old.map(() => h('input', { type: 'checkbox', checked: true })) : [];
+        const replace = this.choice(t.id, 'Replace', 'apply', true, boxes.length ? () => boxes.flatMap((b, i) => (b.checked ? [i] : [])).join(',') : undefined);
+        for (const b of boxes) b.addEventListener('change', () => (replace.disabled = !boxes.some((x) => x.checked)));
+        const old = a.old.map((o, i) => ({ why: o.why, el: boxes[i] ? h('label', null, boxes[i], h('span', null, o.text)) : o.text }));
+        card.append(
+          head(boxes.length ? 'Replace these older notes?' : 'Replace this older note?'),
+          ...(Object.keys(FLAG_LABEL) as NoteFlag[]).flatMap((why) => findings(FLAG_LABEL[why], old.filter((o) => o.why === why).map((o) => o.el))),
+          ...findings('New note', [a.note]),
+          row(replace, this.choice(t.id, boxes.length ? 'Keep all' : 'Keep both', 'both'), this.choice(t.id, 'Cancel', 'reject')),
+        );
+        break;
+      }
       case 'network': {
         const reach =
           a.kind === 'remote'
@@ -521,10 +536,14 @@ export class Thread {
   }
 }
 
+/** A short list with its title on a card; nothing without items. */
+function findings(title: string, items: readonly (string | HTMLElement)[]): HTMLElement[] {
+  return items.length ? [h('p', { class: 'findings-title' }, title), h('ul', { class: 'findings' }, ...items.map((i) => h('li', null, i)))] : [];
+}
+
 /** What the check found in a script. The check can miss something, so nothing here says that a script is safe. */
 function scriptFindings(a: Extract<Approval, { type: 'script' }>): HTMLElement[] {
-  const list = (title: string, items: readonly string[]): HTMLElement[] =>
-    items.length ? [h('p', { class: 'findings-title' }, title), h('ul', { class: 'findings' }, ...items.map((i) => h('li', null, h('code', null, i))))] : [];
+  const list = (title: string, items: readonly string[]): HTMLElement[] => findings(title, items.map((i) => h('code', null, i)));
   if (a.problem) return [h('p', { class: 'approval-note' }, `AutomCode couldn't check the script. ${a.problem}`)];
   const found = [...list('Changes something', a.changing), ...list("AutomCode doesn't know what this does", a.unknown)];
   return found.length ? found : [h('p', { class: 'approval-note' }, 'The check found only commands that read. It can miss something, so read the script.')];

@@ -183,27 +183,31 @@ export class OpenAiProvider implements Provider {
 
   /** Asks for token counts in the stream; off for good once a server refuses the field. */
   private askUsage = true;
+  /** models that refused to answer without thinking first */
+  private readonly alwaysThink = new Set<string>();
 
   private async *stream(req: ChatRequest, signal: AbortSignal): AsyncGenerator<StreamEvent> {
     for (;;) {
       const usage = this.askUsage;
+      const atOnce = req.think === false && !this.alwaysThink.has(req.model);
       let started = false;
       try {
-        for await (const ev of this.read(req, signal, usage)) {
+        for await (const ev of this.read(req, signal, usage, atOnce)) {
           started = true;
           yield ev;
         }
         return;
       } catch (e) {
-        // a strict server may refuse stream_options: ask once more without it, before anything arrived
-        const refused = e instanceof ProviderError && (e.status === 400 || e.status === 422) && /stream_options|include_usage/i.test(e.message);
-        if (!usage || started || !refused) throw e;
-        this.askUsage = false;
+        // a strict server may refuse a field it doesn't know: ask once more without it, before anything arrived
+        const refused = (field: RegExp): boolean => !started && e instanceof ProviderError && (e.status === 400 || e.status === 422) && field.test(e.message);
+        if (usage && refused(/stream_options|include_usage/i)) this.askUsage = false;
+        else if (atOnce && refused(/reasoning|effort/i)) this.alwaysThink.add(req.model);
+        else throw e;
       }
     }
   }
 
-  private async *read(req: ChatRequest, signal: AbortSignal, usage: boolean): AsyncGenerator<StreamEvent> {
+  private async *read(req: ChatRequest, signal: AbortSignal, usage: boolean, atOnce: boolean): AsyncGenerator<StreamEvent> {
     const lines = streamLines(this.net, {
       url: apiUrl(this.endpoint, '/chat/completions'),
       headers: this.headers(),
@@ -213,6 +217,7 @@ export class OpenAiProvider implements Provider {
         model: req.model,
         stream: true,
         ...(usage ? { stream_options: { include_usage: true } } : {}),
+        ...(atOnce ? { reasoning_effort: 'none' } : {}),
         temperature: req.temperature,
         messages: [...(req.system ? [{ role: 'system', content: req.system }] : []), ...toOpenAiMessages(req.messages)],
         ...(req.tools?.length ? { tools: req.tools.map((t) => ({ type: 'function', function: t })) } : {}),

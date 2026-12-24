@@ -19,12 +19,15 @@ const COMMANDS = [
   { name: 'compact', hint: 'Summarise older turns to free context', icon: 'compact' },
   { name: 'handoff', hint: 'Write a handoff document', icon: 'handoff' },
   { name: 'new', hint: 'Start a new chat', icon: 'plus' },
+  { name: 'remember', hint: 'Add a note to AUTOMCODE.md, and correct older ones', icon: 'bookmark' },
   { name: 'skills', hint: 'Show the modes and skills, and open their instructions', icon: 'book' },
   { name: 'undo', hint: 'Undo the last change', icon: 'undo' },
 ] as const;
 
+type CommandName = (typeof COMMANDS)[number]['name'];
+
 /** A command, as the chat runs it (chat/session.ts). A mode's name alone is one too: it only switches. */
-export type Command = { name: (typeof COMMANDS)[number]['name'] } | { name: 'mode'; mode: Mode };
+export type Command = { name: Exclude<CommandName, 'remember'> } | { name: 'remember'; note: string } | { name: 'mode'; mode: Mode };
 
 export interface SlashRow {
   group: 'Modes' | 'Commands' | 'Skills';
@@ -32,25 +35,33 @@ export interface SlashRow {
   label: string;
   hint: string;
   icon: (typeof MODE_ICON)[Mode] | (typeof COMMANDS)[number]['icon'];
-  /** run: `text` is sent at once; insert: it goes into the field */
+  /** run: `text` is sent at once; insert: it goes into the field, for the user to go on */
   act: 'run' | 'insert';
   text: string;
 }
 
-/** The mode a message chooses with its first word, and the text behind it, which is sent in that mode. */
-export function modeIn(text: string): { mode: Mode; rest: string } | undefined {
+/** The first word behind the "/", in lower case, and the text behind it. */
+function firstWord(text: string): { word: string; rest: string } | undefined {
   const m = /^\/([a-z]+)(?:\s+([\s\S]*))?$/i.exec(text.trim());
-  const mode = MODES.find((x) => x === m?.[1].toLowerCase());
-  return m && mode ? { mode, rest: m[2] ?? '' } : undefined;
+  return m ? { word: m[1].toLowerCase(), rest: m[2] ?? '' } : undefined;
 }
 
-/** The command a message is; undefined when it is none, so it goes to the model. */
+/** The mode a message chooses with its first word, and the text behind it, which is sent in that mode. */
+export function modeIn(text: string): { mode: Mode; rest: string } | undefined {
+  const first = firstWord(text);
+  const mode = MODES.find((x) => x === first?.word);
+  return first && mode ? { mode, rest: first.rest } : undefined;
+}
+
+/** The command a message is; undefined when it is none, so it goes to the model. Only /remember takes a text. */
 export function commandIn(text: string): Command | undefined {
   const chosen = modeIn(text);
   if (chosen) return chosen.rest ? undefined : { name: 'mode', mode: chosen.mode };
-  const name = /^\/([a-z]+)$/i.exec(text.trim())?.[1].toLowerCase();
-  const command = COMMANDS.find((c) => c.name === name);
-  return command && { name: command.name };
+  const first = firstWord(text);
+  const name = COMMANDS.find((c) => c.name === first?.word)?.name;
+  if (!first || !name) return undefined;
+  if (name === 'remember') return { name, note: first.rest };
+  return first.rest ? undefined : { name };
 }
 
 /** What already has this name, so that no skill can be called by it. */
@@ -87,7 +98,10 @@ export function slashRows(field: string, skills: readonly SkillEntry[]): SlashRo
   if (typed === undefined) return [];
   // Enter switches the mode; Tab leaves a space behind the name, for the text to send in it
   const rows: SlashRow[] = MODES.filter((m) => m.startsWith(typed)).map((m) => ({ group: 'Modes', label: `/${m}`, hint: MODE_HINT[m], icon: MODE_ICON[m], act: 'run', text: `/${m} ` }));
-  for (const c of COMMANDS.filter((x) => x.name.startsWith(typed))) rows.push({ group: 'Commands', label: `/${c.name}`, hint: c.hint, icon: c.icon, act: 'run', text: `/${c.name}` });
+  for (const c of COMMANDS.filter((x) => x.name.startsWith(typed))) {
+    const label = `/${c.name}`;
+    rows.push({ group: 'Commands', label, hint: c.hint, icon: c.icon, ...(c.name === 'remember' ? { act: 'insert', text: `${label} ` } : { act: 'run', text: label }) });
+  }
 
   const starts = skills.filter((s) => s.name.startsWith(typed));
   const contains = skills.filter((s) => !s.name.startsWith(typed) && s.name.includes(`-${typed}`));

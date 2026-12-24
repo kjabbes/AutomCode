@@ -165,7 +165,7 @@ export async function assignModels(d: ServerCommandDeps): Promise<void> {
     summary: { label: 'Use the default', description: 'the model of the latest request' },
     mode: { label: 'Use the default', description: defaultOf(list, model) },
   };
-  const what = slot === 'default' ? 'for every mode without its own' : slot === 'summary' ? 'to write summaries' : `for ${SLOT_LABEL[slot]}`;
+  const what = slot === 'default' ? 'for every mode without its own' : slot === 'summary' ? 'to write summaries and compare notes' : `for ${SLOT_LABEL[slot]}`;
   const choice = await pickModel(d, list, { title: `${title}: ${SLOT_LABEL[slot]}`, placeHolder: `Choose the model ${what}` }, none[slot === 'default' || slot === 'summary' ? slot : 'mode']);
   if (choice) await writeModels(choice === 'none' ? unsetModel(slot) : [setModel(slot, nameFor(list, choice.server, choice.model))]);
 }

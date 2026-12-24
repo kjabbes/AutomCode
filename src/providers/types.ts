@@ -87,6 +87,8 @@ export interface ChatRequest {
   idleMs: number;
   /** native tool definitions; left out when the model gets no tools or uses the text format */
   tools?: ToolSpec[];
+  /** false: answer at once, without thinking first. Not every server and model can do that. */
+  think?: false;
 }
 
 export type DoneReason = 'stop' | 'length' | 'tool_calls' | 'aborted' | 'error';

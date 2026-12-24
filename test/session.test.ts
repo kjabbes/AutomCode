@@ -2773,3 +2773,294 @@ test('a chat that can\'t be saved is still answered', async () => {
   session.newChat();
   assert.deepEqual(await session.savedChats(), []);
 });
+
+// ---------- /remember: a new note in AUTOMCODE.md, and the older ones it corrects ----------
+
+const NOTES = ['# Shop', '', '- Use npm for everything', '- The server listens on port 48213', '- Dates are stored in UTC', ''].join('\n');
+const notesOf = (root: string): Promise<string> => readFile(path.join(root, 'AUTOMCODE.md'), 'utf8');
+/** The requests that compared notes since `from`. */
+const comparisons = (from: number) => mock.stats.bodies.slice(from).filter((b) => /keep the notes of a software project/.test(bodyText(b)));
+
+test('/remember starts AUTOMCODE.md without a model, the next message has the note, and Undo takes it out again', async () => {
+  const root = await project();
+  const { session, asked } = await makeSession({ root });
+  const from = mock.stats.bodies.length;
+  await session.send('/remember Run npm run build before each commit', 'ask');
+  assert.equal(await notesOf(root), '# Project notes\n\n## Remembered\n\n- Run npm run build before each commit\n');
+  assert.equal(mock.stats.bodies.length, from, 'nothing to compare with, so no request');
+  assert.deepEqual([asked.length, session.busy], [0, false]);
+  const [row] = toolRows(session);
+  assert.deepEqual([row.title, row.state, row.meta, row.undo, row.diff], ['Remember Run npm run build before each commit', 'done', 'new · 5 lines', 'available', true]);
+  assert.equal(session.items.length, 1, 'the command itself is no message');
+
+  await session.send('hello', 'ask');
+  assert.match(bodyText(lastBody()), /Run npm run build before each commit/);
+  assert.equal(lastUser(), 'hello');
+  assert.match(await transcriptText(session), /\n- Remember Run npm run build before each commit · Applied \(checkpoint 1\)\n/, 'a note from before the first message counts too');
+
+  await session.undoLast();
+  assert.equal(await exists(path.join(root, 'AUTOMCODE.md')), false);
+  await session.send('hello again', 'ask');
+  assert.equal(lastUser(), 'hello again', 'the note was no change of the model, so it hears nothing of the undo');
+
+  await session.send('/remember Use tabs', 'ask');
+  assert.match(await transcriptText(session), /\| AUTOMCODE\.md \| new · 5 lines \| Undone \| 1 \|\n\| AUTOMCODE\.md \| new · 5 lines \| Applied \| 2 \|/);
+});
+
+test('/remember: a card shows the older notes that the new one corrects, and Replace puts it in their place', async () => {
+  const root = await project({ 'AUTOMCODE.md': NOTES });
+  const { session, asked } = await makeSession({ root, decide: choose('notes', 'apply') });
+  await session.send('hello', 'ask');
+  const from = mock.stats.bodies.length;
+  await session.send('/remember Use yarn, not npm', 'ask');
+  await session.send('/remember The server listens on port 8080', 'ask');
+  assert.equal(await notesOf(root), NOTES.replace('Use npm for everything', 'Use yarn, not npm').replace('48213', '8080'));
+  assert.deepEqual(asked.map(cardOf), [
+    { type: 'notes', path: 'AUTOMCODE.md', note: 'Use yarn, not npm', old: [{ text: 'Use npm for everything', why: 'reversed' }] },
+    { type: 'notes', path: 'AUTOMCODE.md', note: 'The server listens on port 8080', old: [{ text: 'The server listens on port 48213', why: 'outdated' }] },
+  ]);
+  const [row] = toolRows(session);
+  assert.equal(row.meta, '+1 −1 · replaced 1 older note');
+  assert.equal(row.details, 'Replaced in AUTOMCODE.md:\n- Use npm for everything (says the opposite)');
+
+  // one short request for each note: the notes and nothing else, without thinking
+  assert.equal(mock.stats.bodies.length - from, 2);
+  const [first] = comparisons(from);
+  assert.equal(first.think, false);
+  assert.equal(first.messages.at(-1).content, 'Old notes:\n1. Use npm for everything\n2. The server listens on port 48213\n3. Dates are stored in UTC\n\nNew note:\nUse yarn, not npm');
+
+  const md = await transcriptText(session);
+  assert.match(md, /\n- Remember Use yarn, not npm · \+1 −1 · Applied \(checkpoint 1\)\n/);
+  assert.match(md, /\n- \d{2}:\d{2} Remember "Use yarn, not npm" instead of "Use npm for everything" → Replace\n/);
+  assert.match(md, /\n\| AUTOMCODE\.md \| \+1 −1 \| Applied \| 1 \|\n/);
+  await session.undoLast();
+  await session.undoLast();
+  assert.equal(await notesOf(root), NOTES);
+});
+
+test('/remember: Keep both leaves the older note, Cancel and Stop leave the file, and the text isn\'t lost', async () => {
+  const root = await project({ 'AUTOMCODE.md': NOTES });
+  let answer = 'both';
+  const { session } = await makeSession({
+    root,
+    decide: (item, s) => {
+      if (answer === 'stop') setTimeout(() => s.stop(), 0);
+      return cardOf(item)?.type === 'notes' && answer !== 'stop' ? answer : undefined;
+    },
+  });
+  await session.send('/remember Use yarn, not npm', 'ask');
+  const both = `${NOTES}\n## Remembered\n\n- Use yarn, not npm\n`;
+  assert.equal(await notesOf(root), both);
+  assert.equal(toolRows(session)[0].meta, '+4 −0');
+  assert.equal(session.diffFor(toolRows(session)[0].id)?.after, both, 'the diff shows what was written');
+
+  const long = `Use pnpm, not npm, ${'and never mix it with another tool, '.repeat(4)}please`;
+  for (const [choice, state, meta] of [['reject', 'rejected', 'not saved'], ['stop', 'stopped', 'stopped']]) {
+    answer = choice;
+    await session.send(`/remember ${long}`, 'ask');
+    const row = toolRows(session).at(-1);
+    assert.deepEqual([row?.state, row?.meta, row?.undo, row?.details], [state, meta, undefined, long]);
+    assert.equal(await notesOf(root), both, choice);
+    assert.equal(session.busy, false);
+  }
+});
+
+test('/remember in Auto replaces one note without a card and says which, but not outside the pins', async () => {
+  const root = await project({ 'AUTOMCODE.md': NOTES, 'src/app.js': ORIGINAL });
+  const { session, asked } = await makeSession({ root, decide: choose('notes', 'apply') });
+  session.setAuto(true);
+  await session.send('hello', 'ask');
+  await session.send('/remember The server listens on port 8080', 'ask');
+  assert.equal(await notesOf(root), NOTES.replace('48213', '8080'));
+  assert.equal(asked.length, 0);
+  assert.equal(lastNotice(session), 'Replaced in AUTOMCODE.md: The server listens on port 48213 (out of date).');
+
+  await session.addPins([path.join(root, 'src')]);
+  await session.send('/remember The server listens on port 9090', 'ask');
+  assert.equal(asked.length, 1, 'the file is outside the pins');
+  assert.equal(await notesOf(root), NOTES.replace('48213', '9090'));
+  assert.match(await transcriptText(session), /\| \+1 −1 \| Applied in Auto \| 1 \|\n.*\| \+1 −1 \| Applied \| 2 \|/, 'with a card, it was the user\'s decision');
+  assert.equal(notices(session).length, 1, 'the card said it already');
+});
+
+test('/remember asks about several older notes, also in Auto, and each one can be left out', async () => {
+  const text = '- Run npm test each time\n- The logo is blue\n- Run npm build each time\n';
+  for (const [choice, left, decision] of [
+    [{ choice: 'apply', text: '1' }, '- Run npm test each time\n- The logo is blue\n- Use yarn, not npm\n', 'Replace "Run npm build each time"'],
+    [{ choice: 'apply' }, '- Use yarn, not npm\n- The logo is blue\n', 'Replace'],
+    [{ choice: 'both' }, `${text}\n## Remembered\n\n- Use yarn, not npm\n`, 'Keep both'],
+  ] as const) {
+    const root = await project({ 'AUTOMCODE.md': text });
+    const { session, asked } = await makeSession({ root, decide: choose('notes', choice) });
+    session.setAuto(true);
+    await session.send('hello', 'ask');
+    await session.send('/remember Use yarn, not npm', 'ask');
+    assert.equal(asked.length, 1);
+    assert.equal(await notesOf(root), left, decision);
+    assert.equal(session.diffFor(toolRows(session)[0].id)?.after, left);
+    assert.ok((await transcriptText(session)).includes(`instead of "Run npm test each time", "Run npm build each time" → ${decision}\n`), decision);
+  }
+});
+
+test('/remember knows a note that is already there without a request', async () => {
+  const root = await project({ 'AUTOMCODE.md': NOTES });
+  const { session, asked } = await makeSession({ root, decide: () => 'apply' });
+  const from = mock.stats.bodies.length;
+  await session.send('/remember dates are stored in UTC.', 'ask');
+  assert.equal(mock.stats.bodies.length, from);
+  assert.equal(await notesOf(root), NOTES);
+  const [row] = toolRows(session);
+  assert.deepEqual([row.state, row.meta, row.undo], ['done', 'already there', undefined]);
+  assert.equal(asked.length, 0);
+});
+
+test('/remember saves the note also when nothing could be compared, and says so', async () => {
+  const dead = await freePort();
+  const cases: [string, Partial<SessionSettings>, RegExp][] = [
+    ['Dates get an error page', {}, /^Saved, but not compared with the older notes\. .*mock: the model crashed.*[.?!]$/],
+    ['The rest is unclear', {}, /^Saved, but not compared with the older notes\. The answer of mock-coder:7b wasn't clear\.$/],
+    ['Use tabs', { serverUrl: `http://127.0.0.1:${dead}` }, /^Saved, but not compared with the older notes\. No model is connected\.$/],
+  ];
+  for (const [note, settings, said] of cases) {
+    const root = await project({ 'AUTOMCODE.md': NOTES });
+    const { session } = await makeSession({ root, settings });
+    await session.send(`/remember ${note}`, 'ask');
+    assert.equal(await notesOf(root), `${NOTES}\n## Remembered\n\n- ${note}\n`);
+    assert.equal(toolRows(session)[0].state, 'done');
+    assert.match(lastNotice(session), said);
+  }
+});
+
+test('Stop and New chat during the comparison write nothing', async () => {
+  const root = await project({ 'AUTOMCODE.md': NOTES });
+  const { session, events } = await makeSession({ root });
+  await session.send('hello', 'ask');
+  const compared = () => mock.stats.special.notes ?? 0;
+  let before = compared();
+  let running = session.send('/remember\n- The build can stall\n- Use tabs', 'ask');
+  await waitFor(() => compared() > before);
+  assert.deepEqual([session.busy, toolRows(session)[0].meta], [true, 'comparing with 3 older notes…']);
+  session.stop();
+  await running;
+  assert.equal(session.busy, false);
+  assert.deepEqual(toolRows(session).map((t) => [t.state, t.details, t.diff]), [['stopped', 'The build can stall', undefined]]);
+  assert.equal(lastNotice(session), 'Stopped. Not saved: "Use tabs"');
+
+  before = compared();
+  running = session.send('/remember The build can stall', 'ask');
+  await waitFor(() => compared() > before);
+  const file = (await session.transcriptFile()) ?? '';
+  session.newChat();
+  await running;
+  assert.deepEqual([session.items, session.busy, threadAfterClear(events)], [[], false, []]);
+  assert.match(await readFile(file, 'utf8'), /\n- Remember The build can stall · stopped\n/);
+  assert.equal(await notesOf(root), NOTES);
+});
+
+test('/remember takes a list, each note on a row of its own and compared with the ones before', async () => {
+  const root = await project({ 'AUTOMCODE.md': NOTES });
+  const { session } = await makeSession({ root, decide: choose('notes', 'apply') });
+  await session.send('/remember\n- Use tabs\n- Dates are stored in local time\n- Dates are stored in Swiss time', 'ask');
+  assert.deepEqual(toolRows(session).map((t) => t.meta), ['+4 −0', '+1 −1 · replaced 1 older note', '+1 −1 · replaced 1 older note']);
+  assert.equal(await notesOf(root), `${NOTES.replace('UTC', 'Swiss time')}\n## Remembered\n\n- Use tabs\n`);
+});
+
+test('/remember without a text, a folder or trust, or with a secret, writes nothing and says why', async () => {
+  const root = await project();
+  const { session, workspace } = await makeSession({ root });
+  const from = mock.stats.bodies.length;
+  await session.send('/remember', 'ask');
+  assert.match(lastNotice(session), /^Write the note behind the command, such as "\/remember /);
+  await session.send(`/remember The key is ${SECRET}`, 'ask');
+  assert.match(lastNotice(session), /^Not saved: "The key is ghp_«masked»"\. This looks like a secret/);
+  workspace.trusted = false;
+  await session.send('/remember Use tabs', 'ask');
+  assert.match(lastNotice(session), /^Not saved: "Use tabs"\. This workspace isn't trusted/);
+  workspace.roots.length = 0;
+  await session.send('/remember Use tabs', 'ask');
+  assert.match(lastNotice(session), /^Not saved: "Use tabs"\. No folder is open/);
+  assert.equal(notices(session).length, 4);
+  assert.deepEqual([await readdir(root), toolRows(session).length, mock.stats.bodies.length], [[], 0, from]);
+});
+
+test('/remember keeps CRLF, masks what the model sees, and saves an open editor first', async () => {
+  const text = `# Shop\r\n\r\n- The token is ${SECRET}\r\n- The server listens on port 48213\r\n`;
+  const root = await project({ 'AUTOMCODE.md': text });
+  let dirty = true;
+  let first = 'cancel';
+  const { session, asked } = await makeSession({
+    root,
+    hooks: { isDirty: () => dirty, save: async () => !(dirty = false) },
+    decide: (item) => (cardOf(item)?.type === 'unsaved' ? first : 'apply'),
+  });
+  const from = mock.stats.bodies.length;
+  await session.send('/remember The server listens on port 8080', 'ask');
+  assert.deepEqual([toolRows(session)[0].state, await notesOf(root), mock.stats.bodies.length], ['rejected', text, from]);
+  first = 'save';
+  await session.send('/remember The server listens on port 8080', 'ask');
+  assert.deepEqual(asked.map((a) => cardOf(a)?.type), ['unsaved', 'unsaved', 'notes']);
+  assert.equal(await notesOf(root), text.replace('48213', '8080'));
+  assert.doesNotMatch(bodiesSince(from), /1234567890abcdefghij/);
+});
+
+test('/remember writes where the model reads: the AUTOMCODE.md of a pinned folder comes first', async () => {
+  const root = await project({ 'AUTOMCODE.md': NOTES, 'api/AUTOMCODE.md': '# API\n' });
+  const { session } = await makeSession({ root });
+  await session.addPins([path.join(root, 'api')]);
+  await session.send('/remember Errors are JSON', 'ask');
+  assert.equal(toolRows(session)[0].title, 'Remember in api: Errors are JSON');
+  assert.equal(await readFile(path.join(root, 'api', 'AUTOMCODE.md'), 'utf8'), '# API\n\n## Remembered\n\n- Errors are JSON\n');
+  assert.equal(await notesOf(root), NOTES);
+  await session.send('hello', 'ask');
+  assert.match(bodyText(lastBody()), /Errors are JSON/);
+});
+
+test('/remember with several folders open goes to the project of the first pin, and the row says which', async () => {
+  const [root, other, outside] = [await project({ 'AUTOMCODE.md': NOTES }), await project({ 'src/app.js': ORIGINAL }), await project()];
+  const { session, workspace } = await makeSession({ root });
+  workspace.roots.push(other);
+  await session.send('/remember Use tabs', 'ask');
+  await session.addPins([path.join(other, 'src')]);
+  await session.send('/remember Errors are JSON', 'ask');
+  assert.deepEqual(toolRows(session).map((t) => t.title), [`Remember in ${path.basename(root)}: Use tabs`, `Remember in ${path.basename(other)}: Errors are JSON`]);
+  assert.equal(await notesOf(root), `${NOTES}\n## Remembered\n\n- Use tabs\n`);
+  assert.equal(await notesOf(other), '# Project notes\n\n## Remembered\n\n- Errors are JSON\n');
+  await session.send('hello', 'ask');
+  assert.match(bodyText(lastBody()), /Errors are JSON/);
+  assert.doesNotMatch(bodyText(lastBody()), /Use tabs/, 'the notes of another project stay out');
+
+  session.clearPins();
+  await session.addPins([outside]);
+  await session.send('/remember Use spaces', 'ask');
+  assert.equal(await notesOf(outside), '# Project notes\n\n## Remembered\n\n- Use spaces\n', 'a pinned folder outside the workspace is a project too');
+});
+
+test('/remember names notes about files that are gone, once, and says when the model no longer gets the new note', async () => {
+  const old = '- Start with src/old.js\n- The code is in src/\n';
+  const root = await project({ 'AUTOMCODE.md': old, 'src/app.js': ORIGINAL });
+  const { session } = await makeSession({ root });
+  await session.send('/remember Use tabs', 'ask');
+  await session.send('/remember Errors are JSON', 'ask');
+  assert.deepEqual(notices(session).map((n) => [n.text, n.details]), [["AUTOMCODE.md names files or folders that aren't there. Are these notes still right?", '- `src/old.js`: Start with src/old.js']]);
+
+  const long = await project({ 'AUTOMCODE.md': `${'filler\n\n'.repeat(120)}` });
+  const next = await makeSession({ root: long, decide: () => 'both' });
+  await next.session.send('/remember Use tabs', 'ask');
+  assert.match(lastNotice(next.session), /^AUTOMCODE\.md is too long: the model gets only its first 200 lines/);
+});
+
+test('/remember can be the first request to a model without a system role, and a handoff lists the note', async () => {
+  const gw = await startMockServer({ port: 0, quiet: true, tokenDelayMs: 0, models: ['mock-nosystem:1b'] });
+  try {
+    const root = await project({ 'AUTOMCODE.md': NOTES });
+    const { session } = await makeSession({ root, settings: { serverUrl: gw.url, model: 'mock-nosystem:1b' }, decide: choose('notes', 'apply') });
+    await session.send('/remember The server listens on port 8080', 'ask');
+    assert.equal(await notesOf(root), NOTES.replace('48213', '8080'));
+    assert.deepEqual(notices(session), []);
+    await session.send('hello', 'ask');
+    const { file } = await session.createHandoff();
+    assert.match(await readFile(file ?? '', 'utf8'), /AUTOMCODE\.md/);
+  } finally {
+    await gw.close();
+  }
+});

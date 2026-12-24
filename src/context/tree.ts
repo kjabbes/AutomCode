@@ -4,7 +4,7 @@ import path from 'node:path';
 import { isInside } from './paths';
 
 /** Folders skipped everywhere: dependencies, build output, caches, VCS data and AutomCode's own folder. */
-const SKIPPED_FOLDERS = new Set([
+export const SKIPPED_FOLDERS = new Set([
   'node_modules',
   '.git',
   '.hg',

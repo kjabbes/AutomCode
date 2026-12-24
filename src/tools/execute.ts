@@ -17,7 +17,7 @@ import type { LoadedPage } from '../page/page';
 import { canonical, displayPath, Focus, IS_WINDOWS, isInside, pathProblem } from '../context/paths';
 import { isBinaryBuffer, renderTree, walk } from '../context/tree';
 import { CheckpointStore, readIfExists } from '../edits/checkpoints';
-import { summarizeDiff } from '../edits/diff';
+import { DiffSummary, summarizeDiff } from '../edits/diff';
 import { applyEdits } from '../edits/matcher';
 import { countLines, decodeText, encodeText, findMaskedLines, findPlaceholders, TextFormat, toLf } from '../edits/text';
 import { classifyCommand, classifyDiagCommand, CommandPolicy, PathCheck, Verdict } from '../exec/policy';
@@ -93,6 +93,8 @@ export interface ToolOutcome {
   state: 'done' | 'error' | 'rejected' | 'stopped';
   meta?: string;
   details?: string;
+  /** a line below the row, for what must be seen without opening it */
+  notice?: string;
   masked?: number;
   /** set when the change can be undone */
   checkpoint?: string;
@@ -125,15 +127,15 @@ const MAX_SCRIPT_OUTPUT = 1024 * 1024;
 /** The end of a command's output that is kept while it runs, in characters: far more than the model gets, because padding goes first. */
 const MAX_COMMAND_OUTPUT = 512 * 1024;
 
-const fail = (content: string, meta = 'error'): ToolOutcome => ({ content: `Error: ${content}`, state: 'error', meta, details: content, failed: true });
-const stopped = (): ToolOutcome => ({ content: 'Stopped: the user pressed Stop.', state: 'stopped', meta: 'stopped' });
+export const fail = (content: string, meta = 'error'): ToolOutcome => ({ content: `Error: ${content}`, state: 'error', meta, details: content, failed: true });
+export const stopped = (): ToolOutcome => ({ content: 'Stopped: the user pressed Stop.', state: 'stopped', meta: 'stopped' });
 
-function plural(n: number, word: string): string {
+export function plural(n: number, word: string): string {
   return `${n} ${word}${n === 1 ? '' : 's'}`;
 }
 
-/** One line of what the model typed, for a row's title. The row is on screen, so a secret in it is masked too. */
-function titleText(text: string): string {
+/** One line of what the model or the user typed, for a row's title. The row is on screen, so a secret in it is masked too. */
+export function titleText(text: string): string {
   const t = maskSecrets(text.replace(/\s+/g, ' ')).text;
   return t.length > 80 ? `${t.slice(0, 77)}…` : t;
 }
@@ -214,7 +216,7 @@ async function mayHoldSecrets(abs: string): Promise<boolean> {
 }
 
 /** Auto never changes these files by itself: the ones that may hold secrets, and AutomCode's own, such as a mode's instructions. */
-async function alwaysAsks(abs: string, env: ToolEnv): Promise<boolean> {
+export async function alwaysAsks(abs: string, env: ToolEnv): Promise<boolean> {
   return (await mayHoldSecrets(abs)) || isInside(await canonical(abs), await canonical(env.home));
 }
 
@@ -431,7 +433,7 @@ async function askUserTool(args: ToolArgs['ask_user'], env: ToolEnv): Promise<To
 }
 
 /** Saves an editor's unsaved changes first, with the user's OK, so nothing of theirs is lost. */
-async function settleUnsaved(r: Pick<Resolved, 'abs' | 'rel'>, env: ToolEnv): Promise<ToolOutcome | undefined> {
+export async function settleUnsaved(r: Pick<Resolved, 'abs' | 'rel'>, env: ToolEnv): Promise<ToolOutcome | undefined> {
   if (!env.hooks.isDirty?.(r.abs)) return undefined;
   const d = await env.ask({ type: 'unsaved', path: r.rel });
   if (d.choice === 'stop') return stopped();
@@ -442,7 +444,7 @@ async function settleUnsaved(r: Pick<Resolved, 'abs' | 'rel'>, env: ToolEnv): Pr
   return undefined;
 }
 
-interface Change {
+export interface Change {
   abs: string;
   rel: string;
   /** bytes before the change; undefined for a new file */
@@ -452,9 +454,33 @@ interface Change {
   format: TextFormat;
 }
 
+/** Writes the file with a checkpoint for Undo, unless it changed since it was read: then `again` says what to do. */
+export async function writeChange(c: Change, again: string, env: ToolEnv): Promise<ToolOutcome | { checkpoint: string }> {
+  // a card can stay open for long: what the user typed or saved in the file meanwhile must not be lost
+  const unsaved = await settleUnsaved(c, env);
+  if (unsaved) return unsaved;
+  const now = await readIfExists(c.abs);
+  if (c.before ? !now?.equals(c.before) : now !== undefined) return fail(`${c.rel} changed in the meantime, so nothing was written. ${again}`, 'file changed');
+  if (env.signal.aborted) return stopped(); // in Auto there was no card for Stop to answer
+  const after = encodeText(c.afterText, c.format);
+  await mkdir(path.dirname(c.abs), { recursive: true });
+  const checkpoint = await env.checkpoints.save(c.abs, c.before, after);
+  await writeFile(c.abs, after);
+  return { checkpoint };
+}
+
+/** What a change does, for its row: "+12 −4" or "new · 3 lines". The diff editor gets both versions. */
+export function proposeChange(c: Change, env: ToolEnv): DiffSummary & { meta: string } {
+  const sum = summarizeDiff(c.beforeText, c.afterText);
+  const meta = c.before ? `+${sum.added} −${sum.removed}` : `new · ${plural(countLines(c.afterText), 'line')}`;
+  env.rememberDiff(c.abs, c.beforeText, c.afterText);
+  env.update({ meta, diff: true, path: c.abs });
+  return { ...sum, meta };
+}
+
 /**
  * Refuses new text that would lose what it stands for, then shows the diff card when needed and
- * writes the file with a checkpoint for Undo.
+ * writes the file.
  */
 async function applyChange(c: Change, env: ToolEnv): Promise<ToolOutcome> {
   const placeholder = findPlaceholders(c.afterText, c.beforeText)[0];
@@ -467,10 +493,7 @@ async function applyChange(c: Change, env: ToolEnv): Promise<ToolOutcome> {
     return fail(`Refused: "${masked}" contains ${MASK}, the mark for a secret value you weren't shown, and writing it would put the mark in place of the real value. Don't write lines with ${MASK}: change only the other lines with replace_in_file.`, 'masked');
   }
   const isNew = c.before === undefined;
-  const sum = summarizeDiff(c.beforeText, c.afterText);
-  const meta = isNew ? `new · ${plural(countLines(c.afterText), 'line')}` : `+${sum.added} −${sum.removed}`;
-  env.rememberDiff(c.abs, c.beforeText, c.afterText);
-  env.update({ meta, diff: true, path: c.abs });
+  const sum = proposeChange(c, env);
 
   const inside = await env.focus.contains(c.abs);
   if (!env.auto || !inside || (await alwaysAsks(c.abs, env))) {
@@ -479,20 +502,9 @@ async function applyChange(c: Change, env: ToolEnv): Promise<ToolOutcome> {
     if (d.choice !== 'apply') return { content: `The user rejected the change to ${c.rel}. Nothing was changed.`, state: 'rejected', meta: 'rejected', endTurn: true };
   }
 
-  // the card can stay open for long: what the user typed or saved in the file meanwhile must not be lost
-  const unsaved = await settleUnsaved(c, env);
-  if (unsaved) return unsaved;
-  const now = await readIfExists(c.abs);
-  if (c.before ? !now?.equals(c.before) : now !== undefined) {
-    return fail(`${c.rel} changed in the meantime, so nothing was written. Read the file again and make the change in what it says now.`, 'file changed');
-  }
-
   const errorsBefore = isNew ? [] : ((await env.hooks.errors?.(c.abs, false).catch(() => [])) ?? []);
-  if (env.signal.aborted) return stopped(); // in Auto there was no card for Stop to answer
-  const after = encodeText(c.afterText, c.format);
-  await mkdir(path.dirname(c.abs), { recursive: true });
-  const checkpoint = await env.checkpoints.save(c.abs, c.before, after);
-  await writeFile(c.abs, after);
+  const written = await writeChange(c, 'Read the file again and make the change in what it says now.', env);
+  if ('state' in written) return written;
 
   let content = isNew ? `Created ${c.rel} (${plural(countLines(c.afterText), 'line')}).` : `Changed ${c.rel} (+${sum.added} −${sum.removed}).`;
   if (env.hooks.errors) {
@@ -502,7 +514,7 @@ async function applyChange(c: Change, env: ToolEnv): Promise<ToolOutcome> {
     // a diagnostic can quote the code it is about, a secret value included
     if (fresh.length) content += `\nErrors reported for ${c.rel} after the change:\n${maskSecrets(fresh.join('\n')).text}`;
   }
-  return { content, state: 'done', meta, checkpoint };
+  return { content, state: 'done', meta: sum.meta, checkpoint: written.checkpoint };
 }
 
 async function replaceInFileTool(args: ToolArgs['replace_in_file'], env: ToolEnv): Promise<ToolOutcome> {

@@ -1,6 +1,7 @@
+import path from 'node:path';
 import { maskSecrets } from '../secrets/filter';
 import { visibleText } from '../shared/think';
-import { type AssistantItem, type CardItem, type Mode, MODE_LABEL, type ThreadItem, type ToolItem, type ToolName } from '../ui/protocol';
+import { type AssistantItem, type CardItem, type Mode, MODE_LABEL, type RowTool, type ThreadItem, type ToolItem } from '../ui/protocol';
 import { clock, day } from './slug';
 
 /** What the transcript's header says about the session. */
@@ -20,7 +21,7 @@ export interface Stamped {
   text: string;
 }
 
-const CHANGE_TOOLS = new Set<ToolName | 'unknown'>(['replace_in_file', 'write_file', 'delete_file']);
+const CHANGE_TOOLS = new Set<RowTool>(['replace_in_file', 'write_file', 'delete_file', 'remember']);
 
 /** A change in the Changes table of the transcript and in the handoff. */
 export interface ChangeRow {
@@ -167,9 +168,9 @@ export class SessionRecord {
   }
 }
 
-/** "Edit src/a.ts" → "src/a.ts" */
+/** "Edit src/a.ts" → "src/a.ts". The row of a note has the note in its title. */
 export function fileOf(t: ToolItem): string {
-  return t.title.replace(/^\S+\s/, '');
+  return t.tool === 'remember' ? path.basename(t.path ?? '') : t.title.replace(/^\S+\s/, '');
 }
 
 export function firstLine(s: string): string {

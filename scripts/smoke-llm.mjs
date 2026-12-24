@@ -4,19 +4,21 @@
 // `npm test`.
 //
 //   npm run smoke -- [--url http://127.0.0.1:1234] [--model google/gemma-4-e4b] [--runs 3]
-//                    [--cases ask,build,diag,auto,skill] [--show]
+//                    [--cases ask,build,diag,auto,skill,remember] [--show]
 //
 //   --runs   how often each case runs
 //   --cases  only these cases
 //   --show   prints each tool call with its result, and the whole answer
 //
 // An answer counts only when it holds a fact the model can't know without the tools: a port from a
-// file, a stopped service of this PC, the state of its Print Spooler. Whether it also gives the right
-// reason is for a person to judge: the transcripts of all runs stay in out/smoke/<time>/. They hold
+// file, a stopped service of this PC, the state of its Print Spooler. /remember has no answer: there the
+// right note in AUTOMCODE.md has to be replaced, and only that one. Whether an answer gives the right
+// reason is for a person to judge: the transcripts of all answers stay in out/smoke/<time>/. They hold
 // output of this PC.
 //
-// Cards get fixed answers: Run only for a script that the check rates as reading only, Apply only for a
-// file inside the temporary project, and no to everything else. Nothing is installed or downloaded.
+// Cards get fixed answers: Run only for a script that the check rates as reading only, Apply and Replace
+// only for a file inside the temporary project, and no to everything else. Nothing is installed or
+// downloaded.
 import { build } from 'esbuild';
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
@@ -42,6 +44,7 @@ const PROJECT = {
   'src/greet.ts': "/** The first line a visitor sees. */\nexport function greet(name: string): string {\n  return `Hello, ${name}!`;\n}\n",
 };
 const GREETING_AFTER = PROJECT['src/greet.ts'].replace('Hello', 'Good morning');
+const NOTES = '# Project notes\n\n- Use npm for everything\n- The server listens on port 48213\n- Dates are stored in UTC\n';
 
 /** Each case: what is asked, and `problem`, which says what is wrong with a run, or nothing. */
 const CASES = {
@@ -92,6 +95,13 @@ const CASES = {
       if (!shown) return `no output shows that the Print Spooler is ${state}`;
       return !run.answer.toLowerCase().includes(state) && `the answer doesn't say that the Print Spooler is ${state}`;
     },
+  },
+  remember: {
+    title: '/remember with a new port',
+    mode: 'ask',
+    files: { 'AUTOMCODE.md': NOTES },
+    text: '/remember The server listens on port 8080',
+    problem: (run) => run.files['AUTOMCODE.md'] !== NOTES.replace('48213', '8080') && (run.notices[0] ?? 'not exactly the note about the port was replaced'),
   },
 };
 
@@ -199,7 +209,7 @@ function answerTo(item, root) {
   const a = item.approval;
   if (item.kind === 'card') return item.card === 'plan' ? 'keep' : 'stop';
   if (a.type === 'script') return a.changing.length + a.unknown.length === 0 && !a.problem ? 'run' : 'reject';
-  if (a.type === 'edit') return root && isInside(path.resolve(root, a.path), root) ? 'apply' : 'reject';
+  if (a.type === 'edit' || a.type === 'notes') return root && isInside(path.resolve(root, a.path), root) ? 'apply' : 'reject';
   return { command: 'reject', delete: 'keep', outside: 'deny', sensitive: 'skip', unsaved: 'cancel', network: 'deny' }[a.type];
 }
 
@@ -218,7 +228,7 @@ async function runCase(name) {
   const c = CASES[name];
   const dir = await mkdtemp(path.join(temp, `${name}-`));
   const root = c.noFolder ? undefined : path.join(dir, 'project');
-  for (const [file, text] of root ? Object.entries(PROJECT) : []) {
+  for (const [file, text] of root ? Object.entries({ ...PROJECT, ...c.files }) : []) {
     await mkdir(path.dirname(path.join(root, file)), { recursive: true });
     await writeFile(path.join(root, file), text);
   }

@@ -21,6 +21,13 @@ export type ToolName =
   | 'run_command'
   | 'run_diag_script';
 
+/** What a tool row stands for: a tool of the model, a note of /remember, or 'unknown' for a call AutomCode couldn't make sense of. */
+export type RowTool = ToolName | 'remember' | 'unknown';
+
+/** Why an older note in AUTOMCODE.md doesn't fit next to a new one. */
+export type NoteFlag = 'reversed' | 'outdated' | 'same';
+export const FLAG_LABEL: Record<NoteFlag, string> = { reversed: 'Says the opposite', outdated: 'Out of date', same: 'Says the same' };
+
 /** Which server and model answer in a mode. */
 export interface ModelRoute {
   /** the server's name, e.g. "local" or "gpu" */
@@ -102,6 +109,8 @@ export type Approval =
   | { type: 'outside'; path: string; outsideWorkspace: boolean }
   | { type: 'sensitive'; path: string }
   | { type: 'unsaved'; path: string }
+  /** older notes in AUTOMCODE.md that the new one of /remember corrects */
+  | { type: 'notes'; path: string; note: string; old: { text: string; why: NoteFlag }[] }
   | { type: 'question'; question: string; options: string[]; recommended?: string }
   /** a link the user passed on, before AutomCode contacts its host */
   | { type: 'network'; url: string; host: string; kind: EndpointKind };
@@ -115,19 +124,22 @@ export const CHOICES = {
   outside: ['once', 'add', 'deny'],
   sensitive: ['send', 'skip'],
   unsaved: ['save', 'cancel'],
+  notes: ['apply', 'both', 'reject'],
   network: ['once', 'chat', 'deny'],
   question: ['answer'],
   plan: ['build', 'keep'],
   pause: ['continue', 'stop'],
 } as const;
 
+/** The items of a card that are still ticked: the answer names their places, such as "0,2". Without a text, all are. */
+export const ticked = <T>(items: readonly T[], text: string | undefined): T[] => items.filter((_, i) => text === undefined || text.split(',').includes(String(i)));
+
 export type ToolState = 'running' | 'waiting' | 'done' | 'error' | 'rejected' | 'stopped' | 'undone';
 
 export interface ToolItem {
   kind: 'tool';
   id: string;
-  /** 'unknown' for a call AutomCode couldn't make sense of */
-  tool: ToolName | 'unknown';
+  tool: RowTool;
   /** "Read src/app.ts" */
   title: string;
   /** "142 lines", "+12 −4", "exit 0" */
