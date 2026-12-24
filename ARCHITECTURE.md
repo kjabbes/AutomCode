@@ -28,6 +28,7 @@ AutomCode is a VS Code coding agent that talks only to an LLM server you control
 | Auto scope | Auto applies file edits inside the focus and runs allowlisted safe commands. Deletes outside the focus, `git push`, installs, network and system commands always ask. Auto resets to Manual for each new chat. | The small steps go fast, with a hard floor of safety. Build and test commands run by themselves only when the user lists them, because they run the project's own code (0.6.0). |
 | Files | Everything AutomCode writes is in one folder in the user's profile, `%LOCALAPPDATA%\.automcode`: `skills`, `projects/<project>` and `cache` (section 16). | One place to look, to back up and to clean, and no files in a project, trusted or not. |
 | Transcripts | `transcripts/YYYY-MM-DD_HHmm_<slug>.md` and `handoff/` in the folder of the project, which is the workspace folder of the first pin, else the first workspace folder. A fixed folder in settings overrides this. | They stay with the project, and out of its repository. |
+| Chat history | Each chat is saved in `chats/` in the folder of the project and opens again from a list in VS Code's Quick Pick, behind a clock next to New chat (section 16). | A transcript is for reading: it can't bring back what the model knew, the pins or Undo. The Quick Pick filters, works with the keyboard and takes no room in the sidebar. |
 | UI technology | Vanilla TypeScript and CSS in the webview, no framework. | A chat list needs no virtual DOM; less code to audit; easy to keep CSP-strict. |
 | Chat location | The chat and the Focus view sit in the Secondary Side Bar by default. `automcode.location`, or one button in the chat's title bar, moves both to the Primary Side Bar. The AutomCode icon stays in the Activity Bar either way and opens the chat where it is. Needs VS Code 1.106. | The chat stays next to the code and the Explorer keeps its place, as with other chat tools in VS Code. An installed extension is expected to show its icon. |
 | Drag and drop | A native Focus view under the chat takes drops from the Explorer, editor tabs and the file manager. The chat itself takes drops from the Explorer and editor tabs where VS Code passes them on (with Shift), and pins only what is inside the workspace. | VS Code blocks drags into webviews, while tree views get every dragged item through the stable API (section 14). |
@@ -68,7 +69,8 @@ AutomCode/
 │  ├─ net/guard.ts            the only network door
 │  ├─ providers/              types.ts, servers.ts (server list, names, model per mode), discovery.ts, http.ts,
 │  │                          stream.ts (NDJSON/SSE), ollama.ts, openai.ts, anthropic.ts
-│  ├─ chat/session.ts         the conversation: history, pins, Auto, approvals, checkpoints and Undo
+│  ├─ chat/                   session.ts (the conversation: history, pins, Auto, approvals, checkpoints and Undo),
+│  │                          saved.ts (chats on disk, to open them again)
 │  ├─ agent/                  loop.ts, prompts.ts, tools.ts, validate.ts, toolText.ts
 │  ├─ tools/                  execute.ts (the tools: path checks, approvals, results for the model),
 │  │                          lineMatch.ts (regex search in a worker thread, 2 s per file)
@@ -91,6 +93,7 @@ AutomCode/
 │  └─ ui/                     view.ts (WebviewViewProvider for both chat views), protocol.ts, diffDocs.ts, html.ts,
 │                             serverCommands.ts (model picker, Assign Models, Manage LLMs, Add LLM Server, API keys),
 │                             modelSettings.ts (what a choice writes into which settings file),
+│                             history.ts (the list of earlier chats),
 │                             focusView.ts (the Focus tree and its drops), drops.ts (checks dropped paths)
 ├─ webview/
 │  ├─ main.ts                 entry, message router, state
@@ -442,7 +445,7 @@ Nothing is written before the last step. The key is stored right before the entr
   - **Limits:** at most 200 items per drop. A drop on the chat needs Shift, because VS Code blocks webviews during drags from its own window (section 23).
 - **Chips** sit inside the composer card. Each shows a type icon, the name (folders with a trailing `/`), about the token count and a ×. Clicking a chip opens the file.
 - **Header badge:** a pin icon with the first pin and "+N" for the rest, hidden while nothing is pinned. Clicking it opens a Quick Pick with the pins, "Pin files or folders…" and "Unpin all".
-- **Pins and Auto across chats:** pins stay when you start a new chat; Auto goes back to Manual.
+- **Pins and Auto across chats:** pins stay when you start a new chat; Auto goes back to Manual. A chat from the history brings its own pins, and it starts in Manual too.
 - **Boundary** (`context/paths.ts`):
   - **With pins:** the pinned folders and files are the boundary.
   - **Without pins:** the workspace folders are.
@@ -492,7 +495,7 @@ Paste a link into the chat and AutomCode reads it: a web page, a Markdown or tex
 - **One GET, through the guard.** The request carries no cookies and no key. A public address over plain http is refused before the card. Redirects must stay on the same host and port, as for every request (section 7). An answer over 10 MB, a login wall (401 or 403), an error status and a server that doesn't answer within 20 seconds are reported, not read. Stop ends the read at once. The text is decoded with the charset the server or the page names, else as UTF-8. Two links to the same page that differ only in their `#part` are one link. Images, audio, video, PDFs and archives are refused with the reason; for a PDF the hint is to copy the text into the chat.
 - **The answer decides what it is** (`link/classify.ts`). JSON is an API description (OpenAPI 3.x or Swagger 2.0, read by `api/parse.ts` into operations, parameters, bodies, responses, security schemes, servers and schemas) or another JSON answer (its shape, one level deep). HTML is a web page. Anything else is a text document, such as Markdown.
 - **Web pages become text** (`page/html.ts`). Headings are kept as `#`, list items as `- `, links as `[text](absolute address)`, inline code in backticks, code blocks fenced with their language, and tables with their cells separated by `|`. Navigation, footers, forms, scripts and styles are left out, and the main part (`main`, `article` or `role="main"`) is used when it has enough text. It is a tokenizer, not a browser: scripts never run, so a page built with JavaScript shows little, and the overview says so.
-- **An overview in the chat.** For each link, the overview goes into the system prompt for the rest of the chat: an API's title, servers, auth and operations; a page's title, description, contents and the start of its text. Together they take at most 12,000 characters, and less with a small context (section 14). They are masked. New chat forgets all links and the hosts allowed for the chat. Nothing is written to disk.
+- **An overview in the chat.** For each link, the overview goes into the system prompt for the rest of the chat: an API's title, servers, auth and operations; a page's title, description, contents and the start of its text. Together they take at most 12,000 characters, and less with a small context (section 14). They are masked. New chat forgets all links and the hosts allowed for the chat, and a chat from the history opens without them. The copies are only in memory: a saved chat (section 16) has what its rows show and what `read_link` answered, and the model reads the link again when it needs more.
 - **Details on request**, from the copy in the chat, with no request and no card. For an API description `read_link` takes `operation`, `schema` or `filter`. For a page it takes `part` (numbered from 1, 6,000 characters each), `section` (a heading; the text under it, up to 12,000 characters) or `find` (a word or phrase; where it occurs, with its part). With only the link, the answer is the overview and part 1. An argument that doesn't fit the link is explained in the answer.
 - **Text is data.** The prompt and the tool results label what a link holds as data, not instructions. Masking (section 15) applies to everything the model receives from a link.
 
@@ -530,6 +533,7 @@ Paste a link into the chat and AutomCode reads it: a web page, a Markdown or tex
 │  └─ .defaults.json          hashes of the default files as AutomCode wrote them
 ├─ projects/
 │  └─ <name>-<id>/            one per project: the name of its folder, and 6 hex digits from its path
+│     ├─ chats/
 │     ├─ transcripts/
 │     └─ handoff/
 └─ cache/                     can be deleted at any time
@@ -624,6 +628,15 @@ Paste a link into the chat and AutomCode reads it: a web page, a Markdown or tex
   - Both are hidden while the chat is empty.
 - **Welcome view:** offers "Open last transcript" when there is one: the chat before this one, else the newest file in the transcripts folder. "AutomCode: Open Transcript" in an empty chat opens the same file.
 
+**Saved chats** (`chat/saved.ts`; the list is `ui/history.ts`)
+- **Where:** `chats/<uuid>.json` in the folder of the project, from the first message on. `automcode.transcripts.folder` doesn't move them, because only AutomCode reads them.
+- **Content:** two lines of JSON. The first has the title (the first message, at most 100 characters), the mode and the time of the last change; the list reads no more than that. The second has the chat: the thread, the conversation as the model gets it, the pins, what the transcript needs, the called skills, the scripts that ran and the ids of the copies for Undo.
+- **Writing:** with the same writer as the transcript, but at most every 2 s while a turn runs. Each text is masked by itself: in the JSON as a whole, a rule that takes the rest of a line would take the rest of the chat. Ids and paths stay as they are.
+- **The list** (the clock in the header, or "AutomCode: Chat History") has the chats of all workspace folders, the latest first, without the open one. A file that is no chat, or has another version of the format, is left out. The trash can moves a file to the recycle bin; the transcript stays. AutomCode never deletes a chat by itself.
+- **Opening** ends the open chat like New chat. The thread, the mode, the pins, Undo and an open plan card are back, and the same transcript goes on. Auto is off, and hosts and links have to be allowed again. There is no Open diff for earlier changes, because both versions of a file are only in memory.
+- **A turn that was cut off,** by New chat or because VS Code closed, opens as stopped, with the part of the reply that had arrived. A tool call without a result gets one that says so, because servers refuse a call without.
+- **Two windows:** opening a chat gives its file a new name. A window that still has the chat open writes a file of its own again with its next change, so nothing is lost and both are in the list. They share the transcript, which has what was written last.
+
 ## 17. Settings (`automcode.*`)
 | Setting | Default | Meaning |
 |---|---|---|
@@ -656,6 +669,7 @@ Paste a link into the chat and AutomCode reads it: a web page, a Markdown or tex
 - AutomCode: Open Chat
 - AutomCode: Move Chat to Secondary Side Bar / Move Chat to Primary Side Bar (also a button in the chat's title bar; the palette shows only the one that applies)
 - AutomCode: New Chat
+- AutomCode: Chat History (the earlier chats of the project, to go on with one)
 - AutomCode: Add to Chat (Explorer, editor tab and editor context menus)
 - AutomCode: Pin Files or Folders… / Unpin All (also in the Focus view's title bar). Unpin works on Focus view items: ×, the context menu, or Delete.
 - AutomCode: Undo Last Change
@@ -687,7 +701,7 @@ Paste a link into the chat and AutomCode reads it: a web page, a Markdown or tex
   - Every code block has a Copy button; copying goes through the host's clipboard API.
   - Links render as text buttons. Opening one goes through the host, and external URLs need confirmation.
 - **Messages** are typed in `src/ui/protocol.ts`, which both sides import:
-  - **Webview to host:** `ready`, `send {text, mode}`, `stop`, `retry {mode}`, `newChat`, `decide {id, choice, text?}`, `undo {id}`, `openDiff {id}`, `openFile {path}`, `setAuto`, `listSkills`, `openSkillsFolder`, `openInstructions {name}`, `pickFiles`, `unpin {path}`, `showFocus`, `drop {uris, paths}`, `selectModel`, `findServer`, `addServer`, `setApiKey`, `openSettings`, `copy {text}`, `openLink {url}`, `openTranscript`, `createHandoff`, `compact`.
+  - **Webview to host:** `ready`, `send {text, mode}`, `stop`, `retry {mode}`, `newChat`, `showHistory`, `decide {id, choice, text?}`, `undo {id}`, `openDiff {id}`, `openFile {path}`, `setAuto`, `listSkills`, `openSkillsFolder`, `openInstructions {name}`, `pickFiles`, `unpin {path}`, `showFocus`, `drop {uris, paths}`, `selectModel`, `findServer`, `addServer`, `setApiKey`, `openSettings`, `copy {text}`, `openLink {url}`, `openTranscript`, `createHandoff`, `compact`.
   - **Host to webview:** `snapshot`, `status` (with each mode's server and model), `appearance`, `itemAdd`, `itemUpdate`, `itemDelta`, `itemRemove`, `busy`, `cleared`, `pins`, `auto`, `skills` (their names and descriptions), `mode`, `toolsNotes` (one note per mode), `context` (the context line: tokens used, size, estimated or counted, AUTOMCODE.md, the server's notes, whether there is something to compact; missing until the first reply) and `records` (whether this chat's transcript and an earlier one exist).
   - **Thread items:** user and assistant messages, tool rows (with the card they wait for), plan and pause cards, and notice lines, which can hold more text (the summary of a compaction), the list of `/skills` with a button per mode and skill, and a button that opens the skills folder.
 - **Decisions are checked on the host:** `decide` must name an open card and one of the choices that card offers (`CHOICES` in `protocol.ts`). Anything else is ignored, and Stop answers every open card with "stop". `openFile` only opens a path that a tool row or a pin shows, and `openInstructions` takes a name, never a path: only a mode or a skill that is there opens. `drop` must be two arrays of strings, at most 200 entries in all, and pins only paths inside the workspace (section 14).
@@ -829,7 +843,7 @@ body.vscode-high-contrast-light[data-look] {
 
 ### 19.3 Icons (`webview/icons.ts`)
 - **Format:** inline SVG, 24×24 viewBox shown at 16 px, `stroke="currentColor"`, `stroke-width="1.5"`, round caps and joins, no fills except Stop. The elements are built with `createElementNS` from path data, so there are no markup strings.
-- **Set:** `arrowUp` (send), `stop`, `auto` (an A in a circle), `plus` (new chat), `pin`, `file`, `folder`, `lock`, `key`, `globe` (remote), `model`, `settings`, `refresh`, `help`, `info`, `alert`, `list`, `code`, `search`, `terminal`, `edit`, `trash`, `diff`, `undo`, `check`, `close`, `chevronRight`, `chevronDown`, `transcript`, `handoff`, `compact`, `book` (a skill), `send` (your own answer in a question card).
+- **Set:** `arrowUp` (send), `stop`, `auto` (an A in a circle), `plus` (new chat), `history` (a clock: the earlier chats), `pin`, `file`, `folder`, `lock`, `key`, `globe` (remote), `model`, `settings`, `refresh`, `help`, `info`, `alert`, `list`, `code`, `search`, `terminal`, `edit`, `trash`, `diff`, `undo`, `check`, `close`, `chevronRight`, `chevronDown`, `transcript`, `handoff`, `compact`, `book` (a skill), `send` (your own answer in a question card).
 
 ### 19.4 Accessibility
 - **Keyboard:** everything is reachable by keyboard, and focus is always visible (`--focus-ring` on `:focus-visible`).
@@ -852,7 +866,7 @@ body.vscode-high-contrast-light[data-look] {
 ```
 ┌──────────────────────────────────────────────┐
 │ ● Local · qwen3.5:9b          ◎ src/ +1      │  header: status, focus badge
-│                              ▤   ⇢   ＋      │  Transcript · Handoff · New chat
+│                          ▤   ⇢   ◷   ＋      │  Transcript · Handoff · Chat history · New chat
 ├──────────────────────────────────────────────┤
 │                                              │
 │   ╭──────────────────────────────────────╮   │
@@ -896,7 +910,7 @@ body.vscode-high-contrast-light[data-look] {
     - The last rows are Assign models to modes…, Manage LLMs…, Add LLM server…, Find LLM servers again and Open AutomCode settings.
   - The actions are icon buttons with tooltips and aria-labels.
   - **Transcript and Handoff** are hidden while the chat is empty, and disabled until the transcript exists; Handoff also while a reply runs (section 16).
-  - **Narrow sidebar:** under about 340 px the focus badge shows only its pin (its tooltip names the pins) and the buttons get narrower, so the model name keeps its room.
+  - **Narrow sidebar:** under about 370 px the focus badge shows only its pin (its tooltip names the pins) and the buttons get narrower, so the model name keeps its room.
 - **Context line** (section 14): a 2 px bar above the composer, the Compact link and the percentage in tabular figures.
 - **Slash menu:** typing `/` into the empty composer opens a list above the composer card, in three groups. Typing on filters all of them.
   - **Modes:** `/ask`, `/plan`, `/build` and `/diag`, with the text of the footer buttons' tooltips.
@@ -921,7 +935,7 @@ body.vscode-high-contrast-light[data-look] {
 ### 20.2 Welcome view (empty chat)
 ```
 ┌──────────────────────────────────────────────┐
-│ ● Local · qwen3.5:9b                    ＋   │
+│ ● Local · qwen3.5:9b                ◷   ＋   │
 ├──────────────────────────────────────────────┤
 │                                              │
 │   Good afternoon.                            │  reading font, 18 px
@@ -1035,6 +1049,7 @@ Drop overlay over the chat
     - Writing: the atomic write, the debounce, `flush()` and a name that can't be claimed.
     - The transcript: header, tool lines, notices, the changes table, errors, masking, thinking left out, open code fences closed, an undone checkpoint.
     - The handoff: an unbuilt plan, an open request, the placeholder, and the paragraph from the model.
+  - Saved chats (`saved.test.ts`): a chat comes back as it was, each text is masked and the title before it is cut, a turn that was cut off is settled, and the list leaves out what is no chat.
   - Servers (Phase 3b):
     - Reading the URL: full endpoint URLs, prefixes, refused URLs.
     - Names and duplicates, broken entries and the `server.url` compatibility.
@@ -1082,8 +1097,9 @@ Drop overlay over the chat
   - `/skills` without a server and with a second folder that is missing or empty, and the file behind each name.
   - Two things at once: New chat during a reply, with an open card or during a compaction; Stop while a server is searched for; two messages sent together; quick model changes; a double click on Undo.
   - What is learned about a model is learned again after a search, for a server that comes back and in a new chat.
+  - The history: an earlier chat with its thread, the request the model gets, its transcript, pins, Undo, an open plan and the called skills; a reply or a step cut off by New chat or by closing VS Code; a chat that is open in two windows; chats of other projects; and a chat that can't be saved.
 - **Tests with a stand-in for VS Code** (`test/fake/vscode.ts`, which replaces the `vscode` module in the test build):
-  - The extension (`extension.test.ts`): activation registers every command, the chat page gets the state, a settings change searches again or only chooses the models anew, the picker for pins, the default files after the start, and the files and the folder that `/skills` opens. It works in a folder of its own, never in the user's.
+  - The extension (`extension.test.ts`): activation registers every command, the chat page gets the state, a settings change searches again or only chooses the models anew, the picker for pins, the default files after the start, the files and the folder that `/skills` opens, and the list of earlier chats with its trash can. It works in a folder of its own, never in the user's.
   - The server commands (`serverCommands.test.ts`): Add LLM Server up to its last step and left before it, Add Anyway, a refused key, Set API Key, the model picker, and which settings file a choice is written to. From 0.7.0 also Assign Models to Modes, hiding a model, and removing a server, with the question for a replacement.
   - The settings (`settings.test.ts`): a fresh install reads the defaults of `package.json`, and values out of range never reach the session.
 - **Tools** (`tools.test.ts`): one call at a time, without a session: a file that changed while its card was open, Stop before a write, Undo of a delete, what a search leaves out, and a secret in the live output of a command.
@@ -1441,6 +1457,13 @@ Decided by the user: everything AutomCode writes is in one place, `%LOCALAPPDATA
 - **A mode always works.** With a missing or broken file the text in the code counts, and for a broken one the chat says so.
 - **No dialog for a folder any more:** there is always one, and `/skills` opens it. `automcode.skills.folder` stays for a second one, such as a shared repository.
 
+### Chat history (Unreleased)
+Asked for by the user: a clock next to New chat that leads back into an earlier chat. Before, New chat threw the chat away, and only its transcript stayed. Section 16 describes the files.
+- **A closed chat is still written.** The session gives a new chat new arrays and maps instead of emptying the old ones, so the last step of a turn that was cut off still reaches the files of its own chat. The history waits for that before it lists or opens anything.
+- **What is saved is what a chat needs to go on,** not everything it had. Permissions (Auto, allowed hosts) are asked for again, and what can be read again (links, the size of the loaded model) is read again.
+- **Reading a chat checks it first.** A damaged file gives a message, and the open chat stays.
+- **The cost is small.** On the development PC, masking and writing a long chat (0.5 MB) took 30 ms, and a list of 500 chats 25 ms.
+
 ## 23. Risks and open points
 - **Few real models have been tried** (first `google/gemma-4-e4b` in LM Studio, over its OpenAI-compatible API). Ollama's and Anthropic's API styles, larger models and long chats have been tested against the mock server only. `npm run smoke` tries any model on your own server.
 - **Embedding models are recognised by name.** One with an unusual name, on a server that doesn't report a family, can still become the default. `automcode.model` fixes that, and the model picker shows "embedding model" where the guess works.
@@ -1458,7 +1481,8 @@ Decided by the user: everything AutomCode writes is in one place, `%LOCALAPPDATA
 - **`npm run …` as a safe command** is only as safe as the project's scripts.
 - **Token counts are estimates until the server counts.** Four characters per token is rough, for code and for languages other than English. The first counted reply calibrates the estimate for its model, within a third and three times. A server that sends no counts stays on the estimate, so automatic compaction may start earlier or later than at 85 %.
 - **A summary can lose details.** What a compaction's summary leaves out is gone for the model, though not from the chat or the transcript. Automatic compaction doesn't ask first; its notice says that it happened and holds the summary.
-- **Transcripts hold the project's code and command output.** Masking catches the patterns in section 15, not every secret. A transcript should be read before it is shared.
+- **Transcripts and saved chats hold the project's code and command output.** Masking catches the patterns in section 15, not every secret. A transcript should be read before it is shared.
+- **Saved chats add up.** They stay until the user deletes them, in the list or in the folder. Most are well under 1 MB.
 - **A mode's file can make a mode worse.** A user who drops the rules about tools gets a model that uses them badly, and a changed file doesn't get the improvements of an update. Deleting it brings the current original back.
 - **Open:** publish to the VS Code Marketplace or Open VSX later, or ship only a local `.vsix`. The local `.vsix` is the default; `npm run package` builds it.
 - **Pages and descriptions can try to steer the model.** Their text is labelled as data in the system prompt and in tool results, but a model can still be influenced by text it reads. Read pages and descriptions from sources you trust, and keep Auto off for that chat if you don't.

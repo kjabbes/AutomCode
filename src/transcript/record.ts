@@ -32,6 +32,12 @@ export interface ChangeRow {
   checkpoint?: number;
 }
 
+/** What JSON makes of a value: dates become text. */
+type Json<T> = T extends Date ? string : T extends object ? { [K in keyof T]: Json<T[K]> } : T;
+
+/** A record as a saved chat holds it (chat/saved.ts). */
+export type SavedRecord = Json<ReturnType<SessionRecord['toJSON']>>;
+
 /**
  * What a chat keeps for its transcript and handoff next to the thread items: when each item
  * appeared, the user's decisions, problems, and the changes with their checkpoint numbers.
@@ -49,6 +55,24 @@ export class SessionRecord {
     readonly meta: RecordMeta,
     private readonly now: () => Date = () => new Date(),
   ) {}
+
+  /** For JSON.stringify: all of it, so a chat that is opened again goes on with the same transcript. */
+  toJSON() {
+    const { meta, decisions, problems, seen, checkpoints, sizes, auto, asked } = this;
+    return { meta, decisions, problems, seen: [...seen], checkpoints: [...checkpoints], sizes: [...sizes], auto: [...auto], asked: [...asked] };
+  }
+
+  static from(saved: SavedRecord): SessionRecord {
+    const record = new SessionRecord({ ...saved.meta, started: new Date(saved.meta.started) });
+    for (const { at, text } of saved.decisions) record.decisions.push({ at: new Date(at), text });
+    for (const { at, text } of saved.problems) record.problems.push({ at: new Date(at), text });
+    for (const [id, at] of saved.seen) record.seen.set(id, new Date(at));
+    for (const [id, n] of saved.checkpoints) record.checkpoints.set(id, n);
+    for (const [id, size] of saved.sizes) record.sizes.set(id, size);
+    for (const id of saved.auto) record.auto.add(id);
+    for (const id of saved.asked) record.asked.add(id);
+    return record;
+  }
 
   /** The first time an item shows up is its time in the transcript. */
   saw(id: string): void {

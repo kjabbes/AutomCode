@@ -1,10 +1,11 @@
 # Changelog
 
 ## Unreleased
-Modes and skills are in one `/` menu, and everything AutomCode writes is in one folder.
+Earlier chats can be opened again, modes and skills are in one `/` menu, and everything AutomCode writes is in one folder.
 
 - **Modes with `/`.** `/ask`, `/plan`, `/build` and `/diag` choose the mode, and a text behind the name is sent in it: `/plan add a login`. The buttons in the footer stay and do the same. Each mode keeps the model that is assigned to it.
 - **One folder.** Skills, transcripts, handoffs, Diag's scripts and the copies for Undo are in `%LOCALAPPDATA%\.automcode` (macOS and Linux: `~/.local/share/.automcode`): `skills` for all projects, `projects` with a folder for each project, and `cache` for what you can delete at any time. Nothing goes into a project, the temp folder or VS Code's storage any more.
+- **Chat history.** The clock next to **New chat** lists the project's earlier chats, also after a restart of VS Code. Click one to go on with it: the conversation, what the model knew, the pins and **Undo** are back, and its transcript goes on. The trash can deletes a chat. Chats from before this version are only there as transcripts.
 - **Default skills.** `/windows-service-check` works right after the installation, without a setting. Your own skills go into the same folder, and `automcode.skills.folder` can name a second one.
 - **Everything can be read and changed.** `/skills` lists the modes and skills, and a click on a name opens its `SKILL.md`. For a mode, that is what the model is told in it. What a mode may do is not in the file and can't be changed there. An update renews the files you didn't change.
 - **Transcripts from before** stay in `.automcode/` in the project. AutomCode doesn't look there any more.

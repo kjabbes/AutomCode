@@ -7,8 +7,11 @@ import { after, afterEach, before, test } from 'node:test';
 import type { ExtensionContext } from 'vscode';
 import { startMockServer } from '../scripts/mock-llm.mjs';
 import { modeFile } from '../src/agent/prompts';
+import { listChats } from '../src/chat/saved';
 import { activate, deactivate } from '../src/extension';
 import { homeFolder, projectFolder, skillsFolder } from '../src/home';
+import { chatsDir } from '../src/transcript/location';
+import { clock, day } from '../src/transcript/slug';
 import type { HostToView } from '../src/ui/protocol';
 import { config, events, quickPicks, registered, reset, ui, Uri, webviews, webviewView, workspace } from './fake/vscode';
 
@@ -72,7 +75,9 @@ async function start(root: string, trusted = true) {
   const last = <T extends HostToView['type']>(type: T) => posted.filter((m): m is Extract<HostToView, { type: T }> => m.type === type).at(-1);
   await until(() => last('status')?.status.state === 'connected');
   const run = (command: string, ...args: unknown[]) => Promise.resolve(registered.get(command)?.(...(args as never[])));
-  return { page, posted, last, run };
+  /** how often the page got another chat, a new or an earlier one */
+  const cleared = (): number => posted.filter((m) => m.type === 'cleared').length;
+  return { page, posted, last, run, cleared };
 }
 
 test('every contributed command is registered, and the chat page gets the state', async () => {
@@ -83,7 +88,7 @@ test('every contributed command is registered, and the chat page gets the state'
   assert.match(page.view.webview.html, /Content-Security-Policy/);
 });
 
-test('a message from the chat page is answered, and closing the window finishes its transcript', async () => {
+test('a message from the chat page is answered, and closing the window saves the chat and finishes its transcript', async () => {
   const root = await folder({ 'a.txt': 'x\n' });
   const { page, posted } = await start(root);
   page.receive({ type: 'send', text: 'hello there', mode: 'ask' });
@@ -92,6 +97,89 @@ test('a message from the chat page is answered, and closing the window finishes 
   const dir = path.join(projectFolder(homeFolder(), root), 'transcripts');
   const [file] = await readdir(dir);
   assert.match(await readFile(path.join(dir, file), 'utf8'), /hello there[\s\S]*mock reply/);
+  assert.deepEqual((await listChats([chatsDir(homeFolder(), root)])).map((c) => c.title), ['hello there']);
+});
+
+test('the clock lists the earlier chats with their mode and time; a click opens one, the trash deletes one', async () => {
+  const root = await folder({});
+  const { page, posted, run, cleared } = await start(root);
+  page.receive({ type: 'showHistory' });
+  await until(() => ui.messages.length === 1);
+  assert.equal(ui.messages[0], 'There are no earlier chats in this project yet.');
+
+  const done = (): number => posted.filter((m) => m.type === 'busy' && !m.busy).length;
+  for (const [text, mode] of [['Why does $(Get-Date) fail?', 'diag'], ['two', 'ask'], ['three', 'plan']]) {
+    const before = done();
+    page.receive({ type: 'send', text, mode });
+    await until(() => done() > before);
+    page.receive({ type: 'newChat' });
+  }
+  await deactivate(); // all of them are on disk now
+  const at = (daysAgo: number): Date => {
+    const d = new Date();
+    return new Date(d.getFullYear(), d.getMonth(), d.getDate() - daysAgo, 9, 5);
+  };
+  for (const [title, time] of [['two', at(1)], ['Why does $(Get-Date) fail?', at(30)]] as [string, Date][]) {
+    const file = (await listChats([chatsDir(homeFolder(), root)])).find((c) => c.title === title)?.file ?? '';
+    await writeFile(file, (await readFile(file, 'utf8')).replace(/"updated":\d+/, `"updated":${time.getTime()}`));
+  }
+
+  page.receive({ type: 'showHistory' });
+  await until(() => quickPicks.length === 1);
+  const [list] = quickPicks;
+  assert.deepEqual(
+    list.items.map((i) => [i.label, i.description]),
+    [
+      ['three', `Plan · today ${clock(new Date((await listChats([chatsDir(homeFolder(), root)]))[0].updated))}`],
+      ['two', 'Ask · yesterday 09:05'],
+      // in a label, $(…) without the backslash is an icon
+      ['Why does \\$(Get-Date) fail?', `Diag · ${day(at(30))} 09:05`],
+    ],
+  );
+  list.press('two');
+  await until(() => list.items.length === 2);
+  assert.deepEqual(ui.ran.at(-1)?.slice(2), [{ useTrash: true }]);
+  assert.equal((await readdir(path.join(projectFolder(homeFolder(), root), 'transcripts'))).length, 3, 'its transcript stays');
+  const focused = (): boolean => ui.ran.some(([what]) => what === 'automcode.chatSecondary.focus');
+  assert.equal(focused(), false);
+  list.accept('Why does \\$(Get-Date) fail?');
+  await until(focused);
+  const thread = posted.slice(posted.map((m) => m.type).lastIndexOf('cleared')).flatMap((m) => (m.type === 'itemAdd' ? [m.item] : []));
+  assert.equal(thread[0].kind === 'user' && thread[0].text, 'Why does $(Get-Date) fail?');
+
+  // the command shows the same list, without the open chat; Esc changes nothing, and the last row takes the list with it
+  const before = cleared();
+  const shown = run('automcode.chatHistory');
+  await until(() => quickPicks.length === 2);
+  assert.deepEqual(quickPicks[1].items.map((i) => i.label), ['three']);
+  quickPicks[1].hide();
+  await shown;
+  assert.equal(cleared(), before);
+  const again = run('automcode.chatHistory');
+  await until(() => quickPicks.length === 3);
+  quickPicks[2].press('three');
+  await again;
+  assert.deepEqual([quickPicks[2].items, quickPicks[2].shown], [[], false]);
+});
+
+test('a chat that is gone by the time it is picked or deleted says so, and the open chat stays', async () => {
+  const root = await folder({});
+  const { page, posted, run, cleared } = await start(root);
+  page.receive({ type: 'send', text: 'one', mode: 'ask' });
+  await until(() => posted.some((m) => m.type === 'busy' && !m.busy));
+  page.receive({ type: 'newChat' });
+  const shown = run('automcode.chatHistory');
+  await until(() => quickPicks.length === 1);
+  await rm(String(quickPicks[0].items[0].file));
+  quickPicks[0].press('one');
+  await until(() => ui.messages.length === 1);
+  assert.match(ui.messages[0], /^Couldn't delete the chat: ENOENT/);
+  assert.equal(quickPicks[0].items.length, 1);
+  const before = cleared();
+  quickPicks[0].accept('one');
+  await shown;
+  assert.equal(ui.messages[1], "Couldn't open this chat: its file is gone. Another window may have opened it.");
+  assert.equal(cleared(), before);
 });
 
 test('a changed server is searched for again; a changed model only chooses anew', async () => {

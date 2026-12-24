@@ -6,7 +6,7 @@ import { makeFolder } from '../home';
 import { slugify } from '../transcript/slug';
 
 const KEEP_DAYS = 7;
-const CHAT_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+export const CHAT_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 
 /** A real folder, not a link to one, and the user's own: Diag reads in here without asking. */
 async function isOwnFolder(dir: string): Promise<boolean> {
@@ -30,8 +30,8 @@ export class ChatFolder {
   private count = 0;
 
   /** `scripts` holds the folders of all chats. */
-  constructor(scripts: string) {
-    this.dir = path.join(scripts, randomUUID());
+  constructor(scripts: string, chat: string = randomUUID()) {
+    this.dir = path.join(scripts, chat);
   }
 
   /** Creates the folder, again if someone cleaned up the cache. */

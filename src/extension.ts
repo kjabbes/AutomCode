@@ -16,11 +16,12 @@ import type { HostHooks } from './tools/execute';
 import { DiffDocs } from './ui/diffDocs';
 import { byWorkspace, localPaths } from './ui/drops';
 import { FocusTree, NOT_LOCAL } from './ui/focusView';
+import { showHistory } from './ui/history';
 import type { Pin } from './ui/protocol';
 import { addServer, assignModels, clearApiKey, manageLlms, selectModel, ServerCommandDeps, setApiKey } from './ui/serverCommands';
 import { ChatView } from './ui/view';
 
-/** The session of the window, so deactivate can write the transcript's last steps. */
+/** The session of the window, so deactivate can write the chat's last steps. */
 let active: ChatSession | undefined;
 
 export function activate(context: vscode.ExtensionContext): void {
@@ -132,6 +133,10 @@ export function activate(context: vscode.ExtensionContext): void {
     if (pick === 'Use as Context') await useAsContext(vscode.Uri.file(file));
   }
 
+  const chatHistory = async (): Promise<void> => {
+    if (await showHistory(session)) await focusView();
+  };
+
   const openTranscript = async (): Promise<void> => {
     const file = await session.transcriptFile();
     if (file) await openRecord(file, 'transcript');
@@ -184,6 +189,7 @@ export function activate(context: vscode.ExtensionContext): void {
     showFocus: () => showFocus(session),
     drop: dropOnChat,
     decided: (id) => void diffs.close(id),
+    showHistory: chatHistory,
     openTranscript,
     createHandoff,
     openInstructions,
@@ -217,6 +223,7 @@ export function activate(context: vscode.ExtensionContext): void {
       session.newChat();
       await focusView();
     }),
+    vscode.commands.registerCommand('automcode.chatHistory', chatHistory),
     vscode.commands.registerCommand('automcode.pickFiles', () => pickFiles(session)),
     vscode.commands.registerCommand('automcode.unpin', (pin?: Pin, selected?: readonly Pin[]) => {
       // inline button or context menu: the item, or the selection it belongs to; Delete key: the selection
@@ -286,7 +293,7 @@ export function activate(context: vscode.ExtensionContext): void {
   void session.refreshRecords();
 }
 
-/** Writes the last steps of the transcript; VS Code waits for it while the window closes. */
+/** Writes the last steps of the chat; VS Code waits for it while the window closes. */
 export async function deactivate(): Promise<void> {
   await active?.flushRecords();
 }

@@ -4,7 +4,7 @@
  * to pickers, inputs and messages come from `ui`.
  */
 import { readFileSync } from 'node:fs';
-import { stat } from 'node:fs/promises';
+import { rm, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 
@@ -172,12 +172,13 @@ async function message(text: string, ...rest: unknown[]): Promise<string | undef
   return ui.button(all, rest.filter((r): r is string => typeof r === 'string'));
 }
 
-/** A picker made with createQuickPick: the test accepts or hides it. */
+/** A picker made with createQuickPick: the test accepts or hides it, or presses the button of a row. */
 export class QuickPick {
   title = '';
   placeholder = '';
   canSelectMany = false;
   matchOnDescription = false;
+  keepScrollPosition = false;
   busy = false;
   items: Item[] = [];
   selectedItems: Item[] = [];
@@ -185,14 +186,19 @@ export class QuickPick {
   shown = false;
   private readonly accepted = new EventEmitter<void>();
   private readonly hidden = new EventEmitter<void>();
+  private readonly pressed = new EventEmitter<{ item: Item }>();
   readonly onDidAccept = this.accepted.event;
   readonly onDidHide = this.hidden.event;
+  readonly onDidTriggerItemButton = this.pressed.event;
   show(): void {
     this.shown = true;
   }
   accept(...labels: string[]): void {
     this.selectedItems = this.items.filter((i) => labels.includes(i.label));
     this.accepted.fire();
+  }
+  press(label: string): void {
+    for (const item of this.items) if (item.label === label) this.pressed.fire({ item });
   }
   hide(): void {
     if (!this.shown) return;
@@ -264,6 +270,10 @@ export const workspace = {
   onDidGrantWorkspaceTrust: events.trusted.event,
   fs: {
     stat: async (uri: Uri) => ({ type: (await stat(uri.fsPath)).isDirectory() ? FileType.Directory : FileType.File }),
+    delete: async (uri: Uri, options: { useTrash?: boolean } = {}) => {
+      await rm(uri.fsPath);
+      ui.ran.push(['delete', uri.fsPath, options]);
+    },
   },
 };
 

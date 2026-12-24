@@ -36,7 +36,7 @@ export class RecordFile {
     this.ready = claim.then(
       (p) => (this.path = p),
       (e: unknown) => {
-        log(`Couldn't create the transcript: ${e instanceof Error ? e.message : String(e)}`);
+        log(`Couldn't save the chat: ${e instanceof Error ? e.message : String(e)}`);
         return undefined;
       },
     );

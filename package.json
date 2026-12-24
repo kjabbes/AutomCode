@@ -150,6 +150,11 @@
         "category": "AutomCode"
       },
       {
+        "command": "automcode.chatHistory",
+        "title": "Chat History",
+        "category": "AutomCode"
+      },
+      {
         "command": "automcode.selectModel",
         "title": "Select Model",
         "category": "AutomCode"

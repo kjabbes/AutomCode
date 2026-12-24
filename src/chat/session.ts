@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { readdir, readFile, stat } from 'node:fs/promises';
+import { mkdir, readdir, readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { ConvMessage, ModelReply, runTurn, ToolRun, TurnHost } from '../agent/loop';
 import { ModeText, PromptContext, systemPrompt, ToolFormat } from '../agent/prompts';
@@ -23,7 +23,7 @@ import { createProvider, discoverLocal, probeServer } from '../providers/discove
 import { allowedHostsFor, isHidden, modelsOf, planRoutes, readServers, resolveRef, RouteChoice, RoutePlan, ServerConfig, ServerEntry, ServerView } from '../providers/servers';
 import { ChatMessage, contextOverflow, Endpoint, isNoSystemRoleError, isNoToolsError, ModelInfo, Provider, ToolCall } from '../providers/types';
 import { isSensitiveFile, maskSecrets } from '../secrets/filter';
-import { cacheFolder, scriptsFolder, skillsFolder } from '../home';
+import { cacheFolder, makeFolder, scriptsFolder, skillsFolder } from '../home';
 import { findTools, hostBlock } from '../host/profile';
 import { callIn, commandIn, MODE_HINT, modeIn } from '../shared/slash';
 import { defaultFiles, installDefaults } from '../skills/defaults';
@@ -32,10 +32,11 @@ import { activeBlock, catalogText, hasBlock, parseSkill, readMode } from '../ski
 import { stripThinking, visibleText } from '../shared/think';
 import { Decision, executeTool, HostHooks, MAX_FILE_BYTES, ToolEnv, ToolOutcome, toolTitle } from '../tools/execute';
 import { conversationText, HANDOFF_SYSTEM, renderHandoff } from '../transcript/handoff';
-import { handoffDir, prepareRoot, RecordRoot, recordRoot, transcriptsDir } from '../transcript/location';
+import { chatsDir, handoffDir, prepareRoot, projectOf, RecordRoot, recordRoot, transcriptsDir } from '../transcript/location';
 import { renderTranscript, SessionRecord } from '../transcript/record';
 import { claimFile, fileStamp, slugify } from '../transcript/slug';
 import { RecordFile, writeAtomic } from '../transcript/writer';
+import { ChatEntry, listChats, newChatFile, readChat, renderChat, SavedChat, takeOver } from './saved';
 import {
   Approval,
   AssistantItem,
@@ -223,7 +224,7 @@ export class ChatSession {
   private _auto = false;
   private pins: string[] = [];
   /** the skills this chat called with /name: the model may read them again */
-  private readonly calledSkills = new Set<string>();
+  private calledSkills = new Set<string>();
   /** the skills the model may use in the current turn */
   private catalog: Skill[] = [];
   /** the instructions of the current turn's mode, from the skills folder; undefined for the ones AutomCode comes with */
@@ -242,7 +243,7 @@ export class ChatSession {
   private readonly pinInfo = new Map<string, { kind: 'file' | 'folder'; tokens?: number }>();
   private readonly pending = new Map<string, { kind: PendingKind; finish(d: Decision): void }>();
   private readonly diffs = new Map<string, { file: string; before: string; after: string }>();
-  private readonly checkpointOf = new Map<string, string>();
+  private checkpointOf = new Map<string, string>();
   /** rows whose Undo is running */
   private readonly undoing = new Set<string>();
   private readonly toolSupport = new Map<string, boolean>();
@@ -251,16 +252,23 @@ export class ChatSession {
   private readonly usedCallIds = new Set<string>();
   private callSeq = 0;
   private notes: string[] = [];
+  /** names this chat's folders in the cache */
+  private chatId: string = randomUUID();
   private checkpoints: CheckpointStore;
   /** this chat's own folder in the cache: Diag's scripts and their output */
   private scratch: ChatFolder;
   /** the scripts that ran in this chat: one that comes back in a code block isn't offered again */
-  private readonly ranScripts = new Set<string>();
+  private ranScripts = new Set<string>();
   private turnCache?: { focus?: string; memory?: string };
   /** this chat's transcript: from its first message on */
   private record?: SessionRecord;
   private recordFile?: RecordFile;
   private recordPlace?: RecordRoot;
+  /** this chat's entry in the history, as long as its transcript */
+  private chatFile?: RecordFile;
+  /** the latest turn, and what is still written of the chats that were closed */
+  private running?: Promise<void>;
+  private closing: Promise<unknown> = Promise.resolve();
   /** the transcript of the chat before this one */
   private lastTranscript?: string;
   private lastRecords: RecordsInfo = { transcript: false, last: false };
@@ -279,8 +287,8 @@ export class ChatSession {
   private lastMode: Mode = 'ask';
 
   constructor(private readonly deps: SessionDeps) {
-    this.checkpoints = new CheckpointStore(cacheFolder(deps.home));
-    this.scratch = new ChatFolder(scriptsFolder(deps.home));
+    this.checkpoints = new CheckpointStore(cacheFolder(deps.home), this.chatId);
+    this.scratch = new ChatFolder(scriptsFolder(deps.home), this.chatId);
   }
 
   /** The views get every session event through this one sink. */
@@ -636,14 +644,14 @@ export class ChatSession {
   private add(item: ThreadItem): void {
     this._items.push(item);
     this.record?.saw(item.id);
-    this.recordFile?.touch();
+    this.touchFiles();
     this.emit({ type: 'itemAdd', item: clone(item) });
   }
 
   private update(item: ThreadItem): void {
     // a step of the chat before this one still ends; the view would show it as a new item
     if (!this._items.includes(item)) return;
-    this.recordFile?.touch();
+    this.touchFiles();
     this.emit({ type: 'itemUpdate', item: clone(item) });
   }
 
@@ -651,7 +659,7 @@ export class ChatSession {
     const i = this._items.findIndex((x) => x.id === id);
     if (i < 0) return;
     this._items.splice(i, 1);
-    this.recordFile?.touch();
+    this.touchFiles();
     this.emit({ type: 'itemRemove', id });
   }
 
@@ -676,6 +684,7 @@ export class ChatSession {
 
   private remember(message: ConvMessage): void {
     this.conversation.push(message);
+    this.chatFile?.touch();
     this.emitContext();
   }
 
@@ -781,6 +790,10 @@ export class ChatSession {
   }
 
   newChat(): void {
+    this.startOver(randomUUID());
+  }
+
+  private startOver(chatId: string): void {
     // Stop answers the open cards while the old chat is still here, so its transcript has the answers
     this.stop();
     if (this.controller) this.abandoned.add(this.controller.signal);
@@ -788,18 +801,22 @@ export class ChatSession {
       if (p.kind === 'plan') this.pending.delete(id);
     }
     this.closeRecord();
+    // new ones of what a saved chat holds: the old ones are still written
     this._items = [];
     this.conversation = [];
     this.notes = [];
+    this.pins = [...this.pins];
+    this.checkpointOf = new Map();
+    this.calledSkills = new Set();
+    this.ranScripts = new Set();
     this.diffs.clear();
-    this.checkpointOf.clear();
     this.usedCallIds.clear();
     this.links.clear();
     this.chatHosts.clear();
     this.linkAsked.clear();
-    this.checkpoints = new CheckpointStore(cacheFolder(this.deps.home));
-    this.scratch = new ChatFolder(scriptsFolder(this.deps.home));
-    this.ranScripts.clear();
+    this.chatId = chatId;
+    this.checkpoints = new CheckpointStore(cacheFolder(this.deps.home), chatId);
+    this.scratch = new ChatFolder(scriptsFolder(this.deps.home), chatId);
     this.lastPrompt = undefined;
     this.shownNotes.clear();
     this.hostText = undefined;
@@ -807,7 +824,6 @@ export class ChatSession {
     this.loaded.clear();
     this.checkedContext.clear();
     this.setAuto(false);
-    this.calledSkills.clear();
     this.emit({ type: 'cleared' });
     this.emitContext();
     void this.refreshRecords();
@@ -936,7 +952,7 @@ export class ChatSession {
   }
 
   clearPins(): void {
-    this.pins = [];
+    this.pins.length = 0;
     this.pinInfo.clear();
     this.emitPins();
   }
@@ -1233,10 +1249,15 @@ export class ChatSession {
 
   // ---------- the turn ----------
 
-  private async turn(mode: Mode): Promise<void> {
+  private turn(mode: Mode): Promise<void> {
+    this.running = this.takeTurn(mode);
+    return this.running;
+  }
+
+  private async takeTurn(mode: Mode): Promise<void> {
     const controller = new AbortController();
     const { signal } = controller;
-    const transcript = this.recordFile; // after New chat, this is another one
+    const files = [this.recordFile, this.chatFile]; // after New chat, these are others
     const start = this._items.length;
     this.controller = controller;
     this.lastMode = mode;
@@ -1256,8 +1277,8 @@ export class ChatSession {
       if (this.controller === controller) this.controller = undefined;
       this.emit({ type: 'busy', busy: false });
     }
-    if (this.gone(signal)) transcript?.touch(); // how the last step ended
-    await transcript?.flush();
+    if (this.gone(signal)) for (const f of files) f?.touch(); // how the last step ended
+    await Promise.all(files.map((f) => f?.flush()));
     // also after a refused reply: LM Studio loads the model first, maybe with less context than the prompt needs
     if (route && !this.lostServer) void this.checkContext(route);
     // the header should say so now, not at the next message
@@ -1269,6 +1290,7 @@ export class ChatSession {
 
   /** The turn's work: finds the model, reads links, adds the skill, then runs the agent loop. Returns the model used. */
   private async answer(mode: Mode, signal: AbortSignal): Promise<Route | undefined> {
+    const { conversation } = this; // after New chat, this is another one
     await untilStop(this.reconnectIfNeeded(mode), signal);
     if (signal.aborted) return undefined;
     this.catalog = await this.loadCatalog(signal);
@@ -1295,7 +1317,8 @@ export class ChatSession {
       callModel: () => this.callModel(mode, route, signal),
       runTool: (call) => this.runTool(call, mode, signal),
       remember: (m) => {
-        if (!this.gone(signal)) this.remember(m);
+        if (this.gone(signal)) conversation.push(m);
+        else this.remember(m);
       },
       pause: (text) => this.pause(text, signal),
       planCard: () => this.planCard(),
@@ -1385,6 +1408,7 @@ export class ChatSession {
     const item: AssistantItem = { kind: 'assistant', id: randomUUID(), text: '', status: 'streaming', mode, model, server: route.server.entry.name };
     if (route.routed) item.routed = true;
     this.add(item);
+    const { conversation } = this; // after New chat, this is another one
 
     let raw = '';
     let calls: ToolCall[] = [];
@@ -1433,9 +1457,11 @@ export class ChatSession {
     }
     this.deps.log(`Reply ${status} after ${Date.now() - started} ms${usage}${calls.length ? `, ${calls.length} tool call(s)` : ''}${error ? `: ${error}` : ''}`);
     if (this.gone(signal)) {
-      // only the old chat's transcript still shows this reply
+      // only the old chat still has this reply, in its transcript and when it is opened again
       item.status = status;
       item.error = error;
+      const text = visibleText(raw).text.trim();
+      if (text) conversation.push({ role: 'assistant', content: text, itemId: item.id });
       return { status: 'stopped', text: '', calls: [] };
     }
 
@@ -1526,7 +1552,7 @@ export class ChatSession {
     }
     const { title, path: file } = toolTitle(v.call, this.base());
     const item: ToolItem = { kind: 'tool', id: randomUUID(), tool: v.call.name, title, state: 'running', path: file };
-    const record = this.record; // after New chat, the step still belongs to the old transcript
+    const { record, checkpointOf, ranScripts } = this; // after New chat, the step still belongs to the old one
     this.add(item);
     let outcome: ToolOutcome;
     try {
@@ -1541,11 +1567,11 @@ export class ChatSession {
     item.approval = undefined;
     if (outcome.checkpoint) {
       item.undo = 'available';
-      if (!this.gone(signal)) this.checkpointOf.set(item.id, outcome.checkpoint);
+      checkpointOf.set(item.id, outcome.checkpoint);
       record?.applied(item.id);
     }
     if (v.call.name === 'run_diag_script' && outcome.ran) {
-      if (!this.gone(signal)) this.ranScripts.add(oneSpace(v.call.args.script));
+      ranScripts.add(oneSpace(v.call.args.script));
       if (outcome.ran === 'auto') record?.ranInAuto(item.id);
     }
     this.update(item);
@@ -1662,6 +1688,11 @@ export class ChatSession {
     }
     const card: CardItem = { kind: 'card', id: randomUUID(), card: 'plan', state: 'open' };
     this.add(card);
+    this.awaitPlan(card);
+  }
+
+  /** The buttons of an open plan card. */
+  private awaitPlan(card: CardItem): void {
     this.pending.set(card.id, {
       kind: 'plan',
       finish: (d) => {
@@ -1792,7 +1823,7 @@ export class ChatSession {
     } finally {
       if (this.controller === controller) this.controller = undefined;
       this.emit({ type: 'busy', busy: false });
-      await this.recordFile?.flush();
+      await this.flushRecords();
     }
   }
 
@@ -1868,7 +1899,7 @@ export class ChatSession {
     return 'done';
   }
 
-  // ---------- transcript and handoff ----------
+  // ---------- transcript, history and handoff ----------
 
   /** "src/auth/, package.json", or the whole workspace. */
   private focusLabel(): string {
@@ -1888,37 +1919,60 @@ export class ChatSession {
     return recordRoot({ folder, pins: this.pins, roots: ws.roots, home: this.deps.home });
   }
 
-  /** The first message of a chat starts its transcript (ARCHITECTURE.md, section 16). */
+  /** The first message of a chat starts its transcript and its entry in the history (ARCHITECTURE.md, section 16). */
   private startRecord(first: string, mode: Mode): void {
     if (this.record) return;
-    const place = this.placeNow();
-    const started = new Date();
     const route = this.routeFor(mode);
     const record = new SessionRecord({
-      started,
+      started: new Date(),
       slug: slugify(first),
       focus: this.focusLabel(),
       model: route?.model ?? 'none',
       endpoint: route ? this.endpointLabel(route.server) : NOT_CONNECTED,
       mode,
     });
-    const items = this._items; // this chat's items: a new chat gets a new array
-    const stem = `${fileStamp(started)}_${record.meta.slug}`;
-    const claim = prepareRoot(place).then(() => claimFile(transcriptsDir(place), stem)).catch(async (e: unknown) => {
-      if (place.place === 'home') throw e;
-      // the folder from the settings can't be written to: AutomCode's own does it
-      const fallback = this.placeNow('');
-      this.deps.log(`Couldn't write to ${place.dir} (${messageOf(e)}). The transcript goes to ${fallback.dir} instead.`);
-      if (this.record === record) this.recordPlace = fallback;
-      return claimFile(transcriptsDir(fallback), stem);
-    });
+    const dir = chatsDir(this.deps.home, projectOf(this.pins, this.deps.workspace().roots));
+    this.keepFiles(record, this.placeNow(), makeFolder(dir).then(() => newChatFile(dir)));
+  }
+
+  /** Writes this chat from now on: its entry in the history, and its transcript, a new one unless it has one. */
+  private keepFiles(record: SessionRecord, place: RecordRoot, chat: Promise<string>, transcript?: string): void {
+    // New chat gets new ones of all these, so what is written later is still this chat
+    const { chatId: id, _items: items, conversation, notes, pins, checkpointOf, calledSkills, ranScripts } = this;
+    const log = (m: string): void => this.deps.log(m);
+    const stem = `${fileStamp(record.meta.started)}_${record.meta.slug}`;
+    const claim = transcript ? mkdir(path.dirname(transcript), { recursive: true }).then(() => transcript) : prepareRoot(place).then(() => claimFile(transcriptsDir(place), stem));
+    const file = new RecordFile(
+      claim.catch(async (e: unknown) => {
+        if (place.place === 'home') throw e;
+        // the folder from the settings can't be written to: AutomCode's own does it
+        const fallback = this.placeNow('');
+        log(`Couldn't write to ${place.dir} (${messageOf(e)}). The transcript goes to ${fallback.dir} instead.`);
+        place = fallback;
+        if (this.record === record) this.recordPlace = fallback;
+        return claimFile(transcriptsDir(fallback), stem);
+      }),
+      () => renderTranscript(record, items),
+      log,
+    );
     this.record = record;
     this.recordPlace = place;
-    this.recordFile = new RecordFile(claim, () => renderTranscript(record, items), (m) => this.deps.log(m));
-    void this.recordFile.ready.then((file) => {
-      if (file) this.deps.log(`Transcript: ${file}`);
+    this.recordFile = file;
+    this.chatFile = new RecordFile(
+      Promise.all([chat, file.ready]).then(([f]) => f), // it names the transcript
+      () => renderChat({ id, items, conversation, notes, pins, checkpoints: [...checkpointOf], skills: [...calledSkills], scripts: [...ranScripts], record, place, transcript: file.file }),
+      log,
+      CHAT_DELAY_MS,
+    );
+    void file.ready.then((f) => {
+      if (f) log(`Transcript: ${f}`);
       return this.refreshRecords();
     });
+  }
+
+  private touchFiles(): void {
+    this.recordFile?.touch();
+    this.chatFile?.touch();
   }
 
   /** A chat that started without a server gets its model into the transcript's header once one answers. */
@@ -1929,20 +1983,67 @@ export class ChatSession {
     meta.endpoint = this.endpointLabel(route.server);
   }
 
-  /** Writes what is left and forgets the chat's transcript; it becomes the last one. */
+  /** Writes what is left and forgets the chat's files; its transcript becomes the last one. */
   private closeRecord(): void {
     const file = this.recordFile;
     if (!file) return;
     if (file.file) this.lastTranscript = file.file;
-    void file.flush();
+    this.closing = Promise.allSettled([this.running, this.flushRecords()]);
     this.record = undefined;
     this.recordFile = undefined;
     this.recordPlace = undefined;
+    this.chatFile = undefined;
   }
 
-  /** Writes the transcript now, e.g. before VS Code closes. */
+  /** Writes the chat and its transcript now, also what is left of the chats before it, e.g. before VS Code closes. */
   async flushRecords(): Promise<void> {
-    await this.recordFile?.flush();
+    if (this.controller) this.touchFiles(); // a reply that is still coming, as far as it got
+    await Promise.all([this.closing, this.recordFile?.flush(), this.chatFile?.flush()]);
+  }
+
+  /** The chats of this window's projects except the open one, the latest first. */
+  async savedChats(): Promise<ChatEntry[]> {
+    await this.closing;
+    const { roots } = this.deps.workspace();
+    const chats = await listChats((roots.length > 0 ? roots : [undefined]).map((r) => chatsDir(this.deps.home, r)));
+    const open = this.chatFile?.file;
+    return chats.filter((c) => !open || !samePath(c.file, open));
+  }
+
+  /**
+   * Opens a saved chat as it was, to go on with it: the thread, what the model knows, the pins, Undo and
+   * the transcript. The open chat ends as with New chat. Returns what went wrong, if anything did.
+   */
+  async openChat(file: string): Promise<string | undefined> {
+    await this.closing; // it may be the chat that just ended
+    let chat: SavedChat;
+    let record: SessionRecord;
+    try {
+      chat = await readChat(file);
+      record = SessionRecord.from(chat.record);
+    } catch (e) {
+      return `Couldn't open this chat: ${messageOf(e)}`;
+    }
+    const own = await takeOver(file);
+    this.startOver(chat.id);
+    this._items = chat.items;
+    this.conversation = chat.conversation;
+    this.notes = chat.notes;
+    this.checkpointOf = new Map(chat.checkpoints);
+    this.calledSkills = new Set(chat.skills);
+    this.ranScripts = new Set(chat.scripts);
+    for (const m of chat.conversation) if (m.role === 'assistant') for (const c of m.toolCalls ?? []) this.usedCallIds.add(c.id);
+    this.keepFiles(record, chat.place, Promise.resolve(own), chat.transcript);
+    this.recordFile?.touch(); // it may be gone, or miss the last step
+    for (const item of this._items) {
+      this.emit({ type: 'itemAdd', item: clone(item) });
+      if (item.kind === 'card' && item.card === 'plan' && item.state === 'open') this.awaitPlan(item);
+    }
+    this.lastMode = this.lastMessage()?.mode ?? 'ask';
+    this.emit({ type: 'mode', mode: this.lastMode });
+    this.clearPins();
+    await this.addPins(chat.pins);
+    return undefined;
   }
 
   get records(): RecordsInfo {
@@ -1951,7 +2052,8 @@ export class ChatSession {
 
   /** Tells the header and the welcome view which transcripts they can open. */
   async refreshRecords(): Promise<void> {
-    const info: RecordsInfo = { transcript: this.recordFile?.file !== undefined, last: (await this.findLastTranscript()) !== undefined };
+    const last = (await this.findLastTranscript()) !== undefined;
+    const info: RecordsInfo = { transcript: this.recordFile?.file !== undefined, last };
     this.lastRecords = info;
     this.emit({ type: 'records', records: { ...info } });
   }
@@ -2041,6 +2143,9 @@ const shortResult = (summary: string): string => `[${summary} · output removed 
 
 /** With a server down, a message looks for it again at most this often (ms), so typing doesn't wait on a probe each time. */
 const REPROBE_MS = 30_000;
+
+/** A saved chat holds more than its transcript, so it is written less often while a turn runs (ms). */
+const CHAT_DELAY_MS = 2000;
 
 /** The endpoint in a transcript whose chat started without a server. */
 const NOT_CONNECTED = 'not connected';

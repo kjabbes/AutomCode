@@ -40,6 +40,7 @@ const keepBottom = (): void => {
 const header = createHeader({
   onStatus: () => post(status.state === 'offline' ? { type: 'findServer' } : { type: 'selectModel' }),
   onNewChat: () => post({ type: 'newChat' }),
+  onHistory: () => post({ type: 'showHistory' }),
   onFocus: () => post({ type: 'showFocus' }),
   onTranscript: () => post({ type: 'openTranscript' }),
   onHandoff: () => post({ type: 'createHandoff' }),
@@ -194,6 +195,7 @@ window.addEventListener('message', (event: MessageEvent<HostToView>) => {
       break;
     case 'cleared':
       thread.clear();
+      stickToBottom = true; // an earlier chat opens at its end
       showWelcomeIfEmpty();
       composer.focus();
       break;
