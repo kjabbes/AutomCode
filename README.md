@@ -1,12 +1,12 @@
 # AutomCode
 
-AutomCode is a coding agent for VS Code that works with your own LLM server: on your PC, on your network, or one you reach over HTTPS. It reads your code, plans changes, edits files, runs commands and finds faults on your PC. Every step waits for your OK unless you turn on Auto.
+AutomCode is a coding agent for VS Code that works with your own LLM server: on your PC, on your network, or one you reach over HTTPS. It reads your code, plans changes, edits files, runs commands, and finds faults on your PC and on other computers. Every change, command and script waits for your OK unless you turn on Auto.
 
 It works with any chat model. A model without native tool calls gets the tools in text form, and a small context gets a smaller prompt.
 
 ![On the left, a change waits for your OK. On the right, the menu behind "/" shows the modes, commands and skills.](media/screenshot.png)
 
-**Status:** the current version is 0.8.0, published on the [VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=visualgate.automcode). All features below are built and covered by more than 700 tests against a test server. Few real models have been tried so far, among them `google/gemma-4-e4b` in LM Studio.
+**Status:** the current version is 0.8.0, published on the [VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=visualgate.automcode). All features below are built and covered by more than 700 tests against a test server. Three real models have been tried so far, among them `google/gemma-4-e4b` in LM Studio, all over the OpenAI-compatible API. Ollama's and Anthropic's own APIs have only been tried with the test server.
 
 **On this page:** [What it does](#what-it-does) · [Get started](#get-started) · [Modes and commands](#modes-and-commands) · [Skills](#skills) · [Settings](#settings) · [Files](#files) · [Privacy](#privacy) · [Development](#development) · [Documents](#documents)
 
@@ -54,7 +54,7 @@ Type `/` in the empty text field. The menu has the modes, the commands and the [
 | `/ask` | Questions and explanations | Read and search files, read links, ask you questions |
 | `/plan` | A step-by-step plan before any code | The same as Ask |
 | `/build` | Changes | Also edit, create and delete files, and run commands |
-| `/diag` | Faults in code, on this PC or on another computer | Read files, and run checks that only read. It never edits a file |
+| `/diag` | Faults in code, on this PC or on another computer | Read files and run checks. A script that could change something always asks. It never edits a file |
 
 `/plan add a login` switches to Plan and sends "add a login". The buttons below the text field switch the mode too.
 
@@ -70,7 +70,7 @@ Type `/` in the empty text field. The menu has the modes, the commands and the [
 **Enter** sends, **Shift+Enter** starts a new line, and **Esc** stops a reply but keeps what arrived. Click the model in the header to pick another one. The buttons next to it open the chat's transcript, write a handoff, list your earlier chats and start a new one.
 
 ### Manual and Auto
-Every new chat starts in **Manual**: each edit, delete, command and script waits for your OK. The **Ⓐ** button next to Send turns on **Auto** for this chat. AutomCode then applies changes inside the focus and runs safe commands such as `git status` by itself, and in Diag scripts that only read.
+Every new chat starts in **Manual**: each edit, delete, command and script waits for your OK. The **Ⓐ** button next to Send turns on **Auto** for this chat. AutomCode then applies changes inside the focus and runs safe commands such as `git status` by itself. In Diag on Windows, it also runs scripts that only read; on macOS and Linux every script asks.
 
 Even in Auto, it asks before:
 - commands that run your project's own code, such as `npm test`, unless you [add them to the list](#auto)
@@ -81,7 +81,7 @@ Even in Auto, it asks before:
 - anything with files that may hold secrets
 
 ### Project notes
-The model gets the file `AUTOMCODE.md` in your project with every message. `/remember` adds a note to it, and creates the file if there is none:
+The model gets the first 200 lines of the file `AUTOMCODE.md` in your project with every message. `/remember` adds a note to it, and creates the file if there is none:
 
 ```text
 /remember Use yarn, not npm
@@ -104,6 +104,7 @@ The guide has [the details](GUIDE.md#project-notes-automcodemd).
 The **clock** next to **+** lists the project's earlier chats, the latest first, also after a restart of VS Code. Click one to go on with it: the conversation, the mode, the pins and **Undo** are back, and the model knows what was said. **AutomCode: Chat History** shows the same list.
 
 - **A chat you open starts in Manual,** like a new one.
+- **Undo has a limit:** AutomCode keeps the copies it needs for 14 days, and only for the 20 latest chats that changed files.
 - **The trash can** in the list moves a chat to the recycle bin. Its transcript stays, and AutomCode never deletes a chat by itself.
 - **Older chats,** from before AutomCode had this list, are only there as transcripts ([how to go on from one](GUIDE.md#new-chat-and-chat-history)).
 
@@ -252,7 +253,7 @@ Everything AutomCode writes for itself goes into one folder in your user profile
 └─ cache\                      Diag's scripts, and the copies for Undo
 ```
 
-You can delete `cache` at any time; only Undo for earlier changes is lost. Settings and API keys aren't in there, because VS Code keeps them. The guide shows [every folder](GUIDE.md#where-automcode-keeps-its-files).
+You can delete `cache` at any time; only Undo for earlier changes is lost. AutomCode also cleans it up by itself: Diag's scripts after seven days, the copies for Undo after 14 days or 20 chats. Settings and API keys aren't in there, because VS Code keeps them. The guide shows [every folder](GUIDE.md#where-automcode-keeps-its-files).
 
 If you uninstall AutomCode, the folder stays. Delete it if you don't need your chats, transcripts and skills any more.
 
