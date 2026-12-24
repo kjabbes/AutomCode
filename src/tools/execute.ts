@@ -59,9 +59,11 @@ export interface ToolEnv {
   auto: boolean;
   autoScope: 'edits' | 'editsAndSafeCommands';
   policy: CommandPolicy;
+  /** AutomCode's own folder: a change in it always asks, because its instructions are there */
+  home: string;
   /** Diag mode: nothing is changed, and only the commands of classifyDiagCommand run */
   readOnly: boolean;
-  /** Diag mode: the chat's own folder in the temp folder. Scripts run there, and the tools that read may look into it */
+  /** Diag mode: the chat's own folder in the cache. Scripts run there, and the tools that read may look into it */
   scratch?: ChatFolder;
   /** the links read in this chat, by address: read_link adds to it */
   links: Map<string, LoadedLink>;
@@ -209,6 +211,11 @@ const isOutcome = (r: Resolved | ToolOutcome): r is ToolOutcome => 'state' in r;
  */
 async function mayHoldSecrets(abs: string): Promise<boolean> {
   return isSensitiveFile(abs) || isSensitiveFile(await canonical(abs).catch(() => abs));
+}
+
+/** Auto never changes these files by itself: the ones that may hold secrets, and AutomCode's own, such as a mode's instructions. */
+async function alwaysAsks(abs: string, env: ToolEnv): Promise<boolean> {
+  return (await mayHoldSecrets(abs)) || isInside(await canonical(abs), await canonical(env.home));
 }
 
 /** For command arguments: one quick lookup each, and most words aren't files at all. */
@@ -466,7 +473,7 @@ async function applyChange(c: Change, env: ToolEnv): Promise<ToolOutcome> {
   env.update({ meta, diff: true, path: c.abs });
 
   const inside = await env.focus.contains(c.abs);
-  if (!env.auto || !inside || (await mayHoldSecrets(c.abs))) {
+  if (!env.auto || !inside || (await alwaysAsks(c.abs, env))) {
     const d = await env.ask({ type: 'edit', path: c.rel, isNew, added: sum.added, removed: sum.removed, diff: sum.preview });
     if (d.choice === 'stop') return stopped();
     if (d.choice !== 'apply') return { content: `The user rejected the change to ${c.rel}. Nothing was changed.`, state: 'rejected', meta: 'rejected', endTurn: true };
@@ -551,7 +558,7 @@ async function deleteFileTool(args: ToolArgs['delete_file'], env: ToolEnv): Prom
   const buf = await readFile(r.abs);
   const lines = isBinaryBuffer(buf) ? 0 : countLines(toLf(buf.toString('utf8')));
   const inside = await env.focus.contains(r.abs);
-  if (!env.auto || !inside || (await mayHoldSecrets(r.abs)) || env.hooks.isDirty?.(r.abs)) {
+  if (!env.auto || !inside || (await alwaysAsks(r.abs, env)) || env.hooks.isDirty?.(r.abs)) {
     const d = await env.ask({ type: 'delete', path: r.rel, lines });
     if (d.choice === 'stop') return stopped();
     if (d.choice !== 'delete') return { content: `The user kept ${r.rel}; it wasn't deleted.`, state: 'rejected', meta: 'kept', endTurn: true };

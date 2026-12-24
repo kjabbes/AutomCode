@@ -157,8 +157,8 @@ export interface CardItem {
 
 /** A mode or a skill in the list of /skills. */
 export interface NoticeEntry {
-  /** the heading it stands under: "Modes", "Your skills", "Built-in skills" */
-  group: string;
+  /** the heading it stands under */
+  group: 'Modes' | 'Skills';
   /** without the "/" */
   name: string;
   hint: string;
@@ -175,8 +175,8 @@ export interface NoticeItem {
   label?: string;
   /** what /skills lists: a click on a name opens its instructions */
   entries?: NoticeEntry[];
-  /** a button that asks for another skills folder */
-  action?: 'chooseSkillsFolder';
+  /** a button that shows AutomCode's skills folder */
+  action?: 'openSkillsFolder';
 }
 
 export type ThreadItem = UserItem | AssistantItem | ToolItem | CardItem | NoticeItem;
@@ -218,14 +218,10 @@ export interface RecordsInfo {
   last: boolean;
 }
 
-/** The user's own skills folder: none is set, it isn't there, it can't be read, or it was read. */
-export type SkillFolderState = 'unset' | 'missing' | 'unreadable' | 'read';
-
-/** What the slash menu shows of the skills. */
-export interface SkillsInfo {
-  folder: SkillFolderState;
-  /** the skills that can be used, by name */
-  list: { name: string; description: string }[];
+/** A skill in the slash menu. */
+export interface SkillEntry {
+  name: string;
+  description: string;
 }
 
 export interface ViewState {
@@ -235,8 +231,8 @@ export interface ViewState {
   busy: boolean;
   pins: Pin[];
   auto: boolean;
-  /** the skills for the slash menu */
-  skills: SkillsInfo;
+  /** the skills for the slash menu, by name */
+  skills: SkillEntry[];
   /** per mode: why tools are off or limited, if they are */
   toolsNotes: Partial<Record<Mode, string>>;
   /** missing until the chat's first reply */
@@ -256,7 +252,7 @@ export type HostToView =
   | { type: 'cleared' }
   | { type: 'pins'; pins: Pin[] }
   | { type: 'auto'; auto: boolean }
-  | { type: 'skills'; skills: SkillsInfo }
+  | { type: 'skills'; skills: SkillEntry[] }
   | { type: 'mode'; mode: Mode }
   | { type: 'toolsNotes'; notes: Partial<Record<Mode, string>> }
   | { type: 'context'; context?: ContextInfo }
@@ -285,8 +281,8 @@ export type ViewToHost =
   | { type: 'setAuto'; auto: boolean }
   /** the slash menu opened: read the skills again */
   | { type: 'listSkills' }
-  | { type: 'chooseSkillsFolder' }
-  /** a name in the list of /skills: show the mode's or the skill's instructions */
+  | { type: 'openSkillsFolder' }
+  /** a name in the list of /skills: open the mode's or the skill's instructions */
   | { type: 'openInstructions'; name: string }
   | { type: 'pickFiles' }
   | { type: 'unpin'; path: string }

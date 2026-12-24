@@ -1,13 +1,16 @@
 # Changelog
 
 ## Unreleased
-Modes and skills are in one `/` menu, built in and readable.
+Modes and skills are in one `/` menu, and everything AutomCode writes is in one folder.
 
 - **Modes with `/`.** `/ask`, `/plan`, `/build` and `/diag` choose the mode, and a text behind the name is sent in it: `/plan add a login`. The buttons in the footer stay and do the same. Each mode keeps the model that is assigned to it.
-- **Built-in skills.** `/windows-service-check` works right after the installation, without a folder. A folder of your own is optional now, and its skill replaces a built-in one of the same name.
-- **Everything can be read.** `/skills` lists the modes and skills, and a click on a name opens the `SKILL.md` or exactly what the model is told in that mode.
+- **One folder.** Skills, transcripts, handoffs, Diag's scripts and the copies for Undo are in `%LOCALAPPDATA%\.automcode` (macOS and Linux: `~/.local/share/.automcode`): `skills` for all projects, `projects` with a folder for each project, and `cache` for what you can delete at any time. Nothing goes into a project, the temp folder or VS Code's storage any more.
+- **Default skills.** `/windows-service-check` works right after the installation, without a setting. Your own skills go into the same folder, and `automcode.skills.folder` can name a second one.
+- **Everything can be read and changed.** `/skills` lists the modes and skills, and a click on a name opens its `SKILL.md`. For a mode, that is what the model is told in it. What a mode may do is not in the file and can't be changed there. An update renews the files you didn't change.
+- **Transcripts from before** stay in `.automcode/` in the project. AutomCode doesn't look there any more.
+- In Auto, a change in AutomCode's own folder always asks. Its copies for Undo count as files that may hold secrets.
 - **No automatic skills any more.** `/skills on`, `/skills off` and their row in the menu are gone, and so is the extra request that let the AI pick. Only `/name` uses a skill.
-- The names of the modes are taken: a skill in a folder called `ask`, `plan`, `build` or `diag` is skipped, and `/skills` says so.
+- The names of the modes are taken: in a second folder, a skill called `ask`, `plan`, `build` or `diag` is skipped, and `/skills` says so.
 
 ## 0.7.0
 Diag examines this PC by itself, skills are called with `/`, and a model can be assigned to a mode or hidden.

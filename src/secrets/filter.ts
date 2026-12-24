@@ -28,9 +28,11 @@ function isSensitiveName(name: string): boolean {
  * Windows opens `key.pem.`, `key.pem ` and `key.pem::$DATA` as key.pem, so the name also counts
  * without a stream suffix and without trailing dots and spaces. git names a file of a commit
  * after a colon (`HEAD~1:.env`, `:.env`), so the part after the last colon counts too. The AWS
- * CLI keeps its keys in `.aws/credentials` and `.aws/config`, which have no extension.
+ * CLI keeps its keys in `.aws/credentials` and `.aws/config`, which have no extension. AutomCode's
+ * own copies for Undo hold whole files as they were, with their secrets (edits/checkpoints.ts).
  */
 export function isSensitiveFile(path: string): boolean {
+  if (/(?:^|[\\/])\.automcode[\\/]cache[\\/]checkpoints[\\/]/i.test(path)) return true;
   const parts = path.split(/[\\/]/);
   const name = parts.pop() ?? '';
   const afterColon = (s: string): string => s.slice(s.lastIndexOf(':') + 1);

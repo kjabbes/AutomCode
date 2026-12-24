@@ -41,6 +41,7 @@ async function toolEnv(root: string, answer: (card: Approval) => string | Promis
     auto: false,
     autoScope: 'editsAndSafeCommands',
     policy: { safe: [], denied: [] },
+    home: storage,
     readOnly: false,
     links: new Map(),
     chatHosts: new Set(),

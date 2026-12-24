@@ -431,6 +431,7 @@ async function toolEnv(hooks: HostHooks = {}): Promise<{ dir: string; env: ToolE
     auto: true,
     autoScope: 'editsAndSafeCommands',
     policy,
+    home: path.join(dir, '.checkpoints'),
     readOnly: false,
     shell: 'powershell',
     excludes: [],

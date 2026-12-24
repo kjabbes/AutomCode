@@ -106,7 +106,7 @@ test('a folder with valid skills lists them sorted, and every other folder with 
 test('no folder set, a folder that is not there, and one without a usable skill are told apart', async () => {
   const why = async (dir: string): Promise<string | undefined> => noSkillsReason(dir, await scanSkills(dir));
   assert.deepEqual(await scanSkills(''), { folder: 'unset', skills: [], problems: [] });
-  assert.equal(await why(''), 'no skills folder is set');
+  assert.equal(await why(''), undefined, 'a further folder is optional');
 
   const gone = path.join(tmpdir(), 'automcode-no-such-folder-xyz');
   assert.deepEqual(await scanSkills(gone), { folder: 'missing', skills: [], problems: [] });
@@ -138,35 +138,35 @@ test('a skill with the name of a mode or a command is skipped, because "/" means
 test('what was skipped is shown as text, and does not flood the chat', async () => {
   const many = Object.fromEntries(Array.from({ length: 24 }, (_, i) => [`x${String(i).padStart(2, '0')}/notes.txt`, '']));
   const dir = await folder({ ...many, 'a/SKILL.md': skillText('a', 'Usable.'), 'a_b/SKILL.md': skillText('*b*', 'Not a name.') });
-  const lines = (skippedText(await scanSkills(dir)) ?? '').split('\n');
-  assert.deepEqual(lines.slice(0, 3), ['Skipped in your skills folder:', '', '- a\\_b: name "\\*b\\*" is not lowercase letters, digits and hyphens (max 64)']);
+  const lines = (skippedText('C:\\my_skills', await scanSkills(dir)) ?? '').split('\n');
+  assert.deepEqual(lines.slice(0, 3), ['Skipped in C:\\\\my\\_skills:', '', '- a\\_b: name "\\*b\\*" is not lowercase letters, digits and hyphens (max 64)']);
   assert.equal(lines.filter((l) => l.startsWith('- ')).length, 21);
   assert.equal(lines.at(-1), '- and 5 more (see the AutomCode output log)');
-  assert.equal(skippedText(await scanSkills('')), undefined);
+  assert.equal(skippedText('', await scanSkills('')), undefined);
 });
 
 test('a skill is a folder and nothing else: the sources are read anew, and the strongest one wins a name', async () => {
-  const builtIn = await folder({ 'disk-check/SKILL.md': skillText('disk-check', 'Built in.'), 'git-review/SKILL.md': skillText('git-review', 'Built in.') });
+  const home = await folder({ 'disk-check/SKILL.md': skillText('disk-check', 'Default.'), 'git-review/SKILL.md': skillText('git-review', 'Default.') });
   const own = await folder({ 'git-review/SKILL.md': skillText('git-review', 'Mine.') });
-  const found = async (sources = skillSources(own, builtIn)) => (await readLibrary(sources)).skills.map((s) => [s.name, s.description, s.source.id]);
-  assert.deepEqual(await found(), [['disk-check', 'Built in.', 'built-in'], ['git-review', 'Mine.', 'own']]);
-  assert.deepEqual(await found(skillSources('', builtIn)), [['disk-check', 'Built in.', 'built-in'], ['git-review', 'Built in.', 'built-in']], 'no folder of your own is needed');
+  const found = async (sources = skillSources(own, home)) => (await readLibrary(sources)).skills.map((s) => [s.name, s.description, s.source.id]);
+  assert.deepEqual(await found(), [['disk-check', 'Default.', 'home'], ['git-review', 'Mine.', 'setting']]);
+  assert.deepEqual(await found(skillSources('', home)), [['disk-check', 'Default.', 'home'], ['git-review', 'Default.', 'home']], 'no other folder is needed');
 
   // one more folder is one more skill, and one more source is one more entry
-  await mkdir(path.join(own, 'sql-check'));
-  await writeFile(path.join(own, 'sql-check', 'SKILL.md'), skillText('sql-check', 'New.'));
-  const team = { id: 'own' as const, title: 'Team skills', folder: await folder({ 'team-rules/SKILL.md': skillText('team-rules', 'Shared.') }), readOnly: false };
-  assert.deepEqual((await found([...skillSources(own, builtIn), team])).map(([name]) => name), ['disk-check', 'git-review', 'sql-check', 'team-rules']);
+  await mkdir(path.join(home, 'sql-check'));
+  await writeFile(path.join(home, 'sql-check', 'SKILL.md'), skillText('sql-check', 'New.'));
+  const team = { id: 'setting' as const, folder: await folder({ 'team-rules/SKILL.md': skillText('team-rules', 'Shared.') }) };
+  assert.deepEqual((await found([...skillSources(own, home), team])).map(([name]) => name), ['disk-check', 'git-review', 'sql-check', 'team-rules']);
 });
 
-test('a skill of your own that cannot be used is named, also when the built-in one takes its place', async () => {
-  const builtIn = await folder({ 'git-review/SKILL.md': skillText('git-review', 'Built in.') });
-  const library = await readLibrary(skillSources(await folder({ 'git-review/notes.txt': 'x' }), builtIn));
-  assert.deepEqual(library.skills.map((s) => s.source.id), ['built-in']);
+test('a skill in the other folder that cannot be used is named, also when a default one takes its place', async () => {
+  const home = await folder({ 'git-review/SKILL.md': skillText('git-review', 'Default.') });
+  const library = await readLibrary(skillSources(await folder({ 'git-review/notes.txt': 'x' }), home));
+  assert.deepEqual(library.skills.map((s) => s.source.id), ['home']);
   assert.equal(problemWith(library, 'git-review'), 'git-review: no SKILL.md');
   assert.equal(problemWith(library, 'other'), undefined);
   // the other way round there is nothing to tell
-  const mine = await readLibrary(skillSources(builtIn, await folder({ 'git-review/notes.txt': 'x' })));
+  const mine = await readLibrary(skillSources(home, await folder({ 'git-review/notes.txt': 'x' })));
   assert.equal(problemWith(mine, 'git-review'), undefined);
 });
 

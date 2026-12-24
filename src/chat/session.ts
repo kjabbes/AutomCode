@@ -1,9 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { readdir, readFile, stat } from 'node:fs/promises';
-import os from 'node:os';
 import path from 'node:path';
 import { ConvMessage, ModelReply, runTurn, ToolRun, TurnHost } from '../agent/loop';
-import { modeDocument, PromptContext, systemPrompt, ToolFormat } from '../agent/prompts';
+import { ModeText, PromptContext, systemPrompt, ToolFormat } from '../agent/prompts';
 import { TOOL_SPECS, toolsFor } from '../agent/tools';
 import { diagScriptIn, ParsedText, parseTextToolCalls, toTextConversation } from '../agent/toolText';
 import { validateCall } from '../agent/validate';
@@ -24,10 +23,12 @@ import { createProvider, discoverLocal, probeServer } from '../providers/discove
 import { allowedHostsFor, isHidden, modelsOf, planRoutes, readServers, resolveRef, RouteChoice, RoutePlan, ServerConfig, ServerEntry, ServerView } from '../providers/servers';
 import { ChatMessage, contextOverflow, Endpoint, isNoSystemRoleError, isNoToolsError, ModelInfo, Provider, ToolCall } from '../providers/types';
 import { isSensitiveFile, maskSecrets } from '../secrets/filter';
+import { cacheFolder, scriptsFolder, skillsFolder } from '../home';
 import { findTools, hostBlock } from '../host/profile';
 import { callIn, commandIn, MODE_HINT, modeIn } from '../shared/slash';
-import { problemWith, readLibrary, Skill, SkillLibrary, skillSources } from '../skills/library';
-import { activeBlock, catalogText, hasBlock, noSkillsReason, parseSkill, skippedText } from '../skills/skills';
+import { defaultFiles, installDefaults } from '../skills/defaults';
+import { folderNotes, problemWith, readLibrary, Skill, SkillLibrary, skillSources } from '../skills/library';
+import { activeBlock, catalogText, hasBlock, parseSkill, readMode } from '../skills/skills';
 import { stripThinking, visibleText } from '../shared/think';
 import { Decision, executeTool, HostHooks, MAX_FILE_BYTES, ToolEnv, ToolOutcome, toolTitle } from '../tools/execute';
 import { conversationText, HANDOFF_SYSTEM, renderHandoff } from '../transcript/handoff';
@@ -43,6 +44,7 @@ import {
   ContextInfo,
   EndpointKind,
   Mode,
+  MODE_LABEL,
   MODES,
   ModelRoute,
   NoticeEntry,
@@ -51,7 +53,7 @@ import {
   RecordsInfo,
   ServerStatus,
   SessionEvent,
-  SkillsInfo,
+  SkillEntry,
   ThreadItem,
   ToolItem,
   ToolName,
@@ -75,7 +77,7 @@ export interface SessionSettings extends ServerConfig {
   maxIterations: number;
   /** automcode.transcripts.folder: a fixed folder for transcripts and handoffs; empty for the default places */
   transcriptsFolder: string;
-  /** the user's own folder of skills; empty when none is set */
+  /** automcode.skills.folder: a further folder of skills; empty when none is set */
   skillsFolder: string;
   /** automcode.models.summary: the model or server that writes summaries; empty for the chat's model */
   summaryModel: string;
@@ -96,8 +98,6 @@ export interface WorkspaceInfo {
 export interface SessionHooks extends HostHooks {
   /** opens a transcript or handoff document; a new handoff also offers "Use as Context" */
   openRecord?(file: string, kind: 'transcript' | 'handoff'): Promise<void>;
-  /** asks for the folder with the skills and saves it in the settings; false when none was picked */
-  chooseSkillsFolder?(): Promise<boolean>;
 }
 
 export interface SessionDeps {
@@ -107,15 +107,13 @@ export interface SessionDeps {
   apiKeys(): Promise<Record<string, string>>;
   log(message: string): void;
   workspace(): WorkspaceInfo;
-  /** where checkpoints go (VS Code's global storage); never inside the workspace. Transcripts go here too without a workspace */
-  storageDir: string;
+  /** AutomCode's own folder, which holds all its files (home.ts) */
+  home: string;
   hooks?: SessionHooks;
-  /** the folder with the skills that come with AutomCode */
-  builtInSkills?: string;
+  /** the extension's folder with the default skills, which are copied into `home` */
+  defaultSkills?: string;
   /** loopback ports to search when no server is configured; tests set their own */
   ports?: readonly number[];
-  /** the temp folder that holds the scripts of Diag (default: the system's); tests set their own */
-  tempDir?: string;
 }
 
 /** A server as the model picker and the key commands see it. */
@@ -172,10 +170,7 @@ const clone = <T>(v: T): T => structuredClone(v);
 /** For the model, behind a message that is nothing but "/name". */
 const ONLY_A_SKILL = '[The user called this skill without further text: do what it says.]';
 
-/** The user's own folder among the sources, and what it holds. */
-const ownFolder = (library?: SkillLibrary): SkillLibrary['scans'][number] | undefined => library?.scans.find((x) => x.source.id === 'own');
-
-const HOW_TO_USE = 'Start a message with / and one of these names. Click a name to read its instructions.';
+const HOW_TO_USE = 'Start a message with / and one of these names. Click a name to read or change its instructions.';
 
 /** Waits for `work`, but no longer than until Stop. */
 function untilStop(work: Promise<void>, signal: AbortSignal): Promise<void> {
@@ -231,6 +226,12 @@ export class ChatSession {
   private readonly calledSkills = new Set<string>();
   /** the skills the model may use in the current turn */
   private catalog: Skill[] = [];
+  /** the instructions of the current turn's mode, from the skills folder; undefined for the ones AutomCode comes with */
+  private modeText?: ModeText;
+  /** the default files for the skills folder, read once */
+  private defaults?: Promise<Map<string, string>>;
+  /** the running or last check of these files: one at a time */
+  private installed: Promise<void> = Promise.resolve();
   /** the skills there were when the slash menu last opened */
   private library?: SkillLibrary;
   private skillScans = 0;
@@ -251,7 +252,7 @@ export class ChatSession {
   private callSeq = 0;
   private notes: string[] = [];
   private checkpoints: CheckpointStore;
-  /** this chat's own folder in the temp folder: Diag's scripts and their output */
+  /** this chat's own folder in the cache: Diag's scripts and their output */
   private scratch: ChatFolder;
   /** the scripts that ran in this chat: one that comes back in a code block isn't offered again */
   private readonly ranScripts = new Set<string>();
@@ -278,12 +279,8 @@ export class ChatSession {
   private lastMode: Mode = 'ask';
 
   constructor(private readonly deps: SessionDeps) {
-    this.checkpoints = new CheckpointStore(deps.storageDir);
-    this.scratch = this.newScratch();
-  }
-
-  private newScratch(): ChatFolder {
-    return new ChatFolder(this.deps.tempDir ?? os.tmpdir());
+    this.checkpoints = new CheckpointStore(cacheFolder(deps.home));
+    this.scratch = new ChatFolder(scriptsFolder(deps.home));
   }
 
   /** The views get every session event through this one sink. */
@@ -800,8 +797,8 @@ export class ChatSession {
     this.links.clear();
     this.chatHosts.clear();
     this.linkAsked.clear();
-    this.checkpoints = new CheckpointStore(this.deps.storageDir);
-    this.scratch = this.newScratch();
+    this.checkpoints = new CheckpointStore(cacheFolder(this.deps.home));
+    this.scratch = new ChatFolder(scriptsFolder(this.deps.home));
     this.ranScripts.clear();
     this.lastPrompt = undefined;
     this.shownNotes.clear();
@@ -883,7 +880,7 @@ export class ChatSession {
 
   // ---------- focus ----------
 
-  /** Relative paths and commands start in the project, or without one in this chat's temp folder. */
+  /** Relative paths and commands start in the project, or without one in this chat's folder in the cache. */
   private base(): string {
     return this.deps.workspace().roots[0] ?? this.scratch.dir;
   }
@@ -1045,17 +1042,30 @@ export class ChatSession {
   // ---------- skills ----------
 
   /** What the slash menu lists. */
-  get skillsInfo(): SkillsInfo {
-    const list = (this.library?.skills ?? []).map((s) => ({ name: s.name, description: s.description }));
-    return { folder: ownFolder(this.library)?.scan.folder ?? (this.deps.settings().skillsFolder ? 'read' : 'unset'), list };
+  get skillList(): SkillEntry[] {
+    return (this.library?.skills ?? []).map((s) => ({ name: s.name, description: s.description }));
+  }
+
+  /** Puts the default files into the skills folder, where they are missing or from an older version. */
+  private installDefaults(): Promise<void> {
+    this.installed = this.installed.then(async () => {
+      try {
+        this.defaults ??= defaultFiles(this.deps.defaultSkills);
+        await installDefaults(skillsFolder(this.deps.home), await this.defaults);
+      } catch (e) {
+        this.deps.log(`Couldn't write the default skills to ${skillsFolder(this.deps.home)}: ${messageOf(e)}`);
+      }
+    });
+    return this.installed;
   }
 
   /** Reads the skills anew; the log names every folder that holds no usable skill, once. */
   private async readSkills(): Promise<SkillLibrary> {
-    const library = await readLibrary(skillSources(this.deps.settings().skillsFolder, this.deps.builtInSkills ?? ''));
+    await this.installDefaults();
+    const library = await readLibrary(skillSources(this.deps.settings().skillsFolder, skillsFolder(this.deps.home)));
     const log = library.scans
       .filter((x) => x.scan.problems.length > 0)
-      .map((x) => `Not usable as skills in ${x.source.folder}: ${x.scan.problems.join('; ')}`)
+      .map((x) => `Not usable in ${x.source.folder}: ${x.scan.problems.join('; ')}`)
       .join('\n');
     if (log && log !== this.skillsLog) this.deps.log(log);
     this.skillsLog = log;
@@ -1068,43 +1078,37 @@ export class ChatSession {
     const library = await this.readSkills();
     if (run === this.skillScans) {
       this.library = library;
-      this.emit({ type: 'skills', skills: this.skillsInfo });
+      this.emit({ type: 'skills', skills: this.skillList });
     }
     return library;
   }
 
-  /** The folder dialog, from the slash menu or a notice; then the chat shows what the folder holds. */
-  async chooseSkillsFolder(): Promise<void> {
-    if (await this.deps.hooks?.chooseSkillsFolder?.()) await this.showSkills();
-  }
-
-  /** /skills: every mode and skill, to open and read, and what is wrong with the user's folder. No server is needed. */
+  /** /skills: every mode and skill, to open and read or change, and what in the folders isn't used. No server is needed. */
   private async showSkills(): Promise<void> {
     const library = await this.listSkills();
-    const entries: NoticeEntry[] = MODES.map((m) => ({ group: 'Modes', name: m, hint: MODE_HINT[m] }));
-    for (const { source } of library.scans) {
-      for (const s of library.skills) if (s.source === source) entries.push({ group: source.title, name: s.name, hint: s.description });
-    }
-    const own = ownFolder(library);
-    const why = own && noSkillsReason(own.source.folder, own.scan);
-    // a folder is optional: without one there is only the offer
-    const text = why && own.scan.folder !== 'unset' ? `${why[0].toUpperCase()}${why.slice(1)}. ${HOW_TO_USE}` : HOW_TO_USE;
-    this.notice(text, { entries, details: own && skippedText(own.scan), action: why ? 'chooseSkillsFolder' : undefined });
+    const entries: NoticeEntry[] = [
+      ...MODES.map((m) => ({ group: 'Modes' as const, name: m, hint: MODE_HINT[m] })),
+      ...library.skills.map((s) => ({ group: 'Skills' as const, name: s.name, hint: s.description })),
+    ];
+    this.notice(HOW_TO_USE, { entries, details: folderNotes(library), action: 'openSkillsFolder' });
   }
 
-  /**
-   * What is behind a name in /skills: the user's own SKILL.md as a file, or a text to read only, which is
-   * a mode's instructions or a built-in skill. Undefined when nothing has this name any more.
-   */
-  async instructionsOf(name: string): Promise<{ file: string } | { text: string } | undefined> {
-    const mode = MODES.find((m) => m === name);
-    if (mode) return { text: modeDocument(mode) };
-    const skill = (await this.readSkills()).skills.find((s) => s.name === name);
-    if (!skill) return undefined;
-    const file = path.join(skill.dir, 'SKILL.md');
-    if (!skill.source.readOnly) return { file };
-    const text = await readFile(file, 'utf8').catch(() => undefined);
-    return text === undefined ? undefined : { text };
+  /** The SKILL.md behind a name in /skills, a mode's or a skill's. Undefined when nothing has this name any more. */
+  async instructionsOf(name: string): Promise<string | undefined> {
+    const { skills } = await this.readSkills();
+    const dir = MODES.some((m) => m === name) ? path.join(skillsFolder(this.deps.home), name) : skills.find((s) => s.name === name)?.dir;
+    const file = dir && path.join(dir, 'SKILL.md');
+    return file && (await stat(file).catch(() => undefined)) ? file : undefined;
+  }
+
+  /** A mode's instructions from the skills folder. When they can't be used, the chat says so once and AutomCode's own count. */
+  private async readModeText(mode: Mode, signal: AbortSignal): Promise<ModeText | undefined> {
+    const found = await readMode(skillsFolder(this.deps.home), mode).catch((e: unknown) => ({ problem: messageOf(e) }));
+    if (!found || !('problem' in found)) return found;
+    if (signal.aborted) return undefined;
+    const text = `The instructions of ${MODE_LABEL[mode]} in your skills folder can't be used (${found.problem}), so AutomCode takes its own. Type /skills to open them.`;
+    if (!this._items.some((i) => i.kind === 'notice' && i.text === text)) this.notice(text);
+    return undefined;
   }
 
   /** The mode's tools; read_skill only once a skill was called in this chat. */
@@ -1124,7 +1128,7 @@ export class ChatSession {
       if (found) this.calledSkills.add(call.name);
       // a skill the user has, but that can't be used: without a word it would look as if it was
       const problem = problemWith(library, call.name);
-      if (problem) this.noticeOnce(found ? `The built-in skill is used instead of yours, ${problem}.` : `This message goes without the skill ${problem}.`);
+      if (problem) this.noticeOnce(found ? `AutomCode uses the skill in its own folder instead of yours, ${problem}.` : `This message goes without the skill ${problem}.`);
     }
     return library.skills.filter((s) => this.calledSkills.has(s.name));
   }
@@ -1163,7 +1167,7 @@ export class ChatSession {
   private async buildSystemPrompt(mode: Mode, format: ToolFormat, route: Route): Promise<string> {
     // focus, AUTOMCODE.md and links share one budget: a quarter of the context at 4 characters per token, at most 64,000
     let room = Math.min(64_000, this.contextSizeOf(route));
-    const ctx: PromptContext = { mode, format, tools: this.toolsOf(mode) };
+    const ctx: PromptContext = { mode, text: this.modeText, format, tools: this.toolsOf(mode) };
     const { shell } = this.deps.settings();
     if (this.hostText?.shell !== shell) this.hostText = { shell, text: hostBlock(shell, findTools()) };
     ctx.host = this.hostText.text;
@@ -1268,6 +1272,7 @@ export class ChatSession {
     await untilStop(this.reconnectIfNeeded(mode), signal);
     if (signal.aborted) return undefined;
     this.catalog = await this.loadCatalog(signal);
+    this.modeText = await this.readModeText(mode, signal);
     const route = this.routeFor(mode);
     if (signal.aborted) return route;
     if (!route) {
@@ -1576,6 +1581,7 @@ export class ChatSession {
       auto: this._auto,
       autoScope: s.autoScope,
       policy: { safe: s.safeCommands, denied: s.deniedCommands },
+      home: this.deps.home,
       readOnly: mode === 'diag',
       scratch: mode === 'diag' ? scratch : undefined,
       links: this.links,
@@ -1877,9 +1883,9 @@ export class ChatSession {
     return `${w.kind === 'loopback' ? 'Local' : w.kind === 'lan' ? 'LAN' : 'Remote'} (${w.host})`;
   }
 
-  private placeNow(): RecordRoot {
+  private placeNow(folder = this.deps.settings().transcriptsFolder): RecordRoot {
     const ws = this.deps.workspace();
-    return recordRoot({ folder: this.deps.settings().transcriptsFolder, pins: this.pins, roots: ws.roots, trusted: ws.trusted, storageDir: this.deps.storageDir });
+    return recordRoot({ folder, pins: this.pins, roots: ws.roots, home: this.deps.home });
   }
 
   /** The first message of a chat starts its transcript (ARCHITECTURE.md, section 16). */
@@ -1899,10 +1905,10 @@ export class ChatSession {
     const items = this._items; // this chat's items: a new chat gets a new array
     const stem = `${fileStamp(started)}_${record.meta.slug}`;
     const claim = prepareRoot(place).then(() => claimFile(transcriptsDir(place), stem)).catch(async (e: unknown) => {
-      if (place.place === 'storage') throw e;
-      // a folder AutomCode can't write to: VS Code's storage always works
-      this.deps.log(`Couldn't write to ${place.dir} (${messageOf(e)}). The transcript goes to VS Code's storage instead.`);
-      const fallback: RecordRoot = { dir: this.deps.storageDir, place: 'storage' };
+      if (place.place === 'home') throw e;
+      // the folder from the settings can't be written to: AutomCode's own does it
+      const fallback = this.placeNow('');
+      this.deps.log(`Couldn't write to ${place.dir} (${messageOf(e)}). The transcript goes to ${fallback.dir} instead.`);
       if (this.record === record) this.recordPlace = fallback;
       return claimFile(transcriptsDir(fallback), stem);
     });

@@ -26,14 +26,15 @@ AutomCode is a VS Code coding agent that talks only to an LLM server you control
 | Network | localhost always. LAN hosts only when allowlisted. Public hosts only when allowlisted, over HTTPS, and with a permanent "Remote" marker. | Local by default, while still allowing your own server elsewhere, but never silently. |
 | Look | Claude-inspired look with Sans, light or dark following VS Code. Serif replies and "Follow VS Code theme" are settings. High-contrast themes always use VS Code colours. | Sans reads best in a narrow panel full of code; high-contrast users need their theme. |
 | Auto scope | Auto applies file edits inside the focus and runs allowlisted safe commands. Deletes outside the focus, `git push`, installs, network and system commands always ask. Auto resets to Manual for each new chat. | The small steps go fast, with a hard floor of safety. Build and test commands run by themselves only when the user lists them, because they run the project's own code (0.6.0). |
-| Transcripts | `.automcode/transcripts/YYYY-MM-DD_HHmm_<slug>.md` in the workspace folder of the first pin, else in the first workspace folder; handoff docs in `.automcode/handoff/`. A fixed folder in settings overrides this. Untrusted workspaces and windows without a folder use VS Code's storage. | One hidden folder and one `.gitignore` line, and no files in a workspace you don't trust. |
+| Files | Everything AutomCode writes is in one folder in the user's profile, `%LOCALAPPDATA%\.automcode`: `skills`, `projects/<project>` and `cache` (section 16). | One place to look, to back up and to clean, and no files in a project, trusted or not. |
+| Transcripts | `transcripts/YYYY-MM-DD_HHmm_<slug>.md` and `handoff/` in the folder of the project, which is the workspace folder of the first pin, else the first workspace folder. A fixed folder in settings overrides this. | They stay with the project, and out of its repository. |
 | UI technology | Vanilla TypeScript and CSS in the webview, no framework. | A chat list needs no virtual DOM; less code to audit; easy to keep CSP-strict. |
 | Chat location | The chat and the Focus view sit in the Secondary Side Bar by default. `automcode.location`, or one button in the chat's title bar, moves both to the Primary Side Bar. The AutomCode icon stays in the Activity Bar either way and opens the chat where it is. Needs VS Code 1.106. | The chat stays next to the code and the Explorer keeps its place, as with other chat tools in VS Code. An installed extension is expected to show its icon. |
 | Drag and drop | A native Focus view under the chat takes drops from the Explorer, editor tabs and the file manager. The chat itself takes drops from the Explorer and editor tabs where VS Code passes them on (with Shift), and pins only what is inside the workspace. | VS Code blocks drags into webviews, while tree views get every dragged item through the stable API (section 14). |
 | Diag mode | Finds problems in code and on this PC, and has no tool that changes a file. For this PC it writes scripts (0.7.0): the card shows the whole script, and it runs after Run. In Auto, a script runs by itself when the check finds only commands that read. It never connects to another computer: for one, it writes a script into the chat, which the user runs there and pastes back. | A model can only write text, so running a check is the extension's job. The user sees every script that could do more than read, before it runs, and the tool gains no remote access. |
 | Links | A link the user passes on is read after a card for each new host: one GET through the guard, no cookies or keys, https for public hosts, redirects only on the same host. A web page becomes text (headings, lists, links, code, tables). An OpenAPI or Swagger JSON becomes an overview, with details by operation, schema or filter; other JSON gets its shape. The copy stays in the chat. | Passing a link is the user's act, and the card shows the full link, so it is the consent. A copy in the chat means no request per question, and the model gets short, masked parts. (Section 14.1.) |
-| Modes and skills | One `/` menu for both, built in and readable. A mode is code: its rights, its model and its text. A skill is only text, a folder with a `SKILL.md`, and it is used when the user calls it by name. | The user sees and reads everything the model is told. No switch, no extra request, and no text file that could widen what the model may do. |
-| Checkpoints | Pre-images of touched files in extension storage, no shadow git. | Fast on any repo size, no nested-repo problems, no `reset --hard`. |
+| Modes and skills | One `/` menu for both. What a mode may do and its model are code and settings; its instructions, like a skill, are a `SKILL.md` in AutomCode's folder. A skill is used when the user calls it by name. | The user can read and change everything the model is told. No switch, no extra request, and no text file that could widen what the model may do. |
+| Checkpoints | Pre-images of touched files in AutomCode's cache, no shadow git. | Fast on any repo size, no nested-repo problems, no `reset --hard`. |
 | License | MIT. | Permissive; matches the dependencies. |
 
 ## 3. Principles
@@ -63,6 +64,7 @@ AutomCode/
 ├─ src/
 │  ├─ extension.ts            activation, commands, the pin picker, editor hooks (diagnostics, unsaved files)
 │  ├─ settings.ts, keys.ts    settings with clamping; API keys in SecretStorage
+│  ├─ home.ts                 AutomCode's own folder, and what goes where in it (section 16)
 │  ├─ net/guard.ts            the only network door
 │  ├─ providers/              types.ts, servers.ts (server list, names, model per mode), discovery.ts, http.ts,
 │  │                          stream.ts (NDJSON/SSE), ollama.ts, openai.ts, anthropic.ts
@@ -73,23 +75,23 @@ AutomCode/
 │  ├─ link/, api/, page/      links pasted in the chat: what a link is, API descriptions, web pages (section 14.1)
 │  ├─ edits/                  text.ts (EOL, BOM, placeholders), matcher.ts, diff.ts, checkpoints.ts
 │  ├─ exec/                   policy.ts (which commands are safe), run.ts (the only place that starts a process)
-│  ├─ diag/                   folder.ts (a chat's folder in the temp folder), parse.ts (a script as PowerShell's own
+│  ├─ diag/                   folder.ts (a chat's folder in the cache), parse.ts (a script as PowerShell's own
 │  │                          parser reads it), rate.ts (what a script would do), output.ts (padding of printed tables)
 │  ├─ context/                paths.ts (focus boundary, `~` in folder settings), tree.ts (ignore-aware walker), tokens.ts (estimate and
 │  │                          calibration), compact.ts (what is summarised, and how)
 │  ├─ secrets/filter.ts
-│  ├─ skills/                 skills.ts (reads and checks a folder of skills, bounds their text), library.ts (the sources
-│  │                          skills come from, and which one wins a name) (section 22)
+│  ├─ skills/                 skills.ts (reads and checks a folder of skills and a mode's file, bounds their text),
+│  │                          library.ts (the sources skills come from, and which one wins a name), defaults.ts (puts
+│  │                          the modes and the default skills into the user's folder) (section 22)
 │  ├─ host/profile.ts         the OS, the shell and the common tools on PATH, for the system prompt
 │  ├─ shared/                 used by both sides: think.ts (<think> handling), dropData.ts (reading a drop),
 │  │                          slash.ts (what a "/" means: modes, commands, skill calls, the rows of the slash menu)
 │  ├─ transcript/             record.ts (what a chat keeps, the transcript), handoff.ts, writer.ts (atomic,
-│  │                          debounced), location.ts (where; a new .automcode/ ignores itself), slug.ts (names)
+│  │                          debounced), location.ts (where), slug.ts (names)
 │  └─ ui/                     view.ts (WebviewViewProvider for both chat views), protocol.ts, diffDocs.ts, html.ts,
 │                             serverCommands.ts (model picker, Assign Models, Manage LLMs, Add LLM Server, API keys),
 │                             modelSettings.ts (what a choice writes into which settings file),
-│                             focusView.ts (the Focus tree and its drops), drops.ts (checks dropped paths),
-│                             instructionDocs.ts (opens the text of a mode or a skill from /skills)
+│                             focusView.ts (the Focus tree and its drops), drops.ts (checks dropped paths)
 ├─ webview/
 │  ├─ main.ts                 entry, message router, state
 │  ├─ components/             header.ts, thread.ts (messages, tool rows, cards), composer.ts (chips, modes, Auto,
@@ -99,7 +101,7 @@ AutomCode/
 ├─ test/                      unit and session tests (*.test.ts); fake/vscode.ts stands in for the editor's API
 ├─ scripts/                   mock-llm.mjs, smoke-llm.mjs (tries AutomCode with a real model), contrast.mjs,
 │                             check-network.mjs with lib/network-scan.mjs, icon.mjs (draws media/icon.png)
-├─ examples/skills/           the built-in skills, one folder each; the only part of examples/ in the .vsix
+├─ examples/skills/           the default skills, one folder each; the only part of examples/ in the .vsix
 ├─ media/                     automcode.svg (Activity Bar and Secondary Side Bar), icon.png (the extension icon,
 │                             256 px, white on #524932 like the Marketplace header; vsce rejects SVG icons)
 └─ .vscode/                   launch.json (F5), tasks.json (watch)
@@ -310,7 +312,7 @@ Nothing is written before the last step. The key is stored right before the entr
 
 - **Outside the focus:** every access outside the focus asks first, in every mode (section 14). In Diag, the chat's own folder with the scripts and their output is readable without a card (section 11).
 - **Links:** a new host always asks, in Auto too (section 14.1). A link already read in the chat never asks again.
-- **Always a card, even in Auto:** writes and deletes outside the focus or on sensitive files (section 15). A file with unsaved changes in an editor first gets the unsaved card (section 13).
+- **Always a card, even in Auto:** writes and deletes outside the focus, on sensitive files (section 15) or in AutomCode's own folder (section 12). A file with unsaved changes in an editor first gets the unsaved card (section 13).
 - **Read limits:**
   - `read_file` returns at most 400 lines per call, and less when the budget ends earlier, with a note on how to read more. Files over 20 MB are refused, for `replace_in_file` too.
   - `search_code` returns at most 50 hits. Its answer says what it left out: more hits (counted up to 1,000), files over 1 MB, files that may hold secrets, what comes after the first 20,000 files and folders, and what it hadn't read after 15 seconds. With `regex: true` the pattern runs in a worker thread (`tools/lineMatch.ts`), 2 s per file: a pattern such as `(a+)+$` that backtracks without end stops the search with an error that asks for a simpler one, and the extension host keeps running. A plain query is escaped and matched in place.
@@ -335,9 +337,9 @@ Nothing is written before the last step. The key is stored right before the entr
   - **Scripts** (`run_diag_script`): the model writes a PowerShell script (`sh` outside Windows) and says what it finds out.
     1. The check rates it (section 12). A script with a syntax error can't run, so it goes back to the model with PowerShell's message, without a card.
     2. The card shows the purpose, the whole script, and what the check found. **Run** starts it, and **Reject** ends the turn. In Auto, a script that only reads runs without a card.
-    3. The script goes into the chat's folder, `<temp folder>/automcode/<chat id>/`, as `01-<purpose>.ps1` (UTF-8 with a BOM, or Windows PowerShell 5.1 breaks umlauts), and runs there. A script that was turned down leaves no file.
+    3. The script goes into the chat's folder, `cache/scripts/<chat id>/` in AutomCode's own (section 16), as `01-<purpose>.ps1` (UTF-8 with a BOM, or Windows PowerShell 5.1 breaks umlauts), and runs there. A script that was turned down leaves no file.
     4. The output goes next to it as `01-<purpose>.out.txt`, masked, and the model gets as much of it as fits (section 10). It can then answer, or write the next script.
-  - **The chat's folder** is created when it is first needed. The read tools reach it without a card, in Diag only, and no tool writes there. Outside Windows, where the temp folder is shared, it is open to the user only, and a folder that is a link or belongs to someone else isn't used. Folders older than 7 days are deleted when AutomCode starts; links in them are not followed.
+  - **The chat's folder** is created when it is first needed. The read tools reach it without a card, in Diag only, and no tool writes there. Outside Windows it is open to the user only. A folder that is a link or belongs to someone else isn't used. Folders older than 7 days are deleted when AutomCode starts; links in them are not followed.
   - **Single commands** (`run_command`) come from its own list, `DIAG_COMMANDS` in `exec/policy.ts`: the default safe commands of section 12, plus `Get-Service`, `Get-Process`, `Get-WinEvent`, `Get-EventLog`, `Get-HotFix`, `Get-ComputerInfo`, `Get-NetTCPConnection`, `Get-NetIPConfiguration`, `Get-NetAdapter`, `Get-DnsClientServerAddress`, `Get-Volume`, `Get-PSDrive`, `Get-ScheduledTask` and `Get-ScheduledTaskInfo`. Parameters that reach another computer or sign in as someone else (`-ComputerName`, `-CimSession`, `-Credential` and their short forms) are refused, and so is `git diff --output`. A command outside the list is refused with no card, in Manual and Auto alike, and the refusal points to `run_diag_script`. The list is fixed in code, so `automcode.auto.safeCommands` can't widen it.
   - **Other computers:** Diag never connects to one. It writes a read-only script in a code block that starts with `# Remote: <host>`; the user runs it there and pastes the output back.
   - Never asks for administrator rights. A check that needs them is named as a gap.
@@ -351,7 +353,7 @@ Nothing is written before the last step. The key is stored right before the entr
 - **Manual (default):** every edit, delete, command and script waits for a card action.
 - **Auto:**
   - **Where:** set by the Ⓐ button next to Send. While it is on, the button and the composer's border take the accent colour.
-  - **Edits:** file edits and deletes inside the focus are applied directly. Each one gets a checkpoint and an Undo link.
+  - **Edits:** file edits and deletes inside the focus are applied directly. Each one gets a checkpoint and an Undo link. A change in AutomCode's own folder always asks, also when that folder is in the focus: the instructions of the modes are there, and a page the model reads must not get into them unseen.
   - **Commands** run without asking only if `auto.scope` is `editsAndSafeCommands` and `policy.ts` classifies them as safe, which requires all of:
     1. **Shape:** none of `;` `|` `<` `>` `` ` `` `&` `$` `{` `}` `(` `)` `,`, `@(` or a line break. This covers chaining, pipes, redirection, the call operator, variables, subexpressions, script blocks, and grouping. Parentheses and commas count too (0.6.0): `dir (rm -r src)` would otherwise hide `rm` inside one token, where the denylist can't see it. Any character outside plain ASCII asks too (0.6.0): PowerShell reads curly quotes and dashes as quotes and parameter prefixes (`type “.env”`, `type –Path:…`), which the word split and the path checks don't see.
     2. **Words:** the command is split like a shell would split it. Quotes group text inside a word, so `--format="%h %s"` is one word.
@@ -417,11 +419,11 @@ Nothing is written before the last step. The key is stored right before the entr
   - **Preserved:** the file's line endings (CRLF, LF, or a mix of both), BOM and final newline.
   - **Diagnostics:** after the write, AutomCode waits until the file's diagnostics have been quiet for 300 ms (at most 1.5 s). Only *new* Error diagnostics (at most 20) are added to the tool result.
 - **Checkpoints** (`edits/checkpoints.ts`):
-  - **Pre-image:** before each applied change, `{path, existed, before, after, time}` is written to `globalStorageUri/checkpoints/<session>/<step>.json`. `before` holds the old bytes in base64 (so line endings and BOM come back exactly), and `after` is a hash of the written bytes, which tells Undo whether the file changed since.
+  - **Pre-image:** before each applied change, `{path, existed, before, after, time}` is written to `cache/checkpoints/<chat>/<step>.json` in AutomCode's own folder (section 16). `before` holds the old bytes in base64 (so line endings and BOM come back exactly), and `after` is a hash of the written bytes, which tells Undo whether the file changed since.
   - **Undo:** works per step (the Undo link on the row) and through "AutomCode: Undo Last Change". A created file is removed again; a deleted file comes back. If the file changed again since then, a dialog asks before the later changes are lost.
   - **What isn't covered:** changes made by shell commands.
   - **Retention:** 20 sessions or 14 days, pruned on activation.
-  - **Location:** never inside the workspace or a synced folder.
+  - **Location:** never inside the workspace or a synced folder. The copies hold the files as they were, unmasked, so they count as sensitive files (section 15), also when the user pins the folder. The user can delete the cache at any time: Undo then says that the copy is gone.
 
 ## 14. Focus and context
 - **Pinning:**
@@ -500,6 +502,7 @@ Paste a link into the chat and AutomCode reads it: a web page, a Markdown or tex
   - `.env*`, except names that end in `.example`, `.sample`, `.template` or `.dist`.
   - `*.pem`, `*.key`, `*.pfx`, `*.p12`, `*.kdbx`, `*.keystore`, `*.jks`, and `id_rsa*`, `id_ed25519*`, `id_ecdsa*`, `id_dsa*`.
   - `credentials`, `credentials*.json`, `secret.*`, `secrets.*`, `.npmrc`, `.netrc`, `.pgpass`, `.git-credentials`, `.pypirc`, `.my.cnf`, `.dockercfg`, `.aws/credentials` and `.aws/config`.
+  - AutomCode's own copies for Undo, `.automcode/cache/checkpoints/` (section 13).
 - **The name Windows opens (Phase 5):** a name also counts without a trailing dot or space and without a `:stream`, so `key.pem.` and `.env::$DATA` are sensitive. Reads, edits, deletes and a search in one named file check the real name on disk too, so an 8.3 short name or a link gets the same card. The walker for listings and searches never follows links, and `readdir` gives long names.
 - **Reading a sensitive file:** a card asks "Share .env with the model?" with "Share" and "Skip". Values that look like secrets are masked either way. "Skip" tells the model that you chose not to share the file.
 - **Writing, deleting or naming one:** edits and deletes of sensitive files always get a card, even in Auto, and a command that names one is never safe (section 12).
@@ -516,15 +519,35 @@ Paste a link into the chat and AutomCode reads it: a web page, a Markdown or tex
 - **Visibility:** the tool row shows "2 secrets masked". Transcripts and the output files of Diag scripts are always masked, with no exception. The card and the row of a script show its text as it is, because the user approves exactly what runs.
 - **False positives** are accepted: masking too much is safer than masking too little.
 
-## 16. Transcripts and handoff
+## 16. AutomCode's folder, transcripts and handoff
+**One folder for everything** (`home.ts`): `%LOCALAPPDATA%\.automcode`, and `~/.local/share/.automcode` on macOS and Linux.
+```text
+.automcode/
+├─ skills/                    for all projects
+│  ├─ <mode>/SKILL.md         the instructions of ask, plan, build and diag (section 22)
+│  ├─ <skill>/SKILL.md        the default skills and the user's own
+│  └─ .defaults.json          hashes of the default files as AutomCode wrote them
+├─ projects/
+│  └─ <name>-<id>/            one per project: the name of its folder, and 6 hex digits from its path
+│     ├─ transcripts/
+│     └─ handoff/
+└─ cache/                     can be deleted at any time
+   ├─ scripts/<chat id>/      Diag's scripts and their output, 7 days (section 11)
+   └─ checkpoints/<chat id>/  the copies for Undo, 20 chats or 14 days (section 13)
+```
+- **Where something new goes:** into `cache/<kind>` when it can be deleted at any time, into `projects/<project>/<kind>` when it belongs to a project, and else into a folder of its own next to `skills`.
+- **Projects** with the same name don't share a folder, because of the digits. A project that is moved starts a new one. A window without a folder uses `projects/no-project`.
+- **Nothing is written into a project,** trusted or not, except what the user asks for. Outside Windows, new folders are open to the user only.
+- **Not in there:** settings and API keys, which VS Code keeps, and the log in the output channel.
+- **From before:** up to 0.7.0 transcripts were in `.automcode/` of the project, checkpoints in VS Code's storage and scripts in the temp folder. AutomCode leaves the first alone and cleans up the other two on activation by the same rules as the cache.
+
+**Transcripts and handoff documents**
 - **When:** a chat's first message starts its transcript. Slash commands don't count, so an empty chat has none.
 - **Location** (`transcript/location.ts`), first match wins, fixed for the chat at its first message:
   1. `automcode.transcripts.folder`, if set: an absolute path, or one that starts with `~`. It is machine-scoped, so a workspace can't send transcripts elsewhere.
-  2. `.automcode/` in the workspace folder that holds the first pin inside the workspace.
-  3. `.automcode/` in the first workspace folder.
-  4. VS Code's global storage for AutomCode, when no folder is open or the workspace isn't trusted. AutomCode writes no files into an untrusted workspace.
+  2. The folder of the project in AutomCode's own. The project is the workspace folder that holds the first pin inside the workspace, else the first workspace folder.
 
-  If the folder can't be written, the transcript goes to global storage and the log says so. `.automcode/` is never created in a pinned folder outside the workspace.
+  If the folder from the settings can't be written, the transcript goes to the second place and the log says so.
 - **Names** (`transcript/slug.ts`):
   - Transcripts: `transcripts/YYYY-MM-DD_HHmm_<slug>.md`, in local time.
   - Handoff documents: `handoff/YYYY-MM-DD_HHmm_<slug>-handoff.md`, under the same folder as the transcript.
@@ -588,7 +611,6 @@ Paste a link into the chat and AutomCode reads it: a web page, a Markdown or tex
   ```
   - **Replies** name their model when their mode has its own (`### 14:31 · AutomCode · big-planner:32b on gpu`), and say when they were stopped or failed. Thinking is left out, and a code block cut off mid-reply is closed.
   - **Change statuses:** Applied, Applied in Auto, Undone, Rejected (turned down after the diff was shown), Kept (a delete turned down).
-- **Out of git:** when AutomCode creates `.automcode/` in a workspace or focus folder, it writes `.automcode/.gitignore` with `*`, so git ignores the folder without a card and without touching the project's own `.gitignore`. To commit the records, delete that file. (Before 0.6.0 a card offered to add the line to the top `.gitignore`.)
 - **Handoff** (`transcript/handoff.ts`; the Handoff button, `/handoff` or "AutomCode: Create Handoff"):
   - **Built in code from the record:** the goal (the first request, quoted), the approved plan, the focus and the key files (changed and read), what was done (the Changes table and the commands that ran), the decisions, the open points (the steps of a plan that wasn't built, a request without a complete answer, rejected, kept and undone changes, errors) and numbered next steps. It links the transcript with a relative path.
   - **The one LLM call** writes the "Architecture and approach" paragraph: 3 to 6 sentences, from the conversation only. Its input is masked and fills at most half the context, and never more than 60,000 characters; when longer, it keeps the start and the latest part. It uses the summary model (section 14), has no tools, and shows a progress notice that can be cancelled.
@@ -621,13 +643,13 @@ Paste a link into the chat and AutomCode reads it: a web page, a Markdown or tex
 | `auto.safeCommands` | see section 12 | Prefix allowlist |
 | `auto.deniedCommands` | see section 12 | Always ask; wins over the allowlist |
 | `exec.shell` | `powershell` | `powershell` or `pwsh` |
-| `transcripts.folder` | `""` | A fixed folder for transcripts and handoff documents: an absolute path, or one that starts with `~`. Empty = `.automcode/` in the workspace (section 16) |
+| `transcripts.folder` | `""` | A fixed folder for transcripts and handoff documents: an absolute path, or one that starts with `~`. Empty = AutomCode's own folder (section 16) |
 | `agent.maxIterations` | `25` | Model calls per user turn |
-| `skills.folder` | `""` | Optional: a folder with skills of the user's own, one folder per skill, next to the built-in ones: an absolute path, or one that starts with `~` (section 22) |
+| `skills.folder` | `""` | A second folder with skills, one folder per skill, next to AutomCode's own: an absolute path, or one that starts with `~` (section 22) |
 
 **Machine scope:** `servers`, `server.url`, `server.apiStyle`, `hiddenModels`, `network.allowedHosts`, `auto.scope`, `auto.safeCommands`, `auto.deniedCommands`, `exec.shell`, `transcripts.folder` and `skills.folder` are declared with `"scope": "machine"`, so only user settings count. A workspace's `.vscode/settings.json` can't point AutomCode at another server, widen the allowlist, make more commands run by themselves, send the transcripts elsewhere or bring its own skills. `model` and `models` may differ per workspace, but they can only choose among the servers in the user settings.
 
-**Untrusted workspaces:** AutomCode chats, but the tools stay off until you trust the workspace. When no folder is open, they are off too, except in Diag, which can still examine this PC (section 11). In both cases the transcripts go to VS Code's storage, not into the workspace (section 16).
+**Untrusted workspaces:** AutomCode chats, but the tools stay off until you trust the workspace. When no folder is open, they are off too, except in Diag, which can still examine this PC (section 11).
 
 **Commands:**
 - AutomCode: Open Chat
@@ -664,9 +686,9 @@ Paste a link into the chat and AutomCode reads it: a web page, a Markdown or tex
   - Every code block has a Copy button; copying goes through the host's clipboard API.
   - Links render as text buttons. Opening one goes through the host, and external URLs need confirmation.
 - **Messages** are typed in `src/ui/protocol.ts`, which both sides import:
-  - **Webview to host:** `ready`, `send {text, mode}`, `stop`, `retry {mode}`, `newChat`, `decide {id, choice, text?}`, `undo {id}`, `openDiff {id}`, `openFile {path}`, `setAuto`, `listSkills`, `chooseSkillsFolder`, `openInstructions {name}`, `pickFiles`, `unpin {path}`, `showFocus`, `drop {uris, paths}`, `selectModel`, `findServer`, `addServer`, `setApiKey`, `openSettings`, `copy {text}`, `openLink {url}`, `openTranscript`, `createHandoff`, `compact`.
-  - **Host to webview:** `snapshot`, `status` (with each mode's server and model), `appearance`, `itemAdd`, `itemUpdate`, `itemDelta`, `itemRemove`, `busy`, `cleared`, `pins`, `auto`, `skills` (the state of the user's folder, and the skills with their descriptions), `mode`, `toolsNotes` (one note per mode), `context` (the context line: tokens used, size, estimated or counted, AUTOMCODE.md, the server's notes, whether there is something to compact; missing until the first reply) and `records` (whether this chat's transcript and an earlier one exist).
-  - **Thread items:** user and assistant messages, tool rows (with the card they wait for), plan and pause cards, and notice lines, which can hold more text (the summary of a compaction), the list of `/skills` with a button per mode and skill, and a button that chooses another skills folder.
+  - **Webview to host:** `ready`, `send {text, mode}`, `stop`, `retry {mode}`, `newChat`, `decide {id, choice, text?}`, `undo {id}`, `openDiff {id}`, `openFile {path}`, `setAuto`, `listSkills`, `openSkillsFolder`, `openInstructions {name}`, `pickFiles`, `unpin {path}`, `showFocus`, `drop {uris, paths}`, `selectModel`, `findServer`, `addServer`, `setApiKey`, `openSettings`, `copy {text}`, `openLink {url}`, `openTranscript`, `createHandoff`, `compact`.
+  - **Host to webview:** `snapshot`, `status` (with each mode's server and model), `appearance`, `itemAdd`, `itemUpdate`, `itemDelta`, `itemRemove`, `busy`, `cleared`, `pins`, `auto`, `skills` (their names and descriptions), `mode`, `toolsNotes` (one note per mode), `context` (the context line: tokens used, size, estimated or counted, AUTOMCODE.md, the server's notes, whether there is something to compact; missing until the first reply) and `records` (whether this chat's transcript and an earlier one exist).
+  - **Thread items:** user and assistant messages, tool rows (with the card they wait for), plan and pause cards, and notice lines, which can hold more text (the summary of a compaction), the list of `/skills` with a button per mode and skill, and a button that opens the skills folder.
 - **Decisions are checked on the host:** `decide` must name an open card and one of the choices that card offers (`CHOICES` in `protocol.ts`). Anything else is ignored, and Stop answers every open card with "stop". `openFile` only opens a path that a tool row or a pin shows, and `openInstructions` takes a name, never a path: only a mode or a skill that is there opens. `drop` must be two arrays of strings, at most 200 entries in all, and pins only paths inside the workspace (section 14).
 
 ## 19. Design system
@@ -878,10 +900,10 @@ body.vscode-high-contrast-light[data-look] {
 - **Slash menu:** typing `/` into the empty composer opens a list above the composer card, in three groups. Typing on filters all of them.
   - **Modes:** `/ask`, `/plan`, `/build` and `/diag`, with the text of the footer buttons' tooltips.
   - **Commands:** `/compact`, `/handoff`, `/new`, `/skills` and `/undo`, each with an icon and a hint.
-  - **Skills:** each skill with its description. While the user has no skills folder, the last row is "Choose a skills folder…".
+  - **Skills:** each skill with its description.
   - The hints end in "…" in a narrow sidebar. A long list scrolls, and the row the keyboard chose stays in view; a mouse that only rests on the list chooses nothing.
   - It is a listbox with labelled groups, and the text field points to it with `aria-controls` and `aria-activedescendant`.
-- **Notices with more text:** a compaction has a "Show the summary" toggle that opens the summary as Markdown, with a line on its left. `/skills` lists the modes, the user's skills and the built-in ones under their headings; each name is a button that opens its text. What was skipped in the user's folder stands below. Without a usable skill of the user's own it offers a folder.
+- **Notices with more text:** a compaction has a "Show the summary" toggle that opens the summary as Markdown, with a line on its left. `/skills` lists the modes and the skills under their headings; each name is a button that opens its `SKILL.md`. Below stand the folder they are in and what was skipped in it, with the reason, and a button that opens the folder. The command behind it (`revealFileInOS`) shows the folder around a path, so it gets `ask` in the skills folder: a new skill belongs next to it, not one level higher.
 - **Reply meta:** a reply from a mode's own model (`automcode.models`) names the model and server in its meta line, e.g. `big-coder:30b · gpu`.
 - **Tool rows:** a chevron (only when there are details), the tool's icon, the title and a quiet meta, with row actions on the right (Open file, Open diff, Undo).
   - Running: the icon pulses in the accent colour; a running command also says "running…".
@@ -1009,7 +1031,6 @@ Drop overlay over the chat
   - Records (Phase 4):
     - Names: the slug (umlauts, accents, the length limits, the fallback, a masked secret), the time stamp, and file collisions, also when two writers claim a name at once.
     - Places: the order of section 16, and `~` in `automcode.transcripts.folder`.
-    - A new `.automcode/` folder gets its own `.gitignore`, and one that exists stays as it is.
     - Writing: the atomic write, the debounce, `flush()` and a name that can't be claimed.
     - The transcript: header, tool lines, notices, the changes table, errors, masking, thinking left out, open code fences closed, an undone checkpoint.
     - The handoff: an unbuilt plan, an open request, the placeholder, and the paragraph from the model.
@@ -1038,12 +1059,12 @@ Drop overlay over the chat
   - Context size and temperature per server.
 - **Session tests (Phase 4):**
   - The first message creates the transcript, with a secret masked. New chat starts the next one, and until then Transcript opens the last one.
-  - The places: an untrusted workspace writes to storage, the folder setting moves the files, and the pin's workspace folder comes before the first one.
+  - The places: the project of the first pin comes before the first one, the folder setting moves the files, and a folder that can't be written to falls back.
+  - A chat with an edit, Undo, a skill and a handoff leaves nothing in the project, trusted or not.
   - Changes with their decisions and checkpoints in the transcript's table.
   - `/compact`, `/compact` with nothing older to summarise, automatic compaction at 85 %, and the summary model from `automcode.models.summary` on a second server.
   - The context line: counted from what the server reports, in Ollama and OpenAI style, with the server's context size unless the entry sets one, and gone in a new chat.
   - The handoff: with the model's paragraph, with the placeholder once the server is gone, and refused for an empty chat.
-  - The transcripts folder keeps itself out of git, and the project's own `.gitignore` stays as it is.
   - Use as Context: a new chat with the file pinned, and the workspace pinned first when nothing was.
 - **Session tests (Phase 5):**
   - Server off: a message says where AutomCode looked; Retry finds a server started afterwards. With a configured server, its own problem comes first.
@@ -1053,13 +1074,15 @@ Drop overlay over the chat
 - **Session tests (0.6.0 and later):**
   - Modes chosen with `/`: the text behind the name goes out in that mode and with its model, nothing of the mode before is left in the request, and the name alone needs no server.
   - Skills without rights: a `SKILL.md` that asks for tools, a mode or Auto changes nothing but the text of the message.
-  - Built-in skills: used without a folder, replaced by the user's skill of the same name, and named when that one can't be used.
+  - Default skills: used without a setting, replaced by one of the same name in the second folder, and named when that one can't be used.
+  - A mode's file: what the user writes in it reaches the model from the next message on and gives no tool and no approval, a deleted one is the original again, and a broken one keeps the original and says so once per chat.
+  - AutomCode's own folder: Auto asks before a change in it, and Undo says so when the cache was deleted.
   - Skills called with `/name`: used only in the message that names them, also without further text, and without an extra request. Any other text with a `/` stays an ordinary message, a skipped skill is named with its reason, and `read_skill` reaches only what was called.
-  - `/skills` without a server, without a folder and with a folder that is missing, and what opens behind each name.
+  - `/skills` without a server and with a second folder that is missing or empty, and the file behind each name.
   - Two things at once: New chat during a reply, with an open card or during a compaction; Stop while a server is searched for; two messages sent together; quick model changes; a double click on Undo.
   - What is learned about a model is learned again after a search, for a server that comes back and in a new chat.
 - **Tests with a stand-in for VS Code** (`test/fake/vscode.ts`, which replaces the `vscode` module in the test build):
-  - The extension (`extension.test.ts`): activation registers every command, the chat page gets the state, a settings change searches again or only chooses the models anew, the picker for pins, the dialog for the skills folder, and the texts that `/skills` opens.
+  - The extension (`extension.test.ts`): activation registers every command, the chat page gets the state, a settings change searches again or only chooses the models anew, the picker for pins, the default files after the start, and the files and the folder that `/skills` opens. It works in a folder of its own, never in the user's.
   - The server commands (`serverCommands.test.ts`): Add LLM Server up to its last step and left before it, Add Anyway, a refused key, Set API Key, the model picker, and which settings file a choice is written to. From 0.7.0 also Assign Models to Modes, hiding a model, and removing a server, with the question for a replacement.
   - The settings (`settings.test.ts`): a fresh install reads the defaults of `package.json`, and values out of range never reach the session.
 - **Tools** (`tools.test.ts`): one call at a time, without a session: a file that changed while its card was open, Stop before a write, Undo of a delete, what a search leaves out, and a secret in the live output of a command.
@@ -1082,7 +1105,7 @@ Drop overlay over the chat
   - The tests run against it, and so does the F5 window with "Run AutomCode (mock server)".
 - **Contrast:** `scripts/contrast.mjs` checks every token pair against the targets in section 19.1.
 - **Network scan:** `scripts/check-network.mjs` fails if any file in `src/` or `webview/` other than `net/guard.ts` opens a connection, or any other than `exec/run.ts` starts a process.
-- **Documents:** `manifest.test.ts` compares the design tokens in section 19.1 with `tokens.css`. `docs.test.ts` loads every built-in skill, checks that they get into the `.vsix`, compares the one the README shows with its file, and checks that every setting, command, snippet and link in the README and the guide exists and works.
+- **Documents:** `manifest.test.ts` compares the design tokens in section 19.1 with `tokens.css`. `home.test.ts` checks the layout of section 16, how the default files are written, renewed, kept and restored, and that a mode's file holds word for word what is sent. `docs.test.ts` loads every default skill, checks that they get into the `.vsix`, compares the one the README shows with its file, and checks that every setting, command, snippet and link in the README and the guide exists and works.
 - **F5:** `.vscode/launch.json` has three configurations, and all of them disable other extensions in the test window:
   - "Run AutomCode (mock server)" starts the esbuild watch and the mock LLM first.
   - "Run AutomCode (two mock servers)" also starts a second mock on port 1234 (OpenAI style, models `big-coder:30b` and `mock-planner:14b`), so discovery finds two servers.
@@ -1366,7 +1389,6 @@ Decided by the user: one place for commands and skills, as in Claude. The `@` bu
 - **The state shows where it changes:** in the menu's first skill row and in the notice of `/skills on` and `/skills off`. `/skills` lists the folder, the skills, and what was skipped with the reason.
 - **A skill named like a command is skipped,** because the command would win. A message that calls a skipped skill goes to the model without it, and the chat says why.
 - **The folder is read again** each time the menu opens and for each message that can use skills, so a new or changed skill needs no reload. When two looks overlap, the later one counts.
-- **The folder dialog** is a hook of the session (`chooseSkillsFolder`), because the session knows nothing of VS Code. Choosing a folder shows what it holds and turns nothing on.
 
 ### Diag on this PC (0.7.0)
 Decided by the user: the extension runs Diag's checks on this PC, a script that only reads may run by itself in Auto, and other computers stay out of reach. Before, the model could only hand its script to the user, and without an open folder it had no tools. Section 11 describes the way of a script, section 12 the check.
@@ -1374,7 +1396,7 @@ Decided by the user: the extension runs Diag's checks on this PC, a script that 
 - **The text of a script doesn't show everything it can reach.** A process as JSON lists its environment variables, for example. So a script that nobody approved gets only the variables of Windows itself, instead of one more rule for the check.
 - **The card shows what runs,** unmasked and never shortened. The output is masked.
 - **A syntax error isn't a question for the user.** PowerShell wouldn't run the script either, so the model gets the message and writes it again.
-- **A folder in the temp folder,** not in the workspace: Diag also works without a workspace, and never writes into it.
+- **A folder outside the workspace** for the scripts: Diag also works without a workspace, and never writes into it. (In 0.7.0 it was in the temp folder.)
 
 ### Models and servers without `settings.json` (0.7.0)
 - **Assign Models to Modes** writes `automcode.model` and `automcode.models` where they count: into the workspace settings when these have a value of their own, else into the user settings. "Use the default" removes the entry instead of leaving an empty text.
@@ -1400,16 +1422,23 @@ The first results are from `google/gemma-4-e4b` (4-bit, 8,192 tokens of context)
 - **A card can still come up in Auto** when a script uses something that isn't on the list, even if it only reads. That was the one run of seven that didn't work.
 
 ### Modes and skills in one menu (Unreleased)
-Decided by the user: modes and skills in one `/` menu, built in, readable, without a switch, and skills as modular as in Claude Code.
-- **A mode is code, a skill is text.** What the model may do comes from `toolsFor(mode)` in `src/agent/tools.ts` and from the cards. From a `SKILL.md` only `name`, `description`, `compatibility` and the body are read, so a field such as `allowed-tools` does nothing. A `/` counts only in what the user sends, never in a skill or a reply.
+Decided by the user: modes and skills in one `/` menu, there from the start, readable, without a switch, and skills as modular as in Claude Code.
+- **Rights are code, instructions are text.** What the model may do comes from `toolsFor(mode)` in `src/agent/tools.ts` and from the cards. From a `SKILL.md` only `name`, `description`, `compatibility` and the body are read, so a field such as `allowed-tools` does nothing, in a mode's file either. A `/` counts only in what the user sends, never in a skill or a reply.
 - **A mode's text stays in the system prompt.** `/diag …` sends the text behind the name, and the message keeps no trace of the prefix. In the history, "never change anything" would still hold after a switch to Build.
 - **The button and `/name` are one switch.** The session answers `/plan` with the `mode` event that "Build this plan" uses too, so the footer, the header and the model of the mode follow.
 - **Only `/name` uses a skill.** The AI step, its extra request and the switch are gone. The catalog in the system prompt and `read_skill` hold the skills this chat called.
-- **A new skill needs no code.** It is a folder with a `SKILL.md`, and more files if it needs them. The menu, `/skills`, `/name` and `read_skill` find it, and the tests check every built-in one.
-- **A new source is one entry** in `skillSources()` in `src/skills/library.ts`: a folder, a heading and whether it opens read-only. Today there are two, the user's folder and the built-in skills, and the first one wins a name. The workspace is no source on purpose: a project must not bring its own instructions.
-- **Names are reserved.** A skill can't have the name of a mode or a command. If the user's skill of a name can't be used, the built-in one steps in and the chat says so.
-- **Built-in skills are `examples/skills`:** one file for the README, the tests and the `.vsix`, no copy. Whatever is added there ships.
-- **`/skills` shows what the model is told.** `modeDocument` in `src/agent/prompts.ts` builds a mode's text with the functions that build the prompt, so it can't get out of date. Modes and built-in skills open read-only, because the first are generated and an update replaces the second.
+- **A new skill needs no code.** It is a folder with a `SKILL.md`, and more files if it needs them. The menu, `/skills`, `/name` and `read_skill` find it, and the tests check every default one.
+- **A new source is one entry** in `skillSources()` in `src/skills/library.ts`. Today there are two, the folder from the settings and AutomCode's own, and the first one wins a name. The workspace is no source on purpose: a project must not bring its own instructions.
+- **Names are reserved.** A skill can't have the name of a mode or a command. If a skill in the second folder can't be used, the one of that name in AutomCode's own steps in and the chat says so.
+- **Default skills are `examples/skills`:** one file for the README, the tests and the `.vsix`. Whatever is added there ships, and AutomCode copies it into the user's folder.
+
+### One folder, with the modes and default skills in it (Unreleased)
+Decided by the user: everything AutomCode writes is in one place, `%LOCALAPPDATA%\.automcode`, in a structure that also fits later additions, with a cache that can be deleted from time to time. Section 16 has the layout.
+- **The modes are files there too.** `modeFile` in `src/agent/prompts.ts` writes a mode as a `SKILL.md` with two texts, one with tools and one without, and `readMode` in `src/skills/skills.ts` reads it at the start of each turn. The text goes to the model word for word, masked and capped like a skill. A comment in the file says what it can't change.
+- **Nothing in a mode's file is a right.** Its text stands where AutomCode's own stood, at the start of the system prompt. The tools, the cards and Auto don't look at it.
+- **Defaults are copied, not read from the extension,** so one folder shows everything and each file can be changed. `src/skills/defaults.ts` compares hashes: a file that is still as AutomCode wrote it is renewed by an update, one the user changed stays, and a missing one is written again. The last point means that a default skill can't be removed for good, only emptied of what the user doesn't want.
+- **A mode always works.** With a missing or broken file the text in the code counts, and for a broken one the chat says so.
+- **No dialog for a folder any more:** there is always one, and `/skills` opens it. `automcode.skills.folder` stays for a second one, such as a shared repository.
 
 ## 23. Risks and open points
 - **One real model has been tried** (0.7.0, `google/gemma-4-e4b` in LM Studio, over its OpenAI-compatible API). Ollama's and Anthropic's API styles, larger models and long chats have been tested against the mock server only. `npm run smoke` tries any model on your own server.
@@ -1428,8 +1457,8 @@ Decided by the user: modes and skills in one `/` menu, built in, readable, witho
 - **`npm run …` as a safe command** is only as safe as the project's scripts.
 - **Token counts are estimates until the server counts.** Four characters per token is rough, for code and for languages other than English. The first counted reply calibrates the estimate for its model, within a third and three times. A server that sends no counts stays on the estimate, so automatic compaction may start earlier or later than at 85 %.
 - **A summary can lose details.** What a compaction's summary leaves out is gone for the model, though not from the chat or the transcript. Automatic compaction doesn't ask first; its notice says that it happened and holds the summary.
-- **A git repository in the home folder** (dotfiles, for example) makes every project below it look like part of a repository. That is why `.automcode/` carries its own `.gitignore` instead of changing another one.
-- **Transcripts hold the project's code and command output.** Masking catches the patterns in section 15, not every secret. A transcript should be read before it is shared, and `.automcode/` belongs out of git, which its own `.gitignore` takes care of.
+- **Transcripts hold the project's code and command output.** Masking catches the patterns in section 15, not every secret. A transcript should be read before it is shared.
+- **A mode's file can make a mode worse.** A user who drops the rules about tools gets a model that uses them badly, and a changed file doesn't get the improvements of an update. Deleting it brings the current original back.
 - **Open:** publish to the VS Code Marketplace or Open VSX later, or ship only a local `.vsix`. The local `.vsix` is the default; `npm run package` builds it.
 - **Pages and descriptions can try to steer the model.** Their text is labelled as data in the system prompt and in tool results, but a model can still be influenced by text it reads. Read pages and descriptions from sources you trust, and keep Auto off for that chat if you don't.
 - **Hosts are classified by name.** The guard looks at the host name, not at the address it resolves to, so a public-looking name that resolves to a LAN address counts as public. This applies to every connection AutomCode makes, and it was true before links were added.

@@ -1,12 +1,21 @@
 import { IS_WINDOWS } from '../context/paths';
+import { MODE_HINT } from '../shared/slash';
 import { Mode, MODE_LABEL, ToolName } from '../ui/protocol';
 import { toolsFor } from './tools';
 import { textToolPrompt } from './toolText';
 
 export type ToolFormat = 'native' | 'text' | 'none';
 
+/** What the model is told in a mode: with tools, and when it can't use any. */
+export interface ModeText {
+  tools: string;
+  none: string;
+}
+
 export interface PromptContext {
   mode: Mode;
+  /** the mode's text from the user's skills folder; missing: the one AutomCode comes with */
+  text?: ModeText;
   format: ToolFormat;
   tools: readonly ToolName[];
   /** trees of the pinned folders, contents of pinned files, or the project tree */
@@ -86,17 +95,56 @@ const MODE_LINES: Record<Mode, { tools: string; none: string }> = {
   },
 };
 
+/** The instructions AutomCode comes with. */
+export function defaultModeText(mode: Mode): ModeText {
+  const tools = [BASE, WITH_TOOLS.join('\n')];
+  const none = [BASE];
+  if (mode === 'build') tools.push(CHANGE_RULES.join('\n'));
+  if (mode === 'diag') {
+    tools.push([...DIAG_RULES, ...DIAG_REPORT].join('\n'));
+    none.push([...DIAG_BY_HAND, ...DIAG_REPORT].join('\n'));
+  }
+  tools.push(MODE_LINES[mode].tools);
+  none.push(MODE_LINES[mode].none);
+  return { tools: tools.join('\n\n'), none: none.join('\n\n') };
+}
+
+/**
+ * The same as a SKILL.md for the skills folder, where the user can read and change it. What a mode may do
+ * isn't in there on purpose: that is toolsFor() and the cards, and a comment in the file says so.
+ */
+export function modeFile(mode: Mode): string {
+  const label = MODE_LABEL[mode];
+  const text = defaultModeText(mode);
+  return `---
+name: ${mode}
+description: ${MODE_HINT[mode]}
+# The instructions of AutomCode's ${label} mode. The model gets the text under "With tools" with every message
+# in ${label}, or the one under "Without tools" when it can't use tools. You can change both.
+# What ${label} may do is set in AutomCode itself, and no text in here changes it: it has the tools
+# ${toolsFor(mode).join(', ')},
+# and asks for your OK as usual.
+# An update of AutomCode renews this file unless you changed it. Delete it to get the original back.
+---
+
+# With tools
+
+${text.tools}
+
+# Without tools
+
+${text.none}
+`;
+}
+
 export function systemPrompt(ctx: PromptContext): string {
-  const parts = [BASE];
+  const text = ctx.text ?? defaultModeText(ctx.mode);
+  const parts: string[] = [];
   if (ctx.format === 'none') {
+    parts.push(text.none);
     if (ctx.toolsOff) parts.push(ctx.toolsOff);
-    if (ctx.mode === 'diag') parts.push([...DIAG_BY_HAND, ...DIAG_REPORT].join('\n'));
-    parts.push(MODE_LINES[ctx.mode].none);
   } else {
-    parts.push(WITH_TOOLS.join('\n'));
-    if (ctx.mode === 'build') parts.push(CHANGE_RULES.join('\n'));
-    if (ctx.mode === 'diag') parts.push([...DIAG_RULES, ...DIAG_REPORT].join('\n'));
-    parts.push(MODE_LINES[ctx.mode].tools);
+    parts.push(text.tools);
     if (ctx.format === 'text') parts.push(textToolPrompt(ctx.tools));
   }
   if (ctx.host) parts.push(ctx.host);
@@ -105,39 +153,6 @@ export function systemPrompt(ctx: PromptContext): string {
   if (ctx.focus) parts.push(ctx.focus);
   if (ctx.memory) parts.push(`Project notes (AUTOMCODE.md):\n${ctx.memory}`);
   return parts.join('\n\n');
-}
-
-/** The tools of a mode while no skill was called; read_skill comes with the first call. */
-const withoutSkills = (mode: Mode): ToolName[] => toolsFor(mode).filter((n) => n !== 'read_skill');
-
-// four backticks: the instructions hold a code block themselves
-const asWritten = (text: string): string => `\`\`\`\`text\n${text}\n\`\`\`\``;
-
-/**
- * What the model is told in a mode, as a Markdown document for people. Its blocks come from the same
- * functions as the prompt itself, so they are always what is sent.
- */
-export function modeDocument(mode: Mode): string {
-  const tools = withoutSkills(mode);
-  const reminders = [...(mode === 'build' || mode === 'diag' ? [NUDGE] : []), ...(mode === 'build' ? [APPLY_NUDGE] : [])];
-  const parts = [
-    `# /${mode}: the instructions of ${MODE_LABEL[mode]}`,
-    'AutomCode sends the text below as the system prompt with every request in this mode. It is not part of the chat, so it ends when you switch to another mode.',
-    `**What the model can do is set in AutomCode's code, not by this text.** In ${MODE_LABEL[mode]} it has these tools and no others: ${tools.map((n) => `\`${n}\``).join(', ')}, and \`read_skill\` once you called a skill. Cards ask for your OK as usual.`,
-    'Behind it, AutomCode adds what belongs to your chat: the system and shell of this PC, the skills you called, the links that were read, the pinned files and folders, and `AUTOMCODE.md`.',
-    '## With tools',
-    asWritten(systemPrompt({ mode, format: 'native', tools })),
-    '## For a model without native tool calls',
-    'Such a model gets this text as well, right behind the one above:',
-    asWritten(textToolPrompt(tools)),
-    '## Without tools',
-    "When tools can't be used, for example in a workspace you haven't trusted, the model gets this text instead, with one more line that says why:",
-    asWritten(systemPrompt({ mode, format: 'none', tools: [] })),
-  ];
-  if (reminders.length > 0) {
-    parts.push('## Reminders', 'When a reply only announces the work or only shows it, AutomCode can answer once by itself with:', reminders.map(asWritten).join('\n\n'));
-  }
-  return `${parts.join('\n\n')}\n`;
 }
 
 /** One nudge when a Build or Diag reply only announces work ("I'll now update…") instead of calling a tool. */

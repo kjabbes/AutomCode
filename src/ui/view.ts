@@ -24,6 +24,7 @@ export interface ViewActions {
   createHandoff(): Promise<void>;
   /** the instructions of a mode or a skill, by its name */
   openInstructions(name: string): Promise<void>;
+  openSkillsFolder(): Promise<void>;
 }
 
 function asMode(value: unknown): Mode {
@@ -91,7 +92,7 @@ export class ChatView implements vscode.WebviewViewProvider {
           busy: this.session.busy,
           pins: this.session.pinList,
           auto: this.session.auto,
-          skills: this.session.skillsInfo,
+          skills: this.session.skillList,
           toolsNotes: this.session.toolsNotes(),
           context: this.session.context,
           records: this.session.records,
@@ -152,8 +153,8 @@ export class ChatView implements vscode.WebviewViewProvider {
       case 'listSkills':
         void this.session.listSkills();
         break;
-      case 'chooseSkillsFolder':
-        void this.session.chooseSkillsFolder();
+      case 'openSkillsFolder':
+        void this.actions.openSkillsFolder();
         break;
       case 'openInstructions':
         if (str(m.name)) void this.actions.openInstructions(m.name);

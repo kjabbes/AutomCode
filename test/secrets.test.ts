@@ -11,6 +11,13 @@ test('files that typically hold secrets are recognized', () => {
   }
 });
 
+test('the copies for Undo count as secret files: they hold whole files, unmasked', () => {
+  for (const name of ['C:\\Users\\me\\AppData\\Local\\.automcode\\cache\\checkpoints\\chat\\1.json', '/home/me/.local/share/.automcode/cache/checkpoints/chat/1.json', '.automcode/cache/checkpoints/chat/1.json']) {
+    assert.equal(isSensitiveFile(name), true, name);
+  }
+  for (const name of ['.automcode/skills/ask/SKILL.md', '.automcode/cache/scripts/chat/01-disk.output.txt', 'src/cache/checkpoints/1.json']) assert.equal(isSensitiveFile(name), false, name);
+});
+
 test('names Windows opens as a secret file count as that file', () => {
   // "key.pem." and "key.pem " open key.pem; "key.pem::$DATA" is its content stream
   for (const name of ['key.pem.', 'credentials.json ', '.env. .', 'C:\\proj\\id_rsa.', 'x.pem::$DATA', '.env::$DATA', '.npmrc:stream', 'secrets.yaml. ::$DATA']) {

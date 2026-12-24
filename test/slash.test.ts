@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { callIn, commandIn, isCommandName, modeIn, rowToSelect, slashRows } from '../src/shared/slash';
-import type { SkillsInfo } from '../src/ui/protocol';
+import type { SkillEntry } from '../src/ui/protocol';
 
 const NAMES = ['disk-check', 'git-review', 'win-updates', 'windows-service-check'];
-const skills = (over: Partial<SkillsInfo> = {}): SkillsInfo => ({ folder: 'read', list: NAMES.map((name) => ({ name, description: `What ${name} does.` })), ...over });
-const labels = (field: string, info = skills()): string[] => slashRows(field, info).map((r) => r.label);
+const skills: SkillEntry[] = NAMES.map((name) => ({ name, description: `What ${name} does.` }));
+const labels = (field: string): string[] => slashRows(field, skills).map((r) => r.label);
 
 test('a command is the whole message', () => {
   assert.deepEqual(commandIn('/compact'), { name: 'compact' });
@@ -37,7 +37,7 @@ test('a mode is chosen by its name, and the text behind it goes along', () => {
 });
 
 test('"/" opens three groups: the modes, the commands and every skill', () => {
-  const rows = slashRows('/', skills());
+  const rows = slashRows('/', skills);
   assert.deepEqual(rows.map((r) => [r.group, r.label]), [
     ['Modes', '/ask'],
     ['Modes', '/plan'],
@@ -76,19 +76,9 @@ test('no row switches skills on or off', () => {
   assert.deepEqual(labels('/skills '), []);
 });
 
-test('without a folder of your own the menu offers one, below the built-in skills', () => {
-  const builtIn = skills({ folder: 'unset', list: [{ name: 'windows-service-check', description: 'Built in.' }] });
-  assert.deepEqual(labels('/', builtIn).slice(-2), ['/windows-service-check', 'Choose a skills folder…']);
-  assert.equal(slashRows('/', builtIn).at(-1)?.act, 'folder');
-  assert.deepEqual(labels('/skills', builtIn), ['/skills', 'Choose a skills folder…']);
-  assert.deepEqual(labels('/win', builtIn), ['/windows-service-check']);
-  // a folder that is gone or empty: /skills says what is wrong
-  for (const folder of ['missing', 'unreadable', 'read'] as const) assert.equal(labels('/', skills({ folder, list: [] })).at(-1), '/undo', folder);
-});
-
 test('the row typed in full is selected, else the one before, else the first', () => {
   const at = (field: string, before?: string): string => {
-    const rows = slashRows(field, skills());
+    const rows = slashRows(field, skills);
     return rows[rowToSelect(rows, field, before)].label;
   };
   assert.equal(at('/'), '/ask');

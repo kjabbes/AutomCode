@@ -6,6 +6,7 @@ import { folderLabel, samePath } from './context/paths';
 import { walk } from './context/tree';
 import { pruneChatFolders } from './diag/folder';
 import { pruneCheckpoints } from './edits/checkpoints';
+import { cacheFolder, homeFolder, scriptsFolder, skillsFolder } from './home';
 import { ApiKeyStore } from './keys';
 import { createGuardedFetch } from './net/guard';
 import { allowedHostsFor } from './providers/servers';
@@ -15,7 +16,6 @@ import type { HostHooks } from './tools/execute';
 import { DiffDocs } from './ui/diffDocs';
 import { byWorkspace, localPaths } from './ui/drops';
 import { FocusTree, NOT_LOCAL } from './ui/focusView';
-import { InstructionDocs } from './ui/instructionDocs';
 import type { Pin } from './ui/protocol';
 import { addServer, assignModels, clearApiKey, manageLlms, selectModel, ServerCommandDeps, setApiKey } from './ui/serverCommands';
 import { ChatView } from './ui/view';
@@ -28,24 +28,22 @@ export function activate(context: vscode.ExtensionContext): void {
   const keys = new ApiKeyStore(context.secrets);
   // configured servers count as allowed: they are machine-scoped user settings, like the allowlist
   const net = createGuardedFetch(() => allowedHostsFor(readSettings()));
-  const storageDir = context.globalStorageUri.fsPath;
+  const home = homeFolder();
   const session = new ChatSession({
     net,
     settings: readSettings,
     apiKeys: () => keys.all(),
     log: (m) => log.info(m),
     workspace: readWorkspace,
-    storageDir,
-    builtInSkills: vscode.Uri.joinPath(context.extensionUri, 'examples', 'skills').fsPath,
+    home,
+    defaultSkills: vscode.Uri.joinPath(context.extensionUri, 'examples', 'skills').fsPath,
     hooks: {
       ...editorHooks(),
       openRecord: (file, kind) => openRecord(file, kind),
-      chooseSkillsFolder,
     },
   });
   active = session;
   const diffs = new DiffDocs();
-  const instructions = new InstructionDocs(session);
 
   const openSettings = async (): Promise<void> => {
     // the ID comes from the manifest: publisher.name
@@ -113,6 +111,19 @@ export function activate(context: vscode.ExtensionContext): void {
     }
   };
 
+  /** The SKILL.md of a mode or a skill. The name comes from the chat page: only one that is there opens. */
+  const openInstructions = async (name: string): Promise<void> => {
+    const file = await session.instructionsOf(name);
+    if (file) await vscode.window.showTextDocument(vscode.Uri.file(file), { preview: true });
+    else void vscode.window.showWarningMessage(`/${name} isn't there any more. Type /skills to see what is.`);
+  };
+
+  /** The command shows the folder around a path, so it gets one that is in the skills folder: a new skill goes next to it. */
+  const openSkillsFolder = async (): Promise<void> => {
+    await session.listSkills(); // creates the folder again if it was deleted
+    await vscode.commands.executeCommand('revealFileInOS', vscode.Uri.file(path.join(skillsFolder(home), 'ask')));
+  };
+
   /** A transcript opens as a preview; a new handoff stays open for editing and offers to start a chat with it. */
   async function openRecord(file: string, kind: 'transcript' | 'handoff'): Promise<void> {
     await vscode.window.showTextDocument(vscode.Uri.file(file), { preview: kind === 'transcript' });
@@ -175,7 +186,8 @@ export function activate(context: vscode.ExtensionContext): void {
     decided: (id) => void diffs.close(id),
     openTranscript,
     createHandoff,
-    openInstructions: (name) => instructions.open(name),
+    openInstructions,
+    openSkillsFolder,
   });
   session.attach((event) => view.post(event));
   const focusTree = new FocusTree(session, () => readWorkspace().roots);
@@ -193,7 +205,6 @@ export function activate(context: vscode.ExtensionContext): void {
   context.subscriptions.push(
     log,
     diffs.register(),
-    instructions.register(),
     focusTree,
     launcher,
     launcher.onDidChangeVisibility(openFromLauncher),
@@ -263,8 +274,14 @@ export function activate(context: vscode.ExtensionContext): void {
     }),
   );
 
-  void pruneCheckpoints(storageDir).catch((e: unknown) => log.warn(`Couldn't clean up old checkpoints: ${String(e)}`));
-  void pruneChatFolders(os.tmpdir()).catch((e: unknown) => log.warn(`Couldn't clean up old scripts of Diag: ${String(e)}`));
+  // up to 0.7.0, checkpoints were in VS Code's storage and the scripts in the temp folder: what is left there goes too
+  for (const cache of [cacheFolder(home), context.globalStorageUri.fsPath]) {
+    void pruneCheckpoints(cache).catch((e: unknown) => log.warn(`Couldn't clean up old checkpoints: ${String(e)}`));
+  }
+  for (const scripts of [scriptsFolder(home), path.join(os.tmpdir(), 'automcode')]) {
+    void pruneChatFolders(scripts).catch((e: unknown) => log.warn(`Couldn't clean up old scripts of Diag: ${String(e)}`));
+  }
+  void session.listSkills(); // the skills folder and its default files are there from the start
   void session.findServer();
   void session.refreshRecords();
 }
@@ -376,21 +393,6 @@ async function pickFiles(session: ChatSession): Promise<void> {
   const chosen = await picked;
   qp.dispose();
   if (chosen.length > 0) await session.addPins(chosen.map((i) => i.file));
-}
-
-/** Asks for the folder with the skills and saves it in the settings (machine scope). False when none is picked. */
-async function chooseSkillsFolder(): Promise<boolean> {
-  const picked = await vscode.window.showOpenDialog({
-    canSelectFiles: false,
-    canSelectFolders: true,
-    canSelectMany: false,
-    openLabel: 'Use this folder for skills',
-    title: 'AutomCode: the folder with your skills (one folder per skill, each with a SKILL.md)',
-  });
-  const folder = picked?.[0]?.fsPath;
-  if (!folder) return false;
-  await vscode.workspace.getConfiguration('automcode').update('skills.folder', folder, vscode.ConfigurationTarget.Global);
-  return true;
 }
 
 type FocusItem = vscode.QuickPickItem & { file?: string; action?: 'pick' | 'clear' };

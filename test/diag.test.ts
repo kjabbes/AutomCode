@@ -13,6 +13,7 @@ import { ChatFolder, pruneChatFolders } from '../src/diag/folder';
 import { squeeze, squeezeWideTables } from '../src/diag/output';
 import { rateScripts, Rating } from '../src/diag/rate';
 import { DEFAULT_DENIED_COMMANDS, DEFAULT_SAFE_COMMANDS } from '../src/exec/policy';
+import { scriptsFolder } from '../src/home';
 import { createGuardedFetch } from '../src/net/guard';
 import { MASK } from '../src/secrets/filter';
 import type { Approval, AssistantItem, Mode, ToolItem } from '../src/ui/protocol';
@@ -309,10 +310,10 @@ test('a chat folder numbers its scripts, and holds nothing that a link in it lea
   assert.equal(path.basename(a.file), `01-prueft-die-groesse-c.${ext}`);
   assert.equal(path.basename(a.output), '01-prueft-die-groesse-c.out.txt');
   assert.equal(path.basename(b.file), `02-script.${ext}`);
-  assert.equal(path.dirname(path.dirname(path.dirname(a.file))), path.dirname(path.dirname(chat.dir)));
+  assert.deepEqual([path.dirname(a.file), path.dirname(chat.dir)], [chat.dir, tmp]);
   // Windows PowerShell 5.1 needs the BOM to read umlauts
   assert.equal(await readFile(a.file, 'utf8'), `${IS_WINDOWS ? '\uFEFF' : ''}Get-Volume # ü`);
-  if (!IS_WINDOWS) assert.equal((await lstat(chat.dir)).mode & 0o777, 0o700, 'the temp folder is shared');
+  if (!IS_WINDOWS) assert.equal((await lstat(chat.dir)).mode & 0o777, 0o700, 'for the user only');
 
   const outside = path.join(tmp, 'outside');
   await mkdir(outside);
@@ -321,7 +322,7 @@ test('a chat folder numbers its scripts, and holds nothing that a link in it lea
   assert.equal(await chat.holds(chat.dir), true);
   assert.equal(await chat.holds(path.join(chat.dir, 'link', 'x.txt')), false);
   assert.equal(await chat.holds(path.join(chat.dir, '..', 'other', 'x.txt')), false);
-  // a cleaner may remove the folder while the chat is open
+  // the cache may be deleted while the chat is open
   await rm(chat.dir, { recursive: true });
   assert.equal(await exists((await chat.save('again', 'x')).file), true);
 });
@@ -355,15 +356,16 @@ test('AutomCode uses no folder that is a link', async () => {
   const tmp = await tempDir('planted');
   const elsewhere = path.join(tmp, 'elsewhere');
   await mkdir(elsewhere);
-  await symlink(elsewhere, path.join(tmp, 'automcode'), 'junction');
-  await assert.rejects(new ChatFolder(tmp).create(), /is a link/);
-  await pruneChatFolders(tmp);
+  const scripts = path.join(tmp, 'scripts');
+  await symlink(elsewhere, scripts, 'junction');
+  await assert.rejects(new ChatFolder(scripts).create(), /is a link/);
+  await pruneChatFolders(scripts);
   assert.deepEqual(await readdir(elsewhere), []);
 });
 
 test('chat folders older than a week are deleted, and nothing else', async () => {
   const tmp = await tempDir('prune');
-  const root = path.join(tmp, 'automcode');
+  const root = path.join(tmp, 'scripts');
   const id = (n: number): string => `0000000${n}-0000-4000-8000-000000000000`;
   const make = async (name: string, days: number): Promise<void> => {
     const dir = path.join(root, name);
@@ -384,7 +386,7 @@ test('chat folders older than a week are deleted, and nothing else', async () =>
   await symlink(precious, path.join(root, id(3)), 'junction');
   await utimes(precious, old, old);
   await writeFile(path.join(root, id(4)), 'a file');
-  await pruneChatFolders(tmp);
+  await pruneChatFolders(root);
   assert.deepEqual((await readdir(root)).sort(), [id(2), id(3), id(4), 'notes'].sort());
   assert.deepEqual(await readdir(precious), ['keep.txt'], 'links are not followed');
   await pruneChatFolders(path.join(tmp, 'missing'));
@@ -397,7 +399,8 @@ interface ChatOptions {
   trusted?: boolean;
   auto?: boolean;
   settings?: Partial<SessionSettings>;
-  tmp?: string;
+  /** AutomCode's own folder; a new one when missing */
+  home?: string;
   /** answers the cards; undefined leaves one open */
   decide?(card: Approval, session: ChatSession): string | undefined;
 }
@@ -410,15 +413,15 @@ async function chat(o: ChatOptions = {}) {
   };
   const workspace: WorkspaceInfo = { roots: o.root ? [o.root] : [], trusted: o.trusted ?? true, excludes: [], newFileEol: '\n' };
   const cards: Approval[] = [];
-  const tmp = o.tmp ?? (await tempDir('chat'));
+  const home = o.home ?? (await tempDir('chat'));
+  const scripts = scriptsFolder(home);
   const session = new ChatSession({
     net: createGuardedFetch(() => [new URL(mock.url).host]),
     settings: () => settings,
     apiKeys: async () => ({}),
     log: () => undefined,
     workspace: () => workspace,
-    storageDir: await tempDir('storage'),
-    tempDir: tmp,
+    home,
   });
   session.attach((e) => {
     if (e.type !== 'itemUpdate' || e.item.kind !== 'tool' || e.item.state !== 'waiting' || !e.item.approval) return;
@@ -431,10 +434,10 @@ async function chat(o: ChatOptions = {}) {
   session.setAuto(o.auto ?? false);
   /** the files of this chat's folder, by name */
   const files = async (): Promise<string[]> => {
-    const dirs = await readdir(path.join(tmp, 'automcode')).catch(() => []);
-    return (await Promise.all(dirs.map(async (d) => (await readdir(path.join(tmp, 'automcode', d))).map((f) => path.join(tmp, 'automcode', d, f))))).flat();
+    const dirs = await readdir(scripts).catch(() => []);
+    return (await Promise.all(dirs.map(async (d) => (await readdir(path.join(scripts, d))).map((f) => path.join(scripts, d, f))))).flat();
   };
-  return { session, cards, settings, workspace, tmp, files };
+  return { session, cards, settings, workspace, scripts, files };
 }
 
 const RUN = (): string => 'run';
@@ -565,9 +568,8 @@ test('Stop ends a running script', WINDOWS, async () => {
 });
 
 test('umlauts survive in script and output, in a folder with a space and an apostrophe', WINDOWS, async () => {
-  const tmp = path.join(await tempDir('names'), "Jörg O'Neil’s temp");
-  await mkdir(tmp);
-  const { session, files } = await chat({ tmp, decide: RUN });
+  const home = path.join(await tempDir('names'), "Jörg O'Neil’s files", '.automcode');
+  const { session, files } = await chat({ home, decide: RUN });
   await session.send(script("Write-Output 'Größe: 5 €, 名前'"), 'diag');
   assert.match(sent(), /Exit code 0\\nGröße: 5 €, 名前/);
   const output = (await files()).find((f) => f.endsWith('.out.txt')) ?? '';
@@ -656,10 +658,10 @@ test('a long output is cut at a line, and the model reads on in the file without
 
 test("the read tools reach only this chat's folder, and no other mode does", WINDOWS, async () => {
   const root = await tempDir('project');
-  const { session, cards, files, tmp } = await chat({ root, decide: (c) => (c.type === 'script' ? 'run' : 'deny') });
+  const { session, cards, files, scripts } = await chat({ root, decide: (c) => (c.type === 'script' ? 'run' : 'deny') });
   await session.send(script('Get-Date'), 'diag');
   const mine = (await files()).find((f) => f.endsWith('.out.txt')) ?? '';
-  const other = path.join(tmp, 'automcode', '00000009-0000-4000-8000-000000000000');
+  const other = path.join(scripts, '00000009-0000-4000-8000-000000000000');
   await mkdir(other);
   await writeFile(path.join(other, 'x.txt'), 'of another chat');
   cards.length = 0;

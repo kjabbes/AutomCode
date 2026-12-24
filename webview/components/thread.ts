@@ -12,7 +12,7 @@ export interface ThreadActions {
   onUndo(id: string): void;
   onOpenDiff(id: string): void;
   onOpenFile(path: string): void;
-  onChooseSkillsFolder(): void;
+  onOpenSkillsFolder(): void;
   /** a mode or a skill in the list of /skills */
   onOpenInstructions(name: string): void;
   /** called after content changed, so the view can keep the bottom in sight */
@@ -235,7 +235,7 @@ export class Thread {
 
   /**
    * A notice can carry more: the summary that replaced older turns opens on click, and /skills lists the
-   * modes and skills, each a button that opens its instructions. It also offers a skills folder.
+   * modes and skills, each a button that opens its instructions, and shows their folder.
    */
   private renderNotice(node: Node, n: NoticeItem): void {
     const parts = [h('span', null, n.text)];
@@ -244,7 +244,7 @@ export class Thread {
         h(
           'li',
           null,
-          h('button', { class: 'text-btn entry-name', type: 'button', title: `Read the instructions of /${e.name}`, onclick: () => this.actions.onOpenInstructions(e.name) }, `/${e.name}`),
+          h('button', { class: 'text-btn entry-name', type: 'button', title: `Open the instructions of /${e.name}`, onclick: () => this.actions.onOpenInstructions(e.name) }, `/${e.name}`),
           h('span', { class: 'entry-hint' }, e.hint),
         ),
       );
@@ -255,8 +255,8 @@ export class Thread {
       body.innerHTML = renderMarkdown(n.details);
       parts.push(n.label ? h('details', { class: 'notice-details' }, h('summary', null, n.label), body) : body);
     }
-    if (n.action === 'chooseSkillsFolder') {
-      parts.push(h('button', { class: 'text-btn', type: 'button', onclick: () => this.actions.onChooseSkillsFolder() }, 'Choose a skills folder…'));
+    if (n.action === 'openSkillsFolder') {
+      parts.push(h('button', { class: 'text-btn', type: 'button', onclick: () => this.actions.onOpenSkillsFolder() }, 'Open the skills folder'));
     }
     node.el.replaceChildren(icon('info'), parts.length > 1 ? h('div', { class: 'notice-body' }, ...parts) : parts[0]);
   }

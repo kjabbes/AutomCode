@@ -239,9 +239,8 @@ async function runCase(name) {
       if (args.show) console.log(`    ${line}`);
     },
     workspace: () => ({ roots: root ? [root] : [], trusted: true, excludes: [], newFileEol: '\n' }),
-    storageDir: path.join(dir, 'storage'),
-    tempDir: path.join(dir, 'temp'),
-    builtInSkills: path.join(REPO, 'examples', 'skills'),
+    home: path.join(dir, 'home'),
+    defaultSkills: path.join(REPO, 'examples', 'skills'),
   });
   const waiting = (item) => {
     const answer = answerTo(item, root);

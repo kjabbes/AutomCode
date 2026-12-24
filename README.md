@@ -29,12 +29,14 @@ Available now:
 - **Changes.** Every edit shows a diff preview with Apply and Reject, and can be opened in VS Code's diff editor. Each applied change can be undone, step by step.
 - **Manual or Auto.** The Ⓐ button next to Send switches between them; every new chat starts in Manual. Manual asks before every edit, delete, command and script. Auto applies edits inside the focus and runs safe commands such as `git status` by itself, and in Diag scripts that only read. Build and test commands such as `npm test` ask unless you list them in `automcode.auto.safeCommands`, because they run the project's own code. `git push`, installs, changes outside the focus, network and system commands always ask.
 - **Plans.** A plan written in Plan mode ends with a "Build this plan" card.
-- **Skills.** Instructions for one kind of task, called with `/` and their name. AutomCode brings its first one, `/windows-service-check`, and a folder of your own adds more: one folder with a `SKILL.md` per skill (Agent Skills), no code. This works with every model, also one without tool calls. A skill can't give the model any rights, and scripts in a skill are never run.
+- **Skills.** Instructions for one kind of task, called with `/` and their name. AutomCode brings its first one, `/windows-service-check`, and you add your own to the same folder: one folder with a `SKILL.md` per skill (Agent Skills), no code. The instructions of the four modes are such files too, so you can read and change them. This works with every model, also one without tool calls. A skill can't give the model any rights, and scripts in a skill are never run.
 - **Diag.** Finds problems in code, such as harmful security issues and overengineering, and the cause of a fault on this PC. It writes short scripts that read services, event logs, disks, processes or settings, runs them here and answers from their output, also without an open folder. Each script is shown with what the check found in it, and asks first; in Auto, a script that only reads runs by itself. For another computer it writes a script for you to run there, and you paste the output back.
 - **Links.** Paste a link to a web page, a Markdown or text document, or an API description (an OpenAPI or Swagger JSON file) into the chat. AutomCode asks once for each new host, reads the link with one GET request, and then answers from it: a page in parts, by section or by search; an API's endpoints, parameters, bodies, responses and schemas. It never calls an API itself. What you read stays in the chat until New chat. YAML files, PDFs and images aren't read; for a PDF, copy the text you need into the chat. A page built with JavaScript shows little, because AutomCode doesn't run scripts.
-- **Transcripts.** Each chat is written to a Markdown file as it goes: the conversation, every tool step, your decisions, a table of the changes with their checkpoints, and the errors. They go to `.automcode/transcripts/` in the workspace folder, or to a folder you choose with `automcode.transcripts.folder`. A new `.automcode/` folder gets its own `.gitignore`, so git leaves it out.
+- **Transcripts.** Each chat is written to a Markdown file as it goes: the conversation, every tool step, your decisions, a table of the changes with their checkpoints, and the errors. They go to AutomCode's own folder, one subfolder per project, or to a folder you choose with `automcode.transcripts.folder`.
 - **Handoff.** The Handoff button or `/handoff` writes a document for the next session: the goal, the approved plan, what was done, the decisions, the open points and suggested next steps. Only the short "Architecture and approach" paragraph comes from the model. **Use as Context** in the document's title bar starts a new chat with it pinned.
 - **Context line.** A thin line above the composer shows how full the model's context is, counted with the server's own numbers once it reports them. From 70 % a **Compact** link appears; `/compact` does the same. Compacting replaces the older turns with a summary for the model, and the chat and the transcript keep everything. From 85 % AutomCode compacts by itself; in one long request it shortens the older tool results instead.
+
+- **One folder.** Everything AutomCode writes is in `%LOCALAPPDATA%\.automcode` (macOS and Linux: `~/.local/share/.automcode`): skills, transcripts, handoffs, and a `cache` you can delete at any time. Your projects stay as they are. The guide shows [what is where](GUIDE.md#where-automcode-keeps-its-files).
 
 ## Install
 You need VS Code 1.106 or later, and Node.js 22 or later to build the package.
@@ -79,7 +81,7 @@ The other keys are `ask`, `plan`, `build` and `summary`, which writes the summar
 ```
 
 ### Skills
-A skill holds instructions for one kind of task. Type `/` in the chat and pick one. The built-in skills need no setup. For skills of your own, name their folder:
+A skill holds instructions for one kind of task. Type `/` in the chat and pick one. This needs no setup, and your own skills go into the same folder ([how](#build-your-own-skill)). To use a second folder as well, for example a shared one, name it:
 
 ```jsonc
 "automcode.skills.folder": "C:\\skills"
@@ -98,17 +100,17 @@ The Ⓐ button next to Send turns Auto on for one chat. Commands that run your p
 ```
 
 ### Transcripts
-Each chat is written to `.automcode/transcripts/` in the workspace folder, which git leaves out. To collect the transcripts and handoff documents of all projects in one place, name a folder:
+Each chat is written to AutomCode's own folder, one subfolder per project. To have the transcripts and handoff documents somewhere else, for example in your notes, name a folder:
 
 ```jsonc
-"automcode.transcripts.folder": "~/AutomCode"
+"automcode.transcripts.folder": "~/Documents/AutomCode"
 ```
 
 ## Build your own skill
-A skill is a folder with a `SKILL.md`. This one finds out why a Windows service stopped. It comes with AutomCode ([the same file](examples/skills/windows-service-check/SKILL.md)), and a folder of your own with the same name replaces it:
+A skill is a folder with a `SKILL.md`, in `%LOCALAPPDATA%\.automcode\skills`. This one finds out why a Windows service stopped. It comes with AutomCode ([the same file](examples/skills/windows-service-check/SKILL.md)), so you can use it as a pattern:
 
 ```text
-C:\skills\
+%LOCALAPPDATA%\.automcode\skills\
 └─ windows-service-check\
    └─ SKILL.md
 ```
@@ -125,13 +127,8 @@ description: Find out why a Windows service stopped or doesn't start. Use when t
 4. Name the cause with its evidence, then the fix as text. Don't restart the service.
 ```
 
-```jsonc
-// settings.json (user settings)
-"automcode.skills.folder": "C:\\skills"
-```
-
-1. Create the folder and the file, and set `automcode.skills.folder` as shown.
-2. Ask in Diag: `/diag /windows-service-check why did the Print Spooler stop?` Or choose **Diag** first, type `/` and pick the skill.
+1. Type `/skills` in the chat and click **Open the skills folder**. Add a folder for your skill with a `SKILL.md` in it.
+2. Type `/`: your skill is in the menu, without a reload. To try the one above, ask in Diag: `/diag /windows-service-check why did the Print Spooler stop?` Or choose **Diag** first, type `/` and pick the skill.
 3. The chat names the skill it used.
 
 The rules that most often go wrong:
@@ -140,9 +137,9 @@ The rules that most often go wrong:
 - Longer material goes into more files in the same folder, such as `references/api.md`. Name them in the `SKILL.md`, and the model reads them when it needs them.
 - Scripts inside a skill are never run. The model can only read them.
 
-`/skills` lists the modes and skills. Click a name to read exactly what the model is told. It also says for each folder it skipped what is wrong with it.
+`/skills` lists the modes and skills. Click a name to read or change what the model is told. It also says for each folder it skipped what is wrong with it.
 
-To add a skill to AutomCode itself, put its folder into `examples/skills`. Nothing else has to change.
+To add a default skill to AutomCode itself, put its folder into `examples/skills`. Nothing else has to change.
 
 ## Try it from source
 You need Node.js 22 or later and VS Code 1.106 or later.
@@ -177,7 +174,7 @@ You need Node.js 22 or later and VS Code 1.106 or later.
 
    Edits and deletes need Build mode. Commands run in Build, and a few that only read also in Diag (for example `run node --version`). The model `mock-notools:1b` has no tool support, so you can see how such a model gets the tools in text form.
 
-6. To try the records, look at `.automcode/transcripts/` in the project after the first message, or click the transcript button in the header. After three messages, `/compact` summarises the first one (the test server sends a fixed summary), and `/handoff` writes and opens a handoff document. Type `/` in the composer for the modes, commands and skills, and `/skills` to read them.
+6. To try the records, click the transcript button in the header after the first message. After three messages, `/compact` summarises the first one (the test server sends a fixed summary), and `/handoff` writes and opens a handoff document. Type `/` in the composer for the modes, commands and skills, and `/skills` to read them.
 
 7. To try several servers, start **Run AutomCode (two mock servers)** instead. A second test server starts on port 1234 with the models `big-coder:30b` and `mock-planner:14b`, and AutomCode finds both. Set `"automcode.models": { "plan": "mock-planner:14b" }` in the test window's workspace settings: Plan replies then come from the second server, and the header shows it.
 

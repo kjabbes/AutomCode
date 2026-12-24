@@ -1,0 +1,43 @@
+import { createHash } from 'node:crypto';
+import { mkdir } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+
+/**
+ * AutomCode's own folder in the user's profile: `%LOCALAPPDATA%\.automcode`, outside Windows
+ * `~/.local/share/.automcode`. All its files are in here, none in a project (ARCHITECTURE.md, section 16).
+ *
+ * Something new goes into `cache/<kind>` when it can be deleted at any time, into
+ * `projects/<project>/<kind>` when it belongs to a project, and else into a folder of its own next to `skills`.
+ */
+export function homeFolder(): string {
+  const local = process.env.LOCALAPPDATA || path.join(os.homedir(), ...(process.platform === 'win32' ? ['AppData', 'Local'] : ['.local', 'share']));
+  return path.join(local, '.automcode');
+}
+
+/** One folder per skill, and one per mode with its instructions. */
+export const skillsFolder = (home: string): string => path.join(home, 'skills');
+
+/** What Undo and Diag need for a while: `checkpoints` (edits/checkpoints.ts) and `scripts`. */
+export const cacheFolder = (home: string): string => path.join(home, 'cache');
+
+/** The scripts that ran in the chats and what they printed, in one folder per chat (diag/folder.ts). */
+export const scriptsFolder = (home: string): string => path.join(cacheFolder(home), 'scripts');
+
+/**
+ * What belongs to one project, in a folder with the project's name. The digits behind the name come from
+ * its path, so two projects with the same name don't share one. Without a project: `no-project`.
+ */
+export function projectFolder(home: string, project: string | undefined): string {
+  if (!project) return path.join(home, 'projects', 'no-project');
+  const full = path.resolve(project);
+  // a whole drive has no name: "D:\" becomes "D"
+  const name = path.basename(full) || full.replace(/\W+/g, '') || 'root';
+  const id = createHash('sha256').update(process.platform === 'win32' ? full.toLowerCase() : full).digest('hex').slice(0, 6);
+  return path.join(home, 'projects', `${name}-${id}`);
+}
+
+/** Creates a folder in there. Outside Windows, nobody but the user can open a new one. */
+export async function makeFolder(dir: string): Promise<void> {
+  await mkdir(dir, { recursive: true, mode: 0o700 });
+}

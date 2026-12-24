@@ -1,10 +1,11 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, readdir, readFile, rm, stat, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { makeFolder } from '../home';
 
 /**
  * Pre-images of every change AutomCode applies, so each step can be undone
- * (ARCHITECTURE.md, section 13). Stored in VS Code's global storage, never in the workspace.
+ * (ARCHITECTURE.md, section 13). Stored in AutomCode's cache folder, never in the workspace.
  */
 interface Stored {
   path: string;
@@ -40,7 +41,7 @@ export class CheckpointStore {
 
   /** Records a change: the file's bytes before it (undefined if it didn't exist) and after it (undefined for a delete). */
   async save(file: string, before: Buffer | undefined, after: Buffer | undefined): Promise<string> {
-    await mkdir(this.dir, { recursive: true });
+    await makeFolder(this.dir);
     const id = `${Date.now()}-${randomUUID().slice(0, 8)}`;
     const data: Stored = { path: file, before: before?.toString('base64'), after: hash(after), time: Date.now() };
     await writeFile(path.join(this.dir, `${id}.json`), JSON.stringify(data));
@@ -49,7 +50,9 @@ export class CheckpointStore {
 
   private async load(id: string): Promise<Stored> {
     if (!/^[\w-]+$/.test(id)) throw new Error('Invalid checkpoint id.');
-    return JSON.parse(await readFile(path.join(this.dir, `${id}.json`), 'utf8')) as Stored;
+    const stored = await readIfExists(path.join(this.dir, `${id}.json`));
+    if (!stored) throw new Error('its copy from before the change is gone from the cache folder.');
+    return JSON.parse(stored.toString('utf8')) as Stored;
   }
 
   /** True when the file was changed again after this step, so undoing would lose those changes. */

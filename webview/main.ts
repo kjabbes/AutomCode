@@ -62,7 +62,6 @@ const composer = new Composer({
   },
   onAuto: (auto) => post({ type: 'setAuto', auto }),
   onListSkills: () => post({ type: 'listSkills' }),
-  onChooseSkillsFolder: () => post({ type: 'chooseSkillsFolder' }),
   onDraft: (draft) => {
     ui.draft = draft;
     persist();
@@ -79,7 +78,7 @@ const thread = new Thread({
   onUndo: (id) => post({ type: 'undo', id }),
   onOpenDiff: (id) => post({ type: 'openDiff', id }),
   onOpenFile: (path) => post({ type: 'openFile', path }),
-  onChooseSkillsFolder: () => post({ type: 'chooseSkillsFolder' }),
+  onOpenSkillsFolder: () => post({ type: 'openSkillsFolder' }),
   onOpenInstructions: (name) => post({ type: 'openInstructions', name }),
   onRendered: keepBottom,
 });

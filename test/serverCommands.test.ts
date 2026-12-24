@@ -38,8 +38,8 @@ beforeEach(() => reset());
 
 /** The commands with a real session and key store on the settings of the fake window. */
 async function commands(ports: number[] = []) {
-  const storageDir = await mkdtemp(path.join(tmpdir(), 'automcode-commands-'));
-  temps.push(storageDir);
+  const home = await mkdtemp(path.join(tmpdir(), 'automcode-commands-'));
+  temps.push(home);
   const kept = new Map<string, string>();
   const secrets = { get: async (k: string) => kept.get(k), store: async (k: string, v: string) => void kept.set(k, v) } as unknown as SecretStorage;
   const keys = new ApiKeyStore(secrets);
@@ -49,7 +49,7 @@ async function commands(ports: number[] = []) {
     apiKeys: () => keys.all(),
     log: () => undefined,
     workspace: readWorkspace,
-    storageDir,
+    home,
     ports,
   });
   await session.findServer();
