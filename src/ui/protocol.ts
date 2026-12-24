@@ -19,7 +19,8 @@ export type ToolName =
   | 'write_file'
   | 'delete_file'
   | 'run_command'
-  | 'run_diag_script';
+  | 'run_diag_script'
+  | 'check_system';
 
 /** What a tool row stands for: a tool of the model, a note of /remember, or 'unknown' for a call AutomCode couldn't make sense of. */
 export type RowTool = ToolName | 'remember' | 'unknown';
@@ -104,8 +105,10 @@ export type Approval =
   | { type: 'edit'; path: string; isNew: boolean; added: number; removed: number; diff: DiffLine[] }
   | { type: 'delete'; path: string; lines: number }
   | { type: 'command'; command: string; cwd: string; reason: string }
-  /** a script Diag wants to run on this PC, exactly as it would run, and what the check found in it (diag/rate.ts) */
-  | { type: 'script'; purpose: string; script: string; changing: string[]; unknown: string[]; problem?: string }
+  /** a script Diag wants to run, exactly as it would run, and what the check found in it (diag/rate.ts). Without `computer` it runs on this PC */
+  | { type: 'script'; purpose: string; script: string; changing: string[]; unknown: string[]; problem?: string; computer?: string }
+  /** another computer, before AutomCode contacts it for the first time in a chat, and the ways to reach it from here */
+  | { type: 'connect'; computer: string; ways: ('ssh' | 'winrm')[] }
   | { type: 'outside'; path: string; outsideWorkspace: boolean }
   | { type: 'sensitive'; path: string }
   | { type: 'unsaved'; path: string }
@@ -121,6 +124,7 @@ export const CHOICES = {
   delete: ['delete', 'keep'],
   command: ['run', 'reject'],
   script: ['run', 'reject'],
+  connect: ['ssh', 'winrm', 'deny'],
   outside: ['once', 'add', 'deny'],
   sensitive: ['send', 'skip'],
   unsaved: ['save', 'cancel'],

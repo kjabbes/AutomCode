@@ -1,7 +1,7 @@
 # Changelog
 
 ## Unreleased
-Earlier chats can be opened again, `/remember` keeps the project's notes up to date, modes and skills are in one `/` menu, and everything AutomCode writes for itself is in one folder.
+Diag finds out which system it is on before it runs anything, earlier chats can be opened again, `/remember` keeps the project's notes up to date, modes and skills are in one `/` menu, and everything AutomCode writes for itself is in one folder.
 
 - **Modes with `/`.** `/ask`, `/plan`, `/build` and `/diag` choose the mode, and a text behind the name is sent in it: `/plan add a login`. The buttons in the footer stay and do the same. Each mode keeps the model that is assigned to it.
 - **One folder.** Skills, transcripts, handoffs, Diag's scripts and the copies for Undo are in `%LOCALAPPDATA%\.automcode` (macOS and Linux: `~/.local/share/.automcode`): `skills` for all projects, `projects` with a folder for each project, and `cache` for what you can delete at any time. None of it goes into a project, the temp folder or VS Code's storage any more.
@@ -13,6 +13,14 @@ Earlier chats can be opened again, `/remember` keeps the project's notes up to d
 - **Transcripts from before** stay in `.automcode/` in the project. AutomCode doesn't look there any more.
 - In Auto, a change in AutomCode's own folder always asks. Its copies for Undo count as files that may hold secrets.
 - **No automatic skills any more.** `/skills on`, `/skills off` and their row in the menu are gone, and so is the extra request that let the AI pick. Only `/name` uses a skill.
+- **Diag looks where it is first.** Before its first answer in a chat it finds out the system, its version, the shell and your rights. With your question, the model gets commands that fit, one for each kind of task, for Windows, macOS or Linux. You can change them in the file of the mode: `/skills`, then `diag`.
+- **Diag on other computers.** Name one in your question, and Diag examines it over SSH or PowerShell remoting, with your own login. A card asks before it connects, and every script there asks, in Auto too.
+- **Names are looked up.** A command, a parameter or a property that doesn't exist, such as `Get-WinService`, goes back to the model with the names that do exist, before you get a card. So does a variable that nothing sets. PowerShell shows such a property as empty, so the model used to try again and again.
+- **Fewer detours.** When the model sends a pipe as a single command, Diag runs it like a script instead of refusing it, if it only reads. A model that reads the same parts of a long output in turns gets a hint to search instead, and one that goes on after checks that found nothing, or after three checks, is asked for its answer. An empty reply gets one reminder.
+- **Room for the answer.** With a small context, the output of a script could fill it, and nothing was left for the reply. AutomCode now counts numbers and signs by the room they take, shortens the errors of PowerShell to the message and its line, and cuts the longest output first.
+- **Diag's answers are easier to read:** first the result, then a short table, the cause and the fix. `/windows-service-check` looks at all services when you name none, and takes the meaning of an exit code from Windows, so the model doesn't make one up.
+- **A call that was cut off no longer ends the chat.** With LM Studio, a tool call that hit the output limit was followed by "The server answered 500", and Retry failed too. The chat now goes on, and the model is told how to make that call shorter. A script that lists values without end is stopped after seconds, not minutes.
+- The title of a step in the chat is whole when there is room for it. It used to lose its last word as soon as the text next to it was cut.
 - The names of the modes are taken: in a second folder, a skill called `ask`, `plan`, `build` or `diag` is skipped, and `/skills` says so.
 - The README has a new structure, with everything about skills in one place, and a new picture.
 

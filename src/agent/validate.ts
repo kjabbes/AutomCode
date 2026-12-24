@@ -1,3 +1,4 @@
+import { IS_WINDOWS } from '../context/paths';
 import type { EditBlock } from '../edits/matcher';
 import type { ToolName } from '../ui/protocol';
 
@@ -10,7 +11,8 @@ export interface ToolArgs {
   write_file: { path: string; content: string };
   delete_file: { path: string };
   run_command: { command: string };
-  run_diag_script: { purpose: string; script: string };
+  run_diag_script: { purpose: string; script: string; computer?: string };
+  check_system: { computer?: string };
   read_link: { url?: string; operation?: string; schema?: string; filter?: string; part?: number; section?: string; find?: string };
   read_skill: { name: string; path?: string };
 }
@@ -87,6 +89,12 @@ const NAME_ALIASES: Record<string, ToolName> = {
   run_powershell: 'run_diag_script',
   run_powershell_script: 'run_diag_script',
   powershell_script: 'run_diag_script',
+  check_computer: 'check_system',
+  check_os: 'check_system',
+  system_check: 'check_system',
+  system_info: 'check_system',
+  detect_system: 'check_system',
+  detect_os: 'check_system',
 };
 
 const KNOWN = new Set<string>([
@@ -101,6 +109,7 @@ const KNOWN = new Set<string>([
   'delete_file',
   'run_command',
   'run_diag_script',
+  'check_system',
 ]);
 
 /** "functions.readFile", "Read-File" and "read" all become read_file. */
@@ -222,6 +231,14 @@ const KEY_ALIASES: Record<string, string> = {
   lines: 'limit',
   max_depth: 'depth',
   level: 'depth',
+  computer_name: 'computer',
+  computername: 'computer',
+  host: 'computer',
+  hostname: 'computer',
+  host_name: 'computer',
+  server: 'computer',
+  machine: 'computer',
+  target: 'computer',
 };
 
 function renameKeys(obj: Record<string, unknown>): Record<string, unknown> {
@@ -279,8 +296,20 @@ function unfenced(script: string): string {
   return (/^\s*```[^\n]*\n([\s\S]*?)\n?[ \t]*```\s*$/.exec(script)?.[1] ?? script).trimEnd();
 }
 
+/** `powershell -NoProfile -Command "…"`, with nothing around it. */
+const WRAPPED = /^\s*(?:powershell|pwsh)(?:\.exe)?(?:\s+-(?:NoLogo|NoProfile|NonInteractive|ExecutionPolicy\s+\w+))*\s+(?:-(?:Command|c)\s+)?(?:"((?:[^"\\`]|[\\`][\s\S]|"")*)"|'((?:[^']|'')*)')\s*$/i;
+
+/**
+ * The script that a model wrote as the text of a second PowerShell. It runs in PowerShell anyway, and the check
+ * of scripts sees nothing but a text there.
+ */
+function unwrapped(script: string): string {
+  const [, double, single] = (IS_WINDOWS && WRAPPED.exec(script)) || [];
+  return double?.replace(/[\\`"]"/g, '"').replace(/`\$/g, '$') ?? single?.replace(/''/g, "'") ?? script;
+}
+
 /** What a script without a purpose says about itself: its first comment, except for #Requires, #region and #! */
-function purposeOf(script: string): string {
+export function purposeOf(script: string): string {
   return /^[ \t]*#+[ \t]+(\S.*)$/m.exec(script)?.[1] ?? 'Check this PC';
 }
 
@@ -394,18 +423,22 @@ export function validateCall(rawName: string, rawArgs: unknown, allowed: readonl
       return { ok: true, call: { name: tool, args: { path: path as string } } };
     }
     case 'run_command': {
-      const command = asString(a.command);
+      const given = asString(a.command)?.trim();
+      const command = given && allowed.includes('run_diag_script') ? unwrapped(given) : given;
       const error = required(command, 'command', tool);
       if (error) return { ok: false, name, error };
-      return { ok: true, call: { name: tool, args: { command: (command as string).trim() } } };
+      return { ok: true, call: { name: tool, args: { command: command as string } } };
     }
     case 'run_diag_script': {
       // renameKeys has turned "script" into "command", and "code" into "content"
-      const script = unfenced(asString(a.command) ?? asString(a.content) ?? '');
+      const script = unwrapped(unfenced(asString(a.command) ?? asString(a.content) ?? ''));
       const error = required(script, 'script', tool);
       if (error) return { ok: false, name, error };
       const given = [a.purpose, a.description, a.reason, a.title].map(asString).find((p) => p?.trim());
-      return { ok: true, call: { name: tool, args: { purpose: (given ?? purposeOf(script)).replace(/\s+/g, ' ').trim(), script } } };
+      const computer = asString(a.computer);
+      return { ok: true, call: { name: tool, args: { purpose: (given ?? purposeOf(script)).replace(/\s+/g, ' ').trim(), script, ...(computer ? { computer } : {}) } } };
     }
+    case 'check_system':
+      return { ok: true, call: { name: tool, args: { computer: asString(a.computer) } } };
   }
 }

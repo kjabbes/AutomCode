@@ -1,6 +1,7 @@
 import type { ChatMessage, ToolCall } from '../providers/types';
 import type { Mode } from '../ui/protocol';
-import { announcesWork, APPLY_NUDGE, looksLikePlan, NUDGE } from './prompts';
+import { announcesWork, ANSWER_NUDGE, APPLY_NUDGE, looksLikePlan, NUDGE } from './prompts';
+import { READ_TOOLS } from './tools';
 import { normalizeToolName, parseLenient } from './validate';
 
 /** A message in the conversation plus what AutomCode keeps about it. */
@@ -29,6 +30,8 @@ export interface ToolRun {
   failed: boolean;
   /** the user turned down a change, or pressed Stop */
   endTurn: boolean;
+  /** a check that found nothing */
+  empty?: boolean;
 }
 
 /** What one turn needs from the session (ARCHITECTURE.md, section 9). */
@@ -39,7 +42,8 @@ export interface TurnHost {
   toolsOn(): boolean;
   /** streams one reply into the thread and records it in the conversation */
   callModel(): Promise<ModelReply>;
-  runTool(call: ToolCall): Promise<ToolRun>;
+  /** `again`: the model has got the same result twice in this turn, so it gets a hint instead */
+  runTool(call: ToolCall, again: boolean): Promise<ToolRun>;
   remember(message: ConvMessage): void;
   /** a card with Continue / Stop here */
   pause(text: string): Promise<'continue' | 'stop'>;
@@ -57,8 +61,8 @@ function stable(value: unknown): string {
   return JSON.stringify(value) ?? 'undefined';
 }
 
-/** OpenAI-compatible servers send the arguments as JSON text. */
-function parsedArgs(args: unknown): unknown {
+/** OpenAI-compatible servers send the arguments as JSON text. Repairs small mistakes; text that isn't JSON stays text. */
+export function parsedArgs(args: unknown): unknown {
   if (typeof args !== 'string') return args;
   try {
     return parseLenient(args);
@@ -72,13 +76,25 @@ export function callSignature(call: Pick<ToolCall, 'name' | 'args'>): string {
   return `${normalizeToolName(call.name)}:${stable(parsedArgs(call.args))}`;
 }
 
+/**
+ * After a small model has found the answer, it often goes on looking for more, until that first output has to
+ * give way to the empty ones.
+ */
+const foundNothingAgain = (times: number): string =>
+  `[${times} checks in a row found nothing. If the outputs above answer the question, answer now, and say what you couldn't find.]`;
+
+/** The same for any model that has the answer and goes on to details: each further check can be a card for the user. */
+const MANY_CHECKS = 3;
+const manyChecks = (times: number): string => `[${times} checks so far. If the outputs above answer the question, answer now, and say what stays open.]`;
+
 const firstLine = (s: string): string => s.replace(/^Error:\s*/, '').split('\n')[0].slice(0, 200);
 
 /**
  * One user turn: model call, tools, model call… until the model answers without a tool call.
  * Guards: an iteration limit, at most 2 automatic retries after failed calls, a pause after
- * 3 identical calls in a row, and one nudge when a Build or Diag reply only announces work, or a Build
- * reply only shows code.
+ * 3 identical calls in a row, a hint instead of the third identical read, a reminder to answer from the
+ * third check of Diag on, and one nudge when a Build or Diag reply only announces work, or a Build reply
+ * only shows code.
  */
 export async function runTurn(h: TurnHost): Promise<void> {
   let calls = 0;
@@ -87,7 +103,11 @@ export async function runTurn(h: TurnHost): Promise<void> {
   let lastProblem = '';
   let nudged = false;
   let toolRan = false;
+  let checks = 0;
+  let emptyChecks = 0;
   const recent: string[] = [];
+  /** how often each thing was read since the last step that wasn't a read */
+  const reads = new Map<string, number>();
 
   for (;;) {
     if (h.signal.aborted) return;
@@ -100,10 +120,12 @@ export async function runTurn(h: TurnHost): Promise<void> {
     if (reply.status !== 'done') return;
 
     if (reply.calls.length === 0) {
+      const empty = !reply.text.trim();
       let nudge: string | undefined;
-      if ((h.mode === 'build' || h.mode === 'diag') && announcesWork(reply.text)) nudge = NUDGE;
+      if (empty) nudge = ANSWER_NUDGE;
+      else if ((h.mode === 'build' || h.mode === 'diag') && announcesWork(reply.text)) nudge = NUDGE;
       else if (h.mode === 'build' && !toolRan && reply.text.includes('```')) nudge = APPLY_NUDGE;
-      if (nudge && h.toolsOn() && !nudged) {
+      if (nudge && (empty || h.toolsOn()) && !nudged) {
         nudged = true;
         h.remember({ role: 'user', content: nudge });
         continue;
@@ -121,8 +143,15 @@ export async function runTurn(h: TurnHost): Promise<void> {
         h.remember({ role: 'tool', callId: call.id, name: call.name, content: `Not run: ${why}.`, summary: `${call.name} · not run` });
         continue;
       }
-      const run = await h.runTool(call);
-      h.remember({ role: 'tool', callId: call.id, name: call.name, content: run.content, summary: run.summary });
+      const signature = callSignature(call);
+      if (!READ_TOOLS.some((t) => t === normalizeToolName(call.name))) reads.clear();
+      const times = reads.get(signature) ?? 0;
+      reads.set(signature, times + 1);
+      const run = await h.runTool(call, times >= 2);
+      if (h.mode === 'diag' && !run.failed && /^run_/.test(normalizeToolName(call.name))) checks++;
+      emptyChecks = run.empty ? emptyChecks + 1 : 0;
+      const hint = emptyChecks > 1 ? foundNothingAgain(emptyChecks) : checks >= MANY_CHECKS && !run.failed ? manyChecks(checks) : '';
+      h.remember({ role: 'tool', callId: call.id, name: call.name, content: hint ? `${run.content}\n${hint}` : run.content, summary: run.summary });
       if (run.failed) {
         // the model sees the errors of one reply together, so they count as one try
         if (!failedHere) failures++;
@@ -133,7 +162,7 @@ export async function runTurn(h: TurnHost): Promise<void> {
         failedHere = false;
       }
       if (run.endTurn) end = true;
-      recent.push(callSignature(call));
+      recent.push(signature);
       if (recent.length > 3) recent.shift();
     }
     if (end || h.signal.aborted) return;

@@ -7,7 +7,7 @@ import { createGuardedFetch } from '../src/net/guard';
 import { createProvider, discoverLocal, probeServer, ProbeTarget } from '../src/providers/discovery';
 import { ApiStyleSetting, parseServerUrl } from '../src/providers/servers';
 import { TOOL_SPECS } from '../src/agent/tools';
-import { ApiStyle, ChatMessage, ChatRequest, contextOverflow, Endpoint, isNoToolsError, StreamEvent, ToolCall } from '../src/providers/types';
+import { ApiStyle, ChatMessage, ChatRequest, contextOverflow, endlessList, Endpoint, isNoToolsError, StreamEvent, ToolCall } from '../src/providers/types';
 import { stripThinking } from '../src/shared/think';
 
 type Mock = Awaited<ReturnType<typeof startMockServer>>;
@@ -523,6 +523,69 @@ for (const style of ['ollama', 'openai', 'anthropic'] as const) {
     );
   });
 }
+
+test('openai: a script that only counts on is ended early, and the connection closes; a file may count', async () => {
+  const count = async (name: string, next: (n: number) => string): Promise<{ events: StreamEvent[]; pieces: number; closed: boolean }> => {
+    let pieces = 0;
+    let closed = false;
+    const body = new ReadableStream<Uint8Array>({
+      pull(stream) {
+        if (pieces === 1500) return stream.close();
+        const fn = pieces === 0 ? { name, arguments: '{"script": "Get-WinEvent -LogName System | Where-Object { ' } : { arguments: next(1000 + pieces) };
+        stream.enqueue(new TextEncoder().encode(sse({ choices: [{ delta: { tool_calls: [{ index: 0, id: 'a', function: fn }] } }] })));
+        pieces++;
+      },
+      cancel() {
+        closed = true;
+      },
+    });
+    const events: StreamEvent[] = [];
+    const answers = async (): Promise<Response> => new Response(body, { headers: { 'content-type': 'text/event-stream' } });
+    for await (const ev of createProvider({ baseUrl: 'http://127.0.0.1:1', style: 'openai', flavor: 'openai' }, answers).chat(request('hi'), new AbortController().signal)) events.push(ev);
+    return { events, pieces, closed };
+  };
+  for (const [name, next] of [
+    ['run_diag_script', (n) => `${n},`],
+    ['run_command', (n) => `$_.Id -eq ${n} -or `],
+    ['run_diag_script', (n) => `\\n  ${n} = 'Event ${n}'`],
+  ] as [string, (n: number) => string][]) {
+    const { events, pieces, closed } = await count(name, next);
+    assert.deepEqual(events.at(-1), { type: 'done', reason: 'length', message: 'The model listed values without end, so AutomCode ended the reply.' });
+    assert.ok(closed && pieces > 50 && pieces < 120, `${pieces} pieces`);
+    assert.deepEqual(callsOf(events).map((c) => [c.name, typeof c.args]), [[name, 'string']], 'cut off, so it does not run');
+  }
+  // these go on to the end
+  for (const [name, next] of [
+    ['write_file', (n) => `${n},`],
+    ['run_diag_script', (n) => `Get-Item C:\\\\${'abcdefghij'[n % 10]}${'klmnopq'[n % 7]}${'rstuvwxyz'[n % 9]}; `],
+    ['run_diag_script', () => '----------'],
+  ] as [string, (n: number) => string][]) {
+    const { events, pieces } = await count(name, next);
+    assert.deepEqual([pieces, events.at(-1)], [1500, { type: 'done', reason: 'tool_calls' }], name);
+  }
+});
+
+test('a list without end is found with its beginning; one that ends, or that is short, is not', () => {
+  const ids = (n: number): string => Array.from({ length: n }, (_, i) => 1001 + i).join(',');
+  const script = 'Get-WinEvent -LogName System -MaxEvents 100 | Where-Object {$_.Id -in ';
+  assert.equal(endlessList(script + ids(300)), 'Where-Object {$_.Id -in 1001,1002,1003,1004,1005,1006');
+  assert.equal(endlessList(`{"script": "# errors\\n$ids = ${ids(300)},`), '$ids = 1001,1002,1003,1004,1005', 'JSON that was cut off');
+  assert.equal(endlessList(`$names = ${"'a', ".repeat(80)}`), "$names = 'a', 'a', 'a', 'a', 'a'");
+  assert.equal(endlessList(`${script}${ids(300)}} | Format-List Id`), undefined, 'it went on');
+  assert.equal(endlessList(script + ids(40)), undefined);
+  assert.equal(endlessList(`# ${'-'.repeat(500)}`), undefined, 'a line');
+  assert.equal(endlessList(''), undefined);
+  // a circle of filters, each round the same: five are enough
+  const like = (...words: string[]): string => words.map((w) => ` -or $_.Message -like '*${w}*'`).join('');
+  const events = "Get-WinEvent -LogName System | Where-Object {$_.Message -like '*Spooler*'";
+  const round = like('Biometric', 'Telemetry', 'Devices', 'Edge', 'Updater', 'Maps', 'Google', 'Protection');
+  assert.equal(endlessList(events + round.repeat(5))?.slice(0, 80), "Where-Object {$_.Message -like '*Spooler*' -or $_.Message -like '*Biometric*' -o");
+  assert.equal(endlessList(events + round.repeat(5))?.length, 160, 'the model sees only the beginning');
+  assert.equal(endlessList(events + round.repeat(4)), undefined);
+  assert.match(endlessList(events + round + like('Error').repeat(5)) ?? '', /-like '\*Error\*' -or \$_\.Message -like '\*Error\*'/);
+  // blocks that differ in a number are meant
+  assert.equal(endlessList(Array.from({ length: 12 }, (_, i) => `"== Disk ${i} =="; Get-Partition -DiskNumber ${i} | Format-List Size\n`).join('')), undefined);
+});
 
 test('openai: reasoning in a "reasoning" field counts too', async () => {
   const body = sse({ choices: [{ delta: { reasoning: 'Let me' } }] }, { choices: [{ delta: { reasoning: ' check.' } }] }, { choices: [{ delta: { content: 'Answer.' } }] }, '[DONE]');

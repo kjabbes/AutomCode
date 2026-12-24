@@ -48,3 +48,23 @@ export function squeezeWideTables(text: string): string {
     UNDERLINE.test(block) && block.split('\n').some((l) => l.length > WINDOW) ? squeezeBlock(trimLines(block)) : block,
   );
 }
+
+/**
+ * An object that PowerShell printed in place of its values, such as MSFT_DNSClientServerAddress (Name = "1", …)
+ * or System.String[]. Models fill such a gap with values they make up, so a result points it out.
+ */
+export function unshown(text: string): string | undefined {
+  return /\b(?:(?:CIM|MSFT|Win32)_\w+(?=(?:: [^\n(]{1,80})? \(\w+ = )|System\.(?:\w+\.)*\w+\[\]|System\.Collections\.(?:Hashtable|DictionaryEntry)|Microsoft\.Management\.Infrastructure\.CimInstance)/.exec(text)?.[0];
+}
+
+/** What PowerShell adds to an error: the place in the script, the code there, and two lines of categories. In every language. */
+const PLACE = String.raw`\n([^\n]*):(\d+) [^\s:]+:\d+(?:\n\+ [^\n]*){1,2}\n {4}\+ CategoryInfo +: `;
+const ERROR = new RegExp(String.raw`${PLACE}[^\n]*\n {4}\+ FullyQualifiedErrorId : [^\n]*`, 'g');
+const NO_SUCH_THING = new RegExp(String.raw`^[^\n]*${PLACE}ObjectNotFound: (?![^\n]*CommandNotFoundException)`);
+
+/** An error takes PowerShell six lines, and only the first says what is wrong: of the others, "(line 3)" stays. */
+export const shortErrors = (text: string): string =>
+  text.replace(ERROR, (_, file: string, line: string) => (file.endsWith('.ps1') ? ` (line ${line})` : ''));
+
+/** True when a script printed nothing, or only errors which say that something doesn't exist, such as an event. */
+export const foundNothing = (output: string): boolean => output.split(/\n{2,}/).every((block) => !block.trim() || NO_SUCH_THING.test(block));

@@ -231,8 +231,9 @@ test('the catalog fits a budget: descriptions are cut evenly, the rest counted',
 test('the host profile names the tools found on PATH, and no paths or user names', async () => {
   const dir = await folder({ 'git': 'x', 'node': 'x' });
   assert.deepEqual(findTools(['git', 'ssh', 'node'], { PATH: dir }, 'linux'), ['git', 'node']);
-  const block = hostBlock('powershell', ['git', 'node'], 'win32');
-  assert.match(block, /^<local_environment>\nOS: Windows \| Shell: powershell \| Tools found: git, node\n<\/local_environment>$/);
+  const block = hostBlock('powershell', ['git', 'node'], 'win32', undefined, 'Thursday, December 24, 2026');
+  assert.match(block, /^<local_environment>\nOS: Windows \| Shell: powershell \| Tools found: git, node \| Today: Thursday, December 24, 2026\n<\/local_environment>$/);
+  assert.match(hostBlock('powershell', [], 'win32'), new RegExp(`Today: [A-Z][a-z]+day, [A-Z][a-z]+ \\d+, ${new Date().getFullYear()}\n`));
   assert.equal(block.includes(dir), false);
   assert.match(hostBlock('powershell', [], 'linux'), /OS: Linux \| Shell: sh .*Tools found: none of the usual ones/);
 });

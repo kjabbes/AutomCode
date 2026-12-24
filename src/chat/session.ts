@@ -1,11 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import { mkdir, readdir, readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
-import { ConvMessage, ModelReply, runTurn, ToolRun, TurnHost } from '../agent/loop';
-import { ModeText, PromptContext, systemPrompt, ToolFormat } from '../agent/prompts';
+import { ConvMessage, ModelReply, parsedArgs, runTurn, ToolRun, TurnHost } from '../agent/loop';
+import { defaultModeText, ModeText, PromptContext, systemPrompt, ToolFormat, withCommands } from '../agent/prompts';
 import { TOOL_SPECS, toolsFor } from '../agent/tools';
 import { diagScriptIn, ParsedText, parseTextToolCalls, toTextConversation } from '../agent/toolText';
-import { validateCall } from '../agent/validate';
+import { normalizeToolName, validateCall } from '../agent/validate';
 import { promptOutline } from '../api/render';
 import type { LoadedLink } from '../link/classify';
 import { linksIn, MAX_LINKS_PER_MESSAGE } from '../link/read';
@@ -13,19 +13,21 @@ import { pagePromptText } from '../page/page';
 import { compactionCut, SUMMARY_SYSTEM, summaryInput, summaryMessage } from '../context/compact';
 import { COMPARE_SYSTEM, comparison, flaggedIn, FlaggedNote, missingPaths, Note, NOTES_FILE, NOTES_LINES, notesFrom, notesIn } from '../context/notes';
 import { displayPath, Focus, folderLabel, isInside, pinLabel, samePath } from '../context/paths';
-import { promptChars, TokenMeter } from '../context/tokens';
+import { charsThatFit, promptChars, TokenMeter, weight } from '../context/tokens';
 import { isBinaryBuffer, renderTree, walk } from '../context/tree';
 import { ChatFolder } from '../diag/folder';
 import { rateScript } from '../diag/rate';
+import { commandsLike, commandsOf, Computer, knownComputer, SystemInfo } from '../diag/system';
+import { computerIn } from '../exec/remote';
 import { CheckpointStore } from '../edits/checkpoints';
 import { toLf } from '../edits/text';
 import { classifyHost, NetFetch } from '../net/guard';
 import { createProvider, discoverLocal, probeServer } from '../providers/discovery';
 import { allowedHostsFor, isHidden, modelsOf, planRoutes, readServers, resolveRef, RouteChoice, RoutePlan, ServerConfig, ServerEntry, ServerView } from '../providers/servers';
-import { ChatMessage, contextOverflow, Endpoint, isNoSystemRoleError, isNoToolsError, ModelInfo, Provider, ToolCall } from '../providers/types';
+import { ChatMessage, contextOverflow, endlessList, Endpoint, isNoSystemRoleError, isNoToolsError, ModelInfo, Provider, ToolCall } from '../providers/types';
 import { isSensitiveFile, maskSecrets, maskSecretsKeepingLines } from '../secrets/filter';
 import { cacheFolder, makeFolder, scriptsFolder, skillsFolder } from '../home';
-import { findTools, hostBlock } from '../host/profile';
+import { findTools, hostBlock, today } from '../host/profile';
 import { callIn, commandIn, MODE_HINT, modeIn } from '../shared/slash';
 import { defaultFiles, installDefaults } from '../skills/defaults';
 import { folderNotes, problemWith, readLibrary, Skill, SkillLibrary, skillSources } from '../skills/library';
@@ -118,6 +120,8 @@ export interface SessionDeps {
   defaultSkills?: string;
   /** loopback ports to search when no server is configured; tests set their own */
   ports?: readonly number[];
+  /** what starts in place of ssh, with its first arguments; tests have a stand-in */
+  ssh?: readonly string[];
 }
 
 /** A server as the model picker and the key commands see it. */
@@ -234,6 +238,8 @@ export class ChatSession {
   private catalog: Skill[] = [];
   /** the instructions of the current turn's mode, from the skills folder; undefined for the ones AutomCode comes with */
   private modeText?: ModeText;
+  /** the mode's commands, in front of the latest question; empty when it has none, or no tools */
+  private commands = '';
   /** the default files for the skills folder, read once */
   private defaults?: Promise<Map<string, string>>;
   /** the running or last check of these files: one at a time */
@@ -243,8 +249,18 @@ export class ChatSession {
   private skillScans = 0;
   /** what the log last said about folders that hold no usable skill */
   private skillsLog = '';
-  /** the <local_environment> block, computed once per chat and shell so the system prompt stays the same */
-  private hostText?: { shell: string; text: string };
+  /** the <local_environment> block, computed once per chat, shell, system check and day so the system prompt stays the same */
+  private hostText?: { shell: string; system?: SystemInfo; day: string; text: string };
+  /** the computers whose system this chat knows, by name in small letters, this PC under '' */
+  private computers = new Map<string, Computer>();
+  /** the scripts that went back to the model once, because of names that don't exist */
+  private doubted = new Set<string>();
+  /** the computers the user said no to in this turn, in small letters */
+  private readonly refused = new Set<string>();
+  /** the shell in which this chat checked the system of this PC */
+  private checkedIn?: string;
+  /** the other computer that the latest check or script was for; missing for this PC */
+  private elsewhere?: string;
   private readonly pinInfo = new Map<string, { kind: 'file' | 'folder'; tokens?: number }>();
   private readonly pending = new Map<string, { kind: PendingKind; finish(d: Decision): void }>();
   private readonly diffs = new Map<string, { file: string; before: string; after: string }>();
@@ -695,17 +711,19 @@ export class ChatSession {
 
   /**
    * The conversation for the model: tool output from before the user's last 3 requests shrinks to
-   * one line, neighbouring user messages merge, and it always starts with a user message.
+   * one line, the latest request has the mode's commands in front of it, neighbouring user messages
+   * merge, and it always starts with a user message.
    */
   history(): ChatMessage[] {
     const conv = this.conversation;
     let requests = 0;
+    let latest = -1;
     let cut = 0;
-    for (let i = conv.length - 1; i >= 0; i--) {
-      if (conv[i].request && ++requests === 3) {
-        cut = i;
-        break;
-      }
+    for (let i = conv.length - 1; i >= 0 && requests < 3; i--) {
+      if (!conv[i].request) continue;
+      requests++;
+      if (requests === 1) latest = i;
+      if (requests === 3) cut = i;
     }
     const out: ChatMessage[] = [];
     conv.forEach((m, i) => {
@@ -715,7 +733,7 @@ export class ChatSession {
       } else if (m.role === 'assistant') {
         msg = m.toolCalls?.length ? { role: 'assistant', content: m.content, toolCalls: m.toolCalls } : { role: 'assistant', content: m.content };
       } else {
-        msg = { role: 'user', content: m.content };
+        msg = { role: 'user', content: i === latest && this.commands ? withCommands(this.commands, m.content) : m.content };
       }
       const last = out[out.length - 1];
       if (msg.role === 'user' && last?.role === 'user') last.content += `\n\n${msg.content}`;
@@ -825,6 +843,10 @@ export class ChatSession {
     this.chatId = chatId;
     this.checkpoints = new CheckpointStore(cacheFolder(this.deps.home), chatId);
     this.scratch = new ChatFolder(scriptsFolder(this.deps.home), chatId);
+    this.computers = new Map();
+    this.doubted = new Set();
+    this.checkedIn = undefined;
+    this.elsewhere = undefined;
     this.lastPrompt = undefined;
     this.shownNotes.clear();
     this.hostText = undefined;
@@ -1305,7 +1327,9 @@ export class ChatSession {
     let room = this.contextRoom(this.contextSizeOf(route));
     const ctx: PromptContext = { mode, text: this.modeText, format, tools: this.toolsOf(mode) };
     const { shell } = this.deps.settings();
-    if (this.hostText?.shell !== shell) this.hostText = { shell, text: hostBlock(shell, findTools()) };
+    const system = knownComputer(this.computers)?.system;
+    const day = today();
+    if (this.hostText?.shell !== shell || this.hostText.system !== system || this.hostText.day !== day) this.hostText = { shell, system, day, text: hostBlock(shell, findTools(), undefined, system, day) };
     ctx.host = this.hostText.text;
     // a tenth of the context for the catalog
     ctx.skills = catalogText(this.catalog, Math.floor(this.contextSizeOf(route) * 0.4), format !== 'none');
@@ -1320,6 +1344,18 @@ export class ChatSession {
     // loaded links always get a little room, so the model knows they are there
     ctx.links = this.linkContext(format !== 'none', Math.min(12_000, Math.max(1_000, room)));
     return systemPrompt(ctx);
+  }
+
+  /**
+   * Diag finds out which system this PC runs before the model's first answer in a chat, because the right
+   * commands depend on it. Without a result Diag goes on: the model then knows what Node.js knows.
+   */
+  private async checkSystem(mode: Mode, route: Route, signal: AbortSignal): Promise<void> {
+    const { shell } = this.deps.settings();
+    if (mode !== 'diag' || this.checkedIn === shell || this.toolFormat(mode, route) === 'none') return;
+    this.computers.delete('');
+    await this.runTool({ id: '', name: 'check_system', args: {} }, mode, signal);
+    if (!signal.aborted) this.checkedIn = shell;
   }
 
   /**
@@ -1405,7 +1441,7 @@ export class ChatSession {
     }
   }
 
-  /** The turn's work: finds the model, reads links, adds the skill, then runs the agent loop. Returns the model used. */
+  /** The turn's work: finds the model, checks the system, reads links, adds the skill, then runs the agent loop. Returns the model used. */
   private async answer(mode: Mode, signal: AbortSignal): Promise<Route | undefined> {
     const { conversation } = this; // after New chat, this is another one
     await untilStop(this.reconnectIfNeeded(mode), signal);
@@ -1419,7 +1455,10 @@ export class ChatSession {
       return undefined;
     }
     this.recordRoute(route);
-    await this.readLinks(mode, signal);
+    this.commands = this.toolFormat(mode, route) === 'none' ? '' : ((this.modeText ?? defaultModeText(mode)).commands ?? '');
+    this.refused.clear();
+    await this.checkSystem(mode, route, signal);
+    if (!signal.aborted) await this.readLinks(mode, signal);
     if (signal.aborted) return route;
     if (route.note && !this.shownNotes.has(route.note)) {
       this.shownNotes.add(route.note);
@@ -1432,7 +1471,7 @@ export class ChatSession {
       maxIterations: this.deps.settings().maxIterations,
       toolsOn: () => this.toolFormat(mode, route) !== 'none',
       callModel: () => this.callModel(mode, route, signal),
-      runTool: (call) => this.runTool(call, mode, signal),
+      runTool: (call, again) => this.runTool(call, mode, signal, again),
       remember: (m) => {
         if (this.gone(signal)) conversation.push(m);
         else this.remember(m);
@@ -1507,7 +1546,7 @@ export class ChatSession {
     const names = this.toolsOf(mode);
     const system = await this.buildSystemPrompt(mode, format, route);
     const tools = format === 'native' ? names.map((n) => TOOL_SPECS[n]) : undefined;
-    if (mayRetry) await this.compactIfFull(route, system, tools, signal);
+    if (mayRetry) await this.compactIfFull(mode, route, system, tools, signal);
     if (signal.aborted) return { status: 'stopped', text: '', calls: [] };
     const history = this.history();
     // without native tools, earlier calls and results go as text: a tool-less request must not carry tool messages
@@ -1564,7 +1603,7 @@ export class ChatSession {
           error = ev.message;
           if (ev.code === 'unreachable') this.lostServer = true;
         } else if (ev.reason === 'length') {
-          note = 'The reply stopped at the length limit.';
+          note = ev.message ?? 'The reply stopped at the length limit.';
           cutOff = true;
         }
       }
@@ -1607,7 +1646,7 @@ export class ChatSession {
       this.deps.log(why);
       this.remove(item.id);
       this.turnCache = undefined; // the pins and AUTOMCODE.md get the smaller budget too
-      await this.compactIfFull(route, await this.buildSystemPrompt(mode, format, route), tools, signal, true);
+      await this.compactIfFull(mode, route, await this.buildSystemPrompt(mode, format, route), tools, signal, true);
       return this.callModel(mode, route, signal, false);
     }
 
@@ -1624,7 +1663,11 @@ export class ChatSession {
       }
     }
     if (status !== 'done') calls = [];
-    calls = calls.map((c) => ({ ...c, id: this.uniqueCallId(c.id), ...(cutOff && typeof c.args === 'string' ? { cut: true } : {}) }));
+    calls = calls.map((c) => {
+      const cut = cutOff && typeof c.args === 'string';
+      // repaired here, so the conversation keeps the arguments the tool ran with
+      return { ...c, id: this.uniqueCallId(c.id), ...(cut ? { cut } : { args: parsedArgs(c.args) }) };
+    });
 
     // no empty bubble above the tool rows, unless it says the reply was cut
     if (status !== 'error' && clean === '' && calls.length > 0 && !note) {
@@ -1645,14 +1688,17 @@ export class ChatSession {
    * A Diag reply that shows a script instead of calling run_diag_script: the script takes the way of the
    * tool, with the same check and the same card. Not when it changes something, because then it is probably
    * the suggested fix, not with a syntax error, which can be a fix with a placeholder such as <name>, and
-   * not when it already ran in this chat.
+   * not when it already ran in this chat. After a check of another computer the script is meant for that one:
+   * if it can't be reached, or isn't a Windows computer, whose scripts can be checked, the user gets the text.
    */
   private async scriptInReply(text: string, signal: AbortSignal): Promise<ParsedText> {
     const found = diagScriptIn(text);
     if (!found || this.ranScripts.has(oneSpace(found.script))) return { visible: text, calls: [] };
+    const computer = this.elsewhere;
+    if (computer !== undefined && knownComputer(this.computers, computer)?.system.family !== 'windows') return { visible: text, calls: [] };
     const rating = await rateScript(found.script, { base: this.scratch.dir, realPath: () => undefined }, { shell: this.deps.settings().shell, signal });
     if (rating.verdict === 'changing' || rating.broken || signal.aborted) return { visible: text, calls: [] };
-    return { visible: found.visible, calls: [{ name: 'run_diag_script', args: { script: found.script } }] };
+    return { visible: found.visible, calls: [{ name: 'run_diag_script', args: { script: found.script, ...(computer ? { computer } : {}) } }] };
   }
 
   /** Runs a step on a row of its own: what it waits for, how it ends, and its Undo. */
@@ -1680,9 +1726,9 @@ export class ChatSession {
     return outcome;
   }
 
-  private async runTool(call: ToolCall, mode: Mode, signal: AbortSignal): Promise<ToolRun> {
+  private async runTool(call: ToolCall, mode: Mode, signal: AbortSignal, again = false): Promise<ToolRun> {
     if (call.cut) {
-      const content = 'Not run: your reply hit the output limit before this call was complete. Write large files in parts: write_file with the first part, then replace_in_file to add the rest.';
+      const content = `Not run: ${cutOffAnswer(call, commandsOf(knownComputer(this.computers, this.elsewhere), this.commands))}`;
       this.add({ kind: 'tool', id: randomUUID(), tool: 'unknown', title: call.name || 'Tool call', state: 'error', meta: 'cut off', details: content });
       return { content, summary: `${call.name} · cut off`, failed: true, endTurn: false };
     }
@@ -1695,16 +1741,24 @@ export class ChatSession {
     const { title, path: file } = toolTitle(v.call, this.base());
     const item: ToolItem = { kind: 'tool', id: randomUUID(), tool: v.call.name, title, state: 'running', path: file };
     const { ranScripts } = this; // after New chat, the step still belongs to the old one
-    const outcome = await this.runRow(item, mode, signal, (env) => executeTool(v.call, env));
-    if (v.call.name === 'run_diag_script' && outcome.ran) ranScripts.add(oneSpace(v.call.args.script));
+    const outcome = await this.runRow(item, mode, signal, async (env) =>
+      again ? { content: READ_AGAIN, state: 'error', meta: 'read twice already', details: READ_AGAIN, failed: true } : executeTool(v.call, env),
+    );
+    if ((v.call.name === 'run_diag_script' || v.call.name === 'check_system') && !this.gone(signal)) {
+      const at = computerIn(v.call.args.computer);
+      if (!('problem' in at)) this.elsewhere = at.name;
+    }
+    // a pipe that came as a command counts too
+    if (outcome.ran) ranScripts.add(oneSpace(v.call.name === 'run_diag_script' ? v.call.args.script : v.call.name === 'run_command' ? v.call.args.command : ''));
     // results are masked already, so cutting one to the budget can't leave half a secret
-    const room = this.resultChars();
+    const room = charsThatFit(outcome.content, this.resultChars());
     const content = outcome.content.length > room ? `${outcome.content.slice(0, room)}\n[Cut to fit the model's context. Ask for a smaller part.]` : outcome.content;
     return {
       content,
       summary: `${item.title} · ${outcome.meta ?? outcome.state}`,
       failed: Boolean(outcome.failed),
       endTurn: Boolean(outcome.endTurn) || outcome.state === 'stopped',
+      empty: outcome.empty,
     };
   }
 
@@ -1732,6 +1786,11 @@ export class ChatSession {
       home: this.deps.home,
       readOnly: mode === 'diag',
       scratch: mode === 'diag' ? scratch : undefined,
+      computers: this.computers,
+      commands: this.commands,
+      doubted: this.doubted,
+      refused: this.refused,
+      ssh: this.deps.ssh,
       links: this.links,
       chatHosts: this.chatHosts,
       allowedHosts: allowedHostsFor(s),
@@ -1958,9 +2017,10 @@ export class ChatSession {
   /**
    * Before a request: past 85 % of the context, or after the server refused the prompt as too long,
    * the older turns are summarised first. One long turn can't be summarised, so then its older tool
-   * results shrink to their one line, oldest first.
+   * results shrink to their one line, oldest first, and the latest two only as far as the answer needs
+   * room. In Diag every output of the turn may hold the answer, so there the longest gives way first.
    */
-  private async compactIfFull(route: Route, system: string, tools: unknown[] | undefined, signal: AbortSignal, refused = false): Promise<void> {
+  private async compactIfFull(mode: Mode, route: Route, system: string, tools: unknown[] | undefined, signal: AbortSignal, refused = false): Promise<void> {
     const size = this.contextSizeOf(route);
     const key = this.toolKey(route.provider, route.model);
     const fixed = system.length + (tools ? JSON.stringify(tools).length : 0);
@@ -1971,19 +2031,35 @@ export class ChatSession {
       await this.compactNow(signal, refused ? 100 : Math.round((used() / size) * 100));
       over = used() >= size * AUTO_COMPACT;
     }
-    // the latest two results stay whole
-    const older = this.conversation
-      .filter((m): m is ConvMessage & { summary: string } => m.role === 'tool' && !!m.summary && m.content !== shortResult(m.summary))
-      .slice(0, -2);
-    let shrunk = 0;
-    for (const m of older) {
-      if (!over) break;
-      m.content = shortResult(m.summary);
-      shrunk++;
+    const results = this.conversation.filter((m): m is ConvMessage & { summary: string } => m.role === 'tool' && !!m.summary && m.content !== shortResult(m.summary));
+    const shrunk = new Set<ConvMessage>();
+    const change = (m: ConvMessage, content: string): void => {
+      m.content = content;
+      shrunk.add(m);
       over = used() >= size * AUTO_COMPACT;
+    };
+    const toOneLine = (list: typeof results): void => {
+      for (const m of list) if (over) change(m, shortResult(m.summary));
+    };
+    const bitByBit = (list: typeof results): void => {
+      while (over) {
+        const [longest] = [...list].sort((a, b) => weight(b.content) - weight(a.content));
+        if (!longest || longest.content.length < 1000) return;
+        change(longest, withoutItsEnd(longest.content));
+      }
+    };
+    if (mode === 'diag') {
+      const start = this.conversation.map((m) => Boolean(m.request)).lastIndexOf(true);
+      const here = results.filter((m) => this.conversation.indexOf(m) > start);
+      toOneLine(results.filter((m) => !here.includes(m)));
+      bitByBit(here);
+      toOneLine(here.slice(0, -2));
+    } else {
+      toOneLine(results.slice(0, -2));
+      bitByBit(results.slice(-2));
     }
-    if (shrunk === 0) return;
-    this.deps.log(`Shortened ${shrunk} older tool ${shrunk === 1 ? 'result' : 'results'} to fit the context.`);
+    if (shrunk.size === 0) return;
+    this.deps.log(`Shortened ${shrunk.size} tool ${shrunk.size === 1 ? 'result' : 'results'} to fit the context.`);
     this.emitContext();
   }
 
@@ -2271,8 +2347,36 @@ export class ChatSession {
 /** Compaction starts once a request would fill this much of the context. */
 const AUTO_COMPACT = 0.85;
 
+/**
+ * For the third identical read of a turn. With a small context, two parts of a long output push each other
+ * out, and the model would read them in turns until the limit of the turn.
+ */
+const READ_AGAIN =
+  'You got this result twice already, and a third time won\'t help. Look for the words you need with search_code and the same path, or answer with what you have and say what is missing.';
+
+/** Why a call that hit the output limit didn't run, and how to make it fit, in words that suit the tool. */
+function cutOffAnswer(call: ToolCall, commands: string): string {
+  const tool = normalizeToolName(call.name);
+  const limit = 'your reply hit the output limit before this call was complete.';
+  if (tool === 'write_file' || tool === 'replace_in_file') return `${limit} Write large files in parts: write_file with the first part, then replace_in_file to add the rest.`;
+  if (tool !== 'run_diag_script' && tool !== 'run_command') return `${limit} Make the same call with shorter arguments.`;
+  const what = tool === 'run_command' ? 'command' : 'script';
+  const args = String(call.args);
+  // a small model that only hears "shorter" writes the same list again: it doesn't see its own broken call
+  const list = endlessList(args);
+  const why = list ? `the ${what} went on listing values without end: "${list}…". Leave that filter out` : `${limit} Write a much shorter ${what}`;
+  const like = commandsLike(args, commands);
+  return like ? `${why}, and take the command that fits as it is:\n${like}` : `${why}. Never list values from memory: use a range, or filter by level, name, state or time.`;
+}
+
 /** What the model sees of a tool result that had to give way. */
 const shortResult = (summary: string): string => `[${summary} · output removed to save space]`;
+const END_REMOVED = '\n[The rest of this output was removed to leave room for the answer.]';
+/** The first four fifths of a tool result. */
+const withoutItsEnd = (content: string): string => {
+  const text = content.replace(END_REMOVED, '');
+  return text.slice(0, Math.floor(text.length * 0.8)) + END_REMOVED;
+};
 
 /** Comparing a new note with the older ones may take this long (ms), loading the model included. Then the note is saved without it. */
 const COMPARE_MS = 90_000;
@@ -2304,6 +2408,8 @@ const CHOICE_WORDS: Record<string, string> = {
   skip: 'Skip',
   save: 'Save and go on',
   cancel: 'Cancel',
+  ssh: 'SSH',
+  winrm: 'PowerShell remoting',
   stop: 'Stopped',
 };
 
@@ -2325,7 +2431,9 @@ function describeDecision(a: Approval, d: Decision): string {
     case 'command':
       return `Run "${oneLine(a.command)}" → ${word}`;
     case 'script':
-      return `Script "${oneLine(a.purpose)}" → ${word}`;
+      return `Script${a.computer ? ` on ${a.computer}` : ''} "${oneLine(a.purpose)}" → ${word}`;
+    case 'connect':
+      return `Connect to ${a.computer} → ${d.choice === 'deny' ? "Don't connect" : word}`;
     case 'outside':
       return `Access to ${a.path} → ${word}`;
     case 'network':

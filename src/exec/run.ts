@@ -3,22 +3,29 @@ import { lstatSync } from 'node:fs';
 import path from 'node:path';
 import { IS_WINDOWS } from '../context/paths';
 
-export interface RunOptions {
+/** How one program runs. */
+export interface ProgramOptions {
   cwd: string;
-  shell: 'powershell' | 'pwsh';
   timeoutMs: number;
   signal: AbortSignal;
   /** keep at most this much of the end of the output (default 64 KB) */
   maxChars?: number;
+  /** its environment variables (default: AutomCode's own) */
+  env?: NodeJS.ProcessEnv;
+  /** what it reads from stdin; nothing when missing */
+  input?: string;
+  onOutput?(text: string): void;
+}
+
+/** How a command runs in the shell. */
+export interface RunOptions extends Omit<ProgramOptions, 'input'> {
+  shell: 'powershell' | 'pwsh';
   /**
    * PowerShell prints for a model to read, not for a person at a window: errors as text when they
    * happen (with -EncodedCommand, Windows PowerShell 5.1 writes them as XML after everything else),
    * all columns of a wide table, and a short table at the end, which `exit` would drop.
    */
   readable?: boolean;
-  /** the command's environment variables (default: AutomCode's own) */
-  env?: NodeJS.ProcessEnv;
-  onOutput?(text: string): void;
 }
 
 export interface RunResult {
@@ -28,7 +35,7 @@ export interface RunResult {
   truncated: boolean;
   timedOut: boolean;
   stopped: boolean;
-  /** the shell couldn't be started */
+  /** the shell or the program couldn't be started */
   error?: string;
 }
 
@@ -70,23 +77,37 @@ export function systemVariables(env: NodeJS.ProcessEnv = process.env): NodeJS.Pr
 
 const system32 = (...parts: string[]): string => path.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', ...parts);
 
+function isThere(file: string): boolean {
+  try {
+    return Boolean(lstatSync(file)); // stat can't follow the link that the Microsoft Store puts there for pwsh
+  } catch {
+    return false;
+  }
+}
+
+/** The first file of this name in a folder of PATH. */
+function onPath(name: string, env: NodeJS.ProcessEnv): string | undefined {
+  return (env.PATH ?? env.Path ?? '')
+    .split(path.delimiter)
+    .map((d) => d.replace(/^"|"$/g, ''))
+    .filter((d) => path.isAbsolute(d))
+    .map((d) => path.join(d, name))
+    .find(isThere);
+}
+
 /**
  * The shell with its full path. For a bare name Windows looks into the working folder first, so a
  * powershell.exe in a project would run in place of the real one.
  */
 export function shellPath(shell: RunOptions['shell'], env: NodeJS.ProcessEnv = process.env): string | undefined {
-  if (shell === 'powershell') return system32('WindowsPowerShell', 'v1.0', 'powershell.exe');
-  const dirs = (env.PATH ?? env.Path ?? '').split(path.delimiter).map((d) => d.replace(/^"|"$/g, ''));
-  return dirs
-    .filter((d) => path.isAbsolute(d))
-    .map((d) => path.join(d, 'pwsh.exe'))
-    .find((file) => {
-      try {
-        return Boolean(lstatSync(file)); // stat can't follow the link that the Microsoft Store puts there
-      } catch {
-        return false;
-      }
-    });
+  return shell === 'powershell' ? system32('WindowsPowerShell', 'v1.0', 'powershell.exe') : onPath('pwsh.exe', env);
+}
+
+/** The ssh program: on Windows the one that comes with it and knows the user's agent, else the first in PATH. */
+export function sshPath(env: NodeJS.ProcessEnv = process.env): string | undefined {
+  if (!IS_WINDOWS) return onPath('ssh', env);
+  const own = system32('OpenSSH', 'ssh.exe');
+  return isThere(own) ? own : onPath('ssh.exe', env);
 }
 
 function killTree(pid: number): void {
@@ -130,15 +151,26 @@ export function runOwnPowerShell(code: string, input: string, opts: Pick<RunOpti
   });
 }
 
+/** A result for what couldn't even start. */
+export const notStarted = (error: string): RunResult => ({ exitCode: null, output: '', truncated: false, timedOut: false, stopped: false, error });
+
 /**
  * Runs one command in a fresh shell, without the terminal (shell integration is missing for
  * Windows PowerShell 5.1). On Windows the command is one argument, which Node quotes, or with
  * -EncodedCommand when it needn't be `readable`; the execution policy allows local scripts like npm.ps1 for this process only.
  */
-export function runCommand(command: string, opts: RunOptions): Promise<RunResult> {
-  const maxChars = opts.maxChars ?? 64 * 1024;
+export async function runCommand(command: string, opts: RunOptions): Promise<RunResult> {
+  if (!IS_WINDOWS) return runProgram('/bin/sh', ['-c', command], opts);
   const exe = shellPath(opts.shell);
-  if (IS_WINDOWS && !exe) return Promise.resolve({ exitCode: null, output: '', truncated: false, timedOut: false, stopped: false, error: "Couldn't start pwsh.exe: it isn't in any folder of PATH." });
+  if (!exe) return notStarted("Couldn't start pwsh.exe: it isn't in any folder of PATH.");
+  const script = powershellScript(command, opts.readable);
+  const how = opts.readable ? ['-Command', script] : ['-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')];
+  return runProgram(exe, ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'RemoteSigned', ...how], opts);
+}
+
+/** Runs a program, given by its full path, and waits for its end. */
+export function runProgram(exe: string, args: readonly string[], opts: ProgramOptions): Promise<RunResult> {
+  const maxChars = opts.maxChars ?? 64 * 1024;
   const env = opts.env ?? process.env;
   return new Promise((resolve) => {
     let output = '';
@@ -148,23 +180,11 @@ export function runCommand(command: string, opts: RunOptions): Promise<RunResult
     let settled = false;
 
     // no input: a command that waits for some (python, npm init) reads its end at once instead of hanging the turn
-    const stdio: ['ignore', 'pipe', 'pipe'] = ['ignore', 'pipe', 'pipe'];
-    const script = powershellScript(command, opts.readable);
-    const child =
-      IS_WINDOWS && exe
-        ? spawn(
-            exe,
-            [
-              '-NoLogo',
-              '-NoProfile',
-              '-NonInteractive',
-              '-ExecutionPolicy',
-              'RemoteSigned',
-              ...(opts.readable ? ['-Command', script] : ['-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')]),
-            ],
-            { cwd: opts.cwd, windowsHide: true, env, stdio },
-          )
-        : spawn('/bin/sh', ['-c', command], { cwd: opts.cwd, env, detached: true, stdio });
+    const stdin = opts.input === undefined ? 'ignore' : 'pipe';
+    // outside Windows it gets a process group of its own, so killTree reaches everything it started
+    const child = spawn(exe, args, { cwd: opts.cwd, windowsHide: true, env, detached: !IS_WINDOWS, stdio: [stdin, 'pipe', 'pipe'] });
+    child.stdin?.on('error', () => undefined); // it ended before it had read everything: the exit code says so
+    child.stdin?.end(opts.input);
 
     const finish = (result: Partial<RunResult> & { exitCode: number | null }): void => {
       if (settled) return;
@@ -211,12 +231,12 @@ export function runCommand(command: string, opts: RunOptions): Promise<RunResult
     child.on('exit', (code) => {
       if (settled) return;
       afterExit = setTimeout(() => {
-        child.stdout.destroy();
-        child.stderr.destroy();
+        child.stdout?.destroy();
+        child.stderr?.destroy();
         finish({ exitCode: code });
       }, 1000);
     });
-    child.on('error', (e) => finish({ exitCode: null, error: `Couldn't start ${exe ?? '/bin/sh'}: ${e.message}` }));
+    child.on('error', (e) => finish({ exitCode: null, error: `Couldn't start ${exe}: ${e.message}` }));
     child.on('close', (code) => finish({ exitCode: code }));
   });
 }

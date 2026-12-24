@@ -21,7 +21,14 @@ export interface Rating {
   problem?: string;
   /** it has a syntax error, so it can't run */
   broken?: boolean;
+  /** cmdlets that aren't on the lists here: models invent some, so diag/lookup.ts looks whether they exist */
+  unfamiliar?: string[];
+  /** variables that a script which only reads uses and nothing sets, without their $ */
+  unset?: string[];
 }
+
+/** The rating of a script that isn't PowerShell. */
+export const UNCHECKED: Rating = { verdict: 'unknown', changing: [], unknown: [], problem: 'It can only check PowerShell scripts, so read this one.' };
 
 /** Where a script runs, for the paths in it. */
 export interface ScriptPlace {
@@ -98,8 +105,8 @@ const CALCULATING_TYPES = [
   'bool', 'boolean', 'byte', 'char', 'datetime', 'datetimeoffset', 'decimal', 'double', 'float', 'guid', 'int', 'int16', 'int32', 'int64', 'long', 'math', 'sbyte',
   'single', 'string', 'timespan', 'uint', 'uint16', 'uint32', 'uint64', 'ulong', 'version',
 ];
-/** Types that are harmless to convert to. [array]::Copy changes an array in place, so their static methods aren't. */
-const HARMLESS_TYPES = new Set([...CALCULATING_TYPES, 'array', 'hashtable', 'object', 'ordered', 'pscustomobject', 'psobject', 'regex', 'void']);
+/** Types that are harmless to convert to; Win32Exception turns the number of an error into its text. [array]::Copy changes an array in place, so their static methods aren't. */
+const HARMLESS_TYPES = new Set([...CALCULATING_TYPES, 'array', 'componentmodel.win32exception', 'hashtable', 'object', 'ordered', 'pscustomobject', 'psobject', 'regex', 'void']);
 /** The static methods that are harmless, as "type" or "type::method". */
 const HARMLESS_STATICS = new Set([...CALCULATING_TYPES, ...['escape', 'ismatch', 'match', 'matches', 'replace', 'split', 'unescape'].map((m) => `regex::${m}`)]);
 
@@ -111,6 +118,9 @@ const HARMLESS_METHODS = lower([
   'TrimEnd', 'TrimStart',
 ]);
 
+/** With one of these in a script, a command can exist once it runs. */
+const BRINGS_COMMANDS = lower(['Add-PSSnapin', 'Import-Module', 'Install-Module', 'Invoke-Expression', 'New-Alias', 'New-Item', 'Set-Alias', 'Set-Content', 'Set-Item']);
+
 /** Variables that change what later commands do, or that run code. */
 const POWERFUL_VARIABLES = lower(['PSDefaultParameterValues', 'ExecutionContext']);
 
@@ -118,6 +128,12 @@ const POWERFUL_VARIABLES = lower(['PSDefaultParameterValues', 'ExecutionContext'
 const AUTOMATIC_VARIABLES = lower([
   '_', 'args', 'error', 'false', 'foreach', 'home', 'host', 'input', 'lastexitcode', 'matches', 'myinvocation', 'null', 'pid', 'profile', 'psboundparameters',
   'pscmdlet', 'pscommandpath', 'pshome', 'psitem', 'psscriptroot', 'psversiontable', 'pwd', 'stacktrace', 'switch', 'this', 'true',
+]);
+
+/** The other variables that PowerShell sets, besides the ones that end in "Preference". */
+const PRESET_VARIABLES = lower([
+  '?', '$', '^', 'EnabledExperimentalFeatures', 'Event', 'EventArgs', 'EventSubscriber', 'FormatEnumerationLimit', 'IsCoreCLR', 'IsLinux', 'IsMacOS', 'IsWindows',
+  'NestedPromptLevel', 'OFS', 'OutputEncoding', 'PSCulture', 'PSEdition', 'PSSenderInfo', 'PSSessionOption', 'PSStyle', 'PSUICulture', 'Sender', 'ShellId',
 ]);
 
 /** These parameters write a variable by its name, past every other check. */
@@ -200,6 +216,37 @@ class Check {
   ) {
     for (const n of nodes) this.collectWrites(n);
     nodes.forEach((n, i) => this.judge(n, i));
+  }
+
+  /** The cmdlets that aren't on the lists; none when the script could bring them along: with a function, an alias, a module or another script. */
+  unfamiliar(): string[] {
+    const brings = (n: ScriptNode): boolean =>
+      n.type === 'FunctionDefinitionAst' || n.props.InvocationOperator === 'Dot' || Boolean(n.props.Drive) || BRINGS_COMMANDS.has((n.props.Real ?? '').toLowerCase());
+    if (this.nodes.some(brings)) return [];
+    const names = this.nodes.map((n) => n.props.Real ?? '').filter((name) => name.includes('-') && !READERS.has(name.toLowerCase()) && !SHAPERS.has(name.toLowerCase()));
+    return [...new Set(names)];
+  }
+
+  /**
+   * Variables that are read, but set nowhere. PowerShell takes them for empty: $_Size, which lost the dot of
+   * $_.Size, shows nothing. Only for a script that just reads, because every other way to set one asks.
+   */
+  unset(): string[] {
+    const uses = this.nodes.flatMap((n, i) => (n.type === 'VariableExpressionAst' ? [{ n, i, name: Check.variableName(n) }] : []));
+    const set = new Set(uses.filter(({ i }) => this.isSet(i)).map(({ name }) => name));
+    const ownWords = (name: string): boolean => AUTOMATIC_VARIABLES.has(name) || PRESET_VARIABLES.has(name) || name.endsWith('preference');
+    return [...new Set(uses.filter(({ name }) => !set.has(name) && !ownWords(name)).map(({ n }) => n.props.Variable))];
+  }
+
+  /** This variable gets a value here: on the left of an assignment, in the head of a loop, or with ++. */
+  private isSet(i: number): boolean {
+    for (let child = i, at = this.nodes[i].parent; at >= 0; child = at, at = this.nodes[at].parent) {
+      const { type, refs, props } = this.nodes[at];
+      if (type === 'AssignmentStatementAst') return refs.Left?.[0] === child;
+      if (type === 'ForEachStatementAst') return refs.Variable?.[0] === child;
+      if (type === 'UnaryExpressionAst' && /PlusPlus|MinusMinus/.test(props.TokenKind)) return true;
+    }
+    return false;
   }
 
   // ---------- small helpers ----------
@@ -502,15 +549,15 @@ export function rateParsed(script: string, parsed: Parsed, place: ScriptPlace): 
   const check = new Check(script, parsed.nodes, place);
   const changing = [...check.changing];
   const unknown = [...check.unknown];
-  return { verdict: changing.length > 0 ? 'changing' : unknown.length > 0 ? 'unknown' : 'readonly', changing, unknown };
+  const verdict = changing.length > 0 ? 'changing' : unknown.length > 0 ? 'unknown' : 'readonly';
+  return { verdict, changing, unknown, unfamiliar: check.unfamiliar(), unset: verdict === 'readonly' ? check.unset() : [] };
 }
 
 /** Rates scripts without running them; outside Windows, and when the check itself fails, all are unknown. */
 export async function rateScripts(scripts: readonly string[], place: ScriptPlace, opts: Pick<RunOptions, 'shell' | 'signal'>): Promise<Rating[]> {
-  const all = (problem: string): Rating[] => scripts.map(() => ({ verdict: 'unknown', changing: [], unknown: [], problem }));
-  if (!IS_WINDOWS) return all('AutomCode can only check PowerShell scripts.');
+  if (!IS_WINDOWS) return scripts.map(() => UNCHECKED);
   const parsed = await parsePowerShell(scripts, opts);
-  return parsed ? parsed.map((p, i) => rateParsed(scripts[i], p, place)) : all("The check didn't finish.");
+  return scripts.map((s, i) => (parsed ? rateParsed(s, parsed[i], place) : { ...UNCHECKED, problem: "The check didn't finish." }));
 }
 
 export async function rateScript(script: string, place: ScriptPlace, opts: Pick<RunOptions, 'shell' | 'signal'>): Promise<Rating> {

@@ -1,4 +1,5 @@
 import { IS_WINDOWS } from '../context/paths';
+import { commandList, FAMILY_HERE, scriptStyle } from '../diag/system';
 import { MODE_HINT } from '../shared/slash';
 import { Mode, MODE_LABEL, ToolName } from '../ui/protocol';
 import { toolsFor } from './tools';
@@ -10,6 +11,8 @@ export type ToolFormat = 'native' | 'text' | 'none';
 export interface ModeText {
   tools: string;
   none: string;
+  /** commands by task. They go in front of the latest question, because small models follow what stands there */
+  commands?: string;
 }
 
 export interface PromptContext {
@@ -51,28 +54,27 @@ const CHANGE_RULES = [
   'run_command runs one command in the project root, in the shell named in <local_environment>. Run one command per call.',
 ];
 
-/** Diag: the model examines this PC itself, and other systems through the user. Short, as above. */
+/** Diag: the model examines this PC and other computers itself. Short, as above. */
 const DIAG_RULES = [
-  "You can examine this PC yourself: run_diag_script runs a script here and gives you its output. Look before you ask, and ask only for what you can't find out, such as when it started or what changed. Never say that you have no access to this system, and never ask the user to run something on this PC.",
-  `Go on until the outputs show the cause: once you know what is wrong, look for why, for example in ${IS_WINDOWS ? "a service's ExitCode (0: it ended normally, 1077: not started since the last boot) and in the event log" : 'the system log'}. Don't end with a check that you could run yourself, and state only what the outputs show.`,
+  "You can examine this PC yourself: run_diag_script runs a script here as the user and gives you its output. Look before you ask, and ask only for what you can't find out, such as when it started or what changed. Never say that you have no access to this system, and never ask the user to run something on this PC.",
+  `Go on until the outputs show the cause: once you know what is wrong, look for why, as in ${IS_WINDOWS ? "a service's ExitCode and the event log" : 'the system log'}. Don't end with a check you could run yourself, and state only what the outputs show.`,
   'Diag is read-only: scripts and commands only read and print text. Never change, start, stop, install or delete anything, and never edit a file.',
-  IS_WINDOWS
-    ? "Keep scripts simple: cmdlets such as Get-CimInstance, Where-Object, Select-Object and Format-List, without functions, .NET calls or files. Filter in the script for every condition in the question, so the output holds only what matters. Examples: Get-CimInstance Win32_Service -Filter \"StartMode='Auto' AND State<>'Running'\" | Format-List Name, DisplayName, State, ExitCode. Get-WinEvent -FilterHashtable @{LogName='System'; ProviderName='Service Control Manager'; StartTime=(Get-Date).AddDays(-1)} | Format-List TimeCreated, Id, Message. run_command is only for one single command, such as git status."
-    : 'Keep scripts short and simple. run_command is only for one single command, such as git status.',
   'If a check fails or needs administrator rights, name it as a gap.',
-  'Other computers can\'t be reached from here. For a remote system, write one read-only script in a code block that starts with the line "# Remote: <host>", and ask the user to run it there and paste the output back.',
+  'For another computer, call check_system with its name first: the right commands depend on its system. Then call run_diag_script with that name as computer.',
+  `<local_environment> names the system of this PC. ${scriptStyle(FAMILY_HERE)} Start from the commands that come with the question.`,
 ];
 
 /** Diag without tools: the user runs everything. */
 const DIAG_BY_HAND = [
   'If the issue, the symptoms or the systems are unclear, ask the user first: what happens, since when, what changed, and which computers or services are involved.',
-  'Write one read-only diagnostic script in a fenced code block: comment each part with what it measures, and ask the user to run it and paste the output back.',
+  'Write one read-only diagnostic script in a fenced code block, for the system it will run on: <local_environment> names the one of this PC; for another computer, ask which system it runs. Comment each part with what it measures, and ask the user to run it and paste the output back.',
 ];
 
 /** What Diag looks for in code, and how it reports. */
 const DIAG_REPORT = [
+  'Make the answer readable at a glance. First the result in one or two sentences. Then, if there are several items, a table with at most 10 rows and only the columns that matter; say how many more there are. Then the cause, and the fix as text. Write sizes in GB and times as people do, and never paste raw output.',
   'For code, look first for harmful security issues (secrets in code, unchecked input, injection, unsafe file or network access, weak cryptography, over-broad permissions), then for overengineering (layers, abstractions or settings nothing needs). Name the best practice behind each point.',
-  "Report the findings as a list, most severe first: severity (high, medium or low), where (file and line, or system), evidence from what you have read, why it matters, and the fix as text. Don't apply fixes.",
+  "Report findings in code as a list, most severe first: severity (high, medium or low), where (file and line), evidence from what you have read, why it matters, and the fix as text. Don't apply fixes.",
 ];
 
 const MODE_LINES: Record<Mode, { tools: string; none: string }> = {
@@ -106,8 +108,12 @@ export function defaultModeText(mode: Mode): ModeText {
   }
   tools.push(MODE_LINES[mode].tools);
   none.push(MODE_LINES[mode].none);
-  return { tools: tools.join('\n\n'), none: none.join('\n\n') };
+  return { tools: tools.join('\n\n'), none: none.join('\n\n'), ...(mode === 'diag' ? { commands: commandList(FAMILY_HERE) } : {}) };
 }
+
+/** A question with the commands in front of it. */
+export const withCommands = (commands: string, question: string): string =>
+  `[Commands that work on this PC, by task. Take the one that fits as it is:\n${commands}]\n\n${question}`;
 
 /**
  * The same as a SKILL.md for the skills folder, where the user can read and change it. What a mode may do
@@ -120,8 +126,8 @@ export function modeFile(mode: Mode): string {
 name: ${mode}
 description: ${MODE_HINT[mode]}
 # The instructions of AutomCode's ${label} mode. The model gets the text under "With tools" with every message
-# in ${label}, or the one under "Without tools" when it can't use tools. You can change both.
-# What ${label} may do is set in AutomCode itself, and no text in here changes it: it has the tools
+# in ${label}, or the one under "Without tools" when it can't use tools. You can change ${text.commands ? 'all of it' : 'both'}.
+${text.commands ? '# The commands go in front of your latest question, because small models follow best what stands there.\n' : ''}# What ${label} may do is set in AutomCode itself, and no text in here changes it: it has the tools
 # ${toolsFor(mode).join(', ')},
 # and asks for your OK as usual.
 # An update of AutomCode renews this file unless you changed it. Delete it to get the original back.
@@ -134,7 +140,7 @@ ${text.tools}
 # Without tools
 
 ${text.none}
-`;
+${text.commands ? `\n# Commands for this PC\n\n${text.commands}\n` : ''}`;
 }
 
 export function systemPrompt(ctx: PromptContext): string {
@@ -157,6 +163,8 @@ export function systemPrompt(ctx: PromptContext): string {
 
 /** One nudge when a Build or Diag reply only announces work ("I'll now update…") instead of calling a tool. */
 export const NUDGE = 'Go ahead: use the tools to do it now.';
+/** For a reply without a visible word: a small model sometimes ends with only a thought. */
+export const ANSWER_NUDGE = 'Your reply was empty. Answer now, from what you have found.';
 /** For a Build reply that shows code but changed nothing: small models often answer a change request that way. */
 export const APPLY_NUDGE = 'If the user asked for a change, apply it now with replace_in_file or write_file instead of showing the code.';
 
