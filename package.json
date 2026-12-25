@@ -32,7 +32,10 @@
     "llama.cpp",
     "local llm",
     "coding agent",
-    "privacy"
+    "privacy",
+    "second brain",
+    "obsidian",
+    "notes"
   ],
   "main": "./dist/extension.js",
   "activationEvents": [],
