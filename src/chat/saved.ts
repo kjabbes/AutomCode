@@ -50,6 +50,8 @@ export interface SavedChat {
   skills: string[];
   /** the scripts that ran */
   scripts: string[];
+  /** the notes in it that stay in the user's network; missing in older chats */
+  localNotes?: string[];
   record: SavedRecord;
   place: RecordRoot;
   /** missing when it couldn't be written */
@@ -158,7 +160,7 @@ export async function readChat(file: string): Promise<SavedChat> {
   } catch {
     // damaged, as below
   }
-  const whole = chat && CHAT_ID.test(chat.id) && [chat.items, chat.conversation, chat.notes, chat.pins, chat.worked ?? [], chat.checkpoints, chat.skills, chat.scripts].every(Array.isArray);
+  const whole = chat && CHAT_ID.test(chat.id) && [chat.items, chat.conversation, chat.notes, chat.pins, chat.worked ?? [], chat.checkpoints, chat.skills, chat.scripts, chat.localNotes ?? []].every(Array.isArray);
   if (!chat || !whole) throw new Error('its file is damaged.');
   return { ...chat, items: chat.items.map(atRest), conversation: withResults(chat.conversation) };
 }

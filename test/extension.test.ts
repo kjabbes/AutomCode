@@ -312,3 +312,89 @@ test('a name in /skills opens its SKILL.md, of a mode, a default skill or one of
   assert.equal(opened().length, 3);
   assert.match(ui.messages.at(-1) ?? '', /isn't there any more/);
 });
+
+/** the documents that were opened */
+const opened = (): unknown[] => ui.ran.filter(([command]) => command === 'showTextDocument').map(([, file]) => file);
+
+test('/brains lists the second brains: a click switches one on or off, and the list stays open', async () => {
+  const homelab = await folder({
+    'BRAIN.md': '---\nname: homelab\ndescription: My servers\nlocal-only: private\n---\n',
+    'wiki/index.md': '- [[Router]]: ports\n',
+    'wiki/Router.md': '# Router\n',
+    'wiki/Logins.md': '#private\n',
+  });
+  const noBrain = await folder({ 'wiki/a.md': 'x\n' });
+  const { page } = await start(await folder({}));
+  config.user['automcode.brains'] = { [homelab]: true, [noBrain]: true };
+  page.receive({ type: 'send', text: '/brains', mode: 'ask' });
+  await until(() => quickPicks[0]?.shown);
+  const [list] = quickPicks;
+  const rows = () => list.items.map((i) => [i.label, i.description, i.detail]);
+  const other = [
+    [`$(warning) ${path.basename(noBrain)}`, "isn't used: it has no BRAIN.md", noBrain],
+    ['$(add) Add a brain…', 'a folder with your own notes on one topic, new or existing', undefined],
+  ];
+  assert.deepEqual(rows(), [['$(pass-filled) homelab', 'on · 2 pages · 1 not in the index · 1 stays in your network', `My servers — ${homelab}`], ...other]);
+
+  list.accept('$(pass-filled) homelab');
+  await until(() => list.items[0].label === '$(circle-large-outline) homelab');
+  assert.deepEqual([config.user['automcode.brains'], list.shown], [{ [homelab]: false, [noBrain]: true }, true]);
+  assert.match(String(list.items[0].description), /^off · 2 pages/);
+
+  // the second button disconnects a brain, and its files stay
+  list.press(`$(warning) ${path.basename(noBrain)}`, 1);
+  await until(() => list.items.length === 2);
+  assert.deepEqual([config.user['automcode.brains'], await readdir(noBrain)], [{ [homelab]: false }, ['wiki']]);
+
+  list.press('$(circle-large-outline) homelab');
+  await until(() => opened().length > 0);
+  assert.deepEqual([opened(), list.shown], [[path.join(homelab, 'BRAIN.md')], false]);
+});
+
+test('"Add a brain" asks for the folder, its name and what it holds, and creates only what is missing', async () => {
+  const homelab = await folder({ 'BRAIN.md': '---\nname: homelab\ndescription: My servers\n---\n', 'wiki/Router.md': '# Router\n' });
+  const kitchen = await folder({ 'raw/soup.md': 'my soup\n' });
+  const { run } = await start(await folder({}));
+  const add = async (dir: string | undefined, input: typeof ui.input = () => undefined): Promise<void> => {
+    ui.open = () => (dir === undefined ? undefined : [Uri.file(dir)]);
+    ui.input = input;
+    const shown = quickPicks.length;
+    await run('automcode.brains');
+    quickPicks[shown].accept('$(add) Add a brain…');
+  };
+  const quiet = (): Promise<void> => new Promise((r) => setTimeout(r, 50));
+
+  // a folder that is a brain already is only connected
+  await add(homelab);
+  await until(() => ui.messages.length === 1);
+  assert.equal(ui.messages.shift(), 'Connected the brain homelab with 1 page. New in the folder: inbox/, raw/, wiki/index.md, wiki/log.md.');
+
+  // closing a question leaves everything as it is
+  await add(undefined);
+  await add(kitchen);
+  await add(kitchen, (o) => (o.title?.includes('1 of 2') ? 'kitchen' : undefined));
+  await quiet();
+  assert.deepEqual([config.user['automcode.brains'], await readdir(kitchen), ui.messages], [{ [homelab]: true }, ['raw'], []]);
+
+  const problems: unknown[] = [];
+  await add(kitchen, (o) => {
+    if (!o.title?.includes('1 of 2')) return 'Recipes: what worked';
+    const check = o.validateInput as (v: string) => string | undefined;
+    problems.push(o.value, check('my kitchen'), check('HomeLab'), check('kitchen'));
+    return ' kitchen ';
+  });
+  await until(() => ui.messages.length === 1);
+  assert.deepEqual(problems, [path.basename(kitchen), 'Letters, digits, - and _, at most 40', 'Another brain has this name', undefined]);
+  assert.equal(ui.messages.shift(), 'Connected the brain kitchen. New in the folder: inbox/, wiki/, BRAIN.md, wiki/index.md, wiki/log.md. It has no pages yet: chats read the Markdown files in its wiki folder.');
+  assert.deepEqual(config.user['automcode.brains'], { [homelab]: true, [kitchen]: true });
+  assert.match(await readFile(path.join(kitchen, 'BRAIN.md'), 'utf8'), /^---\nname: kitchen\ndescription: "Recipes: what worked"\n/);
+  assert.equal(await readFile(path.join(kitchen, 'raw', 'soup.md'), 'utf8'), 'my soup\n');
+
+  // a BRAIN.md that can't be used is never written over
+  const broken = await folder({ 'BRAIN.md': '---\nname: x\ndescription: y\nlocal-only: true\n---\n' });
+  ui.button = (_message, [first]) => first;
+  await add(broken);
+  await until(() => opened().length > 0);
+  assert.deepEqual([ui.messages, opened()], [["This brain can't be used yet: BRAIN.md: local-only needs the name of a tag, such as private."], [path.join(broken, 'BRAIN.md')]]);
+  assert.deepEqual([await readdir(broken), Object.keys(config.user['automcode.brains'] as object)], [['BRAIN.md'], [homelab, kitchen]]);
+});

@@ -27,6 +27,8 @@ type Mock = Awaited<ReturnType<typeof startMockServer>>;
 let mock: Mock;
 /** a second server with other models, for the tests with several servers */
 let mockB: Mock;
+/** an address outside the user's network, which leads to the second server */
+const OUTSIDE = 'https://llm.example.com';
 const temps: string[] = [];
 
 // replies stream without pauses: a pause per word costs a timer tick on Windows (Stop tests use "slow")
@@ -116,6 +118,8 @@ function defaults(): SessionSettings {
     maxIterations: 25,
     transcriptsFolder: '',
     skillsFolder: '',
+    brains: [],
+    brainsOff: [],
     summaryModel: '',
     hiddenModels: [],
   };
@@ -131,9 +135,10 @@ async function makeSession(opts: Options = {}) {
   /** everything a view would hear, in order */
   const events: SessionEvent[] = [];
   const home = opts.home ?? (await tempDir('home'));
+  // as in extension.ts: configured servers count as allowed
+  const net = createGuardedFetch(() => allowedHostsFor(settings));
   const session = new ChatSession({
-    // as in extension.ts: configured servers count as allowed
-    net: createGuardedFetch(() => allowedHostsFor(settings)),
+    net: (url, init) => net(url.replace(OUTSIDE, mockB.url), init),
     settings: () => settings,
     apiKeys: async () => (typeof opts.keys === 'function' ? opts.keys() : { ...opts.keys }),
     log: () => undefined,
@@ -3452,4 +3457,171 @@ test('/remember can be the first request to a model without a system role, and a
   } finally {
     await gw.close();
   }
+});
+
+// ---------- second brains ----------
+
+/** A brain with one open and one private page. The word "walrus" stands only in what has to stay in the network. */
+const homelab = (): Promise<string> =>
+  project({
+    'BRAIN.md': '---\nname: homelab\ndescription: My servers\nlocal-only: private\n---\n',
+    'wiki/index.md': '# Index\n\n## Copies\n\n- [[Backups]]: when they run\n\n## Access\n\n- [[Logins]]: where the walrus keeps them\n',
+    'wiki/Backups.md': '# Backups\n\nThe backups run at 2:40 to the disk in the attic.\n',
+    'wiki/Logins.md': '---\ntags: [private]\n---\n\nThe login for the backups is with the walrus.\n',
+    'wiki/log.md': '# Log\n\n- [[Logins]] added for the walrus\n',
+  }, 'homelab');
+const FOUND_BACKUPS = /^\[Pages of the user's brains that share words with this message\. Open one with read_file if it can hold the answer, else ignore them:\n- brains\/homelab\/wiki\/Backups\.md \(\d{4}-\d{2}\): Backups\. when they run\]\n\nWhich attic has the disk for the backups\?$/;
+const ATTIC = 'Which attic has the disk for the backups?';
+const userTexts = (): string[] => sentMessages().filter((m) => m.role === 'user').map((m) => m.content);
+/** One server in the network, for Ask, and one outside it, for Plan. */
+const twoServers = (more: Partial<SessionSettings>): Partial<SessionSettings> => ({ servers: [{ url: mock.url, name: 'home' }, { url: OUTSIDE, name: 'cloud' }], models: { ask: 'home', plan: 'cloud' }, ...more });
+
+test('the pages that share words with a message go in front of it and stay there, and the user sees which', async () => {
+  const { session } = await makeSession({ root: await project(), settings: { brains: [await homelab()] } });
+  await session.send(ATTIC, 'ask');
+  assert.match(sentMessages()[0].content, /\nThe user's brains: [^\n]+\n- brains\/homelab: My servers\. Topics: Copies, Access\.\nWhen a question /);
+  assert.match(userTexts()[0], FOUND_BACKUPS);
+  assert.deepEqual(notices(session).map(({ text, details, label }) => [text, details, label]), [['1 page of your brains shares words with this message.', '- `brains/homelab/wiki/Backups.md`: attic, disk, backups', 'Show the pages']]);
+  assert.equal(session.items[0].kind === 'user' && session.items[0].text, ATTIC, 'the chat shows the message as it was typed');
+
+  // Retry changes nothing about it
+  await session.retry('ask');
+  assert.equal(notices(session).length, 1);
+  assert.match(userTexts()[0], FOUND_BACKUPS);
+  // the server has read the first message already, so it stays word for word; the page isn't named again
+  const [first] = userTexts();
+  await session.send('And how big is the disk in the attic?', 'ask');
+  assert.deepEqual(userTexts(), [first, 'And how big is the disk in the attic?']);
+  assert.equal(notices(session).length, 1);
+});
+
+test('a message about something else gets no lines, and without a brain nothing is said about them', async () => {
+  const brain = await homelab();
+  const { session, settings } = await makeSession({ root: await project(), settings: { brains: [brain] } });
+  await session.send('Rename the variable, please', 'ask');
+  assert.deepEqual([userTexts(), notices(session)], [['Rename the variable, please'], []]);
+  settings.brains = [];
+  await session.send(ATTIC, 'ask');
+  assert.doesNotMatch(bodyText(lastBody()), /brains/);
+});
+
+test('with a brain, Ask and Plan work without a folder, and its pages are read without a card', async () => {
+  const { session, settings, asked } = await makeSession({ settings: { brains: [await homelab()] } });
+  assert.deepEqual(Object.keys(session.toolsNotes()), ['build']);
+  await session.send('read brains/homelab/wiki/Backups.md', 'ask');
+  assert.deepEqual(toolRows(session).map((t) => [t.state, t.title, t.meta]), [['done', 'Read brains/homelab/wiki/Backups.md', '3 lines']]);
+  assert.match(bodyText(lastBody()), /The backups run at 2:40/);
+  assert.equal(asked.length, 0);
+
+  // Build changes files, so it needs a folder, and so does a note for AUTOMCODE.md
+  await session.send(ATTIC, 'build');
+  assert.doesNotMatch(bodyText(lastBody()), /The user's brains:/);
+  await session.send('/remember Use tabs', 'ask');
+  assert.match(lastNotice(session), /^Not saved: "Use tabs"\. No folder is open/);
+  settings.brains = [];
+  assert.deepEqual(Object.keys(session.toolsNotes()).sort(), ['ask', 'build', 'plan']);
+});
+
+test('a brain that cannot be used says so once in a chat, and the other one still works', async () => {
+  const other = await project({ 'wiki/a.md': 'x' }, 'other');
+  const { session } = await makeSession({ root: await project(), settings: { brains: [other, await homelab()] } });
+  await session.send('hello', 'ask');
+  await session.send('hello again', 'ask');
+  assert.deepEqual(notices(session).map((n) => n.text), [`The brain in ${plain(other)} isn't used: it has no BRAIN.md. Type /brains to see your brains.`]);
+  assert.match(sentMessages()[0].content, /- brains\/homelab: /);
+});
+
+test('/brains opens the list of the brains, and is no message', async () => {
+  let opened = 0;
+  const { session } = await makeSession({ hooks: { manageBrains: async () => void opened++ } });
+  await session.send('/brains', 'ask');
+  assert.deepEqual([opened, session.items.length], [1, 0]);
+});
+
+test('nothing of a private note reaches a server outside the network, by whatever way the model or the user tries', async () => {
+  const brain = await homelab();
+  const root = await project({ 'a.txt': 'x\n' });
+  const from = mockB.stats.bodies.length;
+  const note = 'brains/homelab/wiki/Logins.md';
+  const { session, settings } = await makeSession({ root, settings: twoServers({ models: { ask: 'cloud', build: 'cloud' }, brains: [brain], autoScope: 'edits' }), decide: (item) => (cardOf(item)?.type === 'outside' ? 'once' : cardOf(item)?.type === 'command' ? 'reject' : 'apply') });
+  await session.send('Where is the login for the backups?', 'ask');
+  await session.send([`read ${note}`, 'read brains/homelab/wiki/index.md', 'read brains/homelab/wiki/log.md', 'searchfile brains walrus', 'list brains'].join('\n'), 'ask');
+  assert.deepEqual(toolRows(session).map((t) => t.meta), ['stays in your network', '9 lines', 'stays in your network', 'no matches', '2 entries']);
+  assert.match(notices(session)[0].text, /^1 page of your brains shares words with this message\. 1 more stays in your network\.$/);
+
+  // the same with the brain as the project, the note pinned, and in Build
+  await session.addPins([brain, path.join(brain, 'wiki', 'Logins.md')]);
+  await session.send(['read homelab/wiki/Logins.md', 'edit homelab/wiki/Logins.md', 'search walrus', 'list'].join('\n'), 'build');
+  // and once it is switched off: then its pages can be read as part of the project, but not this note
+  Object.assign(settings, { brains: [], brainsOff: [brain] });
+  await session.send(['read homelab/wiki/Logins.md', 'searchfile homelab walrus', 'read homelab/wiki/Backups.md'].join('\n'), 'ask');
+  assert.deepEqual(toolRows(session).slice(-3).map((t) => t.meta), ['stays in your network', 'no matches', '3 lines']);
+  const sent = JSON.stringify(mockB.stats.bodies.slice(from));
+  assert.match(sent, /A pinned file stays in the user's network, so you can't read it\./);
+  assert.match(sent, /The backups run at 2:40|when they run/, 'the open pages are there');
+  // the messages above and the queries name the word once each; no line of the notes does
+  assert.doesNotMatch(sent, /with the walrus|where the walrus|for the walrus|Topics: Copies, Access/);
+  assert.equal(await readFile(path.join(brain, 'wiki', 'Logins.md'), 'utf8'), '---\ntags: [private]\n---\n\nThe login for the backups is with the walrus.\n');
+});
+
+test('in Diag, a pipe that lists a brain by itself in Auto asks when the model is outside the network', { skip: process.platform !== 'win32' }, async () => {
+  const brain = await homelab();
+  const listed = async (server: string) => {
+    const { session, asked } = await makeSession({ root: brain, settings: twoServers({ models: { diag: server }, brains: [brain] }), decide: () => 'reject' });
+    session.setAuto(true);
+    await session.send('run Get-ChildItem -Recurse | Select-Object Name', 'diag');
+    return [asked.map((a) => cardOf(a)).map((c) => c?.type === 'script' && c.unknown), toolRows(session).at(-1)?.meta];
+  };
+  assert.deepEqual(await listed('cloud'), [[['homelab: notes there stay in your network']], 'not run']);
+  assert.deepEqual(await listed('home'), [[], 'exit 0']);
+});
+
+test('a chat with a private note asks before it goes to a server outside, once for each chat', async () => {
+  const brain = await homelab();
+  let answer = 'stop';
+  const root = await project();
+  const { session, asked, home } = await makeSession({ root, settings: twoServers({ brains: [brain] }), decide: () => answer });
+  await session.send('read brains/homelab/wiki/Logins.md', 'ask');
+  assert.equal(asked.length, 0, 'the server in the network may have it');
+  const from = mockB.stats.bodies.length;
+  await session.send('Make a plan', 'plan');
+  assert.deepEqual(asked.map((a) => a.kind === 'card' && a.text), ['This chat can hold notes that stay in your network: brains/homelab/wiki/Logins.md. llm.example.com is outside it, and gets the whole chat if you continue.']);
+  assert.equal(mockB.stats.bodies.length, from);
+
+  // the mark is saved with the chat, the OK isn't
+  session.newChat();
+  const again = await makeSession({ root, home, settings: twoServers({ brains: [brain] }), decide: () => answer });
+  await openLatest(again.session);
+  await again.session.send('Make a plan', 'plan');
+  assert.deepEqual([again.asked.length, mockB.stats.bodies.length], [1, from]);
+  answer = 'continue';
+  await again.session.retry('plan');
+  await again.session.send('Another one', 'plan');
+  assert.equal(again.asked.length, 2, 'after Continue it asks no more');
+  assert.match(JSON.stringify(mockB.stats.bodies.slice(from)), /with the walrus/);
+
+  // a chat without such a note goes there without a question
+  again.session.newChat();
+  await again.session.send(ATTIC, 'plan');
+  assert.equal(again.asked.length, 2);
+});
+
+test('a line about a private note marks the chat too, and its summaries stay in the network', async () => {
+  const { session, asked } = await makeSession({ root: await project(), settings: twoServers({ brains: [await homelab()], summaryModel: 'cloud' }), decide: choose('pause', 'stop') });
+  const chat = async (first: string): Promise<number[]> => {
+    session.newChat();
+    for (const q of [first, 'two', 'three']) await session.send(q, 'ask');
+    const before = [summaries(mock), summaries(mockB)];
+    await session.send('/compact', 'ask');
+    return [summaries(mock) - before[0], summaries(mockB) - before[1]];
+  };
+  assert.deepEqual(await chat('one'), [0, 1], 'the model for summaries is outside');
+  assert.deepEqual(await chat('Where is the login?'), [1, 0]);
+  assert.equal(asked.length, 0);
+
+  // with a chat model outside there is no other one for the paragraph of a handoff, so it asks
+  await session.send('Make a plan', 'plan');
+  const { file } = await session.createHandoff();
+  assert.equal(asked.length, 2);
+  assert.match(await readFile(file ?? '', 'utf8'), /_Not written: it was cancelled\./);
 });

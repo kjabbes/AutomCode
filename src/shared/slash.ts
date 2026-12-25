@@ -16,6 +16,7 @@ export const MODE_HINT: Record<Mode, string> = {
 const MODE_ICON = { ask: 'help', plan: 'list', build: 'edit', diag: 'search' } as const;
 
 const COMMANDS = [
+  { name: 'brains', hint: 'Connect your second brains, and switch them on or off', icon: 'library' },
   { name: 'compact', hint: 'Summarise older turns to free context', icon: 'compact' },
   { name: 'handoff', hint: 'Write a handoff document', icon: 'handoff' },
   { name: 'new', hint: 'Start a new chat', icon: 'plus' },

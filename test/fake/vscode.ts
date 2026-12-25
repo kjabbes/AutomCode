@@ -135,6 +135,8 @@ type Options = { title?: string; placeHolder?: string; prompt?: string } & Recor
 export const ui = {
   pick: (_items: Item[], _options: Options): Item | undefined => undefined,
   input: (_options: Options): string | undefined => undefined,
+  /** what the dialog for files and folders returns */
+  open: (_options: Options): Uri[] | undefined => undefined,
   /** the button pressed on a message */
   button: (_message: string, _buttons: string[]): string | undefined => undefined,
   messages: [] as string[],
@@ -155,6 +157,7 @@ export function reset(folder?: string): void {
   config.workspace = {};
   ui.pick = () => undefined;
   ui.input = () => undefined;
+  ui.open = () => undefined;
   ui.button = () => undefined;
   ui.messages = [];
   ui.ran = [];
@@ -186,7 +189,7 @@ export class QuickPick {
   shown = false;
   private readonly accepted = new EventEmitter<void>();
   private readonly hidden = new EventEmitter<void>();
-  private readonly pressed = new EventEmitter<{ item: Item }>();
+  private readonly pressed = new EventEmitter<{ item: Item; button: unknown }>();
   readonly onDidAccept = this.accepted.event;
   readonly onDidHide = this.hidden.event;
   readonly onDidTriggerItemButton = this.pressed.event;
@@ -197,8 +200,9 @@ export class QuickPick {
     this.selectedItems = this.items.filter((i) => labels.includes(i.label));
     this.accepted.fire();
   }
-  press(label: string): void {
-    for (const item of this.items) if (item.label === label) this.pressed.fire({ item });
+  /** the first button of a row, or the one with this index */
+  press(label: string, index = 0): void {
+    for (const item of this.items) if (item.label === label) this.pressed.fire({ item, button: (item.buttons as unknown[] | undefined)?.[index] });
   }
   hide(): void {
     if (!this.shown) return;
@@ -239,6 +243,7 @@ export const window = {
   tabGroups: { all: [], close: async () => true },
   showQuickPick: async (items: Item[], options: Options = {}) => ui.pick(items, options),
   showInputBox: async (options: Options = {}) => ui.input(options),
+  showOpenDialog: async (options: Options = {}) => ui.open(options),
   showInformationMessage: message,
   showWarningMessage: message,
   showErrorMessage: message,

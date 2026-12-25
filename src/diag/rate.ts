@@ -39,6 +39,8 @@ export interface ScriptPlace {
   realPath(p: string): string | undefined;
   /** true when a path lies in the focus. Missing when none counts: a script looks at the whole PC */
   inside?(p: string): boolean;
+  /** true when there are notes that the model may not have */
+  guards?(p: string): boolean;
 }
 
 const lower = (names: readonly string[]): Set<string> => new Set(names.map((n) => n.toLowerCase()));
@@ -513,8 +515,10 @@ class Check {
   private pathProblem(p: string, content: boolean): string | undefined {
     if (/^[\\/]{2}/.test(p)) return 'a network path';
     if (p.includes('::') || /^[^\\/:]{2,}:/.test(p)) return 'a PowerShell drive';
-    const real = this.place.realPath(this.absolute(p));
+    const abs = this.absolute(p);
+    const real = this.place.realPath(abs);
     if (isSensitiveFile(p) || (real && isSensitiveFile(real))) return 'may hold secrets';
+    if (this.place.guards?.(real ?? abs)) return 'notes there stay in your network';
     // the wildcard rule of the command check: `.en*` reads .env
     if (content && /[*?[\]]/.test(p)) return 'a wildcard can match files with secrets';
     return pathProblem(p, { windows: true }) ? 'an unusual path' : undefined;

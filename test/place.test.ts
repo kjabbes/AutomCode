@@ -5,7 +5,7 @@ import path from 'node:path';
 import { after, before, test } from 'node:test';
 import { placeText } from '../src/agent/prompts';
 import { toolsFor } from '../src/agent/tools';
-import { isEverything, Place } from '../src/context/place';
+import { isAllBrains, isEverything, Place } from '../src/context/place';
 
 // Where a chat works, and what a path means there. The folders are real: a path without a folder's name
 // counts where it leads to something.
@@ -159,6 +159,31 @@ test('the card names a folder as the Focus view does, and outside the workspace 
 test('no path, "." and "/" mean everything the chat works in', () => {
   for (const raw of [undefined, '', ' ', '.', './', '/', '\\']) assert.equal(isEverything(raw), true, `${raw}`);
   for (const raw of ['..', 'src', './src', '.env']) assert.equal(isEverything(raw), false, raw);
+});
+
+test('brains/<name>/… leads into a brain from everywhere, and what the project has itself comes first', () => {
+  const brains = [{ name: 'Home', dir: at('other') }, { name: 'notes', dir: at('shop/blog') }];
+  const withBrains = (pins: string[], roots: string[]): Place => new Place({ pins: pins.map((p) => ({ path: at(p), kind: 'folder' })), roots: roots.map(at), scratch: at('scratch'), brains });
+  // with one project, with several, and with none
+  for (const roots of [['web'], ['web', 'blog'], []]) {
+    const p = withBrains([], roots);
+    for (const raw of ['brains/Home/lib/x.ts', './brains/home/lib/x.ts', '../brains/home/lib/x.ts', '../../brains/HOME/lib/../lib/x.ts']) assert.equal(meant(p, raw), 'other/lib/x.ts', `${raw} in ${roots}`);
+    assert.equal(meant(p, 'brains/home/new/page.md', true), 'other/new/page.md');
+    assert.equal(meant(p, 'brains/home'), 'other');
+    for (const f of ['other/lib/x.ts', 'other', 'shop/blog/own.md']) assert.equal(meant(p, p.show(at(f))), f, 'what is shown leads back');
+    assert.deepEqual([p.show(at('other/lib/x.ts')), p.label(at('shop/blog/own.md'))], ['brains/Home/lib/x.ts', 'brains/notes/own.md']);
+  }
+  const web = withBrains([], ['web']);
+  // no path leads out of a brain
+  for (const raw of ['brains/home/../../blog/post.md', 'brains/home/../x.ts', 'brains/none/x.ts', 'brains', 'mybrains/home/lib/x.ts']) assert.doesNotMatch(meant(web, raw), /^(?:other|blog)/, raw);
+  // a pinned brain is a project like any other, and its path as a brain still works
+  const pinned = withBrains(['other'], ['web']);
+  assert.deepEqual([pinned.show(at('other/lib/x.ts')), meant(pinned, 'brains/home/lib/x.ts')], ['lib/x.ts', 'other/lib/x.ts']);
+});
+
+test('"brains" means all of them, also from a folder below', () => {
+  for (const raw of ['brains', './brains', '../brains/', '/brains', '..\\brains\\', ' Brains ']) assert.equal(isAllBrains(raw), true, raw);
+  for (const raw of [undefined, '', '.', 'brains/home', 'mybrains', 'src/brains']) assert.equal(isAllBrains(raw), false, `${raw}`);
 });
 
 test('the model is told where it works, and how to write a path there', () => {

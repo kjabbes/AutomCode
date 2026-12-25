@@ -117,7 +117,7 @@ What a mode may do is fixed in AutomCode, and no text can change it. What the mo
 ### Composer
 The footer has the modes on the left, and **Ⓐ** (Auto) and **Send** on the right.
 - **Enter** sends, **Shift+Enter** starts a new line, **Esc** stops a reply.
-- **/** in the empty field opens a menu with the [modes](#modes) (`/ask`, `/plan`, `/build`, `/diag`), the commands (`/compact`, `/handoff`, `/new`, `/remember`, `/skills`, `/undo`) and the [skills](#skills). Typing on filters it. The arrow keys and Enter choose, Tab completes and Esc closes it.
+- **/** in the empty field opens a menu with the [modes](#modes) (`/ask`, `/plan`, `/build`, `/diag`), the commands (`/brains`, `/compact`, `/handoff`, `/new`, `/remember`, `/skills`, `/undo`) and the [skills](#skills). Typing on filters it. The arrow keys and Enter choose, Tab completes and Esc closes it.
 - **Stop** keeps what arrived so far. **Retry** on a failed reply sends the request again.
 
 ### New chat and chat history
@@ -135,7 +135,7 @@ The **focus** is where AutomCode works without asking you for access:
 - **A pinned folder:** only that folder. You can pin several, also of different projects or from outside the workspace.
 - **A pinned file** is no limit: the model gets its text with every message, as much as fits its context, and works in the whole project the file is in.
 
-Pin with **Add to Chat** in the Explorer or an editor tab, by dropping on the **Focus** view under the chat, or with **+** in that view's title bar. The model also gets a list of the files in the folders. Without an open or pinned folder, only Diag has tools, because it can examine this PC. In a workspace you haven't trusted, AutomCode only chats.
+Pin with **Add to Chat** in the Explorer or an editor tab, by dropping on the **Focus** view under the chat, or with **+** in that view's title bar. The model also gets a list of the files in the folders. Without an open or pinned folder, only Diag has tools, because it can examine this PC, and Ask and Plan while a [second brain](#second-brains) is on. In a workspace you haven't trusted, AutomCode only chats.
 
 **Outside the focus** a card asks first and shows the full path:
 - **Allow once** lets this one step through.
@@ -166,6 +166,46 @@ Put an `AUTOMCODE.md` in the project root or in a pinned folder to tell the mode
 - **Without a model** the note is saved too, and the chat says that it wasn't compared.
 - **Files that are gone:** the chat also lists the notes that name a file or folder that isn't there. It leaves them as they are.
 - **What isn't saved:** a note that looks like a password or key, because the model gets the file with every message. In a workspace you haven't trusted, or without a folder, nothing is saved.
+
+### Second brains
+A second brain is a folder with your own notes on one topic, such as your network at home, your garden or a hobby. You can connect several. Every chat looks into the ones that are on, in every mode and whatever project is open.
+
+**To add one,** type `/brains`, choose **Add a brain…** and pick a folder, empty or with notes in it. AutomCode asks for a name and for one sentence about what it holds. Then it creates what is missing, and changes no file that is there:
+
+```text
+homelab\
+├─ BRAIN.md        its name, what it holds, and the rules for its pages
+├─ inbox\          new notes and files that you haven't sorted yet
+├─ raw\            sources as they came
+└─ wiki\           a page for each topic; chats look only in here
+   ├─ index.md     a line for each page, below a heading for its topic
+   └─ log.md       what was added or changed, and when
+```
+
+The pages are ordinary Markdown files. Write them in VS Code, Obsidian or any other editor; a change counts from your next message on.
+
+**What happens in a chat:**
+1. The built-in **Main Brain** tells the model which brains there are and what they are about: the description in `BRAIN.md`, and as topics the headings of `wiki/index.md` that have a page below them.
+2. For each message, AutomCode looks for pages that share words with it, on this PC and without asking a model. It puts a line for each in front of your message, eight at most. The chat says so, for example "2 pages of your brains share words with this message.", and **Show the pages** lists them with these words.
+3. The model reads the pages it needs, without a card. Each one is a step in the chat, as for any other file.
+
+**The list behind `/brains`,** or **AutomCode: Second Brains**, shows all of them. A click switches one on or off. The buttons on the right open its `BRAIN.md` and disconnect it, which leaves the folder and its files as they are.
+
+- **A good index helps most.** The search goes by words, not by meaning. So give each page a line in `wiki/index.md` with the words you would use in a question. `/brains` says how many pages have none.
+- **New pages:** write them yourself, or ask for one in Build, for example "Add a page about the new router to brains/homelab". AutomCode asks before it writes there, and shows the change.
+
+**Notes that must not leave your network** get a tag. Name it in `BRAIN.md`, in the lines at the top:
+
+```text
+local-only: private
+```
+
+A note with this tag, as `tags: [private]` at its top or as `#private` in its text, then never goes to a model outside your network: not its text, not its name, and not its line in the index with what is indented below it. Outside is every server for which the header of the chat says **Remote**. The chat tells you how many pages stayed in your network.
+- **A model on this PC or in your network** still gets these notes. When such a chat would go to a server outside, because you switch to another mode or model, a card asks first.
+- **It counts for every brain in the list,** also for one that is off, and also when its folder is open or pinned.
+- **In `index.md`** the tag works for a single line, for a heading with all that stands below it, and at the top of the file for the whole index.
+- **Commands** in or around such a brain ask, even in Auto, when the model is outside. The card says that they can print such notes.
+- **Only the tag counts.** If a page without it tells what a private note says, that goes out. So do the name and the description of the brain.
 
 ## 5. Working with the agent
 ### Plan, then build
@@ -249,6 +289,7 @@ Every new chat starts in **Manual**: each edit, delete, command and script waits
 - `git push`, `git reset`, installs, deletes, network and system commands (`automcode.auto.deniedCommands`)
 - commands that chain, redirect or use wildcards
 - changes outside the focus, and every command in a folder outside the workspace
+- commands in or around a second brain with [notes that must not leave your network](#second-brains), when the model is outside it
 - more than one older note that `/remember` would replace
 - files that may hold secrets, and AutomCode's own folder with its instructions
 
@@ -296,6 +337,7 @@ All its files are in one folder, and none are in your projects. On Windows it is
 - **Network guard.** AutomCode connects only to `localhost`, to the servers you set up, to hosts in `automcode.network.allowedHosts`, and to a link you pass on in the chat after you allow its host. Redirects to another host are refused. Everything else is blocked.
 - **Other computers.** In Diag, AutomCode can start your system's own `ssh` or PowerShell remoting, only for a computer that you allowed on a card in this chat, and every script for it asks first.
 - **Secrets.** `.env` files, keys, certificates and credential files reach the model only after you say yes, also when they are named another way, such as by a Windows short name. Values that look like keys or passwords are masked in everything the model sees and in transcripts, handoff documents and saved chats.
+- **Private notes.** In a [second brain](#second-brains), notes with a tag that you choose never go to a server outside your network.
 - **The chat view** loads nothing from the internet: no fonts, scripts or images.
 - **VS Code itself** has online features of its own, such as its telemetry (`telemetry.telemetryLevel`) and the settings tagged `@tag:usesOnlineServices`. AutomCode doesn't change them.
 
@@ -322,6 +364,9 @@ The **AutomCode** output channel (**View › Output**, then AutomCode) logs each
 | "The instructions of … in your skills folder can't be used" | The file of that mode is broken, for the reason in the message, so AutomCode takes its own text. Type `/skills` and click the mode to repair it, or delete the file to get the original back. |
 | "Saved, but not compared with the older notes. …" | The model couldn't be asked, for the reason in the message. The note is in `AUTOMCODE.md`. To compare it later, undo it and send it again. |
 | `/remember` shows an older note that is still right | Click **Keep both**, or untick that note. If it happens often, try a larger model for `summary` in `automcode.models`. |
+| "The brain in … isn't used: …" | The reason is in the message. Type `/brains` to see the folder, and open its `BRAIN.md` with the button on the right. |
+| The model doesn't find a page of a second brain | Use a word that is on the page, or give the page a line in `wiki/index.md` with the words you use, below a heading for its topic. The page has to be in `wiki`. |
+| Lines from a second brain that have nothing to do with the question | Nothing to do: the model ignores them. If it happens often, switch the brain off with `/brains` while you work on something else. |
 | "Couldn't undo the change to …: its copy from before the change is gone" | The cache was deleted since. Git or VS Code's Timeline may still have the earlier version. |
 | "… changed in the meantime, so nothing was written" | The file changed on disk while its card was open. The model reads it again and makes the change anew. |
 | "Windows didn't run the script: a policy on this PC allows only signed scripts" | The administrator of this PC allows only signed scripts, and AutomCode doesn't work around that. Single commands such as `Get-Service` still work in Diag. |
@@ -351,6 +396,7 @@ All settings start with `automcode.`. The most used:
 | `agent.maxIterations` | `25` | Model calls per request before AutomCode asks whether to go on. |
 | `transcripts.folder` | (empty) | Another folder for transcripts and handoff documents. |
 | `skills.folder` | (empty) | A second folder with skills, one folder per skill. An absolute path, or one that starts with `~`. |
+| `brains` | `{}` | Your [second brains](#second-brains), each with `true` for on or `false` for off. `/brains` fills it. |
 | `appearance.theme` | `claude` | The chat's look; `vscode` follows your VS Code theme. |
 | `appearance.font` | `sans` | The font for replies; `serif` is the other choice. |
 | `location` | `secondarySideBar` | Where the chat lives. |

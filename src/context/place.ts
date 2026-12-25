@@ -11,6 +11,8 @@ export interface PlaceInput {
   earlier?: readonly string[];
   /** the chat's own folder in the cache: without any project, it works there */
   scratch?: string;
+  /** the user's second brains: a path such as brains/<name>/wiki/index.md leads there */
+  brains?: readonly { name: string; dir: string }[];
 }
 
 const slashes = (p: string): string => p.split(path.sep).join('/');
@@ -27,6 +29,9 @@ export const listed = (items: readonly string[]): string => (items.length > 1 ? 
 
 /** A path that means everything the chat works in: none, "." or "/". */
 export const isEverything = (raw: string | undefined): boolean => /^\.?[\\/]*$/.test(raw?.trim() ?? '');
+
+/** A path that means all of the user's brains. Models often look for them next to the project: "../brains". */
+export const isAllBrains = (raw: string | undefined): boolean => /^(?:\.{0,2}[\\/]+)*brains[\\/]*$/i.test(raw?.trim() ?? '');
 
 /** Each folder by its own name. Two of the same name get the folder around them in front: "shop/web" and "blog/web". */
 function namesOf(folders: readonly string[]): Map<string, string> {
@@ -63,8 +68,9 @@ export class Place {
   private readonly roots: readonly string[];
   /** what a path can start with, by folder */
   private readonly names: ReadonlyMap<string, string>;
+  private readonly brains: NonNullable<PlaceInput['brains']>;
 
-  constructor({ pins, roots, earlier = [], scratch = '' }: PlaceInput) {
+  constructor({ pins, roots, earlier = [], scratch = '', brains = [] }: PlaceInput) {
     const pinned = pins.filter((p) => p.kind === 'folder').map((p) => p.path);
     const outside = pinned.filter((p) => !around(p, roots));
     const ofFolders = pinned.map((p) => around(p, roots) ?? (around(p, outside, true) as string));
@@ -77,6 +83,7 @@ export class Place {
     this.worked = unique([...this.projects, ...earlier]);
     this.roots = roots;
     this.names = namesOf(unique([...this.worked, ...roots]));
+    this.brains = brains;
   }
 
   /** Paths start with the folder's name. That stays for the chat, because older paths in it could be meant otherwise. */
@@ -103,11 +110,26 @@ export class Place {
     return around(abs, this.roots) !== undefined;
   }
 
-  /**
-   * What a path from the model means. With several projects, a path without a folder's name counts only
-   * when one of them has it, and never for a new file: a question back is better than the wrong file.
-   */
+  /** What a path from the model means: something in a project, or in a brain. What the project has itself comes first. */
   resolve(raw: string, creating = false): { abs: string } | { problem: string } {
+    const own = this.inProjects(raw, creating);
+    const brain = this.inBrain(raw);
+    return brain && !('abs' in own && existsSync(own.abs)) ? { abs: brain } : own;
+  }
+
+  /** The place in a brain that a path such as brains/<name>/wiki/index.md means. */
+  private inBrain(raw: string): string | undefined {
+    const parts = partsOf(path.normalize(raw));
+    const [first, name, ...rest] = parts.slice(parts.findIndex((p) => p !== '..' && p !== '.'));
+    const brain = first?.toLowerCase() === 'brains' ? this.brains.find((b) => b.name.toLowerCase() === name?.toLowerCase()) : undefined;
+    return brain && path.join(brain.dir, ...rest);
+  }
+
+  /**
+   * With several projects, a path without a folder's name counts only when one of them has it, and never for a
+   * new file: a question back is better than the wrong file.
+   */
+  private inProjects(raw: string, creating: boolean): { abs: string } | { problem: string } {
     // "/src/app.ts" is meant from the project: on Windows, no full path looks like that
     const given = path.normalize(IS_WINDOWS ? raw.replace(/^[\\/](?![\\/])/, '') : raw);
     if (path.isAbsolute(given)) return { abs: path.resolve(given) };
@@ -143,7 +165,10 @@ export class Place {
 
   private write(abs: string, named: boolean): string | undefined {
     const base = !named && isInside(abs, this.main) ? this.main : around(abs, [...this.names.keys()]);
-    if (base === undefined) return undefined;
+    if (base === undefined) {
+      const brain = this.brains.find((b) => isInside(abs, b.dir));
+      return brain && ['brains', brain.name, slashes(path.relative(brain.dir, abs))].filter(Boolean).join('/');
+    }
     const rel = slashes(path.relative(base, abs));
     if (base === this.main && !named) return rel || '.';
     return [this.names.get(base), rel].filter(Boolean).join('/');
