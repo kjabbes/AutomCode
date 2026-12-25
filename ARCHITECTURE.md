@@ -72,7 +72,7 @@ AutomCode/
 │  ├─ providers/              types.ts, servers.ts (server list, names, model per mode), discovery.ts, http.ts,
 │  │                          stream.ts (NDJSON/SSE), ollama.ts, openai.ts, anthropic.ts
 │  ├─ chat/                   session.ts (the conversation: history, pins, Auto, approvals, checkpoints and Undo),
-│  │                          saved.ts (chats on disk, to open them again)
+│  │                          chat.ts (all the data of one chat), saved.ts (chats on disk, to open them again)
 │  ├─ agent/                  loop.ts, prompts.ts, tools.ts, validate.ts, toolText.ts
 │  ├─ tools/                  execute.ts (the tools: path checks, approvals, results for the model),
 │  │                          remember.ts (a note of /remember: the comparison, the card, the change),
@@ -697,6 +697,7 @@ Paste a link into the chat and AutomCode reads it: a web page, a Markdown or tex
 **Saved chats** (`chat/saved.ts`; the list is `ui/history.ts`)
 - **Where:** `chats/<uuid>.json` in the folder of the project, from the first message on. `automcode.transcripts.folder` doesn't move them, because only AutomCode reads them.
 - **Content:** two lines of JSON. The first has the title (the first message, at most 100 characters), the mode and the time of the last change; the list reads no more than that. The second has the chat: the thread, the conversation as the model gets it, the pins, the projects it worked in, what the transcript needs, the called skills, the scripts that ran and the ids of the copies for Undo.
+- **Later versions** have to open it. `test/fixtures/chat-0.8.1.json` is a chat that 0.8.1 itself wrote, and it never changes. If the format does, a chat of that version is added next to it.
 - **Writing:** with the same writer as the transcript, but at most every 2 s while a turn runs. Each text is masked by itself: in the JSON as a whole, a rule that takes the rest of a line would take the rest of the chat. Ids and paths stay as they are.
 - **The list** (the clock in the header, or "AutomCode: Chat History") has the chats of all workspace folders, the latest first, without the open one. A file that is no chat, or has another version of the format, is left out. The trash can moves a file to the recycle bin; the transcript stays. AutomCode never deletes a chat by itself.
 - **Opening** ends the open chat like New chat. The thread, the mode, the pins, Undo and an open plan card are back, and the same transcript goes on. Auto is off, and hosts and links have to be allowed again. There is no Open diff for earlier changes, because both versions of a file are only in memory.
@@ -1170,9 +1171,9 @@ Drop overlay over the chat
   - `/skills` without a server and with a second folder that is missing or empty, and the file behind each name.
   - `/remember`: a new file, the card and its answers, one and several older notes in Auto, a note that is there already, a comparison that fails, Stop and New chat meanwhile, a list, a secret, line endings and an unsaved editor, the right file with pins and with several folders open, and the two checks by code.
   - Several folders open: files, commands, notes and the transcript follow the pin and not the first folder; two pinned projects; nothing pinned; a folder pinned from outside the workspace; Add to focus and Deny; a pinned file as context.
-  - Two things at once: New chat during a reply, with an open card or during a compaction; Stop while a server is searched for; two messages sent together; quick model changes; a double click on Undo.
+  - Two things at once: New chat during a reply, with an open card or during a compaction; an earlier chat opened during the compaction of another one; Stop while a server is searched for; two messages sent together; quick model changes; a double click on Undo.
   - What is learned about a model is learned again after a search, for a server that comes back and in a new chat.
-  - The history: an earlier chat with its thread, the request the model gets, its transcript, pins, Undo, an open plan and the called skills; a reply or a step cut off by New chat or by closing VS Code; a chat that is open in two windows; chats of other projects; and a chat that can't be saved.
+  - The history: an earlier chat with its thread, the request the model gets, its transcript, pins, Undo, an open plan and the called skills; a reply or a step cut off by New chat or by closing VS Code; a chat that is open in two windows; chats of other projects; a chat that can't be saved; and one that 0.8.1 saved.
 - **Tests with a stand-in for VS Code** (`test/fake/vscode.ts`, which replaces the `vscode` module in the test build):
   - The extension (`extension.test.ts`): activation registers every command, the chat page gets the state, a settings change searches again or only chooses the models anew, the picker for pins, the default files after the start, the files and the folder that `/skills` opens, and the list of earlier chats with its trash can. It works in a folder of its own, never in the user's.
   - The server commands (`serverCommands.test.ts`): Add LLM Server up to its last step and left before it, Add Anyway, a refused key, Set API Key, the model picker, and which settings file a choice is written to. From 0.7.0 also Assign Models to Modes, hiding a model, and removing a server, with the question for a replacement.
@@ -1468,7 +1469,7 @@ Open, not fixed in 0.6.0:
 ### Review of the whole project (0.6.1)
 Every source file, test, script and document was read against the others. The changelog lists what changed for the user. These rules came out of it:
 - **Code or password?** Masking takes the rest of a line as the value, and `isCode` in `src/secrets/filter.ts` decides whether that is code that only names a secret. The more a line looks like a config file, the more its value has to look like code: in `KEY=value`, everything after the `=` can be the password. Over 1,830 real files (297,000 lines), the old rules masked 45 lines and the new ones 43; the differences are the intended ones.
-- **A turn belongs to its chat.** New chat ends the running turn. Its last step still goes into the old transcript, and nothing of it reaches the new chat (`abandoned` in `src/chat/session.ts`).
+- **A turn belongs to its chat.** New chat ends the running turn. Its last step still goes into the old chat and its transcript, and nothing of it reaches the new one. Everything that belongs to a chat is a field of `Chat` (`src/chat/chat.ts`), and a turn gets the chat it started in as a parameter, so no step has to check whether it is still the open one.
 - **Look again after a card.** A card can stay open for long. A change is written only while the file is still what the card showed, and a delete saves the file as it is at that moment.
 - **What AutomCode learned about a model** (tools, system role, context size) is learned again after Find LLM Server and when a server comes back. New chat forgets only the context sizes.
 - **Settings are written where they count.** A model choice goes into the workspace settings when they have a value of their own. Add LLM Server stores the API key with its last step, never before.

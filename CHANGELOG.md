@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+- **An opened chat keeps all it knows.** If you opened an earlier chat while AutomCode was compacting the context of another one, the model could lose older tool results of the chat you opened.
+- **Stop during an automatic compaction** leaves the context as it was, as the chat says. Before, older tool results could be shortened anyway.
+- A chat that you left with **New chat** in the middle of a compaction or of `/remember` now says how that ended when you open it again.
+
 ## 0.8.1
 Only texts have changed.
 

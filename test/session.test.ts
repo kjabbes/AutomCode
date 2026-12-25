@@ -7,6 +7,7 @@ import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { after, before, test } from 'node:test';
+import { isDeepStrictEqual } from 'node:util';
 import { MOCK_APPROACH, MOCK_SUMMARY, startMockServer } from '../scripts/mock-llm.mjs';
 import { defaultModeText, modeFile, withCommands } from '../src/agent/prompts';
 import { ChatSession, SessionHooks, SessionSettings, WorkspaceInfo } from '../src/chat/session';
@@ -2935,6 +2936,73 @@ test('a chat that New chat cut off is whole when it is opened again, with its ow
   assert.match(bodyText(lastBody()), /please be slow[\s\S]*Paragraph 1\.[\s\S]*hello/);
 });
 
+/** A session whose summaries take a while, so that something else can happen meanwhile: `started` waits for the first one. */
+async function withSlowSummary(opts: Options, run: (s: Awaited<ReturnType<typeof makeSession>>, started: () => Promise<void>) => Promise<void>): Promise<void> {
+  const slow = await startMockServer({ port: 0, quiet: true, tokenDelayMs: 30, models: ['summary:1b'] });
+  try {
+    const settings = { ...opts.settings, servers: [{ url: mock.url }, { url: slow.url, name: 'slow' }], summaryModel: 'slow' };
+    await run(await makeSession({ ...opts, settings }), () => waitFor(() => summaries(slow) === 1));
+  } finally {
+    await slow.close();
+  }
+}
+
+/** Files of 6,000 characters each. */
+const longFiles = (...names: string[]): Promise<string> => project(Object.fromEntries(names.map((n) => [n, `${'x'.repeat(99)}\n`.repeat(60)])));
+const STOPPED_COMPACTION = 'Stopped the compaction. The context is as it was.';
+
+test('an earlier chat that is opened while another one is compacted keeps all of it, and so does the other one', async () => {
+  const root = await longFiles('one.txt', 'two.txt', 'three.txt', 'four.txt');
+  await withSlowSummary({ root, settings: { contextWindow: 100_000 } }, async ({ session, settings }, started) => {
+    await session.send('read one.txt\nread two.txt\nread three.txt\nread four.txt', 'ask');
+    const known = session.history();
+    session.newChat();
+    for (const n of ['one', 'two']) await session.send(`read ${n}.txt`, 'ask');
+    const left = session.history();
+    // its next request fills 90 % of the context, and the chat before is longer
+    settings.contextWindow = Math.floor((session.context?.used ?? 0) / 0.9);
+    const sending = session.send('go on', 'ask');
+    await started();
+    await openLatest(session);
+    await sending;
+    // booleans: the texts are too long to print
+    assert.ok(isDeepStrictEqual(session.history(), known), 'nothing was cut from the opened chat');
+
+    await openLatest(session);
+    assert.ok(isDeepStrictEqual(session.history(), [...left, { role: 'user', content: 'go on' }]), 'nor from the one that was left');
+    assert.equal(lastNotice(session), STOPPED_COMPACTION);
+  });
+});
+
+test('Stop during an automatic compaction leaves the context as it was, as the chat says', async () => {
+  const root = await longFiles('one.txt', 'two.txt');
+  await withSlowSummary({ root, settings: { contextWindow: 100_000 } }, async ({ session, settings }, started) => {
+    for (const n of ['one', 'two']) await session.send(`read ${n}.txt`, 'ask');
+    const known = session.history();
+    settings.contextWindow = Math.floor((session.context?.used ?? 0) / 0.9);
+    const sending = session.send('go on', 'ask');
+    await started();
+    session.stop();
+    await sending;
+    assert.equal(lastNotice(session), STOPPED_COMPACTION);
+    assert.ok(isDeepStrictEqual(session.history(), [...known, { role: 'user', content: 'go on' }]));
+  });
+});
+
+test('a chat that was left during /compact can be opened again at once, and says that it was stopped', async () => {
+  await withSlowSummary({ root: await project() }, async ({ session }, started) => {
+    for (const q of ['one', 'two', 'three']) await session.send(q, 'ask');
+    const known = session.history();
+    void session.send('/compact', 'ask');
+    await started();
+    session.newChat();
+    await openLatest(session);
+    // it is there already: a step that is written after the chat was opened again would make a second entry of it
+    assert.equal(lastNotice(session), STOPPED_COMPACTION);
+    assert.deepEqual([session.history(), session.busy, await session.savedChats()], [known, false, []]);
+  });
+});
+
 test('a step that New chat cut off is stopped when the chat is opened again, and its call has a result', async () => {
   const root = await project({ 'src/app.js': ORIGINAL });
   const { session, asked } = await makeSession({ root });
@@ -3262,7 +3330,7 @@ test('Stop and New chat during the comparison write nothing', async () => {
   assert.equal(lastNotice(session), 'Stopped. Not saved: "Use tabs"');
 
   before = compared();
-  running = session.send('/remember The build can stall', 'ask');
+  running = session.send('/remember\n- The build can stall\n- Use spaces', 'ask');
   await waitFor(() => compared() > before);
   const file = (await session.transcriptFile()) ?? '';
   session.newChat();
@@ -3270,6 +3338,8 @@ test('Stop and New chat during the comparison write nothing', async () => {
   assert.deepEqual([session.items, session.busy, threadAfterClear(events)], [[], false, []]);
   assert.match(await readFile(file, 'utf8'), /\n- Remember The build can stall · stopped\n/);
   assert.equal(await notesOf(root), NOTES);
+  await openLatest(session);
+  assert.equal(lastNotice(session), 'Stopped. Not saved: "Use spaces"', 'the chat that was left has the text');
 });
 
 test('/remember takes a list, each note on a row of its own and compared with the ones before', async () => {
