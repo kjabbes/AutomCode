@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
@@ -76,6 +76,18 @@ test('a chat comes back as it was saved, and its record writes the same transcri
   const { record: before, ...was } = c;
   assert.deepEqual(rest, was);
   assert.equal(renderTranscript(SessionRecord.from(record), rest.items), renderTranscript(before, c.items));
+});
+
+test('a chat that 0.8.1 saved opens in every later version, and writes the same transcript', async () => {
+  // Both files are from 0.8.1 itself, with every kind of row, card and notice. They never change: users have such chats
+  const file = path.join(await tempDir(), 'chat.json');
+  await copyFile('test/fixtures/chat-0.8.1.json', file);
+  const [entry] = await listChats([path.dirname(file)]);
+  assert.deepEqual([entry?.title, entry?.mode], ['How would you add a cache to readConfig?', 'plan']);
+  const { items, record } = await readChat(file);
+  // the transcript has the time of the place where it is written
+  const untimed = (md: string): string => md.replace(/\r\n/g, '\n').replace(/\d{4}-\d\d-\d\d \d\d:\d\d|\b\d\d:\d\d(?= )/g, '(time)');
+  assert.equal(untimed(renderTranscript(SessionRecord.from(record), items)), untimed(await readFile('test/fixtures/chat-0.8.1.md', 'utf8')));
 });
 
 test('secrets are masked in every text before it reaches the disk; ids and paths stay as they are', async () => {

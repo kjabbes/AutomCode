@@ -16,6 +16,7 @@ import { cacheFolder, projectFolder, skillsFolder } from '../src/home';
 import { createGuardedFetch } from '../src/net/guard';
 import { allowedHostsFor } from '../src/providers/servers';
 import { plain } from '../src/skills/skills';
+import { chatsDir } from '../src/transcript/location';
 import type { AssistantItem, CardItem, Mode, NoticeItem, Pin, ServerStatus, SessionEvent, ToolItem } from '../src/ui/protocol';
 
 // npm must not look for its own updates while the tests run commands
@@ -3036,6 +3037,47 @@ test('the history has the chats of the projects in this window, and those withou
     return (await session.savedChats()).map((c) => c.title);
   };
   assert.deepEqual([await titles([a]), await titles([a, b]), await titles([])], [['about a'], ['about b', 'about a'], ['about nothing']]);
+});
+
+test('a chat from 0.8.1 goes on: what the user saw, what the model knew, the pins, the skill and the open plan', async () => {
+  const root = await project({ 'package.json': PACKAGE });
+  const home = await tempDir('home');
+  await mkdir(path.join(home, 'skills', 'git-review'), { recursive: true });
+  await writeFile(path.join(home, 'skills', 'git-review', 'SKILL.md'), GIT_SKILL);
+  const { session, modes } = await makeSession({ root, home });
+  // test/saved.test.ts says more about this file
+  const inJson = (dir: string): string => JSON.stringify(dir).slice(1, -1);
+  const old = (await readFile('test/fixtures/chat-0.8.1.json', 'utf8')).replaceAll('{project}', inJson(root)).replaceAll('{home}', inJson(home));
+  const chats = chatsDir(home, root);
+  await mkdir(chats, { recursive: true });
+  await writeFile(path.join(chats, 'chat.json'), old);
+  await openLatest(session);
+
+  // what the view shows and the transcript doesn't
+  const rows = toolRows(session);
+  assert.deepEqual(rows.filter((t) => t.undo === 'available').map((t) => t.title), ['Remember Run the tests before each commit', 'Remember Use pnpm, not npm for the scripts']);
+  assert.equal(rows.find((t) => t.tool === 'run_command')?.details, '42');
+  assert.match(rows.find((t) => t.tool === 'read_file')?.path ?? '', /app\.js$/);
+  assert.deepEqual(notices(session).map((n) => [n.label, n.action, n.entries?.length]), [['Show the summary', undefined, undefined], [undefined, undefined, undefined], [undefined, 'openSkillsFolder', 5]]);
+  assert.deepEqual([replies(session).at(-1)?.model, replies(session).at(-1)?.server], ['mock-coder:7b', 'local']);
+  assert.deepEqual([modes.at(-1), session.auto, session.pinList.map((p) => p.path)], ['plan', false, [root]]);
+
+  await session.send('go on', 'ask');
+  const sent = bodyText(lastBody());
+  assert.ok(sent.includes(SUMMARY_MARK));
+  assert.match(sent, /\[Question · slugify · output removed to save space\]/);
+  assert.match(sent, /\[The user undid your change to src\/app\.js; it is back to how it was before that step\.\]\n\ngo on$/);
+  const calls = session.history().flatMap((m) => (m.role === 'assistant' ? (m.toolCalls ?? []).map((c) => c.id) : []));
+  assert.equal(calls.length, 9);
+  assert.deepEqual(session.history().flatMap((m) => (m.role === 'tool' ? [m.callId] : [])), calls);
+  assert.ok((lastBody()?.tools ?? []).some((t: { function: { name: string } }) => t.function.name === 'read_skill'));
+  assert.equal(session.context?.canCompact, true);
+  assert.match(await transcriptText(session), /^# AutomCode session · [\s\S]*\nHow would you add a cache to readConfig\?\n[\s\S]*\ngo on\n/);
+
+  const plan = session.items.filter((i): i is CardItem => i.kind === 'card').at(-1);
+  assert.equal(session.decide(plan?.id ?? '', 'build'), true);
+  await waitFor(() => !session.busy);
+  assert.equal(modes.at(-1), 'build');
 });
 
 test('a chat that can\'t be saved is still answered', async () => {
