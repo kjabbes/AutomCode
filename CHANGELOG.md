@@ -1,9 +1,11 @@
 # Changelog
 
-## Unreleased
+## 0.9.0
+Every chat can look things up in your own notes now. You connect them as second brains, one folder for each topic ([how it works](README.md#second-brains)).
+
 **Second brains**
-- **`/brains` connects folders with your own notes,** one for each topic. AutomCode creates a basic structure in a new one, and changes no file that is there. A click switches a brain on or off.
-- **Every chat looks into the brains that are on.** The model knows their topics. AutomCode finds the pages that share words with your message, without an extra request, and shows you which ones. The model reads the pages it needs without a card.
+- **`/brains` connects folders with your own notes.** AutomCode creates a basic structure in a new one, and changes no file that is there. The pages are Markdown files, for VS Code, Obsidian or any other editor. A click switches a brain on or off.
+- **Every chat looks into the brains that are on.** The model knows their topics. AutomCode finds the pages that share words with your message, without an extra request, and shows you which ones. The model reads the pages it needs without a card. A change in a brain asks, in Auto too, unless its folder is open or pinned.
 - **Private notes stay in your network.** Name a tag in `BRAIN.md`, such as `local-only: private`. Notes with this tag never go to a server outside your network, and a card asks before a chat that has read some goes to one.
 - **Ask and Plan work without an open folder** while a brain is on.
 
@@ -11,6 +13,7 @@
 - **An opened chat keeps all it knows.** If you opened an earlier chat while AutomCode was compacting the context of another one, the model could lose older tool results of the chat you opened.
 - **Stop during an automatic compaction** leaves the context as it was, as the chat says. Before, older tool results could be shortened anyway.
 - A chat that you left with **New chat** in the middle of a compaction or of `/remember` now says how that ended when you open it again.
+- The README has a section for second brains, with a picture.
 
 ## 0.8.1
 Only texts have changed.

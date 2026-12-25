@@ -3112,18 +3112,22 @@ test('the history has the chats of the projects in this window, and those withou
   assert.deepEqual([await titles([a]), await titles([a, b]), await titles([])], [['about a'], ['about b', 'about a'], ['about nothing']]);
 });
 
+/** Puts a chat that an earlier version saved into the history of a project. test/saved.test.ts says more about these files. */
+async function savedBy(version: string, root: string, home: string): Promise<void> {
+  const inJson = (dir: string): string => JSON.stringify(dir).slice(1, -1);
+  const text = (await readFile(`test/fixtures/chat-${version}.json`, 'utf8')).replaceAll('{project}', inJson(root)).replaceAll('{home}', inJson(home));
+  const chats = chatsDir(home, root);
+  await mkdir(chats, { recursive: true });
+  await writeFile(path.join(chats, 'chat.json'), text);
+}
+
 test('a chat from 0.8.1 goes on: what the user saw, what the model knew, the pins, the skill and the open plan', async () => {
   const root = await project({ 'package.json': PACKAGE });
   const home = await tempDir('home');
   await mkdir(path.join(home, 'skills', 'git-review'), { recursive: true });
   await writeFile(path.join(home, 'skills', 'git-review', 'SKILL.md'), GIT_SKILL);
   const { session, modes } = await makeSession({ root, home });
-  // test/saved.test.ts says more about this file
-  const inJson = (dir: string): string => JSON.stringify(dir).slice(1, -1);
-  const old = (await readFile('test/fixtures/chat-0.8.1.json', 'utf8')).replaceAll('{project}', inJson(root)).replaceAll('{home}', inJson(home));
-  const chats = chatsDir(home, root);
-  await mkdir(chats, { recursive: true });
-  await writeFile(path.join(chats, 'chat.json'), old);
+  await savedBy('0.8.1', root, home);
   await openLatest(session);
 
   // what the view shows and the transcript doesn't
@@ -3604,6 +3608,19 @@ test('a chat with a private note asks before it goes to a server outside, once f
   again.session.newChat();
   await again.session.send(ATTIC, 'plan');
   assert.equal(again.asked.length, 2);
+});
+
+test('a chat from 0.9.0 still asks before its private note goes to a server outside, also without the brain', async () => {
+  const root = await project();
+  const home = await tempDir('home');
+  await savedBy('0.9.0', root, home);
+  const { session, asked } = await makeSession({ root, home, settings: twoServers({}), decide: () => 'stop' });
+  await openLatest(session);
+  assert.match(JSON.stringify(session.history()), /The login for the backups is in the safe/);
+  const from = mockB.stats.bodies.length;
+  await session.send('Make a plan', 'plan');
+  assert.deepEqual(asked.map((a) => a.kind === 'card' && a.text), ['This chat can hold notes that stay in your network: brains/homelab/wiki/Logins.md. llm.example.com is outside it, and gets the whole chat if you continue.']);
+  assert.equal(mockB.stats.bodies.length, from);
 });
 
 test('a line about a private note marks the chat too, and its summaries stay in the network', async () => {
