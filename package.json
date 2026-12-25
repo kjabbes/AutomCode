@@ -1,7 +1,7 @@
 {
   "name": "automcode",
   "displayName": "AutomCode",
-  "description": "A coding agent for VS Code that runs against your own LLM server. Any chat model, approvals for every change, no telemetry.",
+  "description": "A coding agent for VS Code that runs against your own LLM server. Any chat model, second brains for your own notes, approvals for every change, no telemetry.",
   "version": "0.9.0",
   "publisher": "visualgate",
   "license": "MIT",
