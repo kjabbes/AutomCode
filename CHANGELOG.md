@@ -1,7 +1,9 @@
 # Changelog
 
-## Unreleased
-- On the Marketplace, the description names the second brains, and AutomCode has the tags "second brain", "obsidian" and "notes" too.
+## 0.9.1
+Only what the Marketplace says about AutomCode has changed, so that a search for second brains finds it.
+
+- The description names the second brains, and AutomCode has the tags "second brain", "obsidian" and "notes" too.
 
 ## 0.9.0
 Every chat can look things up in your own notes now. You connect them as second brains, one folder for each topic ([how it works](README.md#second-brains)).
