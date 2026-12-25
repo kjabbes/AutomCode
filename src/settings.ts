@@ -1,6 +1,6 @@
 import * as vscode from 'vscode';
 import { SessionSettings, WorkspaceInfo } from './chat/session';
-import { expandFolder } from './context/paths';
+import { expandFolder, samePath } from './context/paths';
 import { DEFAULT_DENIED_COMMANDS, DEFAULT_SAFE_COMMANDS } from './exec/policy';
 import { API_STYLES, ApiStyleSetting, readModeModels, readSummaryModel } from './providers/servers';
 import { Appearance } from './ui/protocol';
@@ -12,6 +12,12 @@ function clamp(value: unknown, min: number, max: number, fallback: number): numb
 
 function stringList(value: unknown, fallback: readonly string[]): string[] {
   return Array.isArray(value) ? value.filter((v): v is string => typeof v === 'string' && v.trim() !== '') : [...fallback];
+}
+
+/** The folders that are switched on, or off, in a setting such as { "D:/Brains/homelab": true }, each once. */
+function foldersIn(value: unknown, wanted: boolean): string[] {
+  const all = value && typeof value === 'object' ? Object.entries(value).flatMap(([folder, on]) => ((on === true) === wanted ? (expandFolder(folder) ?? []) : [])) : [];
+  return all.filter((f, i) => all.findIndex((g) => samePath(f, g)) === i);
 }
 
 /**
@@ -41,6 +47,8 @@ export function readSettings(): SessionSettings {
     maxIterations: Math.round(clamp(c.get('agent.maxIterations'), 1, 200, 25)),
     transcriptsFolder: (c.get<string>('transcripts.folder', '') ?? '').trim(),
     skillsFolder: expandFolder(c.get<string>('skills.folder', '') ?? '') ?? '',
+    brains: foldersIn(c.get<unknown>('brains'), true),
+    brainsOff: foldersIn(c.get<unknown>('brains'), false),
     summaryModel: readSummaryModel(c.get<unknown>('models')),
     hiddenModels: stringList(c.get('hiddenModels'), []),
   };

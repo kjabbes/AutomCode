@@ -1488,7 +1488,7 @@
   bottom: calc(100% + var(--space-1));
   left: 0;
   z-index: 10;
-  max-height: min(50vh, 366px); /* the modes, the commands and a first skill */
+  max-height: min(50vh, 392px); /* the modes, the commands and a first skill */
   padding: var(--space-1);
   overflow-y: auto;
   border: 1px solid var(--border-strong);

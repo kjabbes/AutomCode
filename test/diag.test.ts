@@ -9,7 +9,7 @@ import { validateCall } from '../src/agent/validate';
 import { IS_WINDOWS, isInside } from '../src/context/paths';
 import { ChatFolder, pruneChatFolders } from '../src/diag/folder';
 import { squeeze, squeezeWideTables } from '../src/diag/output';
-import { rateScripts, Rating } from '../src/diag/rate';
+import { rateScripts, Rating, ScriptPlace } from '../src/diag/rate';
 import { COMMANDS } from '../src/diag/system';
 import type { ToolName } from '../src/ui/protocol';
 import { exists, tempDir, WINDOWS } from './diag-chat';
@@ -17,7 +17,7 @@ import { exists, tempDir, WINDOWS } from './diag-chat';
 // ---------- the check: what a script would do ----------
 
 /** Expects one verdict for all scripts. One start of PowerShell parses them all. */
-async function expectAll(want: Rating['verdict'], scripts: readonly string[], place = { base: 'C:\\work', realPath: (): string | undefined => undefined }): Promise<Rating[]> {
+async function expectAll(want: Rating['verdict'], scripts: readonly string[], place: ScriptPlace = { base: 'C:\\work', realPath: () => undefined }): Promise<Rating[]> {
   const ratings = await rateScripts(scripts, place, { shell: 'powershell', signal: new AbortController().signal });
   scripts.forEach((s, i) => assert.equal(ratings[i].verdict, want, `${s}\n${JSON.stringify(ratings[i])}`));
   return ratings;
@@ -202,6 +202,10 @@ test('remote parameters, drives, network paths and files with secrets are unknow
   // a link or a short name leads to the file with the secrets
   await expectAll('unknown', ['Get-Content C:\\work\\notes.txt'], { base: 'C:\\work', realPath: () => 'C:\\work\\.env' });
   await expectAll('readonly', ['Get-Content C:\\work\\notes.txt']);
+  // so does one to a note that the model may not have, and around it the names of such notes could show
+  const guarded = { base: 'C:\\work', realPath: (p: string) => (p.endsWith('link') ? 'C:\\brain\\wiki' : undefined), guards: (p: string) => isInside(p, 'C:\\brain') || isInside('C:\\brain', p) };
+  for (const { unknown } of await expectAll('unknown', ['Get-Content C:\\brain\\wiki\\a.md', 'Get-ChildItem C:\\ -Recurse', 'Get-ChildItem C:\\work\\link'], guarded)) assert.match(unknown.join(), /notes there stay in your network/);
+  await expectAll('readonly', ['Get-ChildItem C:\\work', 'Get-Service'], guarded);
 });
 
 test('only well-known CIM classes are read-only: Win32_Product repairs every program it lists', WINDOWS, async () => {

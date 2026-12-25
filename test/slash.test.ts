@@ -53,6 +53,7 @@ test('"/" opens three groups: the modes, the commands and every skill', () => {
     ['Modes', '/plan'],
     ['Modes', '/build'],
     ['Modes', '/diag'],
+    ['Commands', '/brains'],
     ['Commands', '/compact'],
     ['Commands', '/handoff'],
     ['Commands', '/new'],
@@ -64,7 +65,7 @@ test('"/" opens three groups: the modes, the commands and every skill', () => {
   assert.equal(rows.at(-1)?.hint, 'What windows-service-check does.');
   // a mode and a command run at once; Tab leaves room for a text behind a mode
   assert.deepEqual([rows[1].act, rows[1].text], ['run', '/plan ']);
-  assert.deepEqual([rows[4].act, rows[4].text], ['run', '/compact']);
+  assert.deepEqual([rows[4].act, rows[4].text], ['run', '/brains']);
   // a skill goes into the field and waits for the request
   assert.deepEqual([rows.at(-1)?.act, rows.at(-1)?.text], ['insert', '/windows-service-check ']);
 });

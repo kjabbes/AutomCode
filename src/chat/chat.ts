@@ -36,6 +36,8 @@ export class Chat {
   calledSkills = new Set<string>();
   /** the scripts that ran: one that comes back in a code block isn't offered again */
   ranScripts = new Set<string>();
+  /** the notes in here that stay in the user's network: a model there read them, and one outside gets them only with an OK */
+  localNotes = new Set<string>();
 
   // ---------- its files, from the first message on ----------
 
@@ -60,6 +62,8 @@ export class Chat {
   readonly links = new Map<string, LoadedLink>();
   /** hosts the user allowed with "Allow for this chat" */
   readonly chatHosts = new Set<string>();
+  /** servers outside the user's network that may have this chat with its local notes */
+  readonly sharedWith = new Set<string>();
   /** message and link pairs already offered, so Retry doesn't ask again */
   readonly linkAsked = new Set<string>();
   /** route notes already shown; one that no longer applies is forgotten */
@@ -94,7 +98,7 @@ export class Chat {
   /** For renderChat: the record and the files' places come with it there. */
   toSave(): Omit<SavedChat, 'record' | 'place' | 'transcript'> {
     const { id, items, conversation, notes, pins, worked } = this;
-    return { id, items, conversation, notes, pins, worked, checkpoints: [...this.checkpointOf], skills: [...this.calledSkills], scripts: [...this.ranScripts] };
+    return { id, items, conversation, notes, pins, worked, checkpoints: [...this.checkpointOf], skills: [...this.calledSkills], scripts: [...this.ranScripts], localNotes: [...this.localNotes] };
   }
 
   /** A saved chat, to go on with it. Without its pins: they are pinned again, if they still exist. */
@@ -107,6 +111,7 @@ export class Chat {
     chat.checkpointOf = new Map(saved.checkpoints);
     chat.calledSkills = new Set(saved.skills);
     chat.ranScripts = new Set(saved.scripts);
+    chat.localNotes = new Set(saved.localNotes);
     for (const m of saved.conversation) if (m.role === 'assistant') for (const c of m.toolCalls ?? []) chat.usedCallIds.add(c.id);
     return chat;
   }

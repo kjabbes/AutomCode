@@ -6,7 +6,7 @@ It works with any chat model. A model without native tool calls gets the tools i
 
 ![On the left, a change waits for your OK. On the right, the menu behind "/" shows the modes, commands and skills.](media/screenshot.png)
 
-**Status:** the current version is 0.8.1, published on the [VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=visualgate.automcode). All features below are built and covered by more than 700 tests against a test server. Three real models have been tried so far, among them `google/gemma-4-e4b` in LM Studio, all over the OpenAI-compatible API. Ollama's and Anthropic's own APIs have only been tried with the test server.
+**Status:** the current version is 0.8.1, published on the [VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=visualgate.automcode). All features below are built and covered by more than 800 tests against a test server. Three real models have been tried so far, among them `google/gemma-4-e4b` in LM Studio, all over the OpenAI-compatible API. Ollama's and Anthropic's own APIs have only been tried with the test server.
 
 **On this page:** [What it does](#what-it-does) · [Get started](#get-started) · [Modes and commands](#modes-and-commands) · [Skills](#skills) · [Settings](#settings) · [Files](#files) · [Privacy](#privacy) · [Development](#development) · [Documents](#documents)
 
@@ -17,6 +17,7 @@ It works with any chat model. A model without native tool calls gets the tools i
 - **Stays in the focus.** That is every open folder until you pin one: drag it onto the Focus view under the chat, or use **Add to Chat** in the Explorer. Anything outside needs your OK. A pinned file gives the model its text.
 - **Uses your models.** Ollama, LM Studio, llama.cpp, vLLM and other servers with an OpenAI-compatible or Anthropic-compatible API. Each mode can have a model of its own.
 - **Follows your instructions.** A [skill](#skills) holds the steps for one kind of task. An `AUTOMCODE.md` in the project root tells the model what it should always know, such as the build command, the code style or folders to leave alone. [`/remember`](#project-notes) adds a note to it and corrects the older ones.
+- **Looks into your notes.** A [second brain](#second-brains) is a folder with your own notes on one topic. Connect as many as you like: every chat finds the pages that fit your message and reads the ones it needs.
 - **Reads links you paste:** web pages, text documents and API descriptions (OpenAPI or Swagger JSON). It asks before it contacts a new host, and never calls an API itself. PDFs and images aren't read.
 - **Remembers your chats.** The clock at the top of the chat lists the project's earlier chats, also after a restart. Click one to [go on with it](#chat-history).
 - **Keeps a record.** Each chat is written to a Markdown transcript, and `/handoff` writes a document for the next session. A line above the text field shows how full the model's context is. Before it overflows, older turns are replaced by a summary.
@@ -60,6 +61,7 @@ Type `/` in the empty text field. The menu has the modes, the commands and the [
 
 | Command | What it does |
 |---|---|
+| `/brains` | Lists your [second brains](#second-brains), to connect them and to switch them on or off |
 | `/compact` | Replaces older turns with a summary, to free context |
 | `/handoff` | Writes a handoff document for the next session. **Use as Context** in its title bar starts a new chat with it |
 | `/new` | Starts a new chat. The old one stays in the [chat history](#chat-history) |
@@ -99,6 +101,25 @@ When no older note is in the way, the new one is saved without a card. **Undo** 
 - **It can be wrong,** a small model more often than a large one, so read the card first.
 
 The guide has [the details](GUIDE.md#project-notes-automcodemd).
+
+### Second brains
+A second brain is a folder with your own notes on one topic, such as your network at home. Type `/brains`, choose **Add a brain…** and pick a folder, empty or with notes in it. AutomCode creates what is missing and changes no file that is there:
+
+```text
+homelab\
+├─ BRAIN.md        its name, what it holds, and the rules for its pages
+├─ inbox\          new notes and files that you haven't sorted yet
+├─ raw\            sources as they came
+└─ wiki\           a page for each topic, with index.md and log.md
+```
+
+Every chat then looks into all brains that are on:
+- **It finds pages by their words.** AutomCode looks for pages that share words with your message, on your PC and without an extra request, and shows you which ones.
+- **It knows the topics.** The built-in Main Brain gives the model the description of each brain and the headings of its `index.md`, so it can find a page when your question uses other words.
+- **It reads the pages it needs,** without a card. Before a change in a brain it asks.
+- **Private notes stay in your network.** Name a tag in `BRAIN.md`, for example `local-only: private`. Notes with this tag never go to a model outside it.
+
+The pages are Markdown files, so you can write them in Obsidian or any other editor. The guide has [the details](GUIDE.md#second-brains).
 
 ### Chat history
 The **clock** next to **+** lists the project's earlier chats, the latest first, also after a restart of VS Code. Click one to go on with it: the conversation, the mode, the pins and **Undo** are back, and the model knows what was said. **AutomCode: Chat History** shows the same list.
@@ -262,6 +283,7 @@ If you uninstall AutomCode, the folder stays. Delete it if you don't need your c
 - **Network guard.** Every request goes through one guarded function. It lets AutomCode reach this PC, the servers you set up, the hosts you add to `automcode.network.allowedHosts`, and a link you paste, once you allow its host. Everything else is blocked. Public hosts need HTTPS, and while one is in use the header shows "Remote".
 - **No cloud models.** Some local servers also offer models that run in their provider's cloud. AutomCode refuses them.
 - **Secrets stay out.** `.env` files, keys and certificates reach the model only after you say yes. Values that look like keys or passwords are masked in everything the model sees, and in transcripts, handoffs and saved chats.
+- **Private notes stay in your network.** In a [second brain](#second-brains) you name a tag, and notes with this tag never go to a server outside your network.
 - **Other computers only after your OK.** For a computer you name in Diag, AutomCode starts your system's own `ssh` or PowerShell remoting. It never asks for a password, and shows you every script first.
 - **Isolated chat view.** The chat page has no network access at all: no CDNs, web fonts or remote scripts.
 
@@ -319,7 +341,7 @@ After three messages, `/compact` summarises the first one (the test server sends
 
 ### Test it
 - `npm test` runs the unit and integration tests, the network-call scan and the colour contrast check.
-- `npm run smoke -- --url http://127.0.0.1:1234 --model <name>` tries AutomCode with a model on your own server: nine tasks and a note for `/remember`, three times each, in a temporary project. It takes some minutes and prints how often each one worked. For a server that needs a key, put `AUTOMCODE_URL`, `AUTOMCODE_KEY` and `AUTOMCODE_MODEL` into an `.env` file outside the project and run `node --env-file=<file> scripts/smoke-llm.mjs`. The questions about this PC send that server what the checks print.
+- `npm run smoke -- --url http://127.0.0.1:1234 --model <name>` tries AutomCode with a model on your own server: eleven tasks and a note for `/remember`, three times each, in a temporary project. It takes some minutes and prints how often each one worked. For a server that needs a key, put `AUTOMCODE_URL`, `AUTOMCODE_KEY` and `AUTOMCODE_MODEL` into an `.env` file outside the project and run `node --env-file=<file> scripts/smoke-llm.mjs`. The questions about this PC send that server what the checks print.
 
 ### Add a default skill
 Put its folder into `examples/skills`. Nothing else has to change: the tests check it, and AutomCode copies it into the user's skills folder.

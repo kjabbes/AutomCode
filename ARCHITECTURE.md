@@ -13,7 +13,7 @@ AutomCode is a VS Code coding agent that talks only to an LLM server you control
 - Inline code completion.
 - Several agents at once, orchestration, subtasks.
 - Browser automation and MCP (possible later).
-- Codebase indexing or embeddings: tree first, then targeted reads.
+- Codebase indexing or embeddings: tree first, then targeted reads. Only the second brains have a search by words, in memory (section 14.2).
 - Translations: the UI is English only.
 
 ## 2. Decision log
@@ -37,13 +37,14 @@ AutomCode is a VS Code coding agent that talks only to an LLM server you control
 | Links | A link the user passes on is read after a card for each new host: one GET through the guard, no cookies or keys, https for public hosts, redirects only on the same host. A web page becomes text (headings, lists, links, code, tables). An OpenAPI or Swagger JSON becomes an overview, with details by operation, schema or filter; other JSON gets its shape. The copy stays in the chat. | Passing a link is the user's act, and the card shows the full link, so it is the consent. A copy in the chat means no request per question, and the model gets short, masked parts. (Section 14.1.) |
 | Modes and skills | One `/` menu for both. What a mode may do and its model are code and settings; its instructions, like a skill, are a `SKILL.md` in AutomCode's folder. A skill is used when the user calls it by name. | The user can read and change everything the model is told. No switch, no extra request, and no text file that could widen what the model may do. |
 | Project notes | `/remember` adds a note to the project's `AUTOMCODE.md`. The model only says which older notes the new one corrects, and code changes the file. Replacing one asks, in Auto only when there are several (section 14). | The notes stay a file that the user can read, edit and commit. A wrong answer can flag a note, but never write into the file. |
+| Second brains | Folders with the user's own notes in Markdown, one for each topic. The system prompt names them with their topics (the Main Brain). Code finds the pages that share words with a message and puts a line for each in front of it. Notes with a tag that the user chose never go to a server outside the network (section 14.2). | The notes stay files that the user can read and edit anywhere. Finding a page takes no request, so it works with small models too. |
 | Checkpoints | Pre-images of touched files in AutomCode's cache, no shadow git. | Fast on any repo size, no nested-repo problems, no `reset --hard`. |
 | License | MIT. | Permissive; matches the dependencies. |
 
 ## 3. Principles
 1. **No telemetry code.** Nothing to switch off, because nothing exists.
 2. **One door to the network.** Every request goes through `net/guard.ts`, and a test fails the build if any other file opens a connection.
-3. **Deterministic first.** Slugs, handoff sections, command safety, trimming of old tool output: all plain code. The LLM is used only where language is the job (chat, compaction, the handoff summary paragraph, comparing notes).
+3. **Deterministic first.** Slugs, handoff sections, command safety, the search in the second brains, trimming of old tool output: all plain code. The LLM is used only where language is the job (chat, compaction, the handoff summary paragraph, comparing notes).
 4. **Small surface for small models.** 12 tools, at most 10 of them in one mode, 4 modes, one compact system prompt per mode.
 5. **Honest UI.** Show what is local and what is remote, what was masked, and what undo can't restore (shell side effects).
 6. **Flat and small.** One extension package, flat modules, 3 runtime dependencies.
@@ -93,6 +94,9 @@ AutomCode/
 │  ├─ skills/                 skills.ts (reads and checks a folder of skills and a mode's file, bounds their text),
 │  │                          library.ts (the sources skills come from, and which one wins a name), defaults.ts (puts
 │  │                          the modes and the default skills into the user's folder) (section 22)
+│  ├─ brains/                 second brains (section 14.2): brain.ts (reads their pages, index and tags), search.ts (the
+│  │                          pages that share words with a message), gate.ts (what a model gets of them), connect.ts
+│  │                          (the folders and files of a new one)
 │  ├─ host/profile.ts         the OS, the shell and the common tools on PATH, for the system prompt
 │  ├─ shared/                 used by both sides: think.ts (<think> handling), dropData.ts (reading a drop),
 │  │                          slash.ts (what a "/" means: modes, commands, skill calls, the rows of the slash menu)
@@ -101,7 +105,7 @@ AutomCode/
 │  └─ ui/                     view.ts (WebviewViewProvider for both chat views), protocol.ts, diffDocs.ts, html.ts,
 │                             serverCommands.ts (model picker, Assign Models, Manage LLMs, Add LLM Server, API keys),
 │                             modelSettings.ts (what a choice writes into which settings file),
-│                             history.ts (the list of earlier chats),
+│                             history.ts (the list of earlier chats), brains.ts (the list of second brains),
 │                             focusView.ts (the Focus tree and its drops), drops.ts (checks dropped paths)
 ├─ webview/
 │  ├─ main.ts                 entry, message router, state
@@ -132,7 +136,7 @@ AutomCode/
 ```
 **One Build turn:**
 1. The user sends a message.
-2. `session` adds it to the history and the transcript.
+2. `session` adds it to the history and the transcript, and puts the pages of the second brains that share words with it in front of it (section 14.2).
 3. `loop` builds the request: system prompt for the mode, where the chat works, focus summary, project memory, history.
 4. The provider streams. Text deltas go straight to the webview; tool calls are collected.
 5. Each tool call is validated, checked for repetition, checked against the policy (auto or ask), executed, secret-filtered and truncated. The result goes back into the history.
@@ -330,9 +334,9 @@ Nothing is written before the last step. The key is stored right before the entr
 | `check_system(computer)` | – | ✓ | – | this PC: no prompt; another computer: connect card, once per chat | same |
 | `run_diag_script(purpose, script, computer?)` | – | ✓ | – | script card | on this PC, runs if the check finds only commands that read and `auto.scope` includes commands (section 12); otherwise, and always for another computer, card |
 
-- **Outside the focus:** every access outside the focus asks first, in every mode (section 14). In Diag, scripts look at the whole PC, and the chat's own folder with the scripts and their output is readable without a card (section 11).
+- **Outside the focus:** every access outside the focus asks first, in every mode (section 14). In Diag, scripts look at the whole PC, and the chat's own folder with the scripts and their output is readable without a card (section 11). So are the pages of the second brains, in every mode (section 14.2).
 - **What isn't there** is an error at once, without a card, unless the call creates it. The error names the folder that was searched, so a model that looks in the wrong one can tell. The price: outside the focus, a model can learn whether a file exists, but nothing that is in it.
-- **No path** in `list_files` and `search_code`, or `.`, means every folder the chat works in. `folder` in `run_command` is offered only while there are several projects.
+- **No path** in `list_files` and `search_code`, or `.`, means every folder the chat works in. The path `brains` means the pages of all second brains. `folder` in `run_command` is offered only while there are several projects.
 - **Links:** a new host always asks, in Auto too (section 14.1). A link already read in the chat never asks again.
 - **Always a card, even in Auto:** writes and deletes outside the focus, on sensitive files (section 15) or in AutomCode's own folder (section 12), a connection to another computer, and every script for one. A file with unsaved changes in an editor first gets the unsaved card (section 13).
 - **Read limits:**
@@ -397,6 +401,7 @@ Nothing is written before the last step. The key is stored right before the entr
     7. **Output files (0.6.0):** `--output` asks for every command, Auto included. `git diff --output=x` writes a file without a checkpoint, so the check is the same as in Diag. `git -O<file>` reads an order file, so it asks too.
     8. **Version checks (0.6.0):** `node --version`, `npm --version` and `python --version` match only as the whole command. `node --version --run script` would run a package script.
     9. **Build and test commands (0.6.0)** are not in the default allowlist: they run the project's own scripts and code with the full environment. A user who lists them in `automcode.auto.safeCommands` lets Auto run them.
+    10. **Notes that stay in the network** (section 14.2): when the model's server is outside, a command asks if the folder it runs in, or one in the focus, is in or around a second brain with such notes. A script that looks there asks too.
   - **Scripts (Diag, 0.7.0)** run without asking only if `auto.scope` is `editsAndSafeCommands` and the check below rates them as reading only. After a Deny (section 14) every script asks until the next message, because it can reach that folder in more ways than the check sees.
   - **Reset:** Auto is reset to Manual for each new chat and after a window reload.
   - **Scope of the settings:** `auto.scope`, `auto.safeCommands`, `auto.deniedCommands` and `exec.shell` are machine-scoped, so a workspace can't widen what runs by itself.
@@ -452,7 +457,7 @@ Nothing is written before the last step. The key is stored right before the entr
   - The match must be unique.
   - All blocks of one call are applied, or none of them.
   - On failure the model gets the line numbers of the closest region and its text, masked, or the list of ambiguous locations. For a file that may hold secrets it gets no text.
-- **Placeholder guard:** a replacement or a whole file is rejected if it adds placeholder lines such as `// ... rest of file`, `(unchanged)` or `... existing code ...` that weren't there before. Such lines would delete code.
+- **Placeholder guard:** a replacement or a whole file is rejected if it adds placeholder lines such as `// ... rest of file`, `(unchanged)` or `... existing code ...` that weren't there before. Such lines would delete code. So is a new line with `«masked»`, because it would put the mark in place of what the model wasn't shown (sections 14.2 and 15). `write_file` is refused for an index of which the model wasn't shown every line, because the others would be lost.
 - **Diff view** (`ui/diffDocs.ts`):
   - `vscode.diff` between two read-only virtual documents, so an accidental save can't accept anything.
   - **Pending change:** the right side uses the `automcode-proposed` scheme. Only that scheme gets **Apply** and **Reject** in the editor title bar, next to the same buttons on the card in the chat.
@@ -566,6 +571,60 @@ Paste a link into the chat and AutomCode reads it: a web page, a Markdown or tex
 - **Text is data.** The prompt and the tool results label what a link holds as data, not instructions. Masking (section 15) applies to everything the model receives from a link.
 
 **Why:** the link is the user's act, and the card shows the full address, so nothing is requested without the user seeing where it goes. The copy in the chat means a question doesn't cost a request, and the model receives short, masked parts.
+
+### 14.2 Second brains (`brains/`)
+A second brain is a folder with the user's own notes on one topic, as Markdown files. Every chat looks into the brains that are switched on, whatever project is open. There are two levels:
+
+- **The Main Brain** is built in: a few lines in the system prompt with the name, the description and the topics of each brain. Code makes them from the files for every message, so nobody has to keep them up to date.
+- **A brain** has an index of its own, with a line for each page, and the pages.
+
+**The folder** (`connect.ts`)
+```text
+homelab/
+├─ BRAIN.md        its name, what it holds in one sentence, local-only, and the rules for its pages
+├─ inbox/          new notes and files that aren't sorted yet
+├─ raw/            sources as they came
+└─ wiki/           a page for each topic
+   ├─ index.md     a line for each page, below a heading for its topic
+   └─ log.md       what was added or changed, and when
+```
+- **Connecting:** `/brains` or "AutomCode: Second Brains" lists the folders of `automcode.brains` (`ui/brains.ts`). A click switches a brain on or off. Two buttons open its `BRAIN.md` and disconnect it, which leaves the folder as it is. "Add a brain…" asks for a folder, a name and a sentence about what it holds, and creates what is missing. It changes no file that is there, so a folder that has notes already works too.
+- **Chats look only into `wiki/`.** What is in `inbox/` and `raw/` is for the user, and AutomCode sorts nothing by itself.
+- **A folder that can't be used** is named once in a chat, with the reason, and the other brains still work. It has no `BRAIN.md` or a broken one, its `local-only` names no tag, or another brain has the same name.
+
+**What is read** (`brain.ts`)
+- **Pages** are the Markdown files below `wiki/`, without `index.md` and `log.md`. Templates, hidden folders, other brains in there, links and files over 20 MB are left out.
+- **Of each page:** the title (`title` in the frontmatter, else the first heading, else the file's name), its line in the index, the month of its last change (`updated` in the frontmatter, else the time of the file), its tags and its words.
+- **The index** is read as people write it: list items and table rows, with `[[Page]]`, `[[folder/Page|text]]` or an ordinary Markdown link. The level 2 headings with a page below them are the topics of the brain.
+- **For each message** the files are listed again, and only those with another time or size are read. So a change made in another program counts with the next message, and no index on disk can be out of date.
+
+**In front of a message** (`search.ts`)
+- **The pages that share words with it** get a line each: the path, the month, the title and what the index says. Code finds them (BM25, in memory), so this takes no request. The model gets the text of a page only when it opens it with `read_file`.
+- **Words that count** have three letters or more and aren't on a list of filler words in English and German. From five letters on they also count inside a longer word. In the title, the file's name and the index a word counts three times.
+- **The message before** counts a quarter, so "and how often?" finds its page. **A pasted code block** is searched on its own, because its words would outweigh the question.
+- **Weak hits are left out.** A page needs half the score of the best one. It also needs a share of the score that a page full of all the words would get, or as much as one word gives that no other page has. The share is 20 % from 200 pages on and smaller below, because a small brain knows fewer of the words that people use.
+- **At most eight lines,** and with a pasted block five and three. A page that the chat has already isn't listed again.
+- **The lines stay with their message,** so the server can go on from what it has read of the chat. For the same reason the Main Brain has no page counts and no dates.
+- **The user sees** a closed line such as "2 pages of your brains share words with this message." It opens to the pages and the words that led to them.
+
+**Reading a page**
+- **Paths** start with `brains/<name>/`, from every project (`context/place.ts`). What the project has itself comes first. A page is also found by its name alone, because `[[Backup plan]]` doesn't say in which folder it is. In `list_files` and `search_code`, `brains` means all pages of all brains.
+- **No card** for `BRAIN.md` and the Markdown files in `wiki/`, in every mode. All other files, every change and every command in there ask, as everywhere outside the focus (section 14).
+- **Without a folder,** Ask and Plan have their tools while a brain is on. In an untrusted workspace the brains are off, like every tool.
+
+**Notes that stay in the network** (`gate.ts`)
+- **`local-only`** in `BRAIN.md` names one or more tags, such as `private`. A note with such a tag, in its frontmatter or as `#private` in its text, never goes to a server outside the user's network. This PC and the hosts that section 7 counts as LAN are inside.
+- **One gate.** Everything that goes from a brain to a model passes `BrainGate`: the Main Brain, the lines in front of a message, `read_file`, `list_files`, `search_code`, the tools that change a file, pinned files and the tree of a folder. So the tag also holds for a brain in the focus.
+- **What a model outside gets:** neither the text of such a note nor its name. In the index, a mark stands in place of its line and of what is indented below it, and no tool overwrites these lines (section 13). A topic with nothing but such notes isn't named. The log stays in the network as a whole.
+- **The index can have the tag too:** on a line, on a heading for its whole section, or in the frontmatter for all of it.
+- **Every connected brain counts,** also one that is switched off, because its folder can be in the focus. Of a brain inside another one, the tags of both count.
+- **When in doubt, it stays:** a file that can't be read, a line of the index that names a page that isn't there, and everything in a brain whose `BRAIN.md` can't be used, because nobody knows its tags.
+- **Commands and scripts** can print a note in more ways than a check can see. So they ask, in Auto too, when they run in or around a brain with such a tag or name a place there. The card says why.
+- **The user sees** how many pages stayed in the network, and which.
+- **A chat can hold such notes,** or a listing with their names, because its model is in the network. AutomCode keeps a list of them, also in the saved chat (section 16). Before that chat goes to a server outside, a card names them and asks, once for each server. A model for summaries that is outside isn't used for it.
+- **Masking** (section 15) applies to brains as to every other file.
+
+**Why:** the model finds pages in two ways. The search leads to a page that uses the words of the message, before the first reply and without a request. The Main Brain leads to one that doesn't, such as notes in another language. Section 22 has the measurements.
 
 ## 15. Secret protection (`secrets/filter.ts`)
 - **Sensitive files by name:**
@@ -696,11 +755,11 @@ Paste a link into the chat and AutomCode reads it: a web page, a Markdown or tex
 
 **Saved chats** (`chat/saved.ts`; the list is `ui/history.ts`)
 - **Where:** `chats/<uuid>.json` in the folder of the project, from the first message on. `automcode.transcripts.folder` doesn't move them, because only AutomCode reads them.
-- **Content:** two lines of JSON. The first has the title (the first message, at most 100 characters), the mode and the time of the last change; the list reads no more than that. The second has the chat: the thread, the conversation as the model gets it, the pins, the projects it worked in, what the transcript needs, the called skills, the scripts that ran and the ids of the copies for Undo.
+- **Content:** two lines of JSON. The first has the title (the first message, at most 100 characters), the mode and the time of the last change; the list reads no more than that. The second has the chat: the thread, the conversation as the model gets it, the pins, the projects it worked in, what the transcript needs, the called skills, the scripts that ran, the names of the notes in it that stay in the network (section 14.2) and the ids of the copies for Undo.
 - **Later versions** have to open it. `test/fixtures/chat-0.8.1.json` is a chat that 0.8.1 itself wrote, and it never changes. If the format does, a chat of that version is added next to it.
 - **Writing:** with the same writer as the transcript, but at most every 2 s while a turn runs. Each text is masked by itself: in the JSON as a whole, a rule that takes the rest of a line would take the rest of the chat. Ids and paths stay as they are.
 - **The list** (the clock in the header, or "AutomCode: Chat History") has the chats of all workspace folders, the latest first, without the open one. A file that is no chat, or has another version of the format, is left out. The trash can moves a file to the recycle bin; the transcript stays. AutomCode never deletes a chat by itself.
-- **Opening** ends the open chat like New chat. The thread, the mode, the pins, Undo and an open plan card are back, and the same transcript goes on. Auto is off, and hosts and links have to be allowed again. There is no Open diff for earlier changes, because both versions of a file are only in memory.
+- **Opening** ends the open chat like New chat. The thread, the mode, the pins, Undo and an open plan card are back, and the same transcript goes on. Auto is off, and hosts, links and a server for notes that stay in the network have to be allowed again. There is no Open diff for earlier changes, because both versions of a file are only in memory.
 - **A turn that was cut off,** by New chat or because VS Code closed, opens as stopped, with the part of the reply that had arrived. A tool call without a result gets one that says so, because servers refuse a call without.
 - **Two windows:** opening a chat gives its file a new name. A window that still has the chat open writes a file of its own again with its next change, so nothing is lost and both are in the list. They share the transcript, which has what was written last.
 
@@ -727,10 +786,11 @@ Paste a link into the chat and AutomCode reads it: a web page, a Markdown or tex
 | `transcripts.folder` | `""` | A fixed folder for transcripts and handoff documents: an absolute path, or one that starts with `~`. Empty = AutomCode's own folder (section 16) |
 | `agent.maxIterations` | `25` | Model calls per user turn |
 | `skills.folder` | `""` | A second folder with skills, one folder per skill, next to AutomCode's own: an absolute path, or one that starts with `~` (section 22) |
+| `brains` | `{}` | The second brains: each folder, as an absolute path or one that starts with `~`, and whether chats look into it, such as `{"D:/Brains/homelab": true}` (section 14.2). AutomCode: Second Brains fills it |
 
-**Machine scope:** `servers`, `server.url`, `server.apiStyle`, `hiddenModels`, `network.allowedHosts`, `auto.scope`, `auto.safeCommands`, `auto.deniedCommands`, `exec.shell`, `transcripts.folder` and `skills.folder` are declared with `"scope": "machine"`, so only user settings count. A workspace's `.vscode/settings.json` can't point AutomCode at another server, widen the allowlist, make more commands run by themselves, send the transcripts elsewhere or bring its own skills. `model` and `models` may differ per workspace, but they can only choose among the servers in the user settings.
+**Machine scope:** `servers`, `server.url`, `server.apiStyle`, `hiddenModels`, `network.allowedHosts`, `auto.scope`, `auto.safeCommands`, `auto.deniedCommands`, `exec.shell`, `transcripts.folder`, `skills.folder` and `brains` are declared with `"scope": "machine"`, so only user settings count. A workspace's `.vscode/settings.json` can't point AutomCode at another server, widen the allowlist, make more commands run by themselves, send the transcripts elsewhere, bring its own skills or open a folder as a second brain. `model` and `models` may differ per workspace, but they can only choose among the servers in the user settings.
 
-**Untrusted workspaces:** AutomCode chats, but the tools stay off until you trust the workspace. When no folder is open or pinned, they are off too, except in Diag, which can still examine this PC (section 11).
+**Untrusted workspaces:** AutomCode chats, but the tools stay off until you trust the workspace. When no folder is open or pinned, they are off too, except in Diag, which can still examine this PC (section 11), and in Ask and Plan while a second brain is on (section 14.2).
 
 **Commands:**
 - AutomCode: Open Chat
@@ -744,6 +804,7 @@ Paste a link into the chat and AutomCode reads it: a web page, a Markdown or tex
 - AutomCode: Select Model
 - AutomCode: Assign Models to Modes
 - AutomCode: Manage LLMs
+- AutomCode: Second Brains (connects them, and switches them on or off)
 - AutomCode: Find LLM Server
 - AutomCode: Add LLM Server
 - AutomCode: Set API Key / Clear API Key
@@ -752,7 +813,7 @@ Paste a link into the chat and AutomCode reads it: a web page, a Markdown or tex
 - AutomCode: Compact Context
 - AutomCode: Use as Context (also in the editor title bar of a transcript or handoff document)
 
-**Slash commands in the composer:** the modes `/ask`, `/plan`, `/build` and `/diag`, and the commands `/compact`, `/handoff`, `/new`, `/remember`, `/skills` and `/undo`. Typing `/` into the empty composer lists them with the skills (section 22): the arrow keys choose, Enter switches the mode, runs a command or puts a skill's name or `/remember` into the field, Tab completes and Escape closes the list. A text behind a mode's name is sent in that mode, as if its button had been clicked first. `/remember` is the only command that takes a text (section 14). A mode's name alone and the commands work without a model, and are never sent to it or written to the transcript as a message. A skill needs a model, and its message goes there as typed. `src/shared/slash.ts` decides for both sides what a text that starts with `/` is.
+**Slash commands in the composer:** the modes `/ask`, `/plan`, `/build` and `/diag`, and the commands `/brains`, `/compact`, `/handoff`, `/new`, `/remember`, `/skills` and `/undo`. Typing `/` into the empty composer lists them with the skills (section 22): the arrow keys choose, Enter switches the mode, runs a command or puts a skill's name or `/remember` into the field, Tab completes and Escape closes the list. A text behind a mode's name is sent in that mode, as if its button had been clicked first. `/remember` is the only command that takes a text (section 14). A mode's name alone and the commands work without a model, and are never sent to it or written to the transcript as a message. A skill needs a model, and its message goes there as typed. `src/shared/slash.ts` decides for both sides what a text that starts with `/` is.
 
 ## 18. Webview
 - **CSP:** `default-src 'none'; script-src 'nonce-<random>'; style-src ${webview.cspSource}; font-src 'none'`
@@ -910,7 +971,7 @@ body.vscode-high-contrast-light[data-look] {
 
 ### 19.3 Icons (`webview/icons.ts`)
 - **Format:** inline SVG, 24×24 viewBox shown at 16 px, `stroke="currentColor"`, `stroke-width="1.5"`, round caps and joins, no fills except Stop. The elements are built with `createElementNS` from path data, so there are no markup strings.
-- **Set:** `arrowUp` (send), `stop`, `auto` (an A in a circle), `plus` (new chat), `history` (a clock: the earlier chats), `pin`, `file`, `folder`, `lock`, `key`, `globe` (remote), `model`, `settings`, `refresh`, `help`, `info`, `alert`, `list`, `code`, `search`, `terminal`, `edit`, `trash`, `diff`, `undo`, `check`, `close`, `chevronRight`, `chevronDown`, `transcript`, `handoff`, `compact`, `book` (a skill), `bookmark` (a note of `/remember`), `computer` (the system check), `send` (your own answer in a question card).
+- **Set:** `arrowUp` (send), `stop`, `auto` (an A in a circle), `plus` (new chat), `history` (a clock: the earlier chats), `pin`, `file`, `folder`, `lock`, `key`, `globe` (remote), `model`, `settings`, `refresh`, `help`, `info`, `alert`, `list`, `code`, `search`, `terminal`, `edit`, `trash`, `diff`, `undo`, `check`, `close`, `chevronRight`, `chevronDown`, `transcript`, `handoff`, `compact`, `book` (a skill), `bookmark` (a note of `/remember`), `library` (the second brains), `computer` (the system check), `send` (your own answer in a question card).
 
 ### 19.4 Accessibility
 - **Keyboard:** everything is reachable by keyboard, and focus is always visible (`--focus-ring` on `:focus-visible`).
@@ -981,11 +1042,11 @@ body.vscode-high-contrast-light[data-look] {
 - **Context line** (section 14): a 2 px bar above the composer, the Compact link and the percentage in tabular figures.
 - **Slash menu:** typing `/` into the empty composer opens a list above the composer card, in three groups. Typing on filters all of them.
   - **Modes:** `/ask`, `/plan`, `/build` and `/diag`, with the text of the footer buttons' tooltips.
-  - **Commands:** `/compact`, `/handoff`, `/new`, `/remember`, `/skills` and `/undo`, each with an icon and a hint.
+  - **Commands:** `/brains`, `/compact`, `/handoff`, `/new`, `/remember`, `/skills` and `/undo`, each with an icon and a hint.
   - **Skills:** each skill with its description.
   - The hints end in "…" in a narrow sidebar. A long list scrolls, and the row the keyboard chose stays in view; a mouse that only rests on the list chooses nothing.
   - It is a listbox with labelled groups, and the text field points to it with `aria-controls` and `aria-activedescendant`.
-- **Notices with more text:** a compaction has a "Show the summary" toggle that opens the summary as Markdown, with a line on its left. `/skills` lists the modes and the skills under their headings; each name is a button that opens its `SKILL.md`. Below stand the folder they are in and what was skipped in it, with the reason, and a button that opens the folder. The command behind it (`revealFileInOS`) shows the folder around a path, so it gets `ask` in the skills folder: a new skill belongs next to it, not one level higher.
+- **Notices with more text:** a compaction has a "Show the summary" toggle that opens the summary as Markdown, with a line on its left. The line about the second brains has "Show the pages" (section 14.2). `/skills` lists the modes and the skills under their headings; each name is a button that opens its `SKILL.md`. Below stand the folder they are in and what was skipped in it, with the reason, and a button that opens the folder. The command behind it (`revealFileInOS`) shows the folder around a path, so it gets `ask` in the skills folder: a new skill belongs next to it, not one level higher.
 - **Reply meta:** a reply from a mode's own model (`automcode.models`) names the model and server in its meta line, e.g. `big-coder:30b · gpu`.
 - **Tool rows:** a chevron (only when there are details), the tool's icon, the title and a quiet meta, with row actions on the right (Open file, Open diff, Undo).
   - Running: the icon pulses in the accent colour; a running command also says "running…".
@@ -1107,6 +1168,7 @@ Drop overlay over the chat
     - The token estimate (Phase 4): characters per message and per request, calibration from the server's counts, and the percentage of the context.
     - Compaction (Phase 4): where the cut falls (the last two requests stay, nudges don't count as requests), the summary's input (clipped, masked, an earlier summary kept), and the message that replaces the older turns.
     - The notes in `AUTOMCODE.md` (`notes.test.ts`): what is a note, the question to the model and what its answer flags, where a new note goes, that every other line stays, and which paths aren't there.
+    - The second brains (`brains.test.ts`): pages, tags and links in every form people write them; that only changed files are read again; what the search finds and leaves out; what a server inside and one outside the network gets, also of a brain that is off or broken; and that a new brain changes no file that is there.
   - Manifest: settings defaults equal the code's defaults, security settings are machine-scoped, every command is registered with the right `when` clauses, and the server entry schema lists every field the code reads.
     - Both locations show one chat and one Focus view, with `when` clauses that match `automcode.location` and the IDs in the code.
     - Each move command shows only where it applies, and the Focus views have no welcome content.
@@ -1170,15 +1232,16 @@ Drop overlay over the chat
   - Skills called with `/name`: used only in the message that names them, also without further text, and without an extra request. Any other text with a `/` stays an ordinary message, a skipped skill is named with its reason, and `read_skill` reaches only what was called.
   - `/skills` without a server and with a second folder that is missing or empty, and the file behind each name.
   - `/remember`: a new file, the card and its answers, one and several older notes in Auto, a note that is there already, a comparison that fails, Stop and New chat meanwhile, a list, a secret, line endings and an unsaved editor, the right file with pins and with several folders open, and the two checks by code.
+  - Second brains: the lines in front of a message, which stay there, and what the user sees of them; Ask and Plan without a folder; a brain that can't be used; a private note that never reaches a server outside the network, whatever the model or the user tries; the card before a chat with such a note goes there; and its summaries, which stay in the network.
   - Several folders open: files, commands, notes and the transcript follow the pin and not the first folder; two pinned projects; nothing pinned; a folder pinned from outside the workspace; Add to focus and Deny; a pinned file as context.
   - Two things at once: New chat during a reply, with an open card or during a compaction; an earlier chat opened during the compaction of another one; Stop while a server is searched for; two messages sent together; quick model changes; a double click on Undo.
   - What is learned about a model is learned again after a search, for a server that comes back and in a new chat.
   - The history: an earlier chat with its thread, the request the model gets, its transcript, pins, Undo, an open plan and the called skills; a reply or a step cut off by New chat or by closing VS Code; a chat that is open in two windows; chats of other projects; a chat that can't be saved; and one that 0.8.1 saved.
 - **Tests with a stand-in for VS Code** (`test/fake/vscode.ts`, which replaces the `vscode` module in the test build):
-  - The extension (`extension.test.ts`): activation registers every command, the chat page gets the state, a settings change searches again or only chooses the models anew, the picker for pins, the default files after the start, the files and the folder that `/skills` opens, and the list of earlier chats with its trash can. It works in a folder of its own, never in the user's.
+  - The extension (`extension.test.ts`): activation registers every command, the chat page gets the state, a settings change searches again or only chooses the models anew, the picker for pins, the default files after the start, the files and the folder that `/skills` opens, the list of earlier chats with its trash can, and the list of second brains with a new one. It works in a folder of its own, never in the user's.
   - The server commands (`serverCommands.test.ts`): Add LLM Server up to its last step and left before it, Add Anyway, a refused key, Set API Key, the model picker, and which settings file a choice is written to. From 0.7.0 also Assign Models to Modes, hiding a model, and removing a server, with the question for a replacement.
   - The settings (`settings.test.ts`): a fresh install reads the defaults of `package.json`, and values out of range never reach the session.
-- **Tools** (`tools.test.ts`): one call at a time, without a session: a file that changed while its card was open, Stop before a write, Undo of a delete, what a search leaves out, and a secret in the live output of a command.
+- **Tools** (`tools.test.ts`): one call at a time, without a session: a file that changed while its card was open, Stop before a write, Undo of a delete, what a search leaves out, and a secret in the live output of a command. For second brains: the paths that models write, what needs no card, and what is held back.
 - **Diag** (`diag.test.ts`, `diag-run.test.ts`, `diag-output.test.ts`; 0.7.0). `diag-chat.ts` holds what they share: they start PowerShell many times, so they are several files that run at the same time.
   - The check: scripts of every kind with the verdict each must get, among them every way around it that was found while it was built.
   - In a chat, with real PowerShell: card, run and answer with native calls, in the text format and from a code block; Auto with a script that reads, one that changes something, and one it doesn't know; `auto.scope` `edits`; Reject, Stop and a syntax error; umlauts, and a folder with a space and an apostrophe; masking; the environment of a script without a card; long, wide and short output.
@@ -1186,7 +1249,7 @@ Drop overlay over the chat
   - The chat's folder: what may read it, links, and the cleanup after 7 days. The tests that need PowerShell run only on Windows.
 - **The system check and the lookup** (`system.test.ts`): what a check prints, the examples that fit a computer, once per chat, and a check that fails. Commands, parameters, properties and variables that don't exist, the example commands and other correct scripts that must get through, and that a script comes back only once.
 - **Other computers** (`remote.test.ts`): `test/fake/ssh.mjs` stands in for `ssh` and plays Linux, macOS and Windows computers with real shells on this PC. It covers the connect card and its answers, a script that waits for the check, every script asking in Auto, failed connections, Stop, names that aren't one, and the command for PowerShell remoting.
-- **A real model** (`npm run smoke`, `scripts/smoke-llm.mjs`, 0.7.0): nine tasks and a note for `/remember`, three times each, to a model on your own server, with the settings of a fresh install, in a temporary project. One of them pins the second of two open folders that have the same files. An answer counts only when it holds a fact the model can't know without the tools, such as a stopped service of this PC. For the note, the right line of `AUTOMCODE.md` has to change, and no other. Cards get fixed answers: Run only for a script the check rates as reading only, Apply and Replace only inside the temporary folder. The other computer in another one only prints prepared answers. It isn't part of `npm test`, because a real model answers differently each time.
+- **A real model** (`npm run smoke`, `scripts/smoke-llm.mjs`, 0.7.0): eleven tasks and a note for `/remember`, three times each, to a model on your own server, with the settings of a fresh install, in a temporary project. One of them pins the second of two open folders that have the same files. Two are about made-up second brains: one uses the words of its page, and for the other only the topics lead there. An answer counts only when it holds a fact the model can't know without the tools, such as a stopped service of this PC. For the note, the right line of `AUTOMCODE.md` has to change, and no other. Cards get fixed answers: Run only for a script the check rates as reading only, Apply and Replace only inside the temporary folder. The other computer in another one only prints prepared answers. It isn't part of `npm test`, because a real model answers differently each time.
 - **Mock LLM** (`scripts/mock-llm.mjs`):
   - Speaks Ollama native, OpenAI SSE and Anthropic Messages SSE on loopback (`npm run mock`, port 11434).
   - A word in the last user message picks the scenario. Phase 2 has: `slow` (for the Stop test), `stall` (idle timeout), `fail` (connection dropped), `error` (HTTP 500), `flaky` (fails once, then works on Retry) and `think` (a `<think>` block). The model list includes a cloud model, which must be refused.
@@ -1582,9 +1645,35 @@ Asked for by the user: with one of several open folders pinned, AutomCode asked 
 - **Names instead of full paths.** A local model with 4 billion parameters wrote 36 of 36 paths as it was told, and all of them led to the right place. It also named the right folder for a command 12 of 12 times.
 - **A folder from outside the workspace** can be pinned, and files there are read and changed as anywhere in the focus. Commands always ask there (section 12). The chat stays in the history of the window it was started in.
 
+### Second brains (after 0.8.1)
+Asked for by the user: several second brains, one for each topic, each in a folder in which AutomCode creates a basic structure, and a built-in Main Brain that knows what they hold. A chat looks at all of them first, and then into the one that fits. The design should follow known practice, stay simple and leave room for more. Section 14.2 describes how it works.
+- **The structure is the one of an LLM wiki:** sources, pages written from them, an index, a log and a file with the rules. All of it is Markdown, so it opens in Obsidian and in any editor, and it is worth keeping without AutomCode.
+- **The Main Brain is made, not kept.** It comes from each `BRAIN.md` and the headings of each index. A file of its own would need somebody to write it, and could be out of date.
+- **No brain is chosen first.** In 694 real notes from five folders, a search over all pages found the right one for 21 of 22 questions. Choosing one brain by its description first found 17. So nobody has to say which brain a question is about, and one question can need two.
+- **The search saves work, and the Main Brain is what can't be left out.** Measured with a prototype, made-up brains and a large model on a server:
+
+  | | Main Brain only | Main Brain and search | Search only |
+  |---|---|---|---|
+  | 26 questions, twice each | 52 of 52 | 52 of 52 | – |
+  | Those in another language than the page, or about two brains | 16 of 16 | 16 of 16 | 1 of 16 |
+  | Tasks that don't say that a brain knows something about them | 28 of 42 | 37 of 42 | – |
+  | Tokens per question | 6,226 | 4,258 | – |
+  | Tokens per question about a brain with 123 pages | 17,075 | 4,203 | – |
+
+- **The limit for weak hits is a compromise.** In the 694 notes it keeps the right page for 99 % of the short questions and for all long ones. Still, 14 of 30 short messages about something else got lines from a brain with 195 pages, 1.7 on average. In the test above, such lines changed no answer and cost about 270 tokens.
+- **A small brain needs a lower limit.** With the same share for all, the right page of a brain with 30 pages or fewer was among the lines for 64 to 68 % of the questions. With one that grows with the number of pages, it is 79 to 89 %.
+- **The message before counts a quarter.** Without it, a follow-up such as "and how often?" found its page in 63 % of the cases, with it in 97 %. After a change of topic, the new page is found in 97 % too.
+- **It is fast enough to need no index on disk.** The first read of 195 pages takes about 0.1 s, a further look 5 to 7 ms, and a search in 694 pages less than 1 ms.
+- **Models guess paths.** They write `../brains/…`, or the heading of a topic as if it were a folder. Both lead to the page, by the word `brains` and by the page's name.
+- **A gate has to know every way out.** While it was built, more ways than reading turned up: the closest lines that `replace_in_file` shows after a miss, a note that a model writes itself, what a command prints, the names in a listing, the details below a line of the index, and the folder of a brain that is switched off. So `BrainGate` answers for every tool.
+- **The finished version did the same with that model.** Both tasks about brains in `npm run smoke` passed three times of three, in 1 to 2 s each. A question about two pages, with a line for only one of them, got both answers in 5 of 5 runs, because the index led to the other. In Build, the model added a page with its line in the index, and corrected another, in 2 of 2 runs each. It left out the line in `log.md`.
+- **Not built yet:** asking one brain by its name, and writing what a chat has learned into a brain. Until then the user writes the pages, or asks for one in Build, with a card for each file.
+
 ## 23. Risks and open points
-- **Few real models have been tried:** first `google/gemma-4-e4b`, then another small one, both in LM Studio, and a large one on a server with a key. All of them over the OpenAI-compatible API. Ollama's and Anthropic's API styles, larger models and long chats have been tested against the mock server only. `npm run smoke` tries any model on your own server.
+- **Few real models have been tried:** first `google/gemma-4-e4b`, then another small one, both in LM Studio, and a large one on a server with a key. All of them over the OpenAI-compatible API. The second brains have only been tried with the large one. Ollama's and Anthropic's API styles, larger models and long chats have been tested against the mock server only. `npm run smoke` tries any model on your own server.
 - **The comparison of `/remember` can be wrong:** it can flag a note that is still right, or miss one. The card, the line in the chat and Undo show what was replaced and bring it back. It has been measured with one small model.
+- **The search in the second brains finds words, not meanings.** For a question in other words or in another language, only the topics lead the model to a page. The same goes for the smaller part of a question about two things. So the headings and the lines of `index.md` matter.
+- **`local-only` knows tags, not content.** What an open page says about a private note goes out, and so do the name and the description of a brain. In a listing of `inbox/` or `raw/` the names of private files show, though not their text. Transcripts and handoffs are files outside the brain, so pinning one from a chat with private notes gives them to any model.
 - **Embedding models are recognised by name.** One with an unusual name, on a server that doesn't report a family, can still become the default. `automcode.model` fixes that, and the model picker shows "embedding model" where the guess works.
 - **Commands see names, not files.** Rule 6 of section 12 looks up each argument on disk, but a command can still reach a file by a name it builds at run time, for example through a script it runs. Such commands are not on the safe list, so they ask.
 - **The README's screenshot** is loaded from GitHub when someone opens AutomCode's page in the Extensions view. VS Code does that, not AutomCode; the chat view itself loads nothing.

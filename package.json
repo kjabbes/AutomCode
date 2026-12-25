@@ -170,6 +170,11 @@
         "category": "AutomCode"
       },
       {
+        "command": "automcode.brains",
+        "title": "Second Brains",
+        "category": "AutomCode"
+      },
+      {
         "command": "automcode.findServer",
         "title": "Find LLM Server",
         "category": "AutomCode"
@@ -658,6 +663,15 @@
           "default": "",
           "scope": "machine",
           "markdownDescription": "A second folder with skills, for example a shared one: an absolute path, or one starting with `~`. Leave it empty for the skills in AutomCode's own folder, which `/skills` in the chat opens. It has one folder per skill, each with a `SKILL.md` (the Agent Skills format). Of two skills with the same name, the one here counts. Scripts in a skill are never run."
+        },
+        "automcode.brains": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "boolean"
+          },
+          "default": {},
+          "scope": "machine",
+          "markdownDescription": "Your second brains: folders with your own notes, one for each topic, and whether chats look into them, for example `{ \"D:/Brains/homelab\": true }`. A folder is an absolute path, or one starting with `~`. [AutomCode: Second Brains](command:automcode.brains), or `/brains` in the chat, connects a folder, creates what is missing in it and switches brains on and off."
         },
         "automcode.transcripts.folder": {
           "type": "string",

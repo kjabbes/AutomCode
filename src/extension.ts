@@ -13,6 +13,7 @@ import { allowedHostsFor } from './providers/servers';
 import { ChatLocation, readLocation, readSettings, readWorkspace } from './settings';
 import type { DroppedItems } from './shared/dropData';
 import type { HostHooks } from './tools/execute';
+import { manageBrains } from './ui/brains';
 import { DiffDocs } from './ui/diffDocs';
 import { byWorkspace, localPaths } from './ui/drops';
 import { FocusTree, NOT_LOCAL } from './ui/focusView';
@@ -41,6 +42,7 @@ export function activate(context: vscode.ExtensionContext): void {
     hooks: {
       ...editorHooks(),
       openRecord: (file, kind) => openRecord(file, kind),
+      manageBrains,
     },
   });
   active = session;
@@ -234,6 +236,7 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand('automcode.selectModel', () => selectModel(servers)),
     vscode.commands.registerCommand('automcode.assignModels', () => assignModels(servers)),
     vscode.commands.registerCommand('automcode.manageLlms', () => manageLlms(servers)),
+    vscode.commands.registerCommand('automcode.brains', manageBrains),
     vscode.commands.registerCommand('automcode.findServer', () => session.findServer()),
     vscode.commands.registerCommand('automcode.addServer', () => addServer(servers)),
     vscode.commands.registerCommand('automcode.setApiKey', () => setApiKey(servers)),
@@ -268,6 +271,7 @@ export function activate(context: vscode.ExtensionContext): void {
       }
       if (e.affectsConfiguration('automcode.appearance')) view.postAppearance();
       if (e.affectsConfiguration('automcode.transcripts')) void session.refreshRecords();
+      if (e.affectsConfiguration('automcode.brains')) session.refreshToolsNotes(); // with a brain, Ask and Plan have tools without a folder
     }),
     vscode.workspace.onDidChangeWorkspaceFolders(() => {
       session.refreshToolsNotes();

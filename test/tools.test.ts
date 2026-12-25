@@ -4,6 +4,8 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
 import type { ValidCall } from '../src/agent/validate';
+import { BrainReader } from '../src/brains/brain';
+import { BrainGate } from '../src/brains/gate';
 import { Focus } from '../src/context/paths';
 import { Place } from '../src/context/place';
 import { CheckpointStore } from '../src/edits/checkpoints';
@@ -208,4 +210,177 @@ test('pins that overlap give each hit once', async () => {
   const { run } = await toolEnv(root, () => 'stop', { focus: await Focus.create([root, path.join(root, 'src'), path.join(root, 'src', 'a.ts')]) });
   const r = await run({ name: 'search_code', args: { query: 'needle' } });
   assert.deepEqual(r.content.split('\n').sort(), ['b.ts:1: needle', 'src/a.ts:1: needle']);
+});
+
+// ---------- second brains ----------
+
+const BRAIN = {
+  'BRAIN.md': '---\nname: homelab\ndescription: My servers\nlocal-only: private\n---\n\nA page has one topic.\n',
+  'wiki/index.md': '# Index\n\n- [[Backups]]: when they run\n- [[Logins]]: where they are kept\n',
+  'wiki/Backups.md': '# Backups\n\nThe backups run at 2:40.\nThe second copy goes to the attic.\n',
+  'wiki/people/Logins.md': '---\ntags: [private]\n---\n\nThe login for the backups is in the safe.\n',
+  'raw/invoice.md': 'The disk for the backups cost 120.\n',
+};
+
+/** A call in a project, or without one, with a brain that is switched on. Its folder isn't in the focus, unless it is the project itself. */
+async function withBrain({ outside = false, root, isProject = false, answer = () => 'deny', over = {} }: { outside?: boolean; root?: string; isProject?: boolean; answer?: (card: Approval) => string; over?: Partial<ToolEnv> } = {}) {
+  const dir = await project(BRAIN);
+  const given = new Set<string>();
+  const brains = new BrainGate(await new BrainReader().read([dir]), outside, given);
+  const roots = isProject ? [dir] : root ? [root] : [];
+  const place = new Place({ pins: [], roots, brains: brains.brains });
+  return { dir, given, ...(await toolEnv(dir, answer, { place, focus: await Focus.create(roots), brains, ...over })) };
+}
+
+test('the pages of a brain are read without a card, by the paths models use for them', async () => {
+  const root = await project({ 'src/app.ts': 'const backups = 1;\n' });
+  for (const over of [{ root }, {}]) {
+    const { run, asked } = await withBrain(over);
+    const read = async (file: string): Promise<string> => (await run({ name: 'read_file', args: { path: file } })).content;
+    const page = 'brains/homelab/wiki/Backups.md (lines 1-4 of 4)\n# Backups';
+    for (const file of ['brains/homelab/wiki/Backups.md', '/brains/homelab/wiki/Backups.md', '../brains/HomeLab/wiki/backups.md', 'brains\\homelab\\wiki\\Backups.md', 'brains/homelab/Backups', 'brains/homelab/wiki/people/Backups.md']) assert.equal((await read(file)).slice(0, page.length).toLowerCase(), page.toLowerCase(), file);
+    assert.match(await read('brains/homelab/BRAIN.md'), /A page has one topic/);
+    assert.match(await read('brains/homelab/wiki/people/Logins.md'), /in the safe/, 'the model is inside the network');
+    assert.equal(await read('brains/homelab/wiki/gone.md'), "Error: brains/homelab/wiki/gone.md doesn't exist. The brains are brains/homelab. brains/<name>/wiki/index.md has one line for each page.");
+    assert.equal(await read('brains/other/wiki/index.md'), "Error: brains/other/wiki/index.md doesn't exist. The brains are brains/homelab. brains/<name>/wiki/index.md has one line for each page.");
+    assert.deepEqual(asked, []);
+  }
+});
+
+test('the sources of a brain ask like any other file, and so does every change', async () => {
+  const root = await project({});
+  const { run, asked, dir } = await withBrain({ root, answer: (card) => (card.type === 'outside' ? 'once' : card.type === 'edit' ? 'apply' : 'delete') });
+  assert.match((await run({ name: 'read_file', args: { path: 'brains/homelab/raw/invoice.md' } })).content, /cost 120/);
+  assert.deepEqual(asked.splice(0), ['outside']);
+  assert.equal((await run(edit('brains/homelab/wiki/Backups.md', '2:40', '3:10'))).content, 'Changed brains/homelab/wiki/Backups.md (+1 −1).');
+  assert.equal((await run({ name: 'write_file', args: { path: 'brains/homelab/wiki/New page.md', content: '# New page\n' } })).content, 'Created brains/homelab/wiki/New page.md (1 line).');
+  assert.equal((await run({ name: 'delete_file', args: { path: 'brains/homelab/raw/invoice.md' } })).content, 'Deleted brains/homelab/raw/invoice.md.');
+  assert.deepEqual(asked, ['outside', 'edit', 'outside', 'edit', 'outside', 'delete']);
+  assert.match(await readFile(path.join(dir, 'wiki', 'Backups.md'), 'utf8'), /3:10/);
+  // only reading goes by the name alone: a change to the wrong page would be worse than a question back
+  assert.match((await run(edit('brains/homelab/Backups', '3:10', '4:10'))).content, /^Error: brains\/homelab\/Backups doesn't exist/);
+});
+
+test('"brains" lists and searches all pages of all brains, and nothing else in their folders', async () => {
+  const root = await project({ 'src/app.ts': 'const backups = 1;\n' });
+  const { run, asked } = await withBrain({ root });
+  const list = async (folder?: string): Promise<string> => (await run({ name: 'list_files', args: { path: folder } })).content;
+  const search = async (query: string, where?: string) => (await run({ name: 'search_code', args: { query, path: where } })).content;
+  for (const folder of ['brains', '../brains/', 'brains/homelab', 'brains/homelab/']) {
+    const content = await list(folder);
+    assert.match(content, /^brains\/homelab\/\n/, folder);
+    for (const name of ['index.md', 'Backups.md', 'Logins.md']) assert.ok(content.includes(name), `${name} in ${folder}`);
+    assert.doesNotMatch(content, /invoice|BRAIN/);
+  }
+  assert.doesNotMatch(await list('brains/homelab/wiki/people'), /Backups/);
+  assert.doesNotMatch(await list(), /homelab/);
+
+  for (const where of ['brains', 'brains/homelab', 'brains/homelab/wiki']) assert.equal(await search('backups run', where), 'brains/homelab/wiki/Backups.md:3: The backups run at 2:40.', where);
+  assert.equal(await search('attic', 'brains/homelab/wiki/Backups.md'), 'brains/homelab/wiki/Backups.md:4: The second copy goes to the attic.');
+  assert.equal(await search('cost 120', 'brains'), 'No matches for "cost 120".');
+  // a search of the project says that there is more to search
+  assert.equal(await search('backups'), 'src/app.ts:1: const backups = 1;');
+  assert.equal(await search('attic'), 'No matches for "attic".\n[The user\'s brains weren\'t searched: that takes the path "brains".]');
+  assert.deepEqual(asked, []);
+});
+
+test('without a project, no path means the brains, and a folder of the project called brains comes first', async () => {
+  const alone = await withBrain();
+  assert.match((await alone.run({ name: 'list_files', args: {} })).content, /^brains\/homelab\/\n/);
+  assert.match((await alone.run({ name: 'search_code', args: { query: 'attic' } })).content, /^brains\/homelab\/wiki\/Backups\.md:4:/);
+  assert.deepEqual(alone.asked, []);
+
+  const own = await withBrain({ root: await project({ 'brains/homelab/wiki/index.md': 'of the project\n' }) });
+  assert.match((await own.run({ name: 'read_file', args: { path: 'brains/homelab/wiki/index.md' } })).content, /of the project/);
+  assert.doesNotMatch((await own.run({ name: 'list_files', args: { path: 'brains' } })).content, /Backups/);
+  assert.match((await own.run({ name: 'read_file', args: { path: 'brains/homelab/wiki/Backups.md' } })).content, /2:40/, 'what the project does not have is still found');
+});
+
+test('a server outside the network never gets a local note: not read, listed, searched or changed, also not in the focus', async () => {
+  for (const isProject of [false, true]) {
+    const { run, given } = await withBrain({ outside: true, isProject, answer: (card) => (card.type === 'outside' ? 'once' : 'apply') });
+    const at = (rel: string): string => (isProject ? rel : `brains/homelab/${rel}`);
+    const note = at('wiki/people/Logins.md');
+    const refused = { content: `${note} stays in the user's network, and you run outside it. Do without it, and say so if it matters.`, state: 'rejected', meta: 'stays in your network' };
+    assert.deepEqual(await run({ name: 'read_file', args: { path: note } }), refused);
+    // a miss would show the closest lines
+    assert.deepEqual(await run(edit(note, 'The login for the backup is', 'x')), refused);
+    assert.deepEqual(await run({ name: 'write_file', args: { path: note, content: 'x' } }), refused);
+    assert.deepEqual(await run({ name: 'delete_file', args: { path: note } }), refused);
+    for (const folder of [at(''), at('wiki'), at('wiki/people')]) assert.doesNotMatch((await run({ name: 'list_files', args: { path: folder } })).content, /Logins/, folder);
+    const found = (await run({ name: 'search_code', args: { query: 'login|backups', regex: true, path: at('wiki') } })).content;
+    assert.match(found, /Backups\.md:3:/);
+    assert.doesNotMatch(found, /Logins|safe/);
+    assert.equal(given.size, 0);
+  }
+});
+
+test('the index goes to a server outside the network without the lines about local notes, and those lines are never lost', async () => {
+  const { run, dir } = await withBrain({ outside: true, isProject: true, answer: () => 'apply' });
+  const index = 'wiki/index.md';
+  const { content } = await run({ name: 'read_file', args: { path: index } });
+  assert.equal(content, `wiki/index.md (lines 1-4 of 4)\n# Index\n\n- [[Backups]]: when they run\n${MASK} (this line stays in the user's network)`);
+  assert.equal((await run({ name: 'search_code', args: { query: 'kept' } })).content, 'No matches for "kept".');
+
+  // with the mark in place of the line, and without the line
+  for (const text of [content.split('\n').slice(1).join('\n'), '# Index\n\n- [[Backups]]: when they run\n']) {
+    const written = await run({ name: 'write_file', args: { path: index, content: `${text}\n- [[New page]]: new\n` } });
+    assert.equal(written.content, "Error: Refused: some lines of wiki/index.md stay in the user's network, and a new text for the whole file would lose them. Change the other lines with replace_in_file.");
+  }
+  assert.equal((await run(edit(index, '- [[Backups]]: when they run', `- [[Backups]]: when they run\n${MASK} (this line stays in the user's network)`))).meta, 'masked');
+  const missed = await run(edit(index, '- [[Backups]]: when it runs', 'x'));
+  assert.equal(missed.content, "Error: The edit failed in wiki/index.md: The search text wasn't found.\nNothing was changed. Read the file again and copy the search text exactly.", 'without the lines around it');
+  assert.equal((await run(edit(index, '- [[Backups]]: when they run', '- [[Backups]]: when they run\n- [[New page]]: new'))).state, 'done');
+  assert.equal(await readFile(path.join(dir, index), 'utf8'), '# Index\n\n- [[Backups]]: when they run\n- [[New page]]: new\n- [[Logins]]: where they are kept\n');
+});
+
+test('what a model inside the network reads or writes of the local notes is remembered for the chat', async () => {
+  const note = 'brains/homelab/wiki/people/Logins.md';
+  const known = async (call: ValidCall): Promise<string[]> => {
+    const { run, given } = await withBrain({ answer: (card) => (card.type === 'outside' ? 'once' : 'reject') });
+    await run(call);
+    return [...given];
+  };
+  assert.deepEqual(await known({ name: 'read_file', args: { path: note } }), [note]);
+  assert.deepEqual(await known({ name: 'search_code', args: { query: 'safe', path: 'brains' } }), [note]);
+  assert.deepEqual(await known({ name: 'list_files', args: { path: 'brains' } }), ['the names of notes in brains/homelab']);
+  assert.deepEqual(await known(edit(note, 'no such line', 'x')), [note]);
+  // its text is in the chat, although the user rejected the change
+  assert.deepEqual(await known({ name: 'write_file', args: { path: 'brains/homelab/wiki/Doctor.md', content: 'On Monday #private\n' } }), ['brains/homelab/wiki/Doctor.md']);
+  assert.deepEqual(await known({ name: 'read_file', args: { path: 'brains/homelab/wiki/Backups.md' } }), []);
+  assert.deepEqual(await known({ name: 'search_code', args: { query: 'attic', path: 'brains' } }), []);
+});
+
+test('a command that can print local notes asks when the model is outside the network, and the card says why', async () => {
+  const policy = { safe: ['git status'], denied: [] };
+  const git = (command: string): ValidCall => ({ name: 'run_command', args: { command } });
+  const command = git('git status');
+  const reasons: string[] = [];
+  const answer = (card: Approval): string => {
+    if (card.type === 'command') reasons.push(card.reason ?? '');
+    return 'reject';
+  };
+  const auto = { auto: true, policy };
+  const about = 'can print notes that stay in your network, and the model runs outside it.';
+  const { run } = await withBrain({ outside: true, isProject: true, answer, over: auto });
+  await run(command);
+  await run(git('git log'));
+  assert.deepEqual(reasons.splice(0), [`Needs your OK: it ${about}`, `Needs your OK: "git" isn't on the list of safe commands. It ${about}`]);
+
+  const elsewhere = await withBrain({ outside: true, root: await project({}), answer, over: auto });
+  await elsewhere.run(command);
+  const inside = await withBrain({ isProject: true, answer, over: auto });
+  await inside.run(command);
+  assert.equal(reasons.length, 0, 'both ran by themselves');
+  const marks = ['what a command printed in or around brains/homelab'];
+  assert.deepEqual([[...elsewhere.given], [...inside.given]], [[], marks]);
+
+  // from another folder, it is enough that a command names the brain or a folder around it
+  for (const place of [elsewhere.dir, path.join(elsewhere.dir, 'wiki', 'people', 'Logins.md'), path.dirname(elsewhere.dir)]) {
+    await elsewhere.run(git(`git status "${place}"`));
+    assert.match(reasons.splice(0).join(), /^Needs your OK: .* is outside the focus\. It can print notes that stay in your network/, place);
+  }
+  const near = await withBrain({ root: await project({}), answer, over: auto });
+  await near.run(git(`git status "${path.relative(near.env.place.main, near.dir)}"`));
+  assert.deepEqual([...near.given], marks);
 });

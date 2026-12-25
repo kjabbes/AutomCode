@@ -11,20 +11,21 @@ import { commandsLike, commandsOf, Computer, knownComputer, parseSystem, systemC
 import { findOperation, findSchema, operationText, outlineText, schemaProblem, schemaText } from '../api/render';
 import { cut } from '../api/schema';
 import type { LoadedApi } from '../api/types';
+import type { BrainGate } from '../brains/gate';
 import { classifyLink } from '../link/classify';
 import type { LoadedLink } from '../link/classify';
 import { MAX_LINKS_PER_CHAT, pageAddress, readLink } from '../link/read';
 import { pageFind, pageOverview, pagePart, pageSection, pageTitle, partCount } from '../page/page';
 import type { LoadedPage } from '../page/page';
-import { canonical, displayPath, Focus, IS_WINDOWS, isInside, pathProblem, samePath } from '../context/paths';
-import { isEverything, Place } from '../context/place';
+import { canonical, displayPath, expandFolder, Focus, IS_WINDOWS, isInside, pathProblem, samePath } from '../context/paths';
+import { isAllBrains, isEverything, listed, Place } from '../context/place';
 import { charsThatFit, weight } from '../context/tokens';
-import { isBinaryBuffer, renderTree, walk } from '../context/tree';
+import { isBinaryBuffer, renderTree, walk, WalkResult } from '../context/tree';
 import { CheckpointStore, readIfExists } from '../edits/checkpoints';
 import { DiffSummary, summarizeDiff } from '../edits/diff';
 import { applyEdits } from '../edits/matcher';
 import { countLines, decodeText, encodeText, findMaskedLines, findPlaceholders, TextFormat, toLf } from '../edits/text';
-import { classifyCommand, classifyDiagCommand, CommandPolicy, PathCheck, Verdict } from '../exec/policy';
+import { classifyCommand, classifyDiagCommand, CommandPolicy, PathCheck, tokenize, Verdict } from '../exec/policy';
 import { computerIn, connectionProblem, runThere, There, Via } from '../exec/remote';
 import { runCommand, RunResult, systemVariables } from '../exec/run';
 import { classifyHost, createGuardedFetch, isAllowlisted } from '../net/guard';
@@ -61,6 +62,8 @@ export interface ToolEnv {
   skills: readonly SkillMeta[];
   /** what needs no question */
   focus: Focus;
+  /** the user's second brains: reading their pages needs no question either, and it says which notes the model may not have */
+  brains?: BrainGate;
   /** folders the user denied since the last message: no second card about them */
   denied: string[];
   auto: boolean;
@@ -222,9 +225,28 @@ function missing({ abs, rel }: Resolved, { place }: ToolEnv, hint = ''): ToolOut
   return fail(`${rel} doesn't exist${place.projects.length > 0 ? where : ''}.${hint}`, 'not found');
 }
 
+/** For a path that should lead into a brain, and doesn't. */
+function aboutBrains(raw: string, { brains }: ToolEnv): string | undefined {
+  if (!brains?.brains.length || !/^(?:\.{0,2}[\\/]+)*brains[\\/]/i.test(raw)) return undefined;
+  return `${raw} doesn't exist. The brains are ${listed(brains.brains.map((b) => `brains/${b.name}`))}. brains/<name>/wiki/index.md has one line for each page.`;
+}
+
+/** The folders of all brains, for the path "brains", unless the project has a folder of that name. Without a project, no path means them too. */
+async function brainFolders(raw: string | undefined, env: ToolEnv): Promise<Resolved[]> {
+  const { place, brains } = env;
+  const own = isAllBrains(raw) ? place.resolve(raw as string) : undefined;
+  const all = own ? !('abs' in own && (await statOrUndefined(own.abs))) : isEverything(raw) && place.folders.length === 0 && !env.scratch;
+  return all ? (brains?.brains ?? []).map((b) => at(b.dir, place)) : [];
+}
+
+/** The pages in a folder of a brain. In the focus it is listed and searched like any other folder. */
+const brainPages = async (abs: string, env: ToolEnv): Promise<{ rel: string; file: string }[] | undefined> =>
+  env.brains && !(await env.focus.contains(abs)) ? env.brains.pagesIn(abs) : undefined;
+
 /**
  * Checks a path from the model. What isn't there is an error at once, unless the call creates it, so nobody
- * is asked about it. What is outside the focus asks first. A denied folder stays denied until the user's next message.
+ * is asked about it. What is outside the focus asks first, except to read a brain. A denied folder stays denied
+ * until the user's next message.
  */
 async function resolvePath(raw: string, env: ToolEnv, use: 'read' | 'change' | 'create', hint?: string): Promise<Resolved | ToolOutcome> {
   const { place } = env;
@@ -233,14 +255,24 @@ async function resolvePath(raw: string, env: ToolEnv, use: 'read' | 'change' | '
   const meant = place.resolve(raw, use === 'create');
   const scratch = use === 'read' ? await inScratch(raw, 'abs' in meant ? meant.abs : undefined, env) : undefined;
   if (scratch) return scratch;
-  if ('problem' in meant) return fail(meant.problem, 'not found');
-  const { abs } = meant;
+  if ('problem' in meant) return fail(aboutBrains(raw, env) ?? meant.problem, 'not found');
+  let { abs } = meant;
+  let st = await statOrUndefined(abs);
+  const page = !st && use === 'read' ? env.brains?.named(abs) : undefined;
+  if (page) {
+    env.update({ path: page });
+    abs = page;
+    st = await statOrUndefined(abs);
+  }
   const r = at(abs, place);
-  const st = await statOrUndefined(abs);
-  if (!st && use !== 'create') return missing(r, env, hint);
+  if (!st && use !== 'create') {
+    const about = aboutBrains(raw, env);
+    return about ? fail(about, 'not found') : missing(r, env, hint);
+  }
   if (await env.focus.contains(abs)) return r;
-
   const isFolder = st?.isDirectory() === true;
+  if (use === 'read' && (await env.brains?.isOpen(abs, isFolder))) return r;
+
   const { add, deny } = place.beyond(abs, isFolder);
   const denied = env.denied.find((d) => isInside(abs, d));
   const covered = denied ?? deny;
@@ -283,6 +315,13 @@ async function inScratch(raw: string, abs: string | undefined, env: ToolEnv): Pr
 }
 
 const isOutcome = (r: Resolved | ToolOutcome): r is ToolOutcome => 'state' in r;
+
+/** What the model may see of a file's text, or that the file stays in the user's network. It can't change what it can't see either. */
+async function seenOf(r: Resolved, text: string, { brains }: ToolEnv): Promise<string | ToolOutcome> {
+  const seen = brains ? await brains.pass(r.abs, text) : text;
+  if (seen !== undefined) return seen;
+  return { content: `${r.rel} stays in the user's network, and you run outside it. Do without it, and say so if it matters.`, state: 'rejected', meta: 'stays in your network' };
+}
 
 /**
  * A file that may hold secrets, by the name the model used or by its real name on disk: an 8.3
@@ -328,7 +367,9 @@ async function readFileTool(args: ToolArgs['read_file'], env: ToolEnv): Promise<
   }
   const buf = await readFile(r.abs);
   if (isBinaryBuffer(buf)) return { content: `${r.rel} is a binary file; it can't be shown as text.`, state: 'done', meta: 'binary' };
-  const text = toLf(buf.toString('utf8')).replace(/^\uFEFF/, '');
+  const whole = toLf(buf.toString('utf8')).replace(/^\uFEFF/, '');
+  const text = await seenOf(r, whole, env);
+  if (typeof text !== 'string') return text;
   // private keys are masked in the whole file first: an excerpt can begin in the middle of one
   const lines = text === '' ? [] : maskKeyBlocks(text).split('\n');
   if (text.endsWith('\n')) lines.pop();
@@ -362,6 +403,7 @@ async function readFileTool(args: ToolArgs['read_file'], env: ToolEnv): Promise<
 async function listFilesTool(args: ToolArgs['list_files'], env: ToolEnv): Promise<ToolOutcome> {
   // without a folder, all the chat works in, so a model that only looks around needs no card
   let folders = isEverything(args.path) ? env.place.folders.map((f) => at(f, env.place)) : [];
+  if (folders.length === 0) folders = await brainFolders(args.path, env);
   if (folders.length === 0) {
     const r = await resolvePath(args.path ?? '.', env, 'read');
     if (isOutcome(r)) return r;
@@ -374,7 +416,14 @@ async function listFilesTool(args: ToolArgs['list_files'], env: ToolEnv): Promis
   let count = 0;
   let capped = false;
   for (const { abs, rel } of folders) {
-    const result = await walk(abs, { maxDepth: depth, maxEntries, ignoreBase: env.place.projectOf(abs) ?? abs, excludes: env.excludes, signal: env.signal });
+    const pages = await brainPages(abs, env);
+    let result: WalkResult;
+    if (pages) {
+      result = { entries: pages.slice(0, maxEntries).map((p) => ({ rel: p.rel, dir: false })), more: Math.max(0, pages.length - maxEntries), cut: new Set() };
+    } else {
+      result = await walk(abs, { maxDepth: depth, maxEntries, ignoreBase: env.place.projectOf(abs) ?? abs, excludes: env.excludes, signal: env.signal });
+    }
+    if (env.brains) result = await env.brains.visible(abs, result);
     trees.push(renderTree(result, rel === '.' ? './' : `${rel}/`));
     count += result.entries.length + result.more;
     if (result.capped) capped = true;
@@ -404,14 +453,15 @@ async function searchCodeTool(args: ToolArgs['search_code'], env: ToolEnv): Prom
   } catch (e) {
     return fail(`Invalid regular expression: ${(e as Error).message}`);
   }
-  let roots: string[];
-  if (args.path && !isEverything(args.path)) {
-    const r = await resolvePath(args.path, env, 'read');
+  const everywhere = !args.path || isEverything(args.path);
+  let roots = everywhere ? [...env.focus.roots] : [];
+  // with no folder open and nothing pinned, there is only what the scripts of this chat printed
+  if (everywhere && roots.length === 0 && env.scratch) roots = [env.scratch.dir];
+  if (roots.length === 0) roots = (await brainFolders(args.path, env)).map((b) => b.abs);
+  if (roots.length === 0 && !everywhere) {
+    const r = await resolvePath(args.path as string, env, 'read');
     if (isOutcome(r)) return r;
     roots = [r.abs];
-  } else {
-    // with no folder open and nothing pinned, there is only what the scripts of this chat printed
-    roots = env.focus.roots.length === 0 && env.scratch ? [env.scratch.dir] : [...env.focus.roots];
   }
   const hits: string[] = [];
   let more = 0;
@@ -447,10 +497,14 @@ async function searchCodeTool(args: ToolArgs['search_code'], env: ToolEnv): Prom
     const text = maskSecretsKeepingLines(original);
     const found = worker ? await worker.match(text, env.signal) : matchLines(re, text);
     if (found.length === 0) return;
+    const allowed = env.brains ? await env.brains.pass(abs, original) : original;
+    if (allowed === undefined) return;
     const lines = text.split('\n');
     const originals = original.split('\n');
+    const passed = allowed === original ? originals : allowed.split('\n');
     const rel = env.place.show(abs);
     for (const i of found) {
+      if (passed[i] !== originals[i]) continue;
       if (hits.length < MAX_HITS) {
         const line = lines[i].trim();
         if (line !== originals[i].trim()) maskedHits++;
@@ -469,11 +523,14 @@ async function searchCodeTool(args: ToolArgs['search_code'], env: ToolEnv): Prom
         await searchFile(root, await mayHoldSecrets(root));
         continue;
       }
-      const result = await walk(root, { maxDepth: 30, maxEntries: MAX_SEARCH_ENTRIES, ignoreBase: env.place.projectOf(root) ?? root, excludes: env.excludes, signal: env.signal });
-      if (result.more > 0) incomplete = `Only the first ${MAX_SEARCH_ENTRIES} files and folders of ${env.place.show(root)} were searched: narrow the path.`;
-      for (const e of result.entries) {
+      let files = (await brainPages(root, env))?.map((p) => p.file);
+      if (!files) {
+        const result = await walk(root, { maxDepth: 30, maxEntries: MAX_SEARCH_ENTRIES, ignoreBase: env.place.projectOf(root) ?? root, excludes: env.excludes, signal: env.signal });
+        if (result.more > 0) incomplete = `Only the first ${MAX_SEARCH_ENTRIES} files and folders of ${env.place.show(root)} were searched: narrow the path.`;
+        files = result.entries.filter((e) => !e.dir).map((e) => path.join(root, ...e.rel.split('/')));
+      }
+      for (const file of files) {
         if (env.signal.aborted) return stopped();
-        if (e.dir) continue;
         if (hits.length + more > MAX_COUNTED_HITS) {
           incomplete = 'The search stopped there: narrow the query or the path.';
           break search;
@@ -482,7 +539,7 @@ async function searchCodeTool(args: ToolArgs['search_code'], env: ToolEnv): Prom
           incomplete = `The search stopped after ${SEARCH_TIMEOUT_MS / 1000} seconds, before it had read every file: narrow the path.`;
           break search;
         }
-        await searchFile(path.join(root, ...e.rel.split('/')));
+        await searchFile(file);
       }
     }
   } catch (e) {
@@ -498,6 +555,7 @@ async function searchCodeTool(args: ToolArgs['search_code'], env: ToolEnv): Prom
   const many = incomplete !== '' && total > MAX_COUNTED_HITS;
   const counted = many ? `over ${MAX_COUNTED_HITS} hits` : plural(total, 'hit');
   let content = hits.length ? hits.join('\n') : `No matches for "${args.query}".`;
+  if (total === 0 && everywhere && env.focus.roots.length > 0 && env.brains?.brains.some((b) => !env.focus.containsLexically(b.dir))) content += '\n[The user\'s brains weren\'t searched: that takes the path "brains".]';
   if (more) content += `\n[${MAX_HITS} of ${counted} shown. ${incomplete || 'Narrow the query or the path.'}]`;
   else if (incomplete) content += `\n[${incomplete}]`;
   if (skippedLarge) content += `\n[${plural(skippedLarge, 'file')} over 1 MB ${skippedLarge === 1 ? 'was' : 'were'} not searched.]`;
@@ -571,6 +629,7 @@ async function applyChange(c: Change, env: ToolEnv): Promise<ToolOutcome> {
   if (masked) {
     return fail(`Refused: "${masked}" contains ${MASK}, the mark for a secret value you weren't shown, and writing it would put the mark in place of the real value. Don't write lines with ${MASK}: change only the other lines with replace_in_file.`, 'masked');
   }
+  await env.brains?.pass(c.abs, c.afterText); // the chat has the new text by now, so it counts as read
   const isNew = c.before === undefined;
   const sum = proposeChange(c, env);
 
@@ -608,9 +667,11 @@ async function replaceInFileTool(args: ToolArgs['replace_in_file'], env: ToolEnv
   const buf = await readFile(r.abs);
   const dec = decodeText(buf);
   if (!dec.ok) return fail(dec.reason);
+  const seen = await seenOf(r, dec.text, env);
+  if (typeof seen !== 'string') return seen;
   // a miss shows the lines closest to the search text, but none of a file that may hold secrets:
   // the model hasn't been shown them, and only read_file asks the user first
-  const result = applyEdits(dec.text, args.edits, !(await mayHoldSecrets(r.abs)));
+  const result = applyEdits(dec.text, args.edits, seen === dec.text && !(await mayHoldSecrets(r.abs)));
   if (!result.ok) {
     const which = args.edits.length > 1 ? `Edit ${result.index + 1} of ${args.edits.length}` : 'The edit';
     return fail(`${which} failed in ${r.rel}: ${result.error}\nNothing was changed. Read the file again and copy the search text exactly.`, 'no match');
@@ -635,6 +696,9 @@ async function writeFileTool(args: ToolArgs['write_file'], env: ToolEnv): Promis
   const buf = await readFile(r.abs);
   const dec = decodeText(buf);
   if (!dec.ok) return fail(dec.reason);
+  const seen = await seenOf(r, dec.text, env);
+  if (typeof seen !== 'string') return seen;
+  if (seen !== dec.text) return fail(`Refused: some lines of ${r.rel} stay in the user's network, and a new text for the whole file would lose them. Change the other lines with replace_in_file.`, 'not all shown');
   if (dec.text.endsWith('\n') && afterText !== '' && !afterText.endsWith('\n')) afterText += '\n';
   if (afterText === dec.text) return { content: `${r.rel} already has exactly this content.`, state: 'done', meta: 'no change' };
   return applyChange({ ...r, before: buf, beforeText: dec.text, afterText, format: dec }, env);
@@ -647,7 +711,10 @@ async function deleteFileTool(args: ToolArgs['delete_file'], env: ToolEnv): Prom
   if (!st) return missing(r, env);
   if (!st.isFile()) return fail(`${r.rel} is a folder; AutomCode only deletes files.`);
   const buf = await readFile(r.abs);
-  const lines = isBinaryBuffer(buf) ? 0 : countLines(toLf(buf.toString('utf8')));
+  const text = isBinaryBuffer(buf) ? '' : toLf(buf.toString('utf8'));
+  const seen = await seenOf(r, text, env);
+  if (typeof seen !== 'string') return seen;
+  const lines = countLines(text);
   const inside = await env.focus.contains(r.abs);
   if (!env.auto || !inside || (await alwaysAsks(r.abs, env)) || env.hooks.isDirty?.(r.abs)) {
     const d = await env.ask({ type: 'delete', path: r.label, lines });
@@ -696,6 +763,10 @@ async function runCommandTool(args: ToolArgs['run_command'], env: ToolEnv): Prom
     verdict = classifyCommand(args.command, env.policy, where);
   }
   if (foreign && verdict.safe) verdict = { safe: false, reason: 'Needs your OK: the folder is outside the workspace.' };
+  // a command can print a note in more ways than one, such as git diff, so what counts is where it can look
+  const places = [cwd, ...env.focus.roots, ...tokenize(args.command).map((t) => expandFolder(t) ?? path.resolve(cwd, t))];
+  const guarded = places.filter((p) => env.brains?.guards(realPathOrUndefined(p) ?? p)); // each is asked: for a model inside, that is noted
+  if (guarded.length > 0) verdict = { safe: false, reason: `${verdict.safe ? 'Needs your OK: it' : `${verdict.reason} It`} can print notes that stay in your network, and the model runs outside it.` };
   const runsByItself = env.auto && env.autoScope === 'editsAndSafeCommands' && verdict.safe;
   if (!runsByItself) {
     // the card shows the command with secrets masked; the user approves the command that runs
@@ -901,7 +972,7 @@ async function runDiagScriptTool({ purpose, script, computer }: ToolArgs['run_di
   const windows = target ? target.system.family === 'windows' : IS_WINDOWS;
   const cwd = command?.cwd ?? scratch.dir;
   // nothing is known about the files of another computer, so a path there is judged by its name alone
-  const paths: ScriptPlace = there ? { base: 'C:\\', realPath: () => undefined } : { base: cwd, realPath: realPathOrUndefined };
+  const paths: ScriptPlace = there ? { base: 'C:\\', realPath: () => undefined } : { base: cwd, realPath: realPathOrUndefined, guards: (p) => env.brains?.guards(p) === true };
   // a command belongs to the project, so the focus counts for it. A script looks at the whole PC, and so does a command without a project
   if (command && env.place.projects.length > 0) paths.inside = (p) => env.focus.containsLexically(p);
   const how = { shell: env.shell, signal: env.signal };
@@ -939,13 +1010,16 @@ async function runDiagScriptTool({ purpose, script, computer }: ToolArgs['run_di
   }
   if (env.signal.aborted) return { ...stopped(), details: script };
   const { outside = [] } = rating;
+  // without a path, a command looks at the folder it runs in
+  const notes = !there && env.brains?.guards(cwd) === true;
   // after a Deny too: a script can reach that folder in more ways than the check of it sees
-  const asks = there !== undefined || command?.foreign || outside.length > 0 || env.denied.length > 0;
+  const asks = there !== undefined || command?.foreign || notes || outside.length > 0 || env.denied.length > 0;
   const alone = !asks && env.auto && env.autoScope === 'editsAndSafeCommands' && rating.verdict === 'readonly';
   if (!alone) {
     // not masked: the user approves what runs, and a part that looks like a secret could be the harmful one
-    const { changing, unknown, problem } = rating;
+    const { changing, problem } = rating;
     const folder = command && (command.foreign ? `${command.folder} (outside the workspace)` : command.folder);
+    const unknown = notes ? [...rating.unknown, `${folder ?? cwd}: notes there stay in your network`] : rating.unknown;
     const d = await env.ask({ type: 'script', purpose, script, changing, unknown, problem, ...(there && { computer: there.name }), ...(folder && { folder, outside }) });
     if (d.choice === 'stop') return { ...stopped(), details: script };
     if (d.choice !== 'run') return { content: "The user didn't run this script.", state: 'rejected', meta: 'not run', details: script, endTurn: true };

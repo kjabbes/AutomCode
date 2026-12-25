@@ -4,7 +4,7 @@
 // `npm test`.
 //
 //   npm run smoke -- [--url http://127.0.0.1:1234] [--model google/gemma-4-e4b] [--runs 3]
-//                    [--cases ask,build,folders,diag,auto,skill,all,disk,remote,remember] [--show]
+//                    [--cases ask,build,folders,brain,topic,diag,auto,skill,all,disk,remote,remember] [--show]
 //
 //   --runs   how often each case runs
 //   --cases  only these cases
@@ -15,7 +15,7 @@
 // send that server what the checks print, such as services and events.
 //
 // An answer counts only when it holds a fact the model can't know without the tools: a port from a
-// file, a stopped service of this PC, the state of its Print Spooler, the free space of its disk, a failed
+// file, a time from a page of a second brain, a stopped service of this PC, the state of its Print Spooler, the free space of its disk, a failed
 // service of another computer, which test/fake/ssh.mjs plays. /remember has no answer: there the right
 // note in AUTOMCODE.md has to be replaced, and only that one. Whether an answer gives the right reason is
 // for a person to judge: the transcripts of all runs stay in out/smoke/<time>/. They hold output of this PC.
@@ -50,6 +50,17 @@ const PROJECT = {
 const GREETING_AFTER = PROJECT['src/greet.ts'].replace('Hello', 'Good morning');
 const NOTES = '# Project notes\n\n- Use npm for everything\n- The server listens on port 48213\n- Dates are stored in UTC\n';
 
+/** Two second brains, made up. The first question about them uses the words of its page, the second one doesn't. */
+const BRAINS = {
+  'homelab/BRAIN.md': '---\nname: homelab\ndescription: My servers and network at home\n---\n',
+  'homelab/wiki/index.md': '# Index\n\n## Backup\n\n- [[Backup plan]]: what is saved, and when\n\n## Power failures\n\n- [[UPS]]: what it feeds, and for how long\n',
+  'homelab/wiki/Backup plan.md': '# Backup plan\n\nThe NAS saves its folders every night at 02:40 to the disk in the cellar. Weekly copies are deleted after 9 weeks.\n',
+  'homelab/wiki/UPS.md': '# UPS\n\nIt feeds the NAS and the router for 23 minutes. Then the NAS shuts down by itself.\n',
+  'garden/BRAIN.md': '---\nname: garden\ndescription: What grows in my garden, and how I look after it\n---\n',
+  'garden/wiki/index.md': '# Index\n\n## Vegetables\n\n- [[Tomatoes]]: when they are sown and planted\n',
+  'garden/wiki/Tomatoes.md': '# Tomatoes\n\nSown on 12 March on the window sill, planted out on 20 May.\n',
+};
+
 /** Each case: what is asked, and `problem`, which says what is wrong with a run, or nothing. */
 const CASES = {
   ask: {
@@ -78,6 +89,28 @@ const CASES = {
       if (run.asked.some((a) => a.startsWith('outside'))) return 'it asked for access to the other project';
       if (run.files['blog/src/greet.ts'] !== PROJECT['src/greet.ts']) return 'it changed the other project';
       return run.files['shop/src/greet.ts'] !== GREETING_AFTER && 'the change is missing or wrong';
+    },
+  },
+  brain: {
+    title: 'A second brain, by the words of the question',
+    mode: 'ask',
+    brains: BRAINS,
+    text: 'When does the backup run, and for how long do we keep the weekly copies?',
+    problem: (run) => {
+      if (run.asked.length > 0) return `a card came up: ${run.asked[0]}`;
+      if (!/shares? words with this message/.test(run.notices[0])) return "the page wasn't found";
+      return !(/\b0?2:40\b/.test(run.said) && /\b(?:9|nine) weeks\b/i.test(run.said)) && 'a time is wrong or missing';
+    },
+  },
+  topic: {
+    title: 'A second brain, by its topics alone',
+    mode: 'ask',
+    brains: BRAINS,
+    text: 'The electricity at home is out. How much time do I have before my storage stops?',
+    problem: (run) => {
+      if (run.asked.length > 0) return `a card came up: ${run.asked[0]}`;
+      if (run.notices.length > 0) return 'the question shares words with a page';
+      return !/\b23\b/.test(run.said) && 'the time is wrong or missing';
     },
   },
   diag: {
@@ -207,7 +240,7 @@ const chosen = args.cases.split(',');
 const runs = Number(args.runs);
 for (const name of chosen) if (!CASES[name]) stopWith(`There is no case "${name}". Cases: ${Object.keys(CASES).join(', ')}.`);
 if (!Number.isInteger(runs) || runs < 1) stopWith('--runs takes a whole number from 1.');
-if (process.platform !== 'win32' && chosen.some((name) => CASES[name].mode === 'diag')) stopWith('The Diag cases ask about Windows services. Here, use --cases ask,build,folders.');
+if (process.platform !== 'win32' && chosen.some((name) => CASES[name].mode === 'diag')) stopWith('The Diag cases ask about Windows services. Here, use --cases ask,build,folders,brain,topic.');
 
 /** The extension's own code, bundled the way the tests are. */
 async function loadAutomCode() {
@@ -248,6 +281,8 @@ async function freshSettings() {
     maxIterations: of('agent.maxIterations'),
     transcriptsFolder: records,
     skillsFolder: '',
+    brains: [],
+    brainsOff: [],
     summaryModel: '',
     hiddenModels: [],
   };
@@ -286,6 +321,13 @@ async function filesIn(root) {
   return found;
 }
 
+async function writeFiles(root, files) {
+  for (const [file, text] of Object.entries(files)) {
+    await mkdir(path.dirname(path.join(root, file)), { recursive: true });
+    await writeFile(path.join(root, file), text);
+  }
+}
+
 /** One question to a new chat, and everything the case needs to judge it. */
 async function runCase(name) {
   const c = CASES[name];
@@ -293,12 +335,9 @@ async function runCase(name) {
   // with a project beside it, which has the same files and is open first, the second one is pinned
   const roots = c.noFolder ? [] : c.beside ? ['blog', 'shop'].map((n) => path.join(dir, 'work', n)) : [path.join(dir, 'project')];
   if (c.remote) await writeFile(path.join(dir, 'web01.json'), JSON.stringify(WEB01));
-  for (const root of roots) {
-    for (const [file, text] of Object.entries({ ...PROJECT, ...c.files })) {
-      await mkdir(path.dirname(path.join(root, file)), { recursive: true });
-      await writeFile(path.join(root, file), text);
-    }
-  }
+  for (const root of roots) await writeFiles(root, { ...PROJECT, ...c.files });
+  await writeFiles(path.join(dir, 'brains'), c.brains ?? {});
+  const brains = [...new Set(Object.keys(c.brains ?? {}).map((file) => path.join(dir, 'brains', file.split('/')[0])))];
 
   /** replies and tool rows in order, to see how the model called each tool */
   const steps = [];
@@ -307,7 +346,7 @@ async function runCase(name) {
   let context;
   const session = new ChatSession({
     net: createGuardedFetch(() => allowedHostsFor(settings)),
-    settings: () => settings,
+    settings: () => ({ ...settings, brains }),
     apiKeys: async () => Object.fromEntries(readServers(settings).entries.map((s) => [s.baseUrl, AUTOMCODE_KEY])),
     log: (line) => {
       const reply = /^Reply (\w+) after (\d+) ms(?:.*?(\d+) tool call)?/.exec(line);

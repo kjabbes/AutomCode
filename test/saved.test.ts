@@ -62,6 +62,7 @@ test('a chat comes back as it was saved, and its record writes the same transcri
     checkpoints: [['t1', '1766583000000-0a1b2c3d']],
     skills: ['git-review'],
     scripts: ['Get-Service | Select-Object Name'],
+    localNotes: ['brains/homelab/wiki/Logins.md'],
     transcript: path.resolve('projects/demo-1a2b3c/transcripts/2026-12-24_1430_fix-it.md'),
   });
   c.record.saw('u1');

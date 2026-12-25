@@ -26,6 +26,8 @@ test('a fresh install reads the defaults of package.json', () => {
     maxIterations: 25,
     transcriptsFolder: '',
     skillsFolder: '',
+    brains: [],
+    brainsOff: [],
     summaryModel: '',
     hiddenModels: [],
   });
@@ -62,6 +64,17 @@ test('the skills folder may start with ~; a relative path is no folder, so the c
   const abs = path.join(os.tmpdir(), 'skills');
   assert.equal(folder(` ${abs} `), abs);
   assert.equal(folder('skills'), '');
+});
+
+test('the brains that are switched on, and those that are off, each folder once', () => {
+  const dir = path.join(os.tmpdir(), 'homelab');
+  config.user['automcode.brains'] = { [dir]: true, '~/kitchen': true, [path.join(os.tmpdir(), 'off')]: false, [`${dir}${path.sep}`]: true, 'no/full/path': true, '~/word': 'yes' };
+  assert.deepEqual(readSettings().brains, [dir, path.join(os.homedir(), 'kitchen')]);
+  assert.deepEqual(readSettings().brainsOff, [path.join(os.tmpdir(), 'off'), path.join(os.homedir(), 'word')]);
+  for (const wrong of [[dir], dir, null, true]) {
+    config.user['automcode.brains'] = wrong;
+    assert.deepEqual([readSettings().brains, readSettings().brainsOff], [[], []]);
+  }
 });
 
 test('the workspace: folders on disk, trust, hidden files and the line ending of new files', () => {

@@ -36,6 +36,8 @@ export interface PromptContext {
   host?: string;
   /** the <available_skills> catalog, once a skill was called in the chat */
   skills?: string;
+  /** the user's second brains, and what each of them holds */
+  brains?: string;
 }
 
 /** Kept short on purpose: small local models follow short prompts better. */
@@ -183,6 +185,7 @@ export function systemPrompt(ctx: PromptContext): string {
   }
   if (ctx.host) parts.push(ctx.host);
   if (ctx.skills) parts.push(ctx.skills);
+  if (ctx.brains) parts.push(ctx.brains);
   if (ctx.links) parts.push(ctx.links);
   if (ctx.place && ctx.format !== 'none') parts.push(placeText(ctx.place, ctx.tools));
   if (ctx.focus) parts.push(ctx.focus);

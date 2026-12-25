@@ -238,9 +238,10 @@ const NUDGE = 'Go ahead: use the tools to do it now.';
 const TEXT_TOOL_MARKER = '```tool';
 const RESULT_HEADER = /\[Result of [\w.-]+\]\n/;
 
-/** The directives of a message, or null when it has none. Notes in [brackets] come first and are skipped. */
+/** The directives of a message, or null when it has none. Notes in [brackets], of one or several lines, come first and are skipped. */
 function parseScript(text) {
   const lines = text
+    .replace(/^(?:\[[\s\S]*?\]\n+)+/, '')
     .split('\n')
     .map((l) => l.trim())
     .filter((l) => l && !/^\[.*\]$/.test(l));
