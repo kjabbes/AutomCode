@@ -119,7 +119,7 @@ AutomCode/
 ├─ examples/skills/           the default skills, one folder each; the only part of examples/ in the .vsix
 ├─ media/                     automcode.svg (Activity Bar and Secondary Side Bar), icon.png (the extension icon,
 │                             256 px, white on #524932 like the Marketplace header; vsce rejects SVG icons),
-│                             screenshot.png (the README's picture; not in the .vsix)
+│                             screenshot.png and second-brains.png (the README's pictures; not in the .vsix)
 └─ .vscode/                   launch.json (F5), tasks.json (watch)
 ```
 
@@ -1676,7 +1676,7 @@ Asked for by the user: several second brains, one for each topic, each in a fold
 - **`local-only` knows tags, not content.** What an open page says about a private note goes out, and so do the name and the description of a brain. In a listing of `inbox/` or `raw/` the names of private files show, though not their text. Transcripts and handoffs are files outside the brain, so pinning one from a chat with private notes gives them to any model.
 - **Embedding models are recognised by name.** One with an unusual name, on a server that doesn't report a family, can still become the default. `automcode.model` fixes that, and the model picker shows "embedding model" where the guess works.
 - **Commands see names, not files.** Rule 6 of section 12 looks up each argument on disk, but a command can still reach a file by a name it builds at run time, for example through a script it runs. Such commands are not on the safe list, so they ask.
-- **The README's screenshot** is loaded from GitHub when someone opens AutomCode's page in the Extensions view. VS Code does that, not AutomCode; the chat view itself loads nothing.
+- **The README's pictures** are loaded from GitHub when someone opens AutomCode's page in the Extensions view. VS Code does that, not AutomCode; the chat view itself loads nothing.
 - **Small models** may still struggle with tool calling. The mitigations are in section 9; the text fallback is the escape hatch.
 - **Switching models** (Phase 3b) throws away the server's prompt cache. On a single GPU the server may also unload one model to load the other, which takes a while for large models. The model therefore changes only with the mode, never inside a Build loop, and two modes on one GPU work best with models that fit into memory together.
 - **Drops on the chat depend on VS Code.**
@@ -1696,7 +1696,7 @@ Asked for by the user: several second brains, one for each topic, each in a fold
 - **Transcripts and saved chats hold the project's code and command output.** Masking catches the patterns in section 15, not every secret. A transcript should be read before it is shared.
 - **Saved chats add up.** They stay until the user deletes them, in the list or in the folder. Most are well under 1 MB.
 - **A mode's file can make a mode worse.** A user who drops the rules about tools gets a model that uses them badly, and a changed file doesn't get the improvements of an update. Deleting it brings the current original back.
-- **Marketplace:** AutomCode is on the VS Code Marketplace: 0.6.0, 0.7.0 (the state of f0f147b), 0.8.0 (319b944) and 0.8.1. It takes a number only once. So what comes after a release goes under "Unreleased" in the changelog, and the next release needs a new number in `package.json`. The Marketplace shows the README of the package, so the README has to be right before the package is built. Open VSX is still open.
+- **Marketplace:** AutomCode is on the VS Code Marketplace: 0.6.0, 0.7.0 (the state of f0f147b), 0.8.0 (319b944) and 0.8.1. It takes a number only once. So what comes after a release goes under "Unreleased" in the changelog, and the next release needs a new number in `package.json`. The Marketplace shows the README of the package, so the README has to be right before the package is built, also what its Status says about features that aren't published yet. Open VSX is still open.
 - **Pages and descriptions can try to steer the model.** Their text is labelled as data in the system prompt and in tool results, but a model can still be influenced by text it reads. Read pages and descriptions from sources you trust, and keep Auto off for that chat if you don't.
 - **Hosts are classified by name.** The guard looks at the host name, not at the address it resolves to, so a public-looking name that resolves to a LAN address counts as public. This applies to every connection AutomCode makes, and it was true before links were added.
 - **Pages are read as text, not as a browser.** Scripts never run, so a page built with JavaScript shows little. Masking catches the patterns in section 15 in what the model receives, not every secret on a page.

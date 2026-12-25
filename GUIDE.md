@@ -192,7 +192,7 @@ The pages are ordinary Markdown files. Write them in VS Code, Obsidian or any ot
 **The list behind `/brains`,** or **AutomCode: Second Brains**, shows all of them. A click switches one on or off. The buttons on the right open its `BRAIN.md` and disconnect it, which leaves the folder and its files as they are.
 
 - **A good index helps most.** The search goes by words, not by meaning. So give each page a line in `wiki/index.md` with the words you would use in a question. `/brains` says how many pages have none.
-- **New pages:** write them yourself, or ask for one in Build, for example "Add a page about the new router to brains/homelab". AutomCode asks before it writes there, and shows the change.
+- **New pages:** write them yourself, or ask for one in Build, for example "Add a page about the new router to brains/homelab". AutomCode asks before it writes there, and shows the change. In Auto it asks too, unless the brain's folder is open or pinned.
 
 **Notes that must not leave your network** get a tag. Name it in `BRAIN.md`, in the lines at the top:
 

@@ -9,8 +9,9 @@ scripts/**
 examples/**
 # the default skills
 !examples/skills/**
-# the README's picture: VS Code loads it from GitHub
+# the README's pictures: VS Code loads them from GitHub
 media/screenshot.png
+media/second-brains.png
 **/*.map
 **/*.ts
 tsconfig.json
