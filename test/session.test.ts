@@ -2137,20 +2137,25 @@ test("a skills folder that doesn't answer holds up only a message that calls a s
   try {
     await session.send('hello', 'ask');
     assert.equal(told(), "this folder didn't answer within a second; a network folder can be slow or out of reach");
+    // the "/" menu needs the folder too, each time it opens
+    const menus = [session.listSkills(), session.listSkills(), session.listSkills()];
+    const start = Date.now();
     await session.send('are you there?', 'ask');
+    assert.ok(Date.now() - start < 1000, 'the read has had its second already');
     assert.deepEqual([replies(session).length, reads], [2, 1], 'it is still being read, so no second read starts');
     // this one needs the folder, so it waits
     let over = false;
     const called = session.send('/git-review the last change', 'ask').finally(() => (over = true));
-    while (reads < 2 && !over) await new Promise((r) => setTimeout(r, 5));
-    assert.deepEqual([reads, over], [2, false]);
+    await new Promise((r) => setTimeout(r, 300));
+    assert.deepEqual([reads, over], [1, false]);
     answer();
     await called;
+    for (const { skills } of await Promise.all(menus)) assert.ok(skills.some((s) => s.name === 'git-review'));
     assert.match(lastUser(), /^<active_skill name="git-review"/);
     assert.equal(told(), '1 usable skill');
     session.newChat();
     await session.send('hello', 'ask');
-    assert.deepEqual([told(), reads], ['1 usable skill', 3], 'once it answers, every message reads it again');
+    assert.deepEqual([told(), reads], ['1 usable skill', 2], 'once it answers, every message reads it again');
   } finally {
     answer();
     hanging.mock.restore();

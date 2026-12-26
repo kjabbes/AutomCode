@@ -158,6 +158,11 @@ test('a skill is a folder and nothing else: the sources are read anew, and the s
   await writeFile(path.join(home, 'sql-check', 'SKILL.md'), skillText('sql-check', 'New.'));
   const team = { id: 'setting' as const, folder: await folder({ 'team-rules/SKILL.md': skillText('team-rules', 'Shared.') }) };
   assert.deepEqual((await found([...skillSources(own, home), team])).map(([name]) => name), ['disk-check', 'git-review', 'sql-check', 'team-rules']);
+
+  // the setting can name AutomCode's own folder too: only there, the modes in it are no skipped skills
+  await mkdir(path.join(home, 'ask'));
+  await writeFile(path.join(home, 'ask', 'SKILL.md'), skillText('ask', 'The mode.'));
+  assert.deepEqual((await readLibrary(skillSources(home, home))).scans.map((x) => x.scan.problems.length), [1, 0]);
 });
 
 test('a skill in the other folder that cannot be used is named, also when a default one takes its place', async () => {

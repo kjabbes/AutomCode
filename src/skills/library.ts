@@ -33,32 +33,41 @@ export function skillSources(settingFolder: string, homeFolder: string): SkillSo
   ];
 }
 
-/** Folders that didn't answer in time and are still being read. */
-const late = new Set<string>();
+interface FolderRead {
+  scan: Promise<SkillScan>;
+  since: number;
+}
+
+/** The reads that are still running, by folder. */
+const running = new Map<string, FolderRead>();
 
 /**
- * Reads a folder, but waits no longer than a second: one on a network share that can't be reached took 33 s to
- * fail. It isn't read again meanwhile, because each read holds one of the few threads that Node.js has for files.
+ * Reads a folder, or joins the read of it that is still running. Each read holds one of the four threads that Node.js
+ * has for files. With all four on a network share that couldn't be reached, no other file could be read for 31 s.
  */
-async function scanInTime(folder: string, modes: boolean): Promise<SkillScan> {
-  const slow: SkillScan = { folder: 'slow', skills: [], problems: [] };
-  if (late.has(folder)) return slow;
-  const scan = scanSkills(folder, modes);
+function readFolder(folder: string, modes: boolean): FolderRead {
+  const key = `${folder}|${modes}`;
+  let read = running.get(key);
+  if (!read) {
+    read = { scan: scanSkills(folder, modes).finally(() => running.delete(key)), since: Date.now() };
+    running.set(key, read);
+  }
+  return read;
+}
+
+/** The same, but goes on without the folder once its read has taken a second. */
+async function readInTime(folder: string, modes: boolean): Promise<SkillScan> {
+  const { scan, since } = readFolder(folder, modes);
   let timer: NodeJS.Timeout | undefined;
   const limit = new Promise<SkillScan>((resolve) => {
-    timer = setTimeout(() => {
-      late.add(folder);
-      const answered = (): boolean => late.delete(folder);
-      scan.then(answered, answered);
-      resolve(slow);
-    }, 1000);
+    timer = setTimeout(() => resolve({ folder: 'slow', skills: [], problems: [] }), Math.max(0, since + 1000 - Date.now()));
   });
   return Promise.race([scan, limit]).finally(() => clearTimeout(timer));
 }
 
-/** Reads every source. Nothing is kept, so a new or changed skill counts at once. `inTime`: without a folder that takes too long. */
+/** Reads every source. What was read isn't kept, so a new or changed skill counts at once. `inTime`: without a folder that takes too long. */
 export async function readLibrary(sources: readonly SkillSource[], inTime = false): Promise<SkillLibrary> {
-  const read = inTime ? scanInTime : scanSkills;
+  const read = inTime ? readInTime : (folder: string, modes: boolean): Promise<SkillScan> => readFolder(folder, modes).scan;
   // the modes are in AutomCode's own folder only; anywhere else their names are taken
   const scans = await Promise.all(sources.map(async (source) => ({ source, scan: await read(source.folder, source.id === 'home') })));
   const byName = new Map<string, Skill>();
