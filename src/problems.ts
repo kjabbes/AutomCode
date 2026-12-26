@@ -1,4 +1,4 @@
-import { readFile } from 'node:fs/promises';
+import { readFile, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { isInside } from './context/paths';
 import { makeFolder } from './home';
@@ -69,6 +69,8 @@ place in AutomCode's code, the kind of error, the versions and the
 time. Nothing from your chats and files is in here, no model and no
 address. AutomCode doesn't send this file. To hand it on, run the
 command "AutomCode: Report a Problem".`;
+
+const minute = (ms: number): string => new Date(ms).toISOString().slice(0, 16).replace('T', ' ');
 
 /** An entry starts with its time: "2026-12-26 08:19 UTC · " */
 const TIME = /^\d{4}-\d\d-\d\d \d\d:\d\d UTC · /;
@@ -145,13 +147,19 @@ export class ProblemLog {
       const text = problemText(where, e, this.about, this.folder);
       // other code runs in the extension host and in the page too: there, only an error with AutomCode's own lines is its own
       if ((where === 'background' || where === 'chat page') && !text.includes('\n  at ')) return;
-      const time = new Date().toISOString().slice(0, 16).replace('T', ' ');
+      const time = minute(Date.now());
       if (this.written.get(text) === time) return;
       this.written.set(text, time);
-      this.writing = this.writing.then(() => this.write(text, time)).catch((x: unknown) => this.log(`Couldn't write ${this.file}: ${String(x)}`));
+      this.change((entries) => [...entries.filter((entry) => entry.replace(TIME, '') !== text), `${time} UTC · ${text}`]);
     } catch {
       // an error that throws when it is read
     }
+  }
+
+  /** Deletes the problems that didn't happen again since `oldest`. */
+  prune(oldest: number): void {
+    // an entry starts with its time, so the older one comes first in the order of texts
+    this.change((entries) => entries.filter((entry) => entry >= minute(oldest)));
   }
 
   /** Resolves once everything noted is in the file. */
@@ -159,17 +167,24 @@ export class ProblemLog {
     return this.writing;
   }
 
-  private async write(text: string, time: string): Promise<void> {
-    await makeFolder(path.dirname(this.file));
+  private change(edit: (entries: string[]) => string[]): void {
+    this.writing = this.writing.then(() => this.rewrite(edit)).catch((x: unknown) => this.log(`Couldn't write ${this.file}: ${String(x)}`));
+  }
+
+  private async rewrite(edit: (entries: string[]) => string[]): Promise<void> {
     const old = await readFile(this.file, 'utf8').catch((x: NodeJS.ErrnoException) => {
       if (x.code === 'ENOENT') return '';
       throw x; // rather lose this problem than all the older ones
     });
-    const others = old
+    const entries = old
       .replaceAll('\r\n', '\n')
       .split(EACH_ENTRY)
       .map((entry) => entry.trim())
-      .filter((entry) => TIME.test(entry) && entry.replace(TIME, '') !== text);
-    await writeAtomic(this.file, `${[HEADER, ...[...others, `${time} UTC · ${text}`].slice(-MAX_ENTRIES)].join('\n\n')}\n`);
+      .filter((entry) => TIME.test(entry));
+    const left = edit(entries).slice(-MAX_ENTRIES);
+    if (left.join() === entries.join()) return;
+    if (left.length === 0) return rm(this.file, { force: true });
+    await makeFolder(path.dirname(this.file));
+    await writeAtomic(this.file, `${[HEADER, ...left].join('\n\n')}\n`);
   }
 }

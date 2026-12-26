@@ -233,6 +233,36 @@ test('only the latest 200 problems stay', async (t) => {
   assert.deepEqual([all.length, /js:\d+/.exec(all[0])?.[0], /js:\d+/.exec(all[199])?.[0]], [200, 'js:6', 'js:205']);
 });
 
+test('a problem that did not happen again for a while goes, and with the last one the file', async (t) => {
+  const { window, file, read, entries, later } = await open(t);
+  const log = window();
+  const start = Date.now();
+  const prune = async (minutes: number): Promise<void> => {
+    log.prune(start + minutes * 60_000);
+    await log.flush();
+  };
+  await prune(0);
+  await assert.rejects(readdir(path.dirname(file)), /ENOENT/, 'nothing is created');
+  log.add('undo', defect(1));
+  log.add('undo', defect(2));
+  later(60);
+  log.add('undo', defect(1));
+  await log.flush();
+  // nothing is too old: the file stays as the user left it
+  const own = `${(await entries()).join('\n\n')}\n\n\n`;
+  await writeFile(file, own);
+  await prune(0);
+  assert.equal(await read(), own);
+  await prune(1);
+  assert.deepEqual((await entries()).map((e) => `${e.slice(11, 16)} ${/js:\d+/.exec(e)?.[0]}`), ['09:19 js:1']);
+  assert.match(await read(), /^AutomCode's own problems/);
+  await prune(61);
+  assert.deepEqual(await readdir(path.dirname(file)), []);
+  log.add('undo', defect(3));
+  await log.flush();
+  assert.equal((await entries()).length, 1);
+});
+
 test('the user can shorten the file, write into it or delete it', async (t) => {
   const { window, file, read, entries } = await open(t);
   const log = window();

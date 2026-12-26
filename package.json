@@ -692,6 +692,14 @@
           "default": "",
           "scope": "machine",
           "markdownDescription": "A fixed folder for transcripts and handoff documents: an absolute path, or one starting with `~`. They go to its `transcripts` and `handoff` subfolders. Empty: AutomCode's own folder, `%LOCALAPPDATA%\\.automcode` (macOS and Linux: `~/.local/share/.automcode`), with one subfolder per project. Secrets are masked in both."
+        },
+        "automcode.cache.keep": {
+          "type": "string",
+          "default": "2W",
+          "scope": "machine",
+          "pattern": "^[1-9]\\d{0,2}:?[DWMdwm]$",
+          "patternErrorMessage": "A number and D, W or M for days, weeks or months, such as 10D, 2W or 3M.",
+          "markdownDescription": "How long AutomCode keeps its problem log, the scripts of Diag with their output, and the copies for **Undo**: a number and `D`, `W` or `M` for days, weeks or months, such as `10D`, `2W` or `3M`. What is older goes each time AutomCode starts. Chats, transcripts and handoff documents always stay."
         }
       }
     }

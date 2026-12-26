@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { readdirSync, readFileSync } from 'node:fs';
+import { mkdir, mkdtemp, readdir, readFile, rm, utimes, writeFile } from 'node:fs/promises';
 import { release, tmpdir } from 'node:os';
 import path from 'node:path';
 import { after, afterEach, before, test } from 'node:test';
@@ -9,7 +9,7 @@ import { startMockServer } from '../scripts/mock-llm.mjs';
 import { modeFile } from '../src/agent/prompts';
 import { listChats } from '../src/chat/saved';
 import { activate, deactivate } from '../src/extension';
-import { homeFolder, problemsFile, projectFolder, skillsFolder } from '../src/home';
+import { cacheFolder, homeFolder, problemsFile, projectFolder, skillsFolder } from '../src/home';
 import { chatsDir } from '../src/transcript/location';
 import { clock, day } from '../src/transcript/slug';
 import type { HostToView } from '../src/ui/protocol';
@@ -53,14 +53,15 @@ async function until(check: () => boolean): Promise<void> {
   }
 }
 
-/** Starts the extension on the mock server in a window with `root`, and opens the chat. */
-async function start(root: string, trusted = true) {
+/** Starts the extension on the mock server in a window with `root`, and opens the chat. `before` runs when the folders are there. */
+async function start(root: string, trusted = true, before?: () => Promise<void>) {
   reset(root);
   // homeFolder() follows it: the tests must never write into the real folder of this user
   process.env.LOCALAPPDATA = await folder({});
   workspace.isTrusted = trusted;
   // a configured server, so the search never asks a real one on this PC
   config.user['automcode.server.url'] = mock.url;
+  await before?.();
   const kept = new Map<string, string>();
   activate({
     secrets: { get: async (k: string) => kept.get(k), store: async (k: string, v: string) => void kept.set(k, v) },
@@ -442,6 +443,45 @@ test('errors of the chat page, of a command and in the background are noted with
   ]);
   for (const s of running.splice(0)) s.dispose();
   assert.deepEqual(listeners(), before);
+});
+
+test('what is older than automcode.cache.keep goes when AutomCode starts, but never a chat, and a typing error deletes nothing', async () => {
+  const ago = (days: number): Date => new Date(Date.now() - days * 24 * 3600 * 1000);
+  const AGES = [5, 20, 100];
+  /** Starts with something of each age and kind. Returns the ages that are left, when it is as expected or after five seconds. */
+  const left = async (keep: string | undefined, expected: number[]): Promise<Record<string, number[]>> => {
+    const root = await folder({});
+    await start(root, true, async () => {
+      if (keep !== undefined) config.user['automcode.cache.keep'] = keep;
+      for (const days of AGES) {
+        const id = `${String(days).padStart(8, '0')}-0000-4000-8000-000000000000`;
+        const project = projectFolder(homeFolder(), root);
+        for (const at of [path.join(cacheFolder(homeFolder()), 'scripts', id), path.join(cacheFolder(homeFolder()), 'checkpoints', id), path.join(project, 'chats', id), path.join(project, 'transcripts', id)]) {
+          await mkdir(at, { recursive: true });
+          await utimes(at, ago(days), ago(days));
+        }
+      }
+      const entries = AGES.map((days) => `${ago(days).toISOString().slice(0, 16).replace('T', ' ')} UTC · undo · ${days} days\nError\n`);
+      await writeFile(problemsFile(homeFolder()), entries.reverse().join('\n'));
+    });
+    const ages = (...at: string[]): number[] => readdirSync(path.join(homeFolder(), ...at)).filter((name) => /^\d{8}-/.test(name)).map((name) => Number(name.slice(0, 8)));
+    const project = path.relative(homeFolder(), projectFolder(homeFolder(), root));
+    const now = (): Record<string, number[]> => ({
+      scripts: ages('cache', 'scripts'),
+      checkpoints: ages('cache', 'checkpoints'),
+      problems: [...readFileSync(problemsFile(homeFolder()), 'utf8').matchAll(/(\d+) days$/gm)].map((m) => Number(m[1])).reverse(),
+      chats: ages(project, 'chats'),
+      transcripts: ages(project, 'transcripts'),
+    });
+    await until(() => [now().scripts, now().checkpoints, now().problems].every((kind) => String(kind) === String(expected))).catch(() => undefined);
+    return now();
+  };
+  const all = { chats: AGES, transcripts: AGES };
+  assert.deepEqual(await left(undefined, [5]), { scripts: [5], checkpoints: [5], problems: [5], ...all }, 'two weeks');
+  assert.deepEqual(await left('4W', [5, 20]), { scripts: [5, 20], checkpoints: [5, 20], problems: [5, 20], ...all });
+  assert.deepEqual(ui.warned, []);
+  assert.deepEqual(await left('6 months', AGES), { scripts: AGES, checkpoints: AGES, problems: AGES, ...all });
+  assert.deepEqual(ui.warned, ['Nothing old is deleted: "automcode.cache.keep" has to be a number and D, W or M, such as 10D, 2W or 3M.']);
 });
 
 test('"Report a Problem" opens the log first; then it copies what the user left of it and opens a new issue, or shows the file', async () => {

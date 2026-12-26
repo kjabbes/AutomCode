@@ -147,6 +147,8 @@ export const ui = {
   ran: [] as unknown[][],
   /** what the user made of a file in its editor without saving it */
   edited: undefined as string | undefined,
+  /** warnings in the output channel */
+  warned: [] as string[],
 };
 
 export const events = {
@@ -167,6 +169,7 @@ export function reset(folder?: string): void {
   ui.messages = [];
   ui.ran = [];
   ui.edited = undefined;
+  ui.warned = [];
   workspace.workspaceFolders = folder ? [{ uri: Uri.file(folder), name: path.basename(folder), index: 0 }] : undefined;
   workspace.isTrusted = true;
   quickPicks.length = 0;
@@ -263,7 +266,7 @@ export const window = {
     quickPicks.push(qp);
     return qp;
   },
-  createOutputChannel: () => ({ info: () => undefined, warn: () => undefined, dispose: () => undefined }),
+  createOutputChannel: () => ({ info: () => undefined, warn: (text: string) => void ui.warned.push(text), dispose: () => undefined }),
   createTreeView: treeView,
   registerWebviewViewProvider: (id: string, provider: { resolveWebviewView(view: unknown): void }) => {
     webviews.set(id, provider);

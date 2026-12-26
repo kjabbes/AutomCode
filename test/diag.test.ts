@@ -396,12 +396,13 @@ test('AutomCode uses no folder that is a link', async () => {
   const scripts = path.join(tmp, 'scripts');
   await symlink(elsewhere, scripts, 'junction');
   await assert.rejects(new ChatFolder(scripts).create(), /is a link/);
-  await pruneChatFolders(scripts);
+  await pruneChatFolders(scripts, Date.now());
   assert.deepEqual(await readdir(elsewhere), []);
 });
 
-test('chat folders older than a week are deleted, and nothing else', async () => {
+test('chat folders older than a given time are deleted, and nothing else', async () => {
   const tmp = await tempDir('prune');
+  const oldest = Date.now() - 7 * 24 * 3600 * 1000;
   const root = path.join(tmp, 'scripts');
   const id = (n: number): string => `0000000${n}-0000-4000-8000-000000000000`;
   const make = async (name: string, days: number): Promise<void> => {
@@ -423,8 +424,8 @@ test('chat folders older than a week are deleted, and nothing else', async () =>
   await symlink(precious, path.join(root, id(3)), 'junction');
   await utimes(precious, old, old);
   await writeFile(path.join(root, id(4)), 'a file');
-  await pruneChatFolders(root);
+  await pruneChatFolders(root, oldest);
   assert.deepEqual((await readdir(root)).sort(), [id(2), id(3), id(4), 'notes'].sort());
   assert.deepEqual(await readdir(precious), ['keep.txt'], 'links are not followed');
-  await pruneChatFolders(path.join(tmp, 'missing'));
+  await pruneChatFolders(path.join(tmp, 'missing'), oldest);
 });

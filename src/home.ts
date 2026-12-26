@@ -18,7 +18,7 @@ export function homeFolder(): string {
 /** One folder per skill, and one per mode with its instructions. */
 export const skillsFolder = (home: string): string => path.join(home, 'skills');
 
-/** What is needed for a while: `checkpoints` (edits/checkpoints.ts), `scripts` and the problem log. */
+/** What is needed for a while, as long as the setting `cache.keep` says: `checkpoints` (edits/checkpoints.ts), `scripts` and the problem log. */
 export const cacheFolder = (home: string): string => path.join(home, 'cache');
 
 /** AutomCode's own problems, for its developer (problems.ts). */

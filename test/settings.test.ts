@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { beforeEach, test } from 'node:test';
 import { DEFAULT_DENIED_COMMANDS, DEFAULT_SAFE_COMMANDS } from '../src/exec/policy';
-import { readAppearance, readLocation, readSettings, readWorkspace } from '../src/settings';
+import { readAppearance, readCacheDays, readLocation, readSettings, readWorkspace } from '../src/settings';
 import { config, reset, workspace } from './fake/vscode';
 
 beforeEach(() => reset());
@@ -75,6 +76,23 @@ test('the brains that are switched on, and those that are off, each folder once'
     config.user['automcode.brains'] = wrong;
     assert.deepEqual([readSettings().brains, readSettings().brainsOff], [[], []]);
   }
+});
+
+test('the cache keeps things for days, weeks or months, and VS Code marks what AutomCode does not understand', () => {
+  assert.equal(readCacheDays(), 14, 'two weeks, unless the user says something else');
+  const manifest = JSON.parse(readFileSync('package.json', 'utf8')) as { contributes: { configuration: { properties: Record<string, { pattern: string }> } } };
+  const pattern = new RegExp(manifest.contributes.configuration.properties['automcode.cache.keep'].pattern);
+  const days = (value: unknown): number | undefined => {
+    config.user['automcode.cache.keep'] = value;
+    return readCacheDays();
+  };
+  for (const [value, expected] of Object.entries({ '1D': 1, '10D': 10, '2W': 14, '3M': 90, '3m': 90, '14:D': 14, '999M': 29_970 })) {
+    assert.deepEqual([days(value), pattern.test(value)], [expected, true], value);
+  }
+  for (const wrong of ['', '0D', '14', 'W', '2 weeks', '1.5M', '-1D', '1000D', '2W 3M', '2WD']) {
+    assert.deepEqual([days(wrong), pattern.test(wrong)], [undefined, false], wrong);
+  }
+  for (const wrong of [14, null, true, ['2W', '3M'], {}]) assert.equal(days(wrong), undefined, String(wrong));
 });
 
 test('the workspace: folders on disk, trust, hidden files and the line ending of new files', () => {

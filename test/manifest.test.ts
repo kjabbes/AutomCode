@@ -45,8 +45,8 @@ test('the default command lists in package.json match the code', () => {
 });
 
 test('settings that could widen access are machine-scoped, so a workspace cannot set them', () => {
-  // the folders too: a workspace must not send transcripts somewhere else, nor bring its own skills or brains
-  for (const key of ['servers', 'server.url', 'server.apiStyle', 'network.allowedHosts', 'auto.scope', 'auto.safeCommands', 'auto.deniedCommands', 'exec.shell', 'transcripts.folder', 'skills.folder', 'brains', 'hiddenModels']) {
+  // the folders too: a workspace must not send transcripts somewhere else, nor bring its own skills or brains, nor clean up what other projects need
+  for (const key of ['servers', 'server.url', 'server.apiStyle', 'network.allowedHosts', 'auto.scope', 'auto.safeCommands', 'auto.deniedCommands', 'exec.shell', 'transcripts.folder', 'skills.folder', 'brains', 'hiddenModels', 'cache.keep']) {
     assert.equal(props[`automcode.${key}`]?.scope, 'machine', key);
   }
 });

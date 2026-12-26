@@ -18,7 +18,6 @@ interface Stored {
 
 const ABSENT = 'absent';
 const KEEP_SESSIONS = 20;
-const KEEP_DAYS = 14;
 
 const hash = (buf: Buffer | undefined): string => (buf ? createHash('sha256').update(buf).digest('hex') : ABSENT);
 
@@ -76,8 +75,8 @@ export class CheckpointStore {
   }
 }
 
-/** Keeps the 20 newest sessions and nothing older than 14 days. Run on activation. */
-export async function pruneCheckpoints(root: string): Promise<void> {
+/** Keeps the 20 newest sessions, and of them nothing older than `oldest`. */
+export async function pruneCheckpoints(root: string, oldest: number): Promise<void> {
   const dir = path.join(root, 'checkpoints');
   let names: string[];
   try {
@@ -96,8 +95,7 @@ export async function pruneCheckpoints(root: string): Promise<void> {
     }),
   );
   sessions.sort((a, b) => b.time - a.time);
-  const cutoff = Date.now() - KEEP_DAYS * 24 * 3600 * 1000;
   await Promise.all(
-    sessions.filter((s, i) => i >= KEEP_SESSIONS || s.time < cutoff).map((s) => rm(s.p, { recursive: true, force: true })),
+    sessions.filter((s, i) => i >= KEEP_SESSIONS || s.time < oldest).map((s) => rm(s.p, { recursive: true, force: true })),
   );
 }

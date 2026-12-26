@@ -11,7 +11,7 @@ import { ApiKeyStore } from './keys';
 import { createGuardedFetch } from './net/guard';
 import { ProblemLog } from './problems';
 import { allowedHostsFor } from './providers/servers';
-import { ChatLocation, readLocation, readSettings, readWorkspace } from './settings';
+import { ChatLocation, readCacheDays, readLocation, readSettings, readWorkspace } from './settings';
 import type { DroppedItems } from './shared/dropData';
 import type { HostHooks } from './tools/execute';
 import { manageBrains } from './ui/brains';
@@ -315,12 +315,19 @@ export function activate(context: vscode.ExtensionContext): void {
     log.warn(`Couldn't clean up old ${what}: ${String(e)}`);
     problems.add('cleanup', e);
   };
-  // before 0.7.0, checkpoints were in VS Code's storage and the scripts in the temp folder: what is left there goes too
-  for (const cache of [cacheFolder(home), context.globalStorageUri.fsPath]) {
-    void pruneCheckpoints(cache).catch(notCleaned('checkpoints'));
-  }
-  for (const scripts of [scriptsFolder(home), path.join(os.tmpdir(), 'automcode')]) {
-    void pruneChatFolders(scripts).catch(notCleaned('scripts of Diag'));
+  const days = readCacheDays();
+  if (days) {
+    const oldest = Date.now() - days * 24 * 3600 * 1000;
+    problems.prune(oldest);
+    // before 0.7.0, checkpoints were in VS Code's storage and the scripts in the temp folder: what is left there goes too
+    for (const cache of [cacheFolder(home), context.globalStorageUri.fsPath]) {
+      void pruneCheckpoints(cache, oldest).catch(notCleaned('checkpoints'));
+    }
+    for (const scripts of [scriptsFolder(home), path.join(os.tmpdir(), 'automcode')]) {
+      void pruneChatFolders(scripts, oldest).catch(notCleaned('scripts of Diag'));
+    }
+  } else {
+    log.warn('Nothing old is deleted: "automcode.cache.keep" has to be a number and D, W or M, such as 10D, 2W or 3M.');
   }
   void session.listSkills(); // the skills folder and its default files are there from the start
   void session.findServer();

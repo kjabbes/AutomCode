@@ -70,6 +70,18 @@ export function readWorkspace(): WorkspaceInfo {
   };
 }
 
+const DAYS = { D: 1, W: 7, M: 30 };
+
+/**
+ * For how many days the cache folder keeps things: "10D", "2W" or "3M". Undefined when the setting says
+ * something else, because a typing error must not delete anything.
+ */
+export function readCacheDays(): number | undefined {
+  const c = vscode.workspace.getConfiguration('automcode');
+  const [, count, unit] = /^([1-9]\d{0,2}):?([DWM])$/i.exec(String(c.get<unknown>('cache.keep'))) ?? [];
+  return count ? Number(count) * DAYS[unit.toUpperCase() as keyof typeof DAYS] : undefined;
+}
+
 export type ChatLocation = 'secondarySideBar' | 'primarySideBar';
 
 /** Where the chat and the Focus view live; package.json shows one pair of views per location. */

@@ -230,7 +230,7 @@ test('changedSince notices later edits, and ids cannot point elsewhere', async (
   await assert.rejects(store.restore('../../evil'), /Invalid checkpoint id/);
 });
 
-test('pruning keeps the 20 newest sessions and nothing older than 14 days', async () => {
+test('pruning keeps the 20 newest sessions, and of them nothing older than a given time', async () => {
   const dir = await temp();
   const now = Date.now() / 1000;
   for (let i = 0; i < 23; i++) {
@@ -239,11 +239,14 @@ test('pruning keeps the 20 newest sessions and nothing older than 14 days', asyn
     const age = i === 0 ? 30 * 24 * 3600 : i * 60; // s0 is a month old
     await utimes(s, now - age, now - age);
   }
-  await pruneCheckpoints(dir);
-  const left = await readdir(path.join(dir, 'checkpoints'));
-  assert.equal(left.length, 20);
-  assert.equal(left.includes('s0'), false);
-  assert.equal(left.includes('s21') || left.includes('s22'), false, 'the oldest beyond 20 go');
+  const left = (): Promise<string[]> => readdir(path.join(dir, 'checkpoints'));
+  await pruneCheckpoints(dir, Date.now() - 14 * 24 * 3600 * 1000);
+  const kept = await left();
+  assert.equal(kept.length, 20);
+  assert.equal(kept.includes('s0'), false);
+  assert.equal(kept.includes('s21') || kept.includes('s22'), false, 'the oldest beyond 20 go');
+  await pruneCheckpoints(dir, Date.now() - 3.5 * 60_000);
+  assert.deepEqual((await left()).sort(), ['s1', 's2', 's3']);
 });
 
 test('an edit that misses in a long file is answered at once', () => {

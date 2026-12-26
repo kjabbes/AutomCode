@@ -112,7 +112,7 @@ The guide has [the details](GUIDE.md#project-notes-automcodemd).
 The **clock** next to **+** lists the project's earlier chats, the latest first, also after a restart of VS Code. Click one to go on with it: the conversation, the mode, the pins and **Undo** are back, and the model knows what was said. **AutomCode: Chat History** shows the same list.
 
 - **A chat you open starts in Manual,** like a new one.
-- **Undo has a limit:** AutomCode keeps the copies it needs for 14 days, and only for the 20 latest chats that changed files.
+- **Undo has a limit:** AutomCode keeps the copies it needs for two weeks, or [as long as you say](#files), and only for the 20 latest chats that changed files.
 - **The trash can** in the list moves a chat to the recycle bin. Its transcript stays, and AutomCode never deletes a chat by itself.
 - **Older chats,** from before AutomCode had this list, are only there as transcripts ([how to go on from one](GUIDE.md#new-chat-and-chat-history)).
 
@@ -301,7 +301,13 @@ Everything AutomCode writes for itself goes into one folder in your user profile
 └─ cache\                      Diag's scripts, the copies for Undo, and the problem log
 ```
 
-You can delete `cache` at any time; only Undo for earlier changes and the problem log are lost. AutomCode also cleans it up by itself: Diag's scripts after seven days, the copies for Undo after 14 days or 20 chats. Settings and API keys aren't in there, because VS Code keeps them. The guide shows [every folder](GUIDE.md#where-automcode-keeps-its-files).
+You can delete `cache` at any time; only Undo for earlier changes and the problem log are lost. AutomCode also cleans it up by itself: each time it starts, it deletes what is older than two weeks. You can choose another time, in days, weeks or months, such as `10D`, `2W` or `3M`:
+
+```jsonc
+"automcode.cache.keep": "10D"
+```
+
+Your chats, transcripts and handoffs stay until you delete them. Settings and API keys aren't in the folder, because VS Code keeps them. The guide shows [every folder](GUIDE.md#where-automcode-keeps-its-files).
 
 If you uninstall AutomCode, the folder stays. Delete it if you don't need your chats, transcripts and skills any more. Your [second brains](#second-brains) aren't in it: they stay in the folders you chose.
 

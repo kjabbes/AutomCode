@@ -5,7 +5,6 @@ import { canonical, IS_WINDOWS, isInside } from '../context/paths';
 import { makeFolder } from '../home';
 import { slugify } from '../transcript/slug';
 
-const KEEP_DAYS = 7;
 export const CHAT_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 
 /** A real folder, not a link to one, and the user's own: Diag reads in here without asking. */
@@ -76,14 +75,13 @@ export class ChatFolder {
   }
 }
 
-/** Deletes the folders of chats older than a week in `scripts`. A link is never followed, and anything else in there stays. */
-export async function pruneChatFolders(scripts: string): Promise<void> {
+/** Deletes the folders of chats in `scripts` that are older than `oldest`. A link is never followed, and anything else in there stays. */
+export async function pruneChatFolders(scripts: string, oldest: number): Promise<void> {
   if (!(await isOwnFolder(scripts))) return;
-  const cutoff = Date.now() - KEEP_DAYS * 24 * 3600 * 1000;
   const chats = (await readdir(scripts)).filter((name) => CHAT_ID.test(name)).map((name) => path.join(scripts, name));
   await Promise.all(
     chats.map(async (dir) => {
-      if ((await isOwnFolder(dir)) && (await lstat(dir)).mtimeMs < cutoff) await rm(dir, { recursive: true, force: true });
+      if ((await isOwnFolder(dir)) && (await lstat(dir)).mtimeMs < oldest) await rm(dir, { recursive: true, force: true });
     }),
   );
 }

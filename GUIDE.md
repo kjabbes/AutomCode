@@ -234,7 +234,7 @@ Choose **Diag** and name what to look at: a file, a folder, or a fault ("the log
 
 **Single commands** that only read, such as `git status` or `Get-Process`, need no script. They ask in Manual and run by themselves in Auto, unless they read outside the focus.
 
-**Where the scripts are.** Each chat keeps its scripts and their outputs in a folder of its own, in `cache\scripts` of [AutomCode's folder](#where-automcode-keeps-its-files). They run there, and AutomCode deletes them after seven days.
+**Where the scripts are.** Each chat keeps its scripts and their outputs in a folder of its own, in `cache\scripts` of [AutomCode's folder](#where-automcode-keeps-its-files). They run there, and AutomCode deletes them after two weeks, or [when you say](#where-automcode-keeps-its-files).
 
 **Other computers.** Name one in your question: "which services failed on web01, and why?"
 1. A card asks how to connect: with **SSH**, or from Windows also with **PowerShell remoting**. Nothing is contacted before you choose.
@@ -329,7 +329,8 @@ All its files are in one folder, and none are in your projects. On Windows it is
    └─ problems.log            what broke inside AutomCode, to report it
 ```
 
-- **The cache** can go whenever you like: only Undo for earlier changes and the problem log are lost. AutomCode cleans it up by itself too, the scripts after seven days, the copies for Undo after 14 days or 20 chats.
+- **The cache** can go whenever you like: only Undo for earlier changes and the problem log are lost. AutomCode cleans it up by itself too: each time it starts, it deletes what is older than two weeks. For another time, set `automcode.cache.keep` in your user settings to a number of days, weeks or months, such as `10D`, `2W` or `3M`. Two limits stay the same: the copies for Undo are only kept for the 20 latest chats, and the problem log holds 200 problems.
+- **Chats, transcripts and handoffs** stay until you delete them.
 - **Settings and API keys** are not in there. VS Code keeps them.
 - **Transcripts from before** stay where they are, in `.automcode/` in the project, or in VS Code's storage for chats without a folder. AutomCode doesn't look there any more: delete the folder, or move its content into the project's new one.
 
@@ -396,7 +397,7 @@ The message goes away after a few seconds. The button at the top right of the fi
 - **What is in the file:** the place in AutomCode's own code, the kind of error, the tool, the mode and the kind of server (such as `ollama`), the versions of AutomCode, VS Code and the system, and the time.
 - **What isn't:** your messages and the replies, your files and their names, commands, keys, the name of a model and the address of a server. What an error says can quote such things, so only its fixed part counts, such as "Cannot read properties of undefined".
 - **What counts as a problem:** an error in AutomCode's code, a request that your server calls malformed, an answer that AutomCode can't read, and a file in AutomCode's folder that it can't open or save. A server that is off, a wrong key or a wrong call of the model doesn't count.
-- **It stays on this PC.** AutomCode never sends the file. It holds the latest 200 problems, each one once, with the last time it happened.
+- **It stays on this PC.** AutomCode never sends the file. It holds the latest 200 problems, each one once, with the last time it happened. One that doesn't happen again goes after two weeks, like everything in [the cache](#where-automcode-keeps-its-files).
 
 The **AutomCode** output channel is something else: it helps you with your own setup, and it names your server, your models and your files. Read it before you show it to anyone.
 
