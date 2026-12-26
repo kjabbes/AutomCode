@@ -12,6 +12,7 @@ A reply can suggest the next step now, and one key puts it into the text field. 
 - **A second brain can be on a NAS or another server,** such as `\\nas\notes\homelab`. On Windows, VS Code blocks the files on a server until you allow it, so adding such a brain ended with "UNC host '…' access is not allowed". Now AutomCode asks you once for each server and then goes on, without a restart ([how it works](GUIDE.md#second-brains)).
 - **A server that is off holds up a message for about three seconds,** and then the chat goes on without that brain. Before, it could take half a minute.
 - If a brain can't be created or used, the reason is in the **AutomCode** output channel too.
+- The line in the chat about a brain that isn't used shows its path as it is, and a long path wraps. Before, every backslash was doubled.
 - A click on a file whose server is off says that it can't be reached. Before, it said that the file doesn't exist any more.
 - If VS Code blocks the server of your skills folder, `/skills` and the model say so, and which setting allows it.
 

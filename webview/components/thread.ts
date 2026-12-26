@@ -266,7 +266,7 @@ export class Thread {
     if (n.action === 'openSkillsFolder') {
       parts.push(h('button', { class: 'text-btn', type: 'button', onclick: () => this.actions.onOpenSkillsFolder() }, 'Open the skills folder'));
     }
-    node.el.replaceChildren(icon('info'), parts.length > 1 ? h('div', { class: 'notice-body' }, ...parts) : parts[0]);
+    node.el.replaceChildren(icon('info'), h('div', { class: 'notice-body' }, ...parts));
   }
 
   private renderAssistant(node: Node, m: AssistantItem): void {

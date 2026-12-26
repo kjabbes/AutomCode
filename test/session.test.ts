@@ -3690,7 +3690,7 @@ test('a brain that cannot be used says so once in a chat and in the log, and the
   await session.send('hello', 'ask');
   await session.send('hello again', 'ask');
   const why = [[other, 'it has no BRAIN.md'], [blocked, 'VS Code blocks the server session-blocked until you allow it']];
-  assert.deepEqual(notices(session).map((n) => n.text), why.map(([dir, problem]) => `The brain in ${plain(dir)} isn't used: ${problem}. Type /brains to see your brains.`));
+  assert.deepEqual(notices(session).map((n) => n.text), why.map(([dir, problem]) => `The brain in ${dir} isn't used: ${problem}. Type /brains to see your brains.`));
   assert.deepEqual(logs.filter((l) => l.includes('brain')), why.map(([dir, problem]) => `The brain in ${dir} isn't used: ${problem}.`));
   assert.match(sentMessages()[0].content, /- brains\/homelab: /);
 });

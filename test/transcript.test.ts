@@ -195,6 +195,11 @@ test('the transcript has the header, the conversation and the three tables', () 
   ]);
   assert.ok(lines.includes('> Compacted the context.'));
   assert.ok(lines.includes('> - first point'));
+  // the chat shows a notice as it is, and the transcript is Markdown: there, a path needs its backslashes twice
+  const off = renderTranscript(record, [{ kind: 'notice', id: 'n2', text: "The brain in \\\\nas\\my_notes isn't used." }]);
+  assert.ok(off.includes("\n> The brain in \\\\\\\\nas\\\\my\\_notes isn't used.\n"), off);
+  const kept = renderTranscript(record, [{ kind: 'notice', id: 'n3', text: `Stopped. Not saved: "${SECRET}"` }]);
+  assert.ok(kept.includes('\n> Stopped. Not saved: ') && !kept.replaceAll('\\', '').includes(SECRET), kept);
   assert.ok(lines.includes('_The reply failed: The server answered 500: mock crash_'));
   const section = (name: string): string[] => {
     const start = lines.indexOf(`## ${name}`);

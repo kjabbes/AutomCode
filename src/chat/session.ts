@@ -32,7 +32,7 @@ import { findTools, hostBlock, today } from '../host/profile';
 import { callIn, commandIn, MODE_HINT, modeIn } from '../shared/slash';
 import { defaultFiles, installDefaults } from '../skills/defaults';
 import { folderNotes, problemWith, readLibrary, Skill, SkillLibrary, skillPlaces, skillSources } from '../skills/library';
-import { activeBlock, catalogText, hasBlock, parseSkill, plain, readMode } from '../skills/skills';
+import { activeBlock, catalogText, hasBlock, parseSkill, readMode } from '../skills/skills';
 import { splitNext, stripThinking, visibleText } from '../shared/think';
 import { Decision, executeTool, HostHooks, MAX_FILE_BYTES, titleText, ToolEnv, ToolOutcome, toolTitle } from '../tools/execute';
 import { rememberNote } from '../tools/remember';
@@ -1267,7 +1267,7 @@ export class ChatSession {
     if (brains.length + brainsOff.length === 0 || this.toolFormat(chat, mode, route) === 'none') return undefined;
     const found = await this.brainReader.read(brains, brainsOff);
     for (const { dir, problem } of found.problems) {
-      const text = `The brain in ${plain(dir)} isn't used: ${plain(problem)}. Type /brains to see your brains.`;
+      const text = `The brain in ${dir} isn't used: ${problem}. Type /brains to see your brains.`;
       if (chat.items.some((i) => i.kind === 'notice' && i.text === text)) continue;
       this.notice(chat, text);
       this.deps.log(`The brain in ${dir} isn't used: ${problem}.`);

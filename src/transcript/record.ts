@@ -1,6 +1,7 @@
 import path from 'node:path';
 import { maskSecrets } from '../secrets/filter';
 import { visibleText } from '../shared/think';
+import { plain } from '../skills/skills';
 import { type AssistantItem, type CardItem, type Mode, MODE_LABEL, type RowTool, type ThreadItem, type ToolItem } from '../ui/protocol';
 import { clock, day } from './slug';
 
@@ -275,7 +276,8 @@ export function renderTranscript(record: SessionRecord, items: readonly ThreadIt
         break;
       case 'notice':
         blank();
-        lines.push(`> ${it.text}`);
+        // masked first: the filter at the end would miss a secret with a backslash in it
+        lines.push(`> ${plain(maskSecrets(it.text).text)}`);
         for (const group of new Set(it.entries?.map((e) => e.group))) {
           lines.push('>', `> ${group}: ${it.entries?.filter((e) => e.group === group).map((e) => `/${e.name}`).join(', ')}`);
         }

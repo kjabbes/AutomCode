@@ -772,6 +772,7 @@ A second brain or the second skills folder can be on a NAS or a file server, suc
   - 14:33 Edit src/auth/routes.ts: The search text wasn't found in src/auth/routes.ts.
   ```
   - **Replies** name their model when their mode has its own (`### 14:31 · AutomCode · big-planner:32b on gpu`), and say when they were stopped or failed. The next step that a reply suggested stands below it. Thinking is left out, and a code block cut off mid-reply is closed.
+  - **Notices** are plain text in the chat. The transcript is Markdown, so it escapes them there, such as the backslashes of a path. Their secrets are masked first, because the filter wouldn't find one with a backslash in it.
   - **Change statuses:** Applied, Applied in Auto, Undone, Rejected (turned down after the diff was shown), Kept (a delete turned down).
 - **Handoff** (`transcript/handoff.ts`; the Handoff button, `/handoff` or "AutomCode: Create Handoff"):
   - **Built in code from the record:** the goal (the first request, quoted), the approved plan, the focus and the key files (changed and read), what was done (the Changes table and the commands that ran), the decisions, the open points (the steps of a plan that wasn't built, a request without a complete answer, rejected, kept and undone changes, errors) and numbered next steps. It links the transcript with a relative path.
