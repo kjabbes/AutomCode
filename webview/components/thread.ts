@@ -372,6 +372,7 @@ export class Thread {
     const head = (text: string, extra?: string): HTMLElement => h('div', { class: 'approval-head' }, h('span', { class: 'approval-title' }, text), extra ? h('span', { class: 'approval-meta' }, extra) : null);
     const row = (...buttons: HTMLElement[]): HTMLElement => h('div', { class: 'actions' }, ...buttons);
     const note = (text: string): HTMLElement => h('p', { class: 'approval-note' }, text);
+    const purpose = (text: string): HTMLElement => h('p', { class: 'approval-purpose' }, text);
 
     switch (a.type) {
       case 'edit': {
@@ -396,6 +397,7 @@ export class Thread {
       case 'command':
         card.append(
           head('Run this command?'),
+          a.purpose ? purpose(a.purpose) : note("The model didn't say what this is for."),
           h('pre', { class: 'approval-cmd' }, h('code', null, a.command)),
           note(`In ${a.cwd}. ${a.reason}`),
           row(this.choice(t.id, 'Run', 'run', true), this.choice(t.id, 'Reject', 'reject')),
@@ -404,7 +406,7 @@ export class Thread {
       case 'script':
         card.append(
           head(`Run this script on ${a.computer ?? 'this PC'}?`, plural(a.script.split('\n').length, 'line')),
-          note(a.purpose),
+          purpose(a.purpose),
           h('pre', { class: 'approval-cmd script', role: 'group', 'aria-label': 'The script', tabindex: 0 }, h('code', null, a.script)),
           ...scriptFindings(a),
           note(a.computer ? `It runs on ${a.computer}, with the rights you have there.` : `It runs on this PC${a.folder ? `, in ${a.folder},` : ''} with your rights.`),

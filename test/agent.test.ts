@@ -37,7 +37,7 @@ test('where paths start with a folder\'s name, the tools say so, and a command c
     }
   }
   assert.equal(JSON.stringify(TOOL_SPECS), before);
-  assert.match(textToolPrompt(build, ['web', 'blog']), /run_command\(command, folder\?\)[\s\S]*"path": "web\/src\/app\.ts"/);
+  assert.match(textToolPrompt(build, ['web', 'blog']), /run_command\(purpose, command, folder\?\)[\s\S]*"path": "web\/src\/app\.ts"/);
 });
 
 test('read_link is offered in every mode, and it changes nothing', () => {
@@ -118,6 +118,15 @@ test('a command can name its folder, under any of the usual names', () => {
   };
   for (const key of ['folder', 'cwd', 'workdir', 'working_directory', 'path']) assert.deepEqual(argsOf({ [key]: 'web' }), { command: 'npm test', folder: 'web' }, key);
   for (const args of [{}, { cwd: '' }, { folder: ' ' }]) assert.deepEqual(argsOf(args), { command: 'npm test' });
+});
+
+test('a command says what it is for, under any of the usual names, and runs without that too', () => {
+  for (const key of ['purpose', 'description', 'reason']) {
+    const v = validateCall('run_command', { command: 'npm test', [key]: ' Runs the\n tests ' }, toolsFor('build'));
+    assert.deepEqual(v.ok && v.call.args, { purpose: 'Runs the tests', command: 'npm test' }, key);
+  }
+  const without = validateCall('run_command', { command: 'npm test' }, toolsFor('build'));
+  assert.deepEqual(without.ok && without.call.args, { command: 'npm test' });
 });
 
 test('invalid calls get an error the model can act on', () => {

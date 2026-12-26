@@ -545,6 +545,55 @@ test('Auto asks for a chained command', async () => {
   assert.equal(await exists(root), true);
 });
 
+/** Leaves the card open, and switches Auto on as soon as it is there. */
+const autoOnTheCard = (then?: string) => {
+  let session: ChatSession | undefined;
+  const decide = (): string | undefined => {
+    setTimeout(() => {
+      session?.setAuto(true);
+      if (then) setTimeout(() => {
+        const open = toolRows(session as ChatSession).find((t) => t.state === 'waiting');
+        if (open) session?.decide(open.id, then);
+      }, 50);
+    }, 0);
+    return undefined;
+  };
+  return { decide, use: (s: ChatSession) => void (session = s) };
+};
+
+test('switching Auto on answers the open card of a command and of an edit, and the transcript says so', async () => {
+  const root = await project({ 'src/app.js': ORIGINAL });
+  for (const [text, decision] of [['run node --version', /Run "node --version" → Run \(Auto switched on\)/], ['edit src/app.js', /Change src\/app\.js .* → Apply \(Auto switched on\)/]] as const) {
+    const auto = autoOnTheCard();
+    const { session, asked } = await makeSession({ root, decide: auto.decide });
+    auto.use(session);
+    await session.send(text, 'build');
+    assert.equal(asked.length, 1, text);
+    assert.equal(toolRows(session).at(-1)?.state, 'done', text);
+    assert.match(await readFile((await session.transcriptFile()) ?? '', 'utf8'), decision);
+  }
+  assert.equal(await readFile(path.join(root, 'src', 'app.js'), 'utf8'), EDITED);
+});
+
+test('switching Auto on leaves the cards open that Auto shows too', async () => {
+  const root = await project({ 'src/app.js': ORIGINAL });
+  for (const [text, autoScope] of [['run git push origin main', 'editsAndSafeCommands'], ['run node --version', 'edits']] as const) {
+    const auto = autoOnTheCard('reject');
+    const { session, asked } = await makeSession({ root, settings: { autoScope }, decide: auto.decide });
+    auto.use(session);
+    await session.send(text, 'build');
+    assert.equal(session.auto, true);
+    assert.deepEqual([asked.length, toolRows(session).at(-1)?.state], [1, 'rejected'], text);
+  }
+});
+
+test('the card of a command says what it is for', async () => {
+  const { session, asked } = await makeSession({ root: await project(), decide: choose('command', 'reject') });
+  await session.send('run node --version', 'build');
+  const card = cardOf(asked[0]);
+  assert.equal(card?.type === 'command' && card.purpose, 'Shows how the mock runs a command');
+});
+
 // ---------- questions, focus and secrets ----------
 
 test('ask_user shows the question and returns the answer', async () => {

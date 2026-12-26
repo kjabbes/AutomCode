@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+- **Switching Auto on also answers the card that is open,** if Auto needs no card for that step. Before, the card kept waiting, so Auto seemed not to work. Everything that asks in Auto still waits for you, such as `git push` or a script that changes something.
+- **The card of a command says what it is for,** in one plain sentence above the command. The cards of Diag's scripts show theirs more clearly.
+
 ## 0.11.0
 A reply can suggest the next step now, and one key puts it into the text field. And a second brain can be on your NAS.
 

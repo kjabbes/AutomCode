@@ -303,7 +303,7 @@ The model can read a skill's other files (for example `references/api.md`) with 
 ### Manual and Auto
 Every new chat starts in **Manual**: each edit, delete, command and script waits for you in a card.
 
-**Auto**, the **Ⓐ** button next to Send, lets AutomCode apply edits inside the focus and run safe commands by itself, such as `git status` (see `automcode.auto.safeCommands`). Build and test commands such as `npm test` ask in Auto too, because they run the project's own code; you can [let Auto run them](#let-auto-run-more-or-less). In Diag, Auto also runs scripts that only read (see [Diag](#diag-find-problems)). These always ask, even in Auto:
+**Auto**, the **Ⓐ** button next to Send, lets AutomCode apply edits inside the focus and run safe commands by itself, such as `git status` (see `automcode.auto.safeCommands`). Build and test commands such as `npm test` ask in Auto too, because they run the project's own code; you can [let Auto run them](#let-auto-run-more-or-less). If a card is open when you switch Auto on, and Auto needs none for that step, the step runs right away. In Diag, Auto also runs scripts that only read (see [Diag](#diag-find-problems)). These always ask, even in Auto:
 - `git push`, `git reset`, installs, deletes, network and system commands (`automcode.auto.deniedCommands`)
 - commands that chain, redirect or use wildcards
 - changes outside the focus, and every command in a folder outside the workspace

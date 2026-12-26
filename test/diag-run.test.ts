@@ -63,6 +63,23 @@ test('Auto runs a script that only reads without a card, and the transcript says
   assert.match(transcript, /- Script: Finds a running service · exit 0 · ran in Auto/);
 });
 
+test('switching Auto on runs the script of an open card if it only reads, and leaves every other card open', WINDOWS, async () => {
+  const onCard = (_: unknown, s: { setAuto(auto: boolean): void }): undefined => void setTimeout(() => s.setAuto(true), 0);
+  const reads = await chat({ decide: onCard });
+  await reads.session.send(script('Get-Service | Select-Object -First 1 | Out-String', 'Finds a service'), 'diag');
+  assert.deepEqual([reads.cards.length, rows(reads.session)[0].meta], [1, 'exit 0']);
+  assert.match(await readFile((await reads.session.transcriptFile()) ?? '', 'utf8'), /Finds a service · exit 0 · ran in Auto[\s\S]*→ Run \(Auto switched on\)/);
+
+  const changes = await chat({ decide: onCard });
+  const turn = changes.session.send(script('Stop-Service Spooler -WhatIf'), 'diag');
+  while (!changes.session.auto) await new Promise((r) => setTimeout(r, 20));
+  await new Promise((r) => setTimeout(r, 200));
+  assert.equal(rows(changes.session)[0].state, 'waiting');
+  changes.session.stop();
+  await turn;
+  assert.deepEqual(await changes.files(), []);
+});
+
 test('Auto asks for a script that changes something, and for one it does not know', WINDOWS, async () => {
   const { session, cards, files } = await chat({ auto: true, decide: () => 'reject' });
   await session.send(script('Stop-Service Spooler -WhatIf'), 'diag');

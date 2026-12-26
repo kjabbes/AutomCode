@@ -345,7 +345,7 @@ Nothing is written before the last step. The key is stored right before the entr
 | `replace_in_file(path, edits[{search, replace}])` | – | – | ✓ | diff card | applied, with checkpoint |
 | `write_file(path, content)` | – | – | ✓ | diff card | applied, with checkpoint |
 | `delete_file(path)` | – | – | ✓ | confirm card | applied, with checkpoint |
-| `run_command(command, folder?)` | – | its own list, and pipes that only read (section 11) | ✓ | command card | runs if safe and `auto.scope` includes commands (section 12), otherwise card |
+| `run_command(purpose, command, folder?)` | – | its own list, and pipes that only read (section 11) | ✓ | command card | runs if safe and `auto.scope` includes commands (section 12), otherwise card |
 | `check_system(computer)` | – | ✓ | – | this PC: no prompt; another computer: connect card, once per chat | same |
 | `run_diag_script(purpose, script, computer?)` | – | ✓ | – | script card | on this PC, runs if the check finds only commands that read and `auto.scope` includes commands (section 12); otherwise, and always for another computer, card |
 
@@ -431,6 +431,8 @@ Nothing is written before the last step. The key is stored right before the entr
   - Network: `curl`, `wget`, `Invoke-WebRequest`, `Invoke-RestMethod`, `iwr`, `irm`, `ssh`, `scp`.
   - System changes: `Set-ExecutionPolicy`, `reg`, `sc`, `net`, `netsh`, `schtasks`, `Start-Process`, `saps`, `runas`, `shutdown`, `Restart-Computer`, `Stop-Computer`, `format`, `diskpart`, `icacls`, `takeown`.
   - Running arbitrary text: `Invoke-Expression`, `iex`.
+- **Switching Auto on while a card is open** answers it if Auto needs no card for that step: `ask()` gets the choice that Auto would make (`inAuto`), and `setAuto()` takes it. Without such a choice the card stays. The transcript marks the decision with "Auto switched on".
+- **What a command is for:** the model gives a `purpose` with `run_command`, and the card shows it above the command, as for scripts. These are the model's words: they decide nothing, and a call without them still works.
 - **Caveat (0.6.0):** build and test commands are not on the default list, so Auto asks for them. A user who lists `npm test` or `npm run build` accepts that the project's own scripts run, and the list is only as safe as those scripts.
 - **The check of a Diag script (0.7.0)** (`diag/parse.ts`, `diag/rate.ts`):
   - **How:** PowerShell's own parser turns the script into a syntax tree, which runs nothing. The script reaches it as Base64 over stdin, never as a part of the code, and module loading is off. AutomCode then judges every node of the tree. An alias counts as the command it stands for.
@@ -1141,9 +1143,10 @@ body.vscode-high-contrast-light[data-look] {
 Question card                                Command card
 ╭──────────────────────────────────────╮     ╭──────────────────────────────────────╮
 │ Keep the old /login?next= route?     │     │ Run this command?                    │
-│ [ No, redirect it      Recommended ] │     │ npm test                             │
-│ [ Yes, keep both                   ] │     │ In my-app. Needs your OK: "npm"      │
-│ Something else…                   →  │     │ isn't on the list of safe commands.  │
+│ [ No, redirect it      Recommended ] │     │ Checks that the login tests pass     │
+│ [ Yes, keep both                   ] │     │ npm test                             │
+│ Something else…                   →  │     │ In my-app. Needs your OK: "npm"      │
+│                                      │     │ isn't on the list of safe commands.  │
 │                                      │     │ [ Run ]   Reject                     │
 ╰──────────────────────────────────────╯     ╰──────────────────────────────────────╯
 

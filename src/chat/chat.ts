@@ -54,7 +54,7 @@ export class Chat {
   /** the folders the user denied since the last message */
   denied: string[] = [];
   /** the cards that wait for an answer, by the id of their item */
-  readonly pending = new Map<string, { kind: keyof typeof CHOICES; finish(d: Decision): void }>();
+  readonly pending = new Map<string, { kind: keyof typeof CHOICES; finish(d: Decision): void; inAuto?(): string | undefined }>();
   /** both versions of each change, for the diff editor */
   readonly diffs = new Map<string, { file: string; before: string; after: string }>();
   readonly usedCallIds = new Set<string>();

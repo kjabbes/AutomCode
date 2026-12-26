@@ -49,6 +49,8 @@ export interface HostHooks {
 export interface Decision {
   choice: string;
   text?: string;
+  /** the user switched Auto on while the card was open, and Auto needs no card for this step */
+  auto?: boolean;
 }
 
 export interface ToolEnv {
@@ -66,8 +68,9 @@ export interface ToolEnv {
   brains?: BrainGate;
   /** folders the user denied since the last message: no second card about them */
   denied: string[];
-  auto: boolean;
-  autoScope: 'edits' | 'editsAndSafeCommands';
+  /** both are read when a step needs them: the user can switch Auto while a script is still being checked */
+  readonly auto: boolean;
+  readonly autoScope: 'edits' | 'editsAndSafeCommands';
   policy: CommandPolicy;
   /** AutomCode's own folder: a change in it always asks, because its instructions are there */
   home: string;
@@ -97,8 +100,11 @@ export interface ToolEnv {
   signal: AbortSignal;
   checkpoints: CheckpointStore;
   hooks: HostHooks;
-  /** shows a card on the tool's row and waits for the user; { choice: 'stop' } when Stop is pressed */
-  ask(approval: Approval): Promise<Decision>;
+  /**
+   * Shows a card on the tool's row and waits for the user; { choice: 'stop' } when Stop is pressed. `inAuto`: the
+   * choice that answers the card when the user switches Auto on meanwhile, or undefined when Auto asks too.
+   */
+  ask(approval: Approval, inAuto?: () => string | undefined): Promise<Decision>;
   /** live changes to the tool's row */
   update(patch: Partial<ToolItem>): void;
   /** "Add to focus" on the outside-the-focus card; what is new also counts for the call that asked */
@@ -633,9 +639,9 @@ async function applyChange(c: Change, env: ToolEnv): Promise<ToolOutcome> {
   const isNew = c.before === undefined;
   const sum = proposeChange(c, env);
 
-  const inside = await env.focus.contains(c.abs);
-  if (!env.auto || !inside || (await alwaysAsks(c.abs, env))) {
-    const d = await env.ask({ type: 'edit', path: c.label, isNew, added: sum.added, removed: sum.removed, diff: sum.preview });
+  const mayInAuto = (await env.focus.contains(c.abs)) && !(await alwaysAsks(c.abs, env));
+  if (!env.auto || !mayInAuto) {
+    const d = await env.ask({ type: 'edit', path: c.label, isNew, added: sum.added, removed: sum.removed, diff: sum.preview }, () => (mayInAuto ? 'apply' : undefined));
     if (d.choice === 'stop') return stopped();
     if (d.choice !== 'apply') return { content: `The user rejected the change to ${c.rel}. Nothing was changed.`, state: 'rejected', meta: 'rejected', endTurn: true };
   }
@@ -715,9 +721,10 @@ async function deleteFileTool(args: ToolArgs['delete_file'], env: ToolEnv): Prom
   const seen = await seenOf(r, text, env);
   if (typeof seen !== 'string') return seen;
   const lines = countLines(text);
-  const inside = await env.focus.contains(r.abs);
-  if (!env.auto || !inside || (await alwaysAsks(r.abs, env)) || env.hooks.isDirty?.(r.abs)) {
-    const d = await env.ask({ type: 'delete', path: r.label, lines });
+  const own = (await env.focus.contains(r.abs)) && !(await alwaysAsks(r.abs, env));
+  const mayInAuto = (): boolean => own && !env.hooks.isDirty?.(r.abs);
+  if (!env.auto || !mayInAuto()) {
+    const d = await env.ask({ type: 'delete', path: r.label, lines }, () => (mayInAuto() ? 'delete' : undefined));
     if (d.choice === 'stop') return stopped();
     if (d.choice !== 'delete') return { content: `The user kept ${r.rel}; it wasn't deleted.`, state: 'rejected', meta: 'kept', endTurn: true };
   }
@@ -757,7 +764,7 @@ async function runCommandTool(args: ToolArgs['run_command'], env: ToolEnv): Prom
     // models often send a pipe here, so what only reads goes the way of a script. The rest is refused without a card
     if (!verdict.safe) {
       const refused = verdict.reason.replace(/^Needs your OK: /, '');
-      return runDiagScriptTool({ purpose: purposeOf(args.command), script: args.command }, env, { refused, cwd, folder, foreign });
+      return runDiagScriptTool({ purpose: args.purpose ?? purposeOf(args.command), script: args.command }, env, { refused, cwd, folder, foreign });
     }
   } else {
     verdict = classifyCommand(args.command, env.policy, where);
@@ -767,10 +774,11 @@ async function runCommandTool(args: ToolArgs['run_command'], env: ToolEnv): Prom
   const places = [cwd, ...env.focus.roots, ...tokenize(args.command).map((t) => expandFolder(t) ?? path.resolve(cwd, t))];
   const guarded = places.filter((p) => env.brains?.guards(realPathOrUndefined(p) ?? p)); // each is asked: for a model inside, that is noted
   if (guarded.length > 0) verdict = { safe: false, reason: `${verdict.safe ? 'Needs your OK: it' : `${verdict.reason} It`} can print notes that stay in your network, and the model runs outside it.` };
-  const runsByItself = env.auto && env.autoScope === 'editsAndSafeCommands' && verdict.safe;
-  if (!runsByItself) {
+  const mayInAuto = (): boolean => env.autoScope === 'editsAndSafeCommands' && verdict.safe;
+  if (!env.auto || !mayInAuto()) {
     // the card shows the command with secrets masked; the user approves the command that runs
-    const d = await env.ask({ type: 'command', command: maskSecrets(args.command).text, cwd: folder, reason: verdict.reason });
+    const purpose = args.purpose && maskSecrets(args.purpose).text;
+    const d = await env.ask({ type: 'command', purpose, command: maskSecrets(args.command).text, cwd: folder, reason: verdict.reason }, () => (mayInAuto() ? 'run' : undefined));
     if (d.choice === 'stop') return stopped();
     if (d.choice !== 'run') return { content: "The user didn't run this command.", state: 'rejected', meta: 'not run', endTurn: true };
   }
@@ -1014,15 +1022,17 @@ async function runDiagScriptTool({ purpose, script, computer }: ToolArgs['run_di
   const notes = !there && env.brains?.guards(cwd) === true;
   // after a Deny too: a script can reach that folder in more ways than the check of it sees
   const asks = there !== undefined || command?.foreign || notes || outside.length > 0 || env.denied.length > 0;
-  const alone = !asks && env.auto && env.autoScope === 'editsAndSafeCommands' && rating.verdict === 'readonly';
+  const mayInAuto = (): boolean => !asks && env.autoScope === 'editsAndSafeCommands' && rating.verdict === 'readonly';
+  let alone = env.auto && mayInAuto();
   if (!alone) {
     // not masked: the user approves what runs, and a part that looks like a secret could be the harmful one
     const { changing, problem } = rating;
     const folder = command && (command.foreign ? `${command.folder} (outside the workspace)` : command.folder);
     const unknown = notes ? [...rating.unknown, `${folder ?? cwd}: notes there stay in your network`] : rating.unknown;
-    const d = await env.ask({ type: 'script', purpose, script, changing, unknown, problem, ...(there && { computer: there.name }), ...(folder && { folder, outside }) });
+    const d = await env.ask({ type: 'script', purpose, script, changing, unknown, problem, ...(there && { computer: there.name }), ...(folder && { folder, outside }) }, () => (mayInAuto() ? 'run' : undefined));
     if (d.choice === 'stop') return { ...stopped(), details: script };
     if (d.choice !== 'run') return { content: "The user didn't run this script.", state: 'rejected', meta: 'not run', details: script, endTurn: true };
+    alone = d.auto === true;
   }
 
   const saved = await scratch.save(purpose, script, windows);

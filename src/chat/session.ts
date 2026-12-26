@@ -824,9 +824,15 @@ export class ChatSession {
     void this.refreshRecords();
   }
 
+  /** Switched on, it also answers the open cards of steps that need none in Auto. */
   setAuto(auto: boolean): void {
     this.chat.auto = auto;
     this.emit({ type: 'auto', auto });
+    if (!auto) return;
+    for (const p of [...this.chat.pending.values()]) {
+      const choice = p.inAuto?.();
+      if (choice) p.finish({ choice, auto: true });
+    }
   }
 
   /** A card's button. Returns false when the card isn't waiting or the choice doesn't fit it. */
@@ -1767,7 +1773,8 @@ export class ChatSession {
   }
 
   private async toolEnv(chat: Chat, item: ToolItem, signal: AbortSignal, mode: Mode): Promise<ToolEnv> {
-    const s = this.deps.settings();
+    const { settings } = this.deps;
+    const s = settings();
     const ws = this.deps.workspace();
     const { scratch } = chat;
     const where = await this.placeAndFocus(chat);
@@ -1780,8 +1787,12 @@ export class ChatSession {
       skills: this.catalog,
       brains: this.brains,
       denied: chat.denied,
-      auto: chat.auto,
-      autoScope: s.autoScope,
+      get auto() {
+        return chat.auto;
+      },
+      get autoScope() {
+        return settings().autoScope;
+      },
       policy: { safe: s.safeCommands, denied: s.deniedCommands },
       home: this.deps.home,
       readOnly: mode === 'diag',
@@ -1800,7 +1811,7 @@ export class ChatSession {
       signal,
       checkpoints: chat.checkpoints,
       hooks: this.deps.hooks ?? {},
-      ask: (approval) => this.ask(chat, item, approval, signal),
+      ask: (approval, inAuto) => this.ask(chat, item, approval, signal, inAuto),
       update: (patch) => {
         // the size of a proposed change, before the user decides: the transcript keeps it for rejected changes too
         if (patch.diff && patch.meta) chat.record?.changeSize(item.id, patch.meta);
@@ -1813,11 +1824,10 @@ export class ChatSession {
   }
 
   /** Shows a card on the tool row and waits. Stop answers every open card with "stop". */
-  private ask(chat: Chat, item: ToolItem, approval: Approval, signal: AbortSignal): Promise<Decision> {
+  private ask(chat: Chat, item: ToolItem, approval: Approval, signal: AbortSignal, inAuto?: () => string | undefined): Promise<Decision> {
     if (signal.aborted) return Promise.resolve({ choice: 'stop' });
     item.state = 'waiting';
     item.approval = approval;
-    if (approval.type === 'edit' || approval.type === 'delete' || approval.type === 'notes') chat.record?.askedFor(item.id);
     this.update(chat, item);
     return new Promise((resolve) => {
       const finish = (d: Decision): void => {
@@ -1825,13 +1835,14 @@ export class ChatSession {
         signal.removeEventListener('abort', onAbort);
         item.approval = undefined;
         item.state = d.choice === 'stop' ? 'stopped' : 'running';
-        chat.record?.decision(describeDecision(approval, d));
+        if (!d.auto && (approval.type === 'edit' || approval.type === 'delete' || approval.type === 'notes')) chat.record?.askedFor(item.id);
+        chat.record?.decision(`${describeDecision(approval, d)}${d.auto ? ' (Auto switched on)' : ''}`);
         this.update(chat, item);
         resolve(d);
       };
       const onAbort = (): void => finish({ choice: 'stop' });
       signal.addEventListener('abort', onAbort, { once: true });
-      chat.pending.set(item.id, { kind: approval.type, finish });
+      chat.pending.set(item.id, { kind: approval.type, finish, inAuto });
     });
   }
 

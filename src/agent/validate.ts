@@ -10,7 +10,7 @@ export interface ToolArgs {
   replace_in_file: { path: string; edits: EditBlock[] };
   write_file: { path: string; content: string };
   delete_file: { path: string };
-  run_command: { command: string; folder?: string };
+  run_command: { purpose?: string; command: string; folder?: string };
   run_diag_script: { purpose: string; script: string; computer?: string };
   check_system: { computer?: string };
   read_link: { url?: string; operation?: string; schema?: string; filter?: string; part?: number; section?: string; find?: string };
@@ -313,6 +313,12 @@ export function purposeOf(script: string): string {
   return /^[ \t]*#+[ \t]+(\S.*)$/m.exec(script)?.[1] ?? 'Check this PC';
 }
 
+/** What a call is for, under any of the usual names, on one line. */
+function givenPurpose(a: Record<string, unknown>): string | undefined {
+  const given = [a.purpose, a.description, a.reason, a.title].map(asString).find((p) => p?.trim());
+  return given?.replace(/\s+/g, ' ').trim();
+}
+
 function required(value: string | undefined, name: string, tool: string): string | undefined {
   return value === undefined || value.trim() === '' ? `${tool} needs "${name}".` : undefined;
 }
@@ -429,16 +435,16 @@ export function validateCall(rawName: string, rawArgs: unknown, allowed: readonl
       if (error) return { ok: false, name, error };
       // renameKeys has turned "folder" into "path"
       const folder = [a.path, a.cwd, a.workdir, a.working_directory].map(asString).find((f) => f?.trim());
-      return { ok: true, call: { name: tool, args: { command: command as string, ...(folder && { folder }) } } };
+      const purpose = givenPurpose(a);
+      return { ok: true, call: { name: tool, args: { ...(purpose && { purpose }), command: command as string, ...(folder && { folder }) } } };
     }
     case 'run_diag_script': {
       // renameKeys has turned "script" into "command", and "code" into "content"
       const script = unwrapped(unfenced(asString(a.command) ?? asString(a.content) ?? ''));
       const error = required(script, 'script', tool);
       if (error) return { ok: false, name, error };
-      const given = [a.purpose, a.description, a.reason, a.title].map(asString).find((p) => p?.trim());
       const computer = asString(a.computer);
-      return { ok: true, call: { name: tool, args: { purpose: (given ?? purposeOf(script)).replace(/\s+/g, ' ').trim(), script, ...(computer ? { computer } : {}) } } };
+      return { ok: true, call: { name: tool, args: { purpose: givenPurpose(a) ?? purposeOf(script).trim(), script, ...(computer ? { computer } : {}) } } };
     }
     case 'check_system':
       return { ok: true, call: { name: tool, args: { computer: asString(a.computer) } } };

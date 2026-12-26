@@ -37,10 +37,12 @@ export async function rememberNote(note: string, file: string, env: ToolEnv, com
   let change = changeWith(flagged);
   let { meta } = proposeChange(change, env);
 
-  const byItself = env.auto && flagged.length <= MAX_IN_AUTO && (await env.focus.contains(file)) && !(await alwaysAsks(file, env));
+  const mayInAuto = flagged.length <= MAX_IN_AUTO && (await env.focus.contains(file)) && !(await alwaysAsks(file, env));
+  let byItself = env.auto && mayInAuto;
   if (flagged.length > 0 && !byItself) {
-    const d = await env.ask({ type: 'notes', path: label, note, old: flagged.map((f) => ({ text: wholeNote(f.note), why: f.why })) });
+    const d = await env.ask({ type: 'notes', path: label, note, old: flagged.map((f) => ({ text: wholeNote(f.note), why: f.why })) }, () => (mayInAuto ? 'apply' : undefined));
     if (d.choice === 'stop') return stopped();
+    byItself = d.auto === true;
     if (d.choice !== 'apply' && d.choice !== 'both') return { content: '', state: 'rejected', meta: 'not saved' };
     const replaced = d.choice === 'apply' ? ticked(flagged, d.text) : [];
     if (replaced.length < flagged.length) {
