@@ -34,6 +34,7 @@ Or one instruction per line. The test server then calls the tools the way a real
 |---|---|
 | `read src/app.ts` | Reads the file. |
 | `read brains/homelab/wiki/index.md` | Reads a file of a [second brain](README.md#second-brains), here one that you connected as `homelab`. |
+| `read attached/error.png` | Opens a file again that you [attached](GUIDE.md#attach-files) to an earlier message, here a picture. |
 | `edit src/app.ts` | Reads the file, then adds a comment to its first line: try Apply, Open diff and Undo. |
 | `create notes.md`, `delete notes.md` | Creates a new file, or deletes one. |
 | `run npm test`, `runin web npm test` | Runs the command; with several folders open, `runin` names the one to run it in. In Auto it asks first, since it runs the project's own code; `run git push` asks too. |
@@ -45,13 +46,13 @@ Or one instruction per line. The test server then calls the tools the way a real
 | `outside`, `secret` | Tries to read `../outside.txt`, a file next to the project, or `.env`. Create the file first to see the card. |
 | `badjson`, `loop`, `announce` | Sends a broken call, repeats a call, or only promises work, to try the guards. |
 
-There are more words and lines at the top of [mock-llm.mjs](scripts/mock-llm.mjs). Edits and deletes need Build mode. Commands run in Build, and a few that only read also in Diag (for example `run node --version`). The model `mock-notools:1b` has no tool support, so you can see how such a model gets the tools in text form.
+There are more words and lines at the top of [mock-llm.mjs](scripts/mock-llm.mjs). Edits and deletes need Build mode. Commands run in Build, and a few that only read also in Diag (for example `run node --version`). The model `mock-notools:1b` has no tool support, so you can see how such a model gets the tools in text form. `mock-vision:4b` sees pictures and says how many it got and how large; the other models see none.
 
 After three messages, `/compact` summarises the first one (the test server sends a fixed summary), and `/handoff` writes and opens a handoff document. `/remember Use npm for everything` and then `/remember Use yarn, not npm` show the card for an older note.
 
 ## Test it
 - `npm test` runs the unit and integration tests, the network-call scan and the colour contrast check.
-- `npm run smoke -- --url http://127.0.0.1:1234 --model <name>` tries AutomCode with a model on your own server: fourteen tasks and a note for `/remember`, three times each, in a temporary project. It takes some minutes and prints how often each one worked. For a server that needs a key, put `AUTOMCODE_URL`, `AUTOMCODE_KEY` and `AUTOMCODE_MODEL` into an `.env` file outside the project and run `node --env-file=<file> scripts/smoke-llm.mjs`. The questions about this PC send that server what the checks print.
+- `npm run smoke -- --url http://127.0.0.1:1234 --model <name>` tries AutomCode with a model on your own server: seventeen tasks and a note for `/remember`, three times each, in a temporary project. It takes some minutes and prints how often each one worked. For a server that needs a key, put `AUTOMCODE_URL`, `AUTOMCODE_KEY` and `AUTOMCODE_MODEL` into an `.env` file outside the project and run `node --env-file=<file> scripts/smoke-llm.mjs`. The questions about this PC send that server what the checks print.
 
 ## Add a default skill
 Put its folder into `examples/skills`. Nothing else has to change: the tests check it, and AutomCode copies it into the user's skills folder.

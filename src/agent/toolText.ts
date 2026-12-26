@@ -1,5 +1,5 @@
 import { IS_WINDOWS } from '../context/paths';
-import type { ChatMessage, ToolSpec } from '../providers/types';
+import { type ChatMessage, joinUser, type ToolSpec } from '../providers/types';
 import type { ToolName } from '../ui/protocol';
 import { specsFor, TOOL_SPECS } from './tools';
 import { normalizeToolName, parseLenient } from './validate';
@@ -129,7 +129,8 @@ export function toTextConversation(messages: ChatMessage[]): ChatMessage[] {
   const out: ChatMessage[] = [];
   const push = (m: ChatMessage): void => {
     const last = out[out.length - 1];
-    if (last && last.role === m.role) last.content += `\n\n${m.content}`;
+    if (last?.role === 'user' && m.role === 'user') joinUser(last, m);
+    else if (last && last.role === m.role) last.content += `\n\n${m.content}`;
     else out.push({ ...m });
   };
   for (const m of messages) {
@@ -139,7 +140,7 @@ export function toTextConversation(messages: ChatMessage[]): ChatMessage[] {
       const blocks = (m.toolCalls ?? []).map((c) => `${TEXT_TOOL_MARKER}\n${JSON.stringify({ name: c.name, arguments: c.args })}\n\`\`\``);
       push({ role: 'assistant', content: [m.content, ...blocks].filter(Boolean).join('\n\n') });
     } else {
-      push({ role: 'user', content: m.content });
+      push(m);
     }
   }
   return out;

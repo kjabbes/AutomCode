@@ -35,6 +35,9 @@ test('a request counts the system prompt, the messages, their tool calls and the
   assert.equal(messageChars({ role: 'assistant', content: '', toolCalls: [call] }), 12 + 9 + JSON.stringify(call.args).length + 24);
   assert.equal(messageChars({ role: 'tool', callId: 'c1', name: 'read_file', content: 'x'.repeat(10) }), 10 + 12 + 9 + 24);
   assert.equal(messageChars({ role: 'tool', callId: 'c1', name: 'read_file', content: '1'.repeat(10) }), 40 + 12 + 9 + 24, 'a result counts by its weight');
+  assert.equal(messageChars({ role: 'user', content: '1'.repeat(10) }), 40 + 12, 'and so does an attached table');
+  const picture = { mime: 'image/png' as const, data: 'x'.repeat(5000), tokens: 460 };
+  assert.equal(messageChars({ role: 'user', content: 'hello', pictures: [picture, picture] }), 17 + 2 * 460 * 4, 'a picture by its tokens');
   const tools = [{ name: 'read_file', description: 'Reads a file.', parameters: { type: 'object' } }];
   assert.equal(promptChars('system', [{ role: 'user', content: 'hello' }], tools), 6 + 17 + JSON.stringify(tools).length);
   assert.equal(promptChars('system', []), 6);
@@ -105,6 +108,9 @@ test('the summary model reads requests, replies and short tool results, masked',
     { role: 'assistant', content: 'Reading it.', toolCalls: [{ id: 'c1', name: 'read_file', args: { path: 'a.ts' } }] },
     { role: 'tool', callId: 'c1', name: 'read_file', content: 'y'.repeat(3000), summary: 'Read a.ts · 120 lines' },
   ];
+  // of an attached file only its name: the model can open it again
+  const attached = { path: 'x', name: 'attached/log.txt', what: 'text file, 2 lines', text: 'Disk full\n' };
+  assert.equal(summaryInput([{ role: 'user', content: 'Why?', request: true, files: [attached, { ...attached, name: 'src/a.ts' }] }], 1000), 'User: Why?\n(with attached/log.txt, text file, 2 lines; src/a.ts, text file, 2 lines)');
   const text = summaryInput(older, 20_000);
   assert.match(text, /^User: Fix the loader\. Key: ghp_«masked»/);
   assert.ok(text.includes(MASK));

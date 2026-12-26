@@ -39,7 +39,11 @@ const clip = (s: string, max: number): string => (s.length > max ? `${s.slice(0,
 export function summaryInput(older: readonly ConvMessage[], maxChars: number): string {
   const parts = older.map((m) => {
     const content = maskSecrets(m.content).text;
-    if (m.role === 'user') return m.compacted ? `Summary of the conversation before this:\n${content.replace(SUMMARY_MARK, '').trim()}` : `User: ${clip(content, 6000)}`;
+    if (m.role === 'user') {
+      if (m.compacted) return `Summary of the conversation before this:\n${content.replace(SUMMARY_MARK, '').trim()}`;
+      const files = m.files?.length ? `\n(with ${m.files.map((f) => `${f.name}, ${f.what}`).join('; ')})` : '';
+      return `User: ${clip(content, 6000)}${files}`;
+    }
     if (m.role === 'assistant') {
       const calls = m.toolCalls?.length ? `\n(called ${m.toolCalls.map((c) => c.name).join(', ')})` : '';
       return `AutomCode: ${clip(content, 4000)}${calls}`;

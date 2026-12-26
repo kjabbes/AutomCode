@@ -1,7 +1,8 @@
 import { commandIn, MODE_HINT, rowToSelect, SlashRow, slashRows, slashWord } from '../../src/shared/slash';
-import { Mode, MODE_LABEL, MODES, Pin, SkillEntry } from '../../src/ui/protocol';
+import { Attachment, Mode, MODE_LABEL, MODES, Pin, SkillEntry } from '../../src/ui/protocol';
 import { h, setHidden } from '../dom';
 import { icon } from '../icons';
+import { fileCard } from './fileCard';
 
 export interface ComposerActions {
   onSend(text: string): void;
@@ -13,6 +14,9 @@ export interface ComposerActions {
   onDraft(text: string): void;
   onUnpin(path: string): void;
   onOpenPin(path: string): void;
+  /** a dialog for files that go with the message */
+  onAttach(): void;
+  onDetach(id: string): void;
 }
 
 const PLACEHOLDER: Record<Mode, string> = {
@@ -35,11 +39,13 @@ export function formatTokens(n: number): string {
   return n < 10_000 ? `${(n / 1000).toFixed(1)}k` : `${Math.round(n / 1000)}k`;
 }
 
-/** The raised input card: chips, text field, and the footer with the modes on the left, Auto (Ⓐ) and Send/Stop on the right. */
+/** The raised input card: pins, attached files, text field, and the footer with the modes on the left, Auto (Ⓐ) and Send/Stop on the right. */
 export class Composer {
   readonly el: HTMLElement;
   private readonly card: HTMLElement;
   private readonly chips: HTMLElement;
+  /** what goes with the message; the host keeps the list */
+  private readonly files: HTMLElement;
   private readonly note: HTMLElement;
   private readonly input: HTMLTextAreaElement;
   /** "Tab" next to the suggested next step: what the key does, and a button for the mouse */
@@ -80,6 +86,8 @@ export class Composer {
     this.autoButton = h('button', { class: 'auto-toggle', type: 'button', 'aria-label': 'Auto', 'aria-pressed': 'false', onclick: () => this.actions.onAuto(!this.auto) }, icon('auto'));
     this.send = h('button', { class: 'send', type: 'button', onclick: () => this.onSendClick() });
     this.chips = h('div', { class: 'chips', role: 'list', 'aria-label': 'Pinned files and folders' });
+    this.files = h('div', { class: 'files', role: 'list', 'aria-label': 'Attached files' });
+    const clip = h('button', { class: 'icon-btn clip', type: 'button', title: 'Attach files. You can also paste them, or drop them with Shift held', 'aria-label': 'Attach files', onclick: () => this.actions.onAttach() }, icon('clip'));
     this.note = h('div', { class: 'tools-note', role: 'status' });
 
     this.card = h(
@@ -87,7 +95,8 @@ export class Composer {
       { class: 'composer' },
       this.menu,
       this.chips,
-      h('div', { class: 'composer-field' }, this.input, this.nextKey),
+      this.files,
+      h('div', { class: 'composer-field' }, this.input, this.nextKey, clip),
       h('div', { class: 'composer-foot' }, h('div', { class: 'foot-left' }, modes), h('div', { class: 'foot-right' }, this.autoButton, this.send)),
     );
     this.card.addEventListener('click', (ev) => {
@@ -97,6 +106,7 @@ export class Composer {
     this.setMode('ask', false);
     this.setAuto(false);
     this.setPins([]);
+    this.setFiles([]);
     this.setNote(undefined);
     this.refreshSend();
   }
@@ -177,6 +187,12 @@ export class Composer {
       );
     }
     setHidden(this.chips, pins.length === 0);
+  }
+
+  setFiles(files: Attachment[]): void {
+    this.files.replaceChildren(...files.map((f) => fileCard(f, { onRemove: () => this.actions.onDetach(f.id) })));
+    setHidden(this.files, files.length === 0);
+    this.refreshSend();
   }
 
   private onInput(): void {
@@ -341,9 +357,14 @@ export class Composer {
     else this.submit();
   }
 
+  /** Files alone are a message too. */
+  private get isEmpty(): boolean {
+    return this.input.value.trim() === '' && this.files.childElementCount === 0;
+  }
+
   private submit(): void {
     const text = this.input.value.trim();
-    if (!text || (!this.ready && !isCommand(text))) return;
+    if (this.isEmpty || (!this.ready && !isCommand(text))) return;
     this.actions.onSend(text);
     // the step belongs to the reply before this message; a command such as /build leaves it in place
     if (!isCommand(text)) this.next = undefined;
@@ -358,7 +379,7 @@ export class Composer {
     this.send.setAttribute('aria-label', label);
     const command = isCommand(this.input.value);
     this.send.title = this.busy ? 'Stop (Esc)' : this.ready || command ? 'Send (Enter)' : 'Looking for an LLM server…';
-    this.send.disabled = !this.busy && (this.input.value.trim() === '' || (!this.ready && !command));
+    this.send.disabled = !this.busy && (this.isEmpty || (!this.ready && !command));
   }
 
   private autosize(): void {

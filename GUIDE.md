@@ -18,7 +18,7 @@ AutomCode is a coding agent for VS Code that runs against an LLM server you cont
 - **An LLM server.** Any of these works:
   - [Ollama](https://ollama.com), [LM Studio](https://lmstudio.ai) or llama.cpp's `llama-server` on your PC. AutomCode finds them by itself.
   - vLLM or any other server with an OpenAI-compatible API (`/v1/chat/completions`) or an Anthropic Messages API (`/v1/messages`), on your network or over HTTPS.
-- **A chat model.** Any instruction-tuned model works. A model with native tool calls works best; one without them gets the tools in text form (see [Models without tool calls](#models-without-tool-calls)).
+- **A chat model.** Any instruction-tuned model works. A model with native tool calls works best; one without them gets the tools in text form (see [Models without tool calls](#models-without-tool-calls)). For screenshots, take one that [sees pictures](#attach-files).
 - **Only to [build it yourself](#build-it-yourself):** Node.js 22 or later and git.
 
 ## 2. Install
@@ -118,9 +118,38 @@ What a mode may do is fixed in AutomCode, and no text can change it. What the mo
 ### Composer
 The footer has the modes on the left, and **Ⓐ** (Auto) and **Send** on the right.
 - **Enter** sends, **Shift+Enter** starts a new line, **Esc** stops a reply.
+- **Ctrl+V** pastes a screenshot or a file too, and the **paper clip** opens a dialog for files (see [Attach files](#attach-files)).
 - **Tab** in the empty field takes the gray [next step](#the-next-step), if there is one.
 - **/** in the empty field opens a menu with the [modes](#modes) (`/ask`, `/plan`, `/build`, `/diag`), the commands (`/brains`, `/compact`, `/handoff`, `/new`, `/remember`, `/skills`, `/undo`) and the [skills](#skills). Typing on filters it. The arrow keys and Enter choose, Tab completes and Esc closes it.
 - **Stop** keeps what arrived so far. **Retry** on a failed reply sends the request again.
+
+### Attach files
+Show the model a screenshot, or give it a log, a table or any other file with your message:
+- **Ctrl+V** pastes a screenshot, or files that you copied in your file manager. If the clipboard also holds text, as with the cells of a spreadsheet, you get the text.
+- **The paper clip** in the text field opens a dialog, and so does **AutomCode: Attach Files…**.
+- **Drag** files from your file manager onto the chat. If nothing happens, hold **Shift** while you drop them.
+
+The files stand above the text field until you send, and × takes one out again. A message can have up to 10 files, each of up to 20 MB, and it needs no text.
+
+| What is in the file | What the model gets |
+|---|---|
+| Text, such as code, a log, CSV or Markdown | The text. Of a long one it gets the start, and it can search the rest and read on. |
+| A picture, such as PNG, JPEG, GIF, WebP or BMP | The picture, if the model sees pictures. |
+| Anything else, such as PDF, Word, Excel or ZIP | Only its name, type and size so far. In Build and Diag, the model can suggest a script that opens it, with the same checks as every script. |
+
+What a file holds counts, not its name. When the model won't get what is in a file, a note above the text field says so before you send.
+
+**The model can look at a file again.** Just ask about it, also days later: the model knows the files by name and opens the one it needs, without a card.
+- **A file that you attach belongs to the project,** so every chat there can use it. AutomCode keeps a copy in [its own folder](#where-automcode-keeps-its-files). A file that is already in the project or in a second brain stays where it is, without a copy.
+- **A picture that you paste belongs to its chat.** When you delete the chat, it goes too.
+- **The [Focus](#focus) view lists them** under **Attached files**. A click opens one. With the buttons next to it you attach it again, or move AutomCode's copy to the recycle bin. Your own file stays.
+- **Pictures in your project** need no attaching: name one, and the model opens it like any other file.
+
+**About pictures:**
+- **Not every model sees them.** With Ollama, LM Studio and llama.cpp, AutomCode knows it before you send. Any other server just gets the picture. If it refuses, AutomCode asks again without the picture and says so.
+- **Check what matters.** A model can misread a number or small text, and it doesn't tell you when it isn't sure.
+- **Show only the part you need.** AutomCode makes large pictures smaller, to at most 2,000 pixels on the longer side. Small text can get unreadable that way, above all in a very long screenshot or when the model's context is small. A note says so before you send.
+- **AutomCode can't mask a password in a picture.** So a card asks before the first one goes to a server outside your network, once for each server and chat.
 
 ### The next step
 When something clearly follows from a reply, the empty text field shows it in gray. After Ask has found a bug, for example, it can be `/build Fix the loop start in src/sum.ts`.
@@ -136,16 +165,16 @@ When something clearly follows from a reply, the empty text field shows it in gr
 - **A reply that still runs** is stopped when you start or open another chat. What arrived so far is kept.
 - **Manual again.** An opened chat starts in Manual, like a new one, and asks again before it reads a link.
 - **Earlier changes** can be undone as long as their copies are in the [cache](#where-automcode-keeps-its-files). **Open diff** is only there until the chat is closed.
-- **The trash can** in the list moves a chat to the recycle bin. Its transcript stays. AutomCode never deletes a chat by itself.
+- **The trash can** in the list moves a chat to the recycle bin, with the pictures that you pasted into it. Its transcript and the files that you attached stay. AutomCode never deletes a chat by itself.
 - **Chats from before the history** are only there as transcripts. To go on from one, open it and click **Use as Context** in its title bar.
 
 ### Focus
 The **focus** is where AutomCode works without asking you for access:
 - **Nothing pinned:** every folder that is open in VS Code.
 - **A pinned folder:** only that folder. You can pin several, also of different projects or from outside the workspace.
-- **A pinned file** is no limit: the model gets its text with every message, as much as fits its context, and works in the whole project the file is in.
+- **A pinned file** is no limit: the model gets its text with every message, as much as fits its context, and works in the whole project the file is in. To show it a file only once, [attach](#attach-files) it instead.
 
-Pin with **Add to Chat** in the Explorer or an editor tab, by dropping on the **Focus** view under the chat, or with **+** in that view's title bar. The model also gets a list of the files in the folders. Without an open or pinned folder, only Diag has tools, because it can examine this PC, and Ask and Plan while a [second brain](#second-brains) is on. In a workspace you haven't trusted, AutomCode only chats.
+Pin with **Add to Chat** in the Explorer or an editor tab, by dropping on the **Focus** view under the chat, or with **+** in that view's title bar. A picture, a PDF or another file without text isn't pinned: it [goes with your next message](#attach-files). The model also gets a list of the files in the folders. Without an open or pinned folder, only Diag has tools, because it can examine this PC, and Ask and Plan while a [second brain](#second-brains) is on. In a workspace you haven't trusted, AutomCode only chats.
 
 **Outside the focus** a card asks first and shows the full path:
 - **Allow once** lets this one step through.
@@ -156,7 +185,7 @@ Pin with **Add to Chat** in the Explorer or an editor tab, by dropping on the **
 
 **Drag and drop:**
 - **Onto the Focus view**, under the chat: drop files and folders from the Explorer, from editor tabs or from your file manager. This always works. Click a pin to open it, and use × or Delete to unpin it.
-- **Onto the chat:** hold **Shift** while you drop files or folders from the Explorer or an editor tab. VS Code passes a drag to a chat view only while Shift is held. Since VS Code 1.140 there are reports that on Windows and Linux even that may not work, and chat views in other extensions have the same limit. If nothing happens, drop onto the Focus view instead.
+- **Onto the chat:** files from your file manager go with your next message (see [Attach files](#attach-files)). To pin files or folders from the Explorer or an editor tab, hold **Shift** while you drop them. VS Code passes a drag to a chat view only while Shift is held. Since VS Code 1.140 there are reports that on Windows and Linux even that may not work, and chat views in other extensions have the same limit. If nothing happens, drop onto the Focus view instead.
 - The chat pins only what is inside the workspace. To pin files from elsewhere, drop them on the Focus view or use **Add to Chat**.
 
 ### Project notes: AUTOMCODE.md
@@ -339,7 +368,7 @@ Commands run in PowerShell on Windows (`automcode.exec.shell`) and `/bin/sh` els
 **Stop** ends a command and the processes it started. A command that asks for input gets none, so it needs its answers as arguments.
 
 ### Links
-Paste a link to a web page, a Markdown or text file, or an API description (an OpenAPI or Swagger JSON file). AutomCode asks once for each new host, reads the link with one GET request, and the model then answers from it. It never calls an API itself. PDFs, images and YAML files aren't read, and pages built with JavaScript show little.
+Paste a link to a web page, a Markdown or text file, or an API description (an OpenAPI or Swagger JSON file). AutomCode asks once for each new host, reads the link with one GET request, and the model then answers from it. It never calls an API itself. PDFs, images and YAML files aren't read, and pages built with JavaScript show little. To show the model a picture from the web, copy it and [paste](#attach-files) it into the chat.
 
 ## 6. Records: transcripts, handoff and context
 - **Transcripts.** Each chat is written to a Markdown file as it goes: the conversation, every tool step, your decisions, a table of the changes and the errors. They go to the project's folder in [AutomCode's own](#where-automcode-keeps-its-files), or to a folder you name, for example in your notes: `"automcode.transcripts.folder": "~/Documents/AutomCode"`. The chats for the [chat history](#new-chat-and-chat-history) stay in AutomCode's folder. The transcript button in the header opens the current one.
@@ -357,7 +386,8 @@ All its files are in one folder, and none are in your projects. On Windows it is
 │  └─ …                        your own skills
 ├─ projects\                  one folder per project
 │  └─ web-3f9a1c\             its name, and a code for its path
-│     ├─ chats\               for the chat history
+│     ├─ attached\            the files that you attached
+│     ├─ chats\               for the chat history, with the pictures that you pasted
 │     ├─ transcripts\
 │     └─ handoff\
 └─ cache\                     you can delete it at any time
@@ -367,7 +397,7 @@ All its files are in one folder, and none are in your projects. On Windows it is
 ```
 
 - **The cache** can go whenever you like: only Undo for earlier changes and the problem log are lost. AutomCode cleans it up by itself too: each time it starts, it deletes what is older than two weeks. For another time, set `automcode.cache.keep` in your user settings to a number of days, weeks or months, such as `10D`, `2W` or `3M`. Two limits stay the same: the copies for Undo are only kept for the 20 latest chats, and the problem log holds 200 problems.
-- **Chats, transcripts and handoffs** stay until you delete them.
+- **Chats, attached files, transcripts and handoffs** stay until you delete them.
 - **Settings and API keys** are not in there. VS Code keeps them.
 - **Transcripts from before** stay where they are, in `.automcode/` in the project, or in VS Code's storage for chats without a folder. AutomCode doesn't look there any more: delete the folder, or move its content into the project's new one.
 
@@ -375,7 +405,7 @@ All its files are in one folder, and none are in your projects. On Windows it is
 - **No telemetry.** AutomCode has no analytics, crash reporting, update checks or cloud fallback. There is no such code, so there is nothing to switch off. Its own problems are only noted in a file on this PC, which you can read and [report](#report-a-problem) yourself.
 - **Network guard.** AutomCode connects only to `localhost`, to the servers you set up, to hosts in `automcode.network.allowedHosts`, and to a link you pass on in the chat after you allow its host. Redirects to another host are refused. Everything else is blocked.
 - **Other computers.** In Diag, AutomCode can start your system's own `ssh` or PowerShell remoting, only for a computer that you allowed on a card in this chat, and every script for it asks first.
-- **Secrets.** `.env` files, keys, certificates and credential files reach the model only after you say yes, also when they are named another way, such as by a Windows short name. Values that look like keys or passwords are masked in everything the model sees and in transcripts, handoff documents and saved chats.
+- **Secrets.** `.env` files, keys, certificates and credential files reach the model only after you say yes, also when they are named another way, such as by a Windows short name. Values that look like keys or passwords are masked in all text the model sees and in transcripts, handoff documents and saved chats. In a picture nothing can be masked, so a card asks before one goes to a server outside your network.
 - **Private notes.** In a [second brain](#second-brains), notes with a tag that you choose never go to a server outside your network.
 - **Folders on a network server.** Your system opens them, and signs in there with your account. AutomCode reads one only where you chose it, such as for a second brain, and on Windows only after you have allowed the server. If the model names a network path itself, its file tools refuse it, unless your project is on one.
 - **The chat view** loads nothing from the internet: no fonts, scripts or images.
@@ -397,6 +427,11 @@ The **AutomCode** output channel (**View › Output**, then AutomCode) logs each
 | "*model* has no native tool support, so it calls the tools in text form" | Nothing to do. If the model gets the text form wrong often, pick a model with tool calls. |
 | "Not run: your reply hit the output limit …" | The model wrote more than the server lets it in one reply, or the context was full. It usually retries with less; a larger output limit or context in the server's settings helps. |
 | "The model listed values without end, so AutomCode ended the reply." | Nothing to do. Small models sometimes write a filter such as `1001,1002,1003,…`, or the same few filters again and again, and can't stop. AutomCode ends such a script early and tells the model to leave the filter out. |
+| "*model* can't see pictures: it gets only the name of …" | Choose a model that sees pictures; its description then often says "vision". `llama-server` also needs the model's second file, the `mmproj`. |
+| "The server refused the request with the picture, so AutomCode asks again without it." | Click **Show the server's answer**. Often the model can't see pictures. If the answer is 413 or says "too large", a proxy in front of the server allows only small requests. |
+| "The model gets … much smaller …: small text in it may be unreadable." | Show only the part that matters, and a long page in several pictures. If the note says that the context is small, a larger one in your server's settings helps too. |
+| "AutomCode can't read what is in …" | It can't open this type of file yet. Copy the text into the chat, or attach a screenshot of the page. In Build and Diag you can also ask for a script that reads the file. |
+| "Not attached: …" | The reason is in the message. A folder can't be attached: drop it on the Focus view to pin it. |
 | "The regular expression took longer than 2 s on one file" | The model searched with a pattern that backtracks without end. It usually retries with a simpler one. |
 | "… ends in a dot or a space, which Windows drops" | Windows would open a different file than the name says, so AutomCode refuses the path. The model retries with the plain name. |
 | "The skills folder … doesn't exist", "… can't be read" or "… has no usable skill" | This is the second folder, from `automcode.skills.folder`. Correct the setting or empty it; the skills in AutomCode's own folder work without it. |

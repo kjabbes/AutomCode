@@ -273,6 +273,6 @@ test('a page with a very long line is masked in little time', () => {
 
 test('binary types are refused with what they are, and a PDF gets a hint', () => {
   assert.match(refuseBinary('application/pdf') ?? '', /^This link is a PDF\. AutomCode reads web pages, text documents and JSON\. Copy the text you need into the chat instead\.$/);
-  assert.match(refuseBinary('image/png') ?? '', /^This link is an image\./);
+  assert.match(refuseBinary('image/png') ?? '', /^This link is an image\..* save it and attach it\.$/);
   assert.equal(refuseBinary('text/html'), undefined);
 });

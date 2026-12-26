@@ -70,6 +70,7 @@ function toOllamaMessages(messages: ChatMessage[]): unknown[] {
         tool_calls: m.toolCalls.map((c) => ({ function: { name: c.name, arguments: argsObject(c.args) } })),
       };
     }
+    if (m.role === 'user' && m.pictures?.length) return { role: 'user', content: m.content, images: m.pictures.map((p) => p.data) };
     return { role: m.role, content: m.content };
   });
 }
@@ -105,8 +106,8 @@ export class OllamaProvider implements Provider {
     });
   }
 
-  /** /api/show lists a model's capabilities; "tools" means it takes tool definitions. */
-  async supportsTools(model: string, signal?: AbortSignal): Promise<boolean | undefined> {
+  /** /api/show lists a model's capabilities: "tools" means it takes tool definitions, "vision" that it sees pictures. */
+  async abilities(model: string, signal?: AbortSignal): Promise<{ tools?: boolean; vision?: boolean }> {
     const data = await requestJson<unknown>(this.net, joinUrl(this.endpoint.baseUrl, '/api/show'), {
       method: 'POST',
       headers: this.headers(),
@@ -114,7 +115,7 @@ export class OllamaProvider implements Provider {
       signal,
     });
     const capabilities = objectOf(data)?.capabilities;
-    return Array.isArray(capabilities) ? capabilities.includes('tools') : undefined;
+    return Array.isArray(capabilities) ? { tools: capabilities.includes('tools'), vision: capabilities.includes('vision') } : {};
   }
 
   /** Context size and GPU fit of a loaded model, from /api/ps. */

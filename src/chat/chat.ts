@@ -1,10 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import type { ConvMessage } from '../agent/loop';
+import type { MessageFile } from '../context/attached';
 import { ChatFolder } from '../diag/folder';
 import type { Computer, SystemInfo } from '../diag/system';
 import { CheckpointStore } from '../edits/checkpoints';
 import { cacheFolder, scriptsFolder } from '../home';
 import type { LoadedLink } from '../link/classify';
+import type { Picture } from '../providers/types';
 import type { Decision } from '../tools/execute';
 import type { RecordRoot } from '../transcript/location';
 import type { SessionRecord } from '../transcript/record';
@@ -47,6 +49,8 @@ export class Chat {
   recordPlace?: RecordRoot;
   /** the entry in the history, as long as the transcript */
   chatFile?: RecordFile;
+  /** the folder next to it for the pictures that are pasted into the chat */
+  pictureFolder?: string;
 
   // ---------- only as long as it is open ----------
 
@@ -64,6 +68,14 @@ export class Chat {
   readonly chatHosts = new Set<string>();
   /** servers outside the user's network that may have this chat with its local notes */
   readonly sharedWith = new Set<string>();
+  /** servers outside the user's network that may have pictures from this chat */
+  readonly picturesTo = new Set<string>();
+  /** the pictures that the model sees in the current turn, by path, the latest last */
+  readonly pictures = new Map<string, Picture>();
+  /** the pictures it has just opened with read_file: they go into a message behind the results of that step */
+  readonly opened: MessageFile[] = [];
+  /** the files attached before, for the system prompt, and the folders they are in. Listed once, so that the prompt stays the same: a server then doesn't read the chat again */
+  attachedIndex?: { folders: string; text?: string };
   /** message and link pairs already offered, so Retry doesn't ask again */
   readonly linkAsked = new Set<string>();
   /** route notes already shown; one that no longer applies is forgotten */

@@ -24,13 +24,17 @@ export function charsThatFit(text: string, chars: number, atEnd = false): number
   }
 }
 
-/** Characters a message adds to a request: its text, its tool calls and a little framing. A tool result counts by its weight. */
+/**
+ * Characters a message adds to a request: its text, its tool calls and a little framing. What a tool or the user brings in,
+ * such as a file, counts by its weight, and a picture by its tokens.
+ */
 export function messageChars(m: ChatMessage): number {
-  let n = (m.role === 'tool' ? weight(m.content) : m.content.length) + 12;
+  let n = (m.role === 'assistant' ? m.content.length : weight(m.content)) + 12;
   if (m.role === 'assistant') {
     for (const c of m.toolCalls ?? []) n += c.name.length + (typeof c.args === 'string' ? c.args.length : (JSON.stringify(c.args ?? {}) ?? '').length) + 24;
   }
   if (m.role === 'tool') n += m.name.length + 24;
+  if (m.role === 'user') for (const p of m.pictures ?? []) n += p.tokens * CHARS_PER_TOKEN;
   return n;
 }
 

@@ -18,7 +18,8 @@ import { MAX_LINKS_PER_CHAT, pageAddress, readLink } from '../link/read';
 import { pageFind, pageOverview, pagePart, pageSection, pageTitle, partCount } from '../page/page';
 import type { LoadedPage } from '../page/page';
 import { canonical, displayPath, expandFolder, Focus, IS_WINDOWS, isInside, pathProblem, samePath } from '../context/paths';
-import { isAllBrains, isEverything, listed, Place } from '../context/place';
+import { kindOf } from '../context/kinds';
+import { isAllAttached, isAllBrains, isEverything, listed, Place } from '../context/place';
 import { charsThatFit, weight } from '../context/tokens';
 import { isBinaryBuffer, renderTree, walk, WalkResult } from '../context/tree';
 import { CheckpointStore, readIfExists } from '../edits/checkpoints';
@@ -31,7 +32,7 @@ import { runCommand, RunResult, systemVariables } from '../exec/run';
 import { classifyHost, createGuardedFetch, isAllowlisted } from '../net/guard';
 import { isSensitiveFile, MASK, maskKeyBlocks, maskSecrets, maskSecretsKeepingLines } from '../secrets/filter';
 import { bodyForModel, escapeTags, loadSkill, MAX_FILE, parseSkill, SkillMeta } from '../skills/skills';
-import type { Approval, ToolItem } from '../ui/protocol';
+import { type Approval, MAX_FILE_BYTES, type ToolItem } from '../ui/protocol';
 import { matchLines, SlowPatternError, WorkerMatcher } from './lineMatch';
 
 /** What only VS Code can do. Tests run without it. */
@@ -105,6 +106,8 @@ export interface ToolEnv {
   addToFocus(path: string): Promise<Pick<ToolEnv, 'place' | 'focus'>>;
   /** keeps both versions of a change for the diff editor */
   rememberDiff(file: string, before: string, after: string): void;
+  /** shows the model a picture with its next request, or says why that can't be */
+  openPicture?(file: string, name: string): Promise<ToolOutcome>;
 }
 
 export interface ToolOutcome {
@@ -132,7 +135,6 @@ const MAX_READ_LINES = 400;
 /** read_file cuts a longer line, such as a minified bundle's, after masking */
 const MAX_LINE_CHARS = 2000;
 /** a larger file is not read */
-export const MAX_FILE_BYTES = 20 * 1024 * 1024;
 const MAX_SEARCH_FILE_BYTES = 1024 * 1024;
 const MAX_HITS = 50;
 /** a search stops after this many hits, folder entries or milliseconds, and says so */
@@ -225,18 +227,36 @@ function missing({ abs, rel }: Resolved, { place }: ToolEnv, hint = ''): ToolOut
   return fail(`${rel} doesn't exist${place.projects.length > 0 ? where : ''}.${hint}`, 'not found');
 }
 
-/** For a path that should lead into a brain, and doesn't. */
-function aboutBrains(raw: string, { brains }: ToolEnv): string | undefined {
+/** For a path that should lead to an attached file or into a brain, and doesn't. */
+function aboutOthers(raw: string, { brains, place }: ToolEnv): string | undefined {
+  if (place.attached.length > 0 && /^(?:\.{0,2}[\\/]+)*attached[\\/]/i.test(raw)) return `${raw} doesn't exist. list_files with the path "attached" shows the files the user attached.`;
   if (!brains?.brains.length || !/^(?:\.{0,2}[\\/]+)*brains[\\/]/i.test(raw)) return undefined;
   return `${raw} doesn't exist. The brains are ${listed(brains.brains.map((b) => `brains/${b.name}`))}. brains/<name>/wiki/index.md has one line for each page.`;
 }
 
-/** The folders of all brains, for the path "brains", unless the project has a folder of that name. Without a project, no path means them too. */
-async function brainFolders(raw: string | undefined, env: ToolEnv): Promise<Resolved[]> {
+/**
+ * The folders behind a path that stands for several: all brains for "brains", and all attached files for "attached", unless
+ * the project has a folder of that name. Without a project, no path means the brains too.
+ */
+async function severalFolders(raw: string | undefined, env: ToolEnv): Promise<Resolved[]> {
   const { place, brains } = env;
+  if (isAllAttached(raw)) {
+    const meant = place.resolve(raw as string);
+    if (!('abs' in meant) || !place.attached.some((dir) => samePath(dir, meant.abs))) return [];
+    const there = await Promise.all(place.attached.map(statOrUndefined));
+    return place.attached.filter((_, i) => there[i]).map((abs) => ({ abs, rel: 'attached', label: 'attached' }));
+  }
   const own = isAllBrains(raw) ? place.resolve(raw as string) : undefined;
   const all = own ? !('abs' in own && (await statOrUndefined(own.abs))) : isEverything(raw) && place.folders.length === 0 && !env.scratch;
   return all ? (brains?.brains ?? []).map((b) => at(b.dir, place)) : [];
+}
+
+/** A file the user attached: AutomCode's own copy of it, so reading it needs no question. Not what a link in there leads to. */
+async function isAttached(abs: string, { place }: ToolEnv): Promise<boolean> {
+  const inside = place.attached.filter((dir) => isInside(abs, dir));
+  if (inside.length === 0) return false;
+  const real = await canonical(abs);
+  return (await Promise.all(inside.map(canonical))).some((dir) => isInside(real, dir));
 }
 
 /** The pages in a folder of a brain. In the focus it is listed and searched like any other folder. */
@@ -245,8 +265,8 @@ const brainPages = async (abs: string, env: ToolEnv): Promise<{ rel: string; fil
 
 /**
  * Checks a path from the model. What isn't there is an error at once, unless the call creates it, so nobody
- * is asked about it. What is outside the focus asks first, except to read a brain. A denied folder stays denied
- * until the user's next message.
+ * is asked about it. What is outside the focus asks first, except to read a brain or an attached file. A denied
+ * folder stays denied until the user's next message.
  */
 async function resolvePath(raw: string, env: ToolEnv, use: 'read' | 'change' | 'create', hint?: string): Promise<Resolved | ToolOutcome> {
   const { place } = env;
@@ -255,7 +275,7 @@ async function resolvePath(raw: string, env: ToolEnv, use: 'read' | 'change' | '
   const meant = place.resolve(raw, use === 'create');
   const scratch = use === 'read' ? await inScratch(raw, 'abs' in meant ? meant.abs : undefined, env) : undefined;
   if (scratch) return scratch;
-  if ('problem' in meant) return fail(aboutBrains(raw, env) ?? meant.problem, 'not found');
+  if ('problem' in meant) return fail(aboutOthers(raw, env) ?? meant.problem, 'not found');
   let { abs } = meant;
   let st = await statOrUndefined(abs);
   const page = !st && use === 'read' ? env.brains?.named(abs) : undefined;
@@ -266,12 +286,12 @@ async function resolvePath(raw: string, env: ToolEnv, use: 'read' | 'change' | '
   }
   const r = at(abs, place);
   if (!st && use !== 'create') {
-    const about = aboutBrains(raw, env);
+    const about = aboutOthers(raw, env);
     return about ? fail(about, 'not found') : missing(r, env, hint);
   }
   if (await env.focus.contains(abs)) return r;
   const isFolder = st?.isDirectory() === true;
-  if (use === 'read' && (await env.brains?.isOpen(abs, isFolder))) return r;
+  if (use === 'read' && ((await isAttached(abs, env)) || (await env.brains?.isOpen(abs, isFolder)))) return r;
 
   const { add, deny } = place.beyond(abs, isFolder);
   const denied = env.denied.find((d) => isInside(abs, d));
@@ -365,11 +385,11 @@ async function readFileTool(args: ToolArgs['read_file'], env: ToolEnv): Promise<
     if (d.choice === 'stop') return stopped();
     if (d.choice !== 'send') return { content: `The user chose not to share ${r.rel}, because it may contain secrets.`, state: 'rejected', meta: 'not shared' };
   }
-  const buf = await readFile(r.abs);
-  if (isBinaryBuffer(buf)) return { content: `${r.rel} is a binary file; it can't be shown as text.`, state: 'done', meta: 'binary' };
-  const whole = toLf(buf.toString('utf8')).replace(/^\uFEFF/, '');
-  const text = await seenOf(r, whole, env);
+  const kind = kindOf(await readFile(r.abs), r.abs);
+  const text = await seenOf(r, kind.sort === 'text' ? toLf(kind.text) : '', env);
   if (typeof text !== 'string') return text;
+  if (kind.sort === 'picture' && env.openPicture) return env.openPicture(r.abs, r.rel);
+  if (kind.sort !== 'text') return { content: `${r.rel} can't be shown as text (${kind.label}).`, state: 'done', meta: kind.label };
   // private keys are masked in the whole file first: an excerpt can begin in the middle of one
   const lines = text === '' ? [] : maskKeyBlocks(text).split('\n');
   if (text.endsWith('\n')) lines.pop();
@@ -403,7 +423,7 @@ async function readFileTool(args: ToolArgs['read_file'], env: ToolEnv): Promise<
 async function listFilesTool(args: ToolArgs['list_files'], env: ToolEnv): Promise<ToolOutcome> {
   // without a folder, all the chat works in, so a model that only looks around needs no card
   let folders = isEverything(args.path) ? env.place.folders.map((f) => at(f, env.place)) : [];
-  if (folders.length === 0) folders = await brainFolders(args.path, env);
+  if (folders.length === 0) folders = await severalFolders(args.path, env);
   if (folders.length === 0) {
     const r = await resolvePath(args.path ?? '.', env, 'read');
     if (isOutcome(r)) return r;
@@ -457,7 +477,7 @@ async function searchCodeTool(args: ToolArgs['search_code'], env: ToolEnv): Prom
   let roots = everywhere ? [...env.focus.roots] : [];
   // with no folder open and nothing pinned, there is only what the scripts of this chat printed
   if (everywhere && roots.length === 0 && env.scratch) roots = [env.scratch.dir];
-  if (roots.length === 0) roots = (await brainFolders(args.path, env)).map((b) => b.abs);
+  if (roots.length === 0) roots = (await severalFolders(args.path, env)).map((b) => b.abs);
   if (roots.length === 0 && !everywhere) {
     const r = await resolvePath(args.path as string, env, 'read');
     if (isOutcome(r)) return r;
@@ -474,7 +494,8 @@ async function searchCodeTool(args: ToolArgs['search_code'], env: ToolEnv): Prom
   const deadline = Date.now() + SEARCH_TIMEOUT_MS;
   // a pattern from the model runs in a worker, so one that backtracks forever can't hang VS Code
   const worker = args.regex ? new WorkerMatcher(re) : undefined;
-  const searchFile = async (abs: string, sensitive = isSensitiveFile(abs)): Promise<void> => {
+  /** `named`: the model wants this file and no other, so it is searched as far as read_file reads, and the answer says why it can't be */
+  const searchFile = async (abs: string, sensitive = isSensitiveFile(abs), named = false): Promise<void> => {
     // pins can overlap: a folder, and a file in it
     const key = IS_WINDOWS ? abs.toLowerCase() : abs;
     if (searched.has(key)) return;
@@ -485,13 +506,17 @@ async function searchCodeTool(args: ToolArgs['search_code'], env: ToolEnv): Prom
     }
     const st = await statOrUndefined(abs);
     if (!st || !st.isFile()) return;
-    if (st.size > MAX_SEARCH_FILE_BYTES) {
+    if (st.size > (named ? MAX_FILE_BYTES : MAX_SEARCH_FILE_BYTES)) {
       if (!(await startsBinary(abs).catch(() => true))) skippedLarge++;
       return;
     }
     const buf = await readFile(abs).catch(() => undefined);
-    if (!buf || isBinaryBuffer(buf)) return;
-    const original = toLf(buf.toString('utf8'));
+    const kind = buf && kindOf(buf, abs);
+    if (kind?.sort !== 'text') {
+      if (named && kind) incomplete = `${env.place.show(abs)} can't be searched as text (${kind.label}).`;
+      return;
+    }
+    const original = toLf(kind.text);
     // The search runs on the masked text: a query can't learn a secret from which lines match, and
     // the line numbers still point at the right lines.
     const text = maskSecretsKeepingLines(original);
@@ -520,7 +545,7 @@ async function searchCodeTool(args: ToolArgs['search_code'], env: ToolEnv): Prom
       if (!st) continue;
       if (st.isFile()) {
         // a path the model named: by its real name too (an 8.3 short name or a link)
-        await searchFile(root, await mayHoldSecrets(root));
+        await searchFile(root, await mayHoldSecrets(root), true);
         continue;
       }
       let files = (await brainPages(root, env))?.map((p) => p.file);

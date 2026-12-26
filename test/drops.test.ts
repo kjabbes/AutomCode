@@ -5,7 +5,8 @@ import path from 'node:path';
 import { after, test } from 'node:test';
 import { pinLabel } from '../src/context/paths';
 import { isResourceDrag, MAX_DROPPED, parseUriList, readDrop } from '../src/shared/dropData';
-import { asDroppedItems, byWorkspace, localPaths } from '../src/ui/drops';
+import { asDroppedItems, asFiles, asPicture, byWorkspace, localPaths } from '../src/ui/drops';
+import { MAX_FILE_BYTES } from '../src/ui/protocol';
 
 const temps: string[] = [];
 after(() => Promise.all(temps.map((d) => rm(d, { recursive: true, force: true }))));
@@ -131,6 +132,26 @@ test("the webview's drop message is checked before anything reads it", () => {
 });
 
 // ---------- the Focus view's labels ----------
+
+test("the files and pictures in the webview's messages are checked before anything reads them", () => {
+  const data = new Uint8Array([1, 2, 3]);
+  // VS Code hands over typed arrays. A view into a larger buffer brings only its part
+  const part = new Uint8Array(new Uint8Array([0, 0, 1, 2, 3, 0]).buffer, 2, 3);
+  for (const bytes of [data, part, data.buffer]) assert.deepEqual(asFiles([{ name: 'a.txt', size: 99, data: bytes }]), [{ name: 'a.txt', size: 3, data: Buffer.from([1, 2, 3]) }]);
+  assert.deepEqual(asFiles([{ name: 'big.iso', size: 5e9 }, { name: 'odd', size: 'x', data: [1, 2] }, { name: 7 }, null, 'x']), [
+    { name: 'big.iso', size: 5e9, data: undefined },
+    { name: 'odd', size: 0, data: undefined },
+  ]);
+  const large = { name: 'large', size: 1, data: new Uint8Array(MAX_FILE_BYTES + 1) };
+  assert.deepEqual(asFiles([large]), [{ name: 'large', size: MAX_FILE_BYTES + 1, data: undefined }]);
+  for (const bad of [undefined, null, 'x', {}, { length: 2 }]) assert.deepEqual(asFiles(bad), []);
+  assert.equal(asFiles(Array.from({ length: 500 }, () => ({ name: 'a', size: 1 }))).length, MAX_DROPPED);
+
+  const picture = { mime: 'image/jpeg', data, width: 800, height: 450 };
+  assert.deepEqual(asPicture(picture), { mime: 'image/jpeg', data: 'AQID', tokens: 460 });
+  for (const bad of [{ mime: 'image/svg+xml' }, { data: 'AQID' }, { data: new Uint8Array() }, { width: 0 }, { height: 1.5 }, { width: '800' }]) assert.equal(asPicture({ ...picture, ...bad }), undefined, JSON.stringify(bad));
+  for (const bad of [undefined, null, 'x', []]) assert.equal(asPicture(bad), undefined);
+});
 
 test('Focus view labels: relative paths, folder names for workspace folders, full paths outside', () => {
   const app = path.resolve('/work/app');

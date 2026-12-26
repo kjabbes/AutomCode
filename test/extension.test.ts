@@ -13,8 +13,9 @@ import { cacheFolder, homeFolder, problemsFile, projectFolder, skillsFolder } fr
 import { chatsDir } from '../src/transcript/location';
 import { clock, day } from '../src/transcript/slug';
 import type { HostToView } from '../src/ui/protocol';
-import { config, ConfigurationTarget, events, ExtensionMode, quickPicks, registered, reset, ui, Uri, webviews, webviewView, window, workspace } from './fake/vscode';
+import { config, ConfigurationTarget, events, ExtensionMode, quickPicks, registered, reset, trees, ui, Uri, webviews, webviewView, window, workspace } from './fake/vscode';
 import { asShare, beforeFiles, blockServers, failure, NO_SHARE } from './network-share';
+import { pngOf } from './pictures';
 
 // The extension as VS Code starts it: its commands, its views and what a change in VS Code sets off.
 
@@ -142,7 +143,7 @@ test('the clock lists the earlier chats with their mode and time; a click opens 
   );
   list.press('two');
   await until(() => list.items.length === 2);
-  assert.deepEqual(ui.ran.at(-1)?.slice(2), [{ useTrash: true }]);
+  assert.deepEqual(ui.ran.at(-1)?.slice(2), [{ recursive: true, useTrash: true }]);
   assert.equal((await readdir(path.join(projectFolder(homeFolder(), root), 'transcripts'))).length, 3, 'its transcript stays');
   const focused = (): boolean => ui.ran.some(([what]) => what === 'automcode.chatSecondary.focus');
   assert.equal(focused(), false);
@@ -164,6 +165,93 @@ test('the clock lists the earlier chats with their mode and time; a click opens 
   quickPicks[2].press('three');
   await again;
   assert.deepEqual([quickPicks[2].items, quickPicks[2].shown], [[], false]);
+});
+
+/** The rows of the Focus view as VS Code shows them: label, description and what its menus go by. */
+function focusRows() {
+  const tree = trees.get('automcode.focus');
+  if (!tree) throw new Error('there is no Focus view');
+  const rows = tree.treeDataProvider;
+  const all = rows.getChildren().flatMap((row) => [row, ...rows.getChildren(row)]);
+  return { all, shown: all.map((row) => rows.getTreeItem(row)).map((i) => [i.label, i.description, i.contextValue]) };
+}
+
+test('files for the next message: picked, pasted or dropped, they stand in the field and in the Focus view, and are kept once they are sent', async () => {
+  const root = await folder({ 'docs/plan.pdf': '%PDF-1.7\n\0' });
+  const elsewhere = await folder({ 'log.txt': 'Disk full\n' });
+  const { page, posted, last, run } = await start(root);
+  const labels = (): string[] | undefined => last('attachments')?.files.map((f) => f.label);
+  assert.deepEqual(focusRows().shown, [['Whole workspace', 'drop a folder or a file here', undefined]]);
+
+  // the button in the field, and the dialog closed without a file
+  page.receive({ type: 'pickAttachments' });
+  ui.open = () => [Uri.file(path.join(elsewhere, 'log.txt'))];
+  await run('automcode.attachFiles');
+  assert.deepEqual(labels(), ['log.txt']);
+  assert.deepEqual(focusRows().shown.map(([label]) => label), ['Whole workspace', 'Attached files', 'log.txt'], 'without a pin, the hint stays');
+  assert.ok(ui.ran.some(([command]) => String(command).endsWith('.focus')), 'the chat comes into view');
+
+  // pasted: the page made this message, and VS Code hands typed arrays over as they are
+  const png = pngOf(300, 200);
+  page.receive({ type: 'attach', files: [{ name: 'image.png', size: png.length, data: new Uint8Array(png) }], pasted: true });
+  const ask = last('convert');
+  assert.ok(ask && ask.data.constructor === Uint8Array && ask.limits.maxSide === 112, 'no Buffer: it would arrive as a list of numbers');
+  assert.deepEqual(Buffer.from(ask.data), png);
+  page.receive({ type: 'converted', id: 'another', picture: { mime: 'image/png', data: new Uint8Array(pngOf(1, 1)), width: 1, height: 1 } });
+  page.receive({ type: 'converted', id: ask.id, picture: { mime: 'image/png', data: new Uint8Array(pngOf(12, 8)), width: 12, height: 8 } });
+  await until(() => last('attachments')?.files[1]?.thumb === pngOf(12, 8).toString('base64'));
+
+  // dropped from the Explorer: a folder is pinned, a PDF goes with the message
+  page.receive({ type: 'drop', uris: [String(Uri.file(path.join(root, 'docs', 'plan.pdf'))), String(Uri.file(path.join(root, 'docs')))].map((u) => u.replace('file:', 'file://')), paths: [] });
+  await until(() => labels()?.length === 3);
+  assert.deepEqual([focusRows().shown[0][0], focusRows().shown[0][2]], ['docs/', 'automcode.pin']);
+  assert.deepEqual(focusRows().shown.slice(1), [
+    ['Attached files', undefined, undefined],
+    ...['log.txt', 'picture-1.png', 'plan.pdf'].map((label) => [label, 'goes with your next message', 'automcode.waiting']),
+  ]);
+  // one is taken out in the field, one in the Focus view
+  page.receive({ type: 'detach', id: last('attachments')?.files[1].id });
+  await run('automcode.removeAttached', focusRows().all[3]);
+  assert.deepEqual(labels(), ['log.txt']);
+
+  page.receive({ type: 'send', text: 'What is wrong?', mode: 'ask' });
+  await until(() => posted.some((m) => m.type === 'busy' && !m.busy));
+  assert.deepEqual(labels(), []);
+  const day0 = new Date().toISOString().slice(0, 10);
+  assert.deepEqual(focusRows().shown.slice(1), [['Attached files', undefined, undefined], ['log.txt', `text file, 1 line · ${day0}`, 'automcode.attached']]);
+  const kept = path.join(projectFolder(homeFolder(), root), 'attached', 'log.txt');
+
+  // a click on it in the chat opens it, and nothing that the chat doesn't show
+  ui.ran.length = 0;
+  page.receive({ type: 'openFile', path: kept });
+  await until(() => ui.ran.length > 0);
+  assert.deepEqual(ui.ran, [['showTextDocument', kept]]);
+  page.receive({ type: 'openFile', path: path.join(elsewhere, 'log.txt') });
+
+  // from the Focus view into the next message, then to the recycle bin
+  await run('automcode.attachAgain', focusRows().all[2], [focusRows().all[0], focusRows().all[2]]);
+  assert.deepEqual(labels(), ['log.txt']);
+  assert.equal(ui.ran.filter(([command]) => command === 'showTextDocument').length, 1, 'the original outside is still closed');
+  ui.ran.length = 0;
+  await run('automcode.removeAttached', focusRows().all.at(-1));
+  assert.deepEqual(ui.ran.filter(([command]) => command !== 'setContext'), [['delete', kept, { recursive: true, useTrash: true }]]);
+  assert.deepEqual([labels(), focusRows().shown.length], [[], 1]);
+});
+
+test('a drop on the Focus view, Add to Chat and the file picker: what has text is pinned, a picture goes with the next message', async () => {
+  const root = await folder({ 'src/a.ts': 'x\n', 'b.md': 'b\n' });
+  for (const name of ['dropped.png', 'added.png', 'picked.png']) await writeFile(path.join(root, name), pngOf(20, 20));
+  const { last, run } = await start(root);
+  const uris = ['src', 'dropped.png'].map((f) => String(Uri.file(path.join(root, f))).replace('file:', 'file://'));
+  await trees.get('automcode.focusSecondary')?.dragAndDropController.handleDrop(undefined, { get: () => ({ asString: async () => uris.join('\r\n') }) }, { isCancellationRequested: false });
+  await run('automcode.addToChat', Uri.file(path.join(root, 'b.md')), ['b.md', 'added.png'].map((f) => Uri.file(path.join(root, f))));
+  const picked = run('automcode.pickFiles');
+  await until(() => !quickPicks[0].busy);
+  quickPicks[0].accept('picked.png');
+  await picked;
+  assert.deepEqual([last('pins')?.pins.map((p) => p.label), last('attachments')?.files.map((f) => f.label)], [['src/', 'b.md'], ['dropped.png', 'added.png', 'picked.png']]);
+  await run('automcode.unpin', focusRows().all[0]);
+  assert.deepEqual(last('pins')?.pins.map((p) => p.label), ['b.md']);
 });
 
 test('a chat that is gone by the time it is picked or deleted says so, and the open chat stays', async () => {

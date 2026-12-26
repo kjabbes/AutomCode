@@ -5,7 +5,8 @@
 //   node scripts/mock-llm.mjs [--port 11434] [--models a:7b,b:3b] [--apis openai,anthropic]
 //                             [--prefix /api] [--key secret] [--no-model-list]
 //
-//   --models         offer these models instead of the default ones (a name with "notools" has no tool support)
+//   --models         offer these models instead of the default ones (a name with "notools" has no tool support,
+//                    one with "vision" sees pictures, and the server refuses pictures for all others)
 //   --apis           serve only these APIs (ollama, openai, anthropic)
 //   --prefix         serve the OpenAI and Anthropic routes under this path instead of /v1
 //   --key            answer 401 unless a request carries this key (Bearer or x-api-key)
@@ -39,6 +40,7 @@
 // api <link>                 read_link (the overview)     apiop <link> <operation>   read_link with operation
 // apischema <link> <name>    read_link with schema
 // The model mock-notools:1b has no tool support: the server refuses requests that carry tools.
+// mock-vision:4b sees pictures: it says how many came with the request, and their size.
 //
 // AutomCode's summary and handoff requests (recognised by their system prompts) get a fixed mock
 // summary or paragraph. When /remember compares notes, "not npm" in the new note reverses an old one
@@ -52,6 +54,7 @@ export const MOCK_MODELS = [
   { name: 'mock-coder:7b', model: 'mock-coder:7b', size: 4_700_000_000, details: { parameter_size: '7B', quantization_level: 'Q4_K_M' } },
   { name: 'mock-small:3b', model: 'mock-small:3b', size: 2_000_000_000, details: { parameter_size: '3B', quantization_level: 'Q4_K_M' } },
   { name: 'mock-notools:1b', model: 'mock-notools:1b', size: 900_000_000, details: { parameter_size: '1B', quantization_level: 'Q4_K_M' } },
+  { name: 'mock-vision:4b', model: 'mock-vision:4b', size: 2_600_000_000, details: { parameter_size: '4B', quantization_level: 'Q4_K_M' } },
   {
     name: 'gpt-oss:120b-cloud',
     model: 'gpt-oss:120b-cloud',
@@ -62,6 +65,13 @@ export const MOCK_MODELS = [
 ];
 
 const hasNoTools = (name) => /notools/.test(String(name));
+const sees = (name) => /vision/.test(String(name));
+/** What a server answers when its model can't see: Ollama, llama-server, and an Anthropic style gateway. */
+const CANT_SEE = {
+  ollama: [500, 'this model is missing data required for image input'],
+  openai: [500, 'image input is not supported - hint: if this is unexpected, you may need to provide the mmproj'],
+  anthropic: [400, 'This model does not support image input.'],
+};
 
 /** Model entries for names given with the models option. */
 function customModels(names) {
@@ -210,11 +220,31 @@ function compareNotes(user) {
   return { kind: 'notes', scene, text: fresh.includes('unclear') ? 'That depends on the project.' : lines.join('\n') || 'NONE' };
 }
 
+/** The pictures of a message, as base64, in the form of any of the three APIs. */
+const picturesOf = (m) => [
+  ...(Array.isArray(m?.images) ? m.images : []),
+  ...(Array.isArray(m?.content) ? m.content : []).flatMap((b) => (b?.type === 'image_url' ? [b.image_url.url.replace(/^data:image\/\w+;base64,/, '')] : b?.type === 'image' ? [b.source.data] : [])),
+];
+
+/** What a model that sees says about the pictures: "I see 1 picture: 800×450." A PNG has its size in the first bytes. */
+function seen(pictures) {
+  if (pictures.length === 0) return '';
+  const size = (base64) => {
+    const head = Buffer.from(base64.slice(0, 64), 'base64');
+    return head.toString('latin1', 1, 4) === 'PNG' ? `${head.readUInt32BE(16)}×${head.readUInt32BE(20)}` : 'JPEG';
+  };
+  return `I see ${pictures.length} picture${pictures.length === 1 ? '' : 's'}: ${pictures.map(size).join(', ')}.\n\n`;
+}
+
+/** JSON without the pictures: a server counts tokens for them, not characters. */
+const withoutPictures = (v) => JSON.stringify(v ?? '', (key, value) => (key === 'images' || key === 'image_url' || key === 'source' ? undefined : value)) ?? '';
+const PICTURE_TOKENS = 300;
+
 /** Roughly what a server counts as prompt tokens: characters / 4, times `ratio` for another tokenizer. */
 function promptTokens(system, messages, tools, ratio) {
-  const text = (v) => (typeof v === 'string' ? v : (JSON.stringify(v ?? '') ?? ''));
+  const text = (v) => (typeof v === 'string' ? v : withoutPictures(v));
   let chars = text(system).length + (Array.isArray(tools) && tools.length ? JSON.stringify(tools).length : 0);
-  for (const m of messages ?? []) chars += text(m.content).length + 12;
+  for (const m of messages ?? []) chars += text(m.content).length + 12 + picturesOf(m).length * PICTURE_TOKENS * 4;
   return Math.max(1, Math.ceil((chars / 4) * ratio));
 }
 
@@ -236,6 +266,7 @@ function tokens(text) {
 const VERBS = ['read', 'edit', 'create', 'delete', 'run', 'runin', 'list', 'search', 'regex', 'searchfile', 'ask', 'outside', 'secret', 'badjson', 'cut', 'loop', 'announce', 'sneaky', 'api', 'apiop', 'apischema', 'page', 'pagepart', 'pagesection', 'pagefind', 'script', 'system', 'block', 'skill', 'next'];
 const DIRECTIVE = new RegExp(`^(${VERBS.join('|')})\\b[ \\t]*(.*)$`, 'i');
 const NUDGE = 'Go ahead: use the tools to do it now.';
+const OPENED = 'This is what you opened with read_file. Go on with my request.';
 const TEXT_TOOL_MARKER = '```tool';
 const RESULT_HEADER = /\[Result of [\w.-]+\]\n/;
 
@@ -258,8 +289,8 @@ function parseScript(text) {
 const blockText = (content) =>
   typeof content === 'string' ? content : Array.isArray(content) ? content.map((b) => (typeof b === 'string' ? b : (b?.text ?? ''))).join('') : '';
 
-/** What the user typed, without the commands that Diag puts in front of it. */
-const typed = (text) => text.replace(/^\[Commands that work on this PC[\s\S]*?\]\n\n/, '');
+/** What the user typed, without the attached files and the commands that Diag puts in front of it. */
+const typed = (text) => text.replace(/^(?:\[The user attached [^\]]*\]\n)?(?:<attached\b[\s\S]*?<\/attached>\s*)+/, '').replace(/^\[Commands that work on this PC[\s\S]*?\]\n\n/, '');
 
 /** Every message as { role, text, results } in a form that doesn't depend on the API style. */
 function normalize(messages, style, textMode) {
@@ -276,7 +307,7 @@ function normalize(messages, style, textMode) {
           .join('\n');
         return { role: 'user', text: typed(text), results };
       }
-      const content = String(m.content ?? '');
+      const content = blockText(m.content);
       if (textMode && content.startsWith('[Result of ')) {
         return { role: 'user', text: '', results: content.split(RESULT_HEADER).slice(1).map((r) => r.replace(/\n\n$/, '')) };
       }
@@ -289,7 +320,7 @@ function turnView(messages, style, textMode) {
   const conv = normalize(messages, style, textMode);
   let start = -1;
   for (let i = conv.length - 1; i >= 0; i--) {
-    if (conv[i].role === 'user' && conv[i].text.trim() && conv[i].text.trim() !== NUDGE) {
+    if (conv[i].role === 'user' && conv[i].text.trim() && ![NUDGE, OPENED].includes(conv[i].text.trim())) {
       start = i;
       break;
     }
@@ -616,12 +647,23 @@ export async function startMockServer({
       sendJson(res, 400, errorBody(style, `registry.ollama.ai/library/${body.model} does not support tools`));
       return undefined;
     }
+    const pictures = messages.flatMap(picturesOf);
+    if (pictures.length && /stringonly/.test(String(body.model))) {
+      // a strict server that takes only text as content, and doesn't say why
+      sendJson(res, 422, errorBody(style, 'body.messages.1.content: Input should be a valid string'));
+      return undefined;
+    }
+    if (pictures.length && !sees(body.model)) {
+      const [status, why] = CANT_SEE[style];
+      sendJson(res, status, errorBody(style, why));
+      return undefined;
+    }
     if (/nosystem/.test(String(body.model)) && (body.system || (Array.isArray(body.messages) && body.messages.some((m) => m.role === 'system')))) {
       sendJson(res, 400, errorBody(style, 'System role not supported'));
       return undefined;
     }
     usedModels.add(body.model);
-    const asked = Math.ceil(JSON.stringify(body).length / 4);
+    const asked = Math.ceil(withoutPictures(body).length / 4) + pictures.length * PICTURE_TOKENS;
     if ((contextFrom === 'lmstudio' || contextFrom === 'error') && contextLength && asked > contextLength) {
       // LM Studio has loaded the model now, and refuses a request longer than its context
       const why = contextFrom === 'lmstudio'
@@ -657,7 +699,8 @@ export async function startMockServer({
     const sc = scenario(lastUser, system);
     if (failFirst(res, sc.kind, style)) return undefined;
     log(`${style} ${body.model} ${sc.mode}/${sc.kind}`);
-    const text = sc.kind === 'slow' ? SLOW_TEXT : sc.kind === 'think' ? `<think>Checking what the user needs first.</think>\n\n${SAMPLES[sc.mode]}` : SAMPLES[sc.mode];
+    const sample = seen(pictures) + SAMPLES[sc.mode];
+    const text = sc.kind === 'slow' ? SLOW_TEXT : sc.kind === 'think' ? `<think>Checking what the user needs first.</think>\n\n${sample}` : sample;
     const reasoning = sc.kind === 'reason' ? 'Checking what the user needs first.' : undefined;
     return { agent: false, text, reasoning, calls: [], kind: sc.kind, delay: sc.kind === 'slow' ? slowDelayMs : tokenDelayMs };
   }
@@ -684,7 +727,7 @@ export async function startMockServer({
     if (serves('ollama') && req.method === 'POST' && path === '/api/show') {
       const body = await readBody(req);
       const name = body.model ?? body.name;
-      const capabilities = hasNoTools(name) ? ['completion'] : ['completion', 'tools'];
+      const capabilities = ['completion', ...(hasNoTools(name) ? [] : ['tools']), ...(sees(name) ? ['vision'] : [])];
       return sendJson(res, 200, { capabilities, model_info: { 'llama.context_length': 32768 } });
     }
     if ((serves('openai') || serves('anthropic')) && listModels && req.method === 'GET' && api('/models')) {
@@ -692,11 +735,13 @@ export async function startMockServer({
       return sendJson(res, 200, { object: 'list', data: [...offered].map((m) => ({ id: m.name, object: 'model', ...size })) });
     }
     if (contextFrom === 'llamacpp' && req.method === 'GET' && path === '/props') {
-      return sendJson(res, 200, { default_generation_settings: { n_ctx: contextLength, params: {} }, total_slots: 1, model_path: 'mock.gguf' });
+      const modalities = { vision: sees(offered[0]?.name), audio: false };
+      return sendJson(res, 200, { default_generation_settings: { n_ctx: contextLength, params: {} }, total_slots: 1, model_path: 'mock.gguf', modalities });
     }
     if (contextFrom === 'lmstudio' && req.method === 'GET' && path === '/api/v1/models') {
       const instances = (name) => (usedModels.has(name) ? [{ id: name, config: { context_length: contextLength } }] : []);
-      return sendJson(res, 200, { models: offered.map((m) => ({ type: 'llm', key: m.name, loaded_instances: instances(m.name), max_context_length: 131072 })) });
+      const capabilities = (name) => ({ vision: sees(name), trained_for_tool_use: !hasNoTools(name) });
+      return sendJson(res, 200, { models: offered.map((m) => ({ type: 'llm', key: m.name, loaded_instances: instances(m.name), max_context_length: 131072, capabilities: capabilities(m.name) })) });
     }
 
     if (serves('ollama') && req.method === 'POST' && path === '/api/chat') {

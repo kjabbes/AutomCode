@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readFile, rm, unlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, symlink, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
@@ -12,6 +12,7 @@ import { CheckpointStore } from '../src/edits/checkpoints';
 import { MASK } from '../src/secrets/filter';
 import { Decision, executeTool, ToolEnv } from '../src/tools/execute';
 import type { Approval } from '../src/ui/protocol';
+import { pngOf } from './pictures';
 
 // One tool call at a time, without a session or a model: what happens on disk, and what the model reads.
 
@@ -160,6 +161,67 @@ test('"Add to focus" counts for the call that asked: in Auto the edit needs no s
 
 // ---------- reading ----------
 
+test('attached files are read, listed and searched without a card; a change in them asks, also in Auto', async (t) => {
+  const root = await project({ 'src/a.ts': 'needle\n' });
+  const kept = await project({ 'chat/picture-1.png': 'x', 'demo/report.txt': 'one\nneedle\n', 'demo/.env': 'KEY=abcdef123456\n', 'elsewhere/private.txt': 'needle\n' });
+  await writeFile(path.join(kept, 'chat/picture-1.png'), pngOf(20, 10));
+  const place = new Place({ pins: [], roots: [root], attached: { pictures: path.join(kept, 'chat'), of: () => path.join(kept, 'demo') } });
+  const opened: [string, string][] = [];
+  const openPicture = async (file: string, name: string) => (opened.push([file, name]), { content: 'shown', state: 'done' as const });
+  const { env, run, asked } = await toolEnv(root, (card) => (card.type === 'sensitive' ? 'skip' : 'deny'), { place, home: kept, auto: true, openPicture });
+  const read = (file: string): ValidCall => ({ name: 'read_file', args: { path: file } });
+
+  assert.equal((await run(read('attached/report.txt'))).content, 'attached/report.txt (lines 1-2 of 2)\none\nneedle');
+  assert.equal((await run({ name: 'list_files', args: { path: 'attached' } })).content, 'attached/\n  picture-1.png\nattached/\n  .env\n  report.txt');
+  assert.equal((await run({ name: 'search_code', args: { query: 'needle', path: 'attached' } })).content, 'attached/report.txt:2: needle\n[1 file that may hold secrets was not searched.]');
+  assert.equal((await run({ name: 'search_code', args: { query: 'needle' } })).content, 'src/a.ts:1: needle', 'a search in the project leaves them out');
+  assert.equal((await run(read('attached/picture-1.png'))).content, 'shown');
+  assert.deepEqual(opened, [[path.join(kept, 'chat', 'picture-1.png'), 'attached/picture-1.png']]);
+  assert.deepEqual(asked, []);
+
+  assert.match((await run(read('attached/.env'))).content, /chose not to share attached\/\.env/);
+  assert.equal((await run(read('attached/missing.txt'))).content, 'Error: attached/missing.txt doesn\'t exist. list_files with the path "attached" shows the files the user attached.');
+  assert.deepEqual(asked.splice(0), ['sensitive']);
+  for (const call of [edit('attached/report.txt', 'one', 'two'), { name: 'delete_file', args: { path: 'attached/report.txt' } } as const]) {
+    env.denied.length = 0; // as with the next message of the user
+    await run(call);
+    assert.deepEqual(asked.splice(0), ['outside'], call.name);
+  }
+  assert.equal(await readFile(path.join(kept, 'demo/report.txt'), 'utf8'), 'one\nneedle\n');
+
+  // a folder of the project with this name comes first
+  const own = await project({ 'attached/own.txt': 'needle\n' });
+  const there = await toolEnv(own, () => 'deny', { place: new Place({ pins: [], roots: [own], attached: { pictures: path.join(kept, 'chat'), of: () => path.join(kept, 'demo') } }), home: kept });
+  assert.equal((await there.run({ name: 'list_files', args: { path: 'attached' } })).content, 'attached/\n  own.txt');
+  assert.equal((await there.run({ name: 'search_code', args: { query: 'needle', path: 'attached' } })).content, 'attached/own.txt:1: needle');
+
+  // a link in there opens nothing that the user didn't attach
+  try {
+    await symlink(path.join(kept, 'elsewhere'), path.join(kept, 'demo', 'link'), 'junction');
+  } catch {
+    return t.diagnostic('no links here');
+  }
+  env.denied.length = 0;
+  await run(read('attached/link/private.txt'));
+  assert.deepEqual(asked, ['outside']);
+});
+
+test('a picture, and a file that holds no text, say what they are', async () => {
+  const root = await project({ 'a.pdf': '%PDF-1.7\n\0\0', 'b.dat': '\0\0\x01\x02\0', 'ansi.txt': '' });
+  await writeFile(path.join(root, 'shot.png'), pngOf(20, 10));
+  await writeFile(path.join(root, 'ansi.txt'), Buffer.from('Gr\xfc\xdfe\r\n', 'latin1'));
+  const { run } = await toolEnv(root, () => 'stop');
+  const read = async (file: string): Promise<string> => (await run({ name: 'read_file', args: { path: file } })).content;
+  assert.equal(await read('a.pdf'), "a.pdf can't be shown as text (PDF document).");
+  assert.equal(await read('b.dat'), "b.dat can't be shown as text (DAT file).");
+  // where nothing shows a picture to a model
+  assert.equal(await read('shot.png'), "shot.png can't be shown as text (PNG picture).");
+  assert.equal(await read('ansi.txt'), 'ansi.txt (lines 1-1 of 1)\nGrüße');
+  assert.equal((await run({ name: 'search_code', args: { query: 'grüße' } })).content, 'ansi.txt:1: Grüße');
+  // a change would save the whole file in another encoding
+  assert.match((await run(edit('ansi.txt', 'Grüße', 'Hallo'))).content, /UTF-8/);
+});
+
 test('a private key inside an ordinary file stays masked when the excerpt begins in the middle of it', async () => {
   const body = Array.from({ length: 20 }, (_, i) => `c2VjcmV0LWtleS1ib2R5LWxpbmUt${String(i).padStart(2, '0')}`);
   const root = await project({ 'config.yaml': ['name: demo', 'tls: |', '  -----BEGIN PRIVATE KEY-----', ...body.map((l) => `  ${l}`), '  -----END PRIVATE KEY-----', 'port: 443', ''].join('\n') });
@@ -181,15 +243,19 @@ test('a search says what it left out', async () => {
     'big.txt': `needle\n${'x'.repeat(1024 * 1024)}\n`,
     'big.bin': `needle\n\0${'x'.repeat(1024 * 1024)}\n`,
     'z/late.txt': 'needle\n',
+    'z/big.txt': `needle\n${'x'.repeat(1024 * 1024)}\n`,
   });
   const { run } = await toolEnv(root, () => 'stop');
   const r = await run({ name: 'search_code', args: { query: 'needle' } });
   assert.match(r.content, /\[50 of over 1000 hits shown\. The search stopped there: narrow the query or the path\.\]/);
   assert.equal(r.meta, 'over 1000 hits');
+  const folder = await run({ name: 'search_code', args: { query: 'needle', path: 'z' } });
+  assert.equal(folder.content, 'z/late.txt:1: needle\n[1 file over 1 MB was not searched.]');
+  // a file that the model names is searched as far as it can be read
   const big = await run({ name: 'search_code', args: { query: 'needle', path: 'big.txt' } });
-  assert.equal(big.content, 'No matches for "needle".\n[1 file over 1 MB was not searched.]');
+  assert.deepEqual([big.content, big.meta], ['big.txt:1: needle', '1 hit']);
   const binary = await run({ name: 'search_code', args: { query: 'needle', path: 'big.bin' } });
-  assert.equal(binary.content, 'No matches for "needle".', 'a large image or archive is not text anyway');
+  assert.deepEqual([binary.content, binary.meta], ['No matches for "needle".\n[big.bin can\'t be searched as text (BIN file).]', 'no matches · incomplete']);
 });
 
 test('the live view of a running command masks a secret before it cuts the output', async () => {

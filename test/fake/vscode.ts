@@ -248,7 +248,18 @@ export function webviewView(viewType: string) {
 /** the chat views' providers, by view id */
 export const webviews = new Map<string, { resolveWebviewView(view: unknown): void }>();
 
-const treeView = () => ({ visible: false, selection: [], message: undefined, onDidChangeVisibility: new EventEmitter<void>().event, dispose: () => undefined });
+interface TreeOptions {
+  treeDataProvider: { getChildren(row?: unknown): unknown[]; getTreeItem(row: unknown): TreeItem & Record<string, unknown> };
+  dragAndDropController: { handleDrop(target: unknown, data: unknown, token: unknown): Promise<void> };
+}
+/** The list views by id: what the extension gave VS Code to fill them, and the view that it got. */
+export const trees = new Map<string, TreeOptions & { view: { visible: boolean; selection: unknown[] } }>();
+
+const treeView = (id: string, options: TreeOptions) => {
+  const view = { visible: false, selection: [] as unknown[], onDidChangeVisibility: new EventEmitter<void>().event, dispose: () => void trees.delete(id) };
+  trees.set(id, { ...options, view });
+  return view;
+};
 
 export const window = {
   activeTextEditor: undefined as { document: { uri: Uri } } | undefined,
@@ -290,8 +301,8 @@ export const workspace = {
   onDidGrantWorkspaceTrust: events.trusted.event,
   fs: {
     stat: async (uri: Uri) => ({ type: (await stat(uri.fsPath)).isDirectory() ? FileType.Directory : FileType.File }),
-    delete: async (uri: Uri, options: { useTrash?: boolean } = {}) => {
-      await rm(uri.fsPath);
+    delete: async (uri: Uri, options: { useTrash?: boolean; recursive?: boolean } = {}) => {
+      await rm(uri.fsPath, { recursive: options.recursive });
       ui.ran.push(['delete', uri.fsPath, options]);
     },
   },

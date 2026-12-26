@@ -223,7 +223,7 @@ test('Diag gets its own model, and the status names it for Diag only', async () 
     'Summaries | the model of the latest request',
   ]);
   assert.deepEqual(shown[1].items, [
-    `home · ${new URL(mock.url).host}`, 'mock-coder:7b | default', 'mock-small:3b | 3B · Q4_K_M', 'mock-notools:1b | 1B · Q4_K_M',
+    `home · ${new URL(mock.url).host}`, 'mock-coder:7b | default', 'mock-small:3b | 3B · Q4_K_M', 'mock-notools:1b | 1B · Q4_K_M', 'mock-vision:4b | 4B · Q4_K_M',
     `gpu · ${new URL(gpu.url).host}`, 'big:70b | ?B · Q4_K_M', 'mock-small:3b | ?B · Q4_K_M',
     'Use the default | mock-coder:7b on home',
   ]);
@@ -294,13 +294,13 @@ test('a hidden model leaves the pickers and is never chosen by itself; Show agai
   await manageLlms(d);
   assert.deepEqual(shown[0].items, [
     `local · ${new URL(mock.url).host}`,
-    '$(eye-closed) Hide mock-coder:7b | default', '$(eye-closed) Hide mock-small:3b | 3B · Q4_K_M', '$(eye-closed) Hide mock-notools:1b | 1B · Q4_K_M', '$(eye-closed) Hide gpt-oss:120b-cloud | 116.8B',
+    '$(eye-closed) Hide mock-coder:7b | default', '$(eye-closed) Hide mock-small:3b | 3B · Q4_K_M', '$(eye-closed) Hide mock-notools:1b | 1B · Q4_K_M', '$(eye-closed) Hide mock-vision:4b | 4B · Q4_K_M', '$(eye-closed) Hide gpt-oss:120b-cloud | 116.8B',
     '$(trash) Remove the server local…',
   ]);
   assert.match(shown[0].text, /AutomCode never deletes a model on the server/);
   // the default uses it, so it is named first
   assert.equal(shown[1].text, 'AutomCode: Hide mock-coder:7b | Default uses mock-coder:7b. Choose the model to use instead');
-  assert.deepEqual(shown[1].items, ['mock-small:3b | 3B · Q4_K_M', 'mock-notools:1b | 1B · Q4_K_M', "Let AutomCode choose | the first server's model: mock-small:3b on local"]);
+  assert.deepEqual(shown[1].items, ['mock-small:3b | 3B · Q4_K_M', 'mock-notools:1b | 1B · Q4_K_M', 'mock-vision:4b | 4B · Q4_K_M', "Let AutomCode choose | the first server's model: mock-small:3b on local"]);
   // the list comes back after each one
   assert.deepEqual(shown[2].items.slice(1, 3), ['$(eye) Show again: mock-coder:7b | hidden', '$(eye-closed) Hide mock-small:3b | default']);
   assert.deepEqual(config.user['automcode.hiddenModels'], ['mock-coder:7b', 'gpt-oss:120b-cloud']);
@@ -308,7 +308,7 @@ test('a hidden model leaves the pickers and is never chosen by itself; Show agai
 
   const picker = pickers();
   await selectModel(d);
-  assert.deepEqual(picker[0].items.slice(0, 3), ['mock-small:3b | default', 'mock-notools:1b | 1B · Q4_K_M', '$(checklist) Assign models to modes… | a model of its own for Diag, for example']);
+  assert.deepEqual(picker[0].items.slice(0, 4), ['mock-small:3b | default', 'mock-notools:1b | 1B · Q4_K_M', 'mock-vision:4b | 4B · Q4_K_M', '$(checklist) Assign models to modes… | a model of its own for Diag, for example']);
 
   // named in the settings it still works
   config.user['automcode.models'] = { diag: 'mock-coder:7b' };

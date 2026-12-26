@@ -174,6 +174,10 @@ export function fileOf(t: ToolItem): string {
   return t.tool === 'remember' ? path.basename(t.path ?? '') : t.title.replace(/^\S+\s/, '');
 }
 
+/** What the user attached to these messages: "error.png (PNG picture, 1920×1080), notes.txt (text file, 12 lines)" */
+export const attachedTo = (items: readonly ThreadItem[]): string =>
+  [...new Set(items.flatMap((i) => (i.kind === 'user' ? (i.files ?? []) : [])).map((f) => `${plain(f.label)} (${f.what})`))].join(', ');
+
 export function firstLine(s: string): string {
   const line = s.replace(/^Error:\s*/, '').trim().split('\n')[0] ?? '';
   return line.length > 200 ? `${line.slice(0, 197)}…` : line;
@@ -246,6 +250,7 @@ export function renderTranscript(record: SessionRecord, items: readonly ThreadIt
       case 'user':
         blank();
         lines.push(`### ${clock(at)} · You · ${MODE_LABEL[it.mode]}`, '', closeFences(it.text.trim()), '');
+        if (it.files?.length) lines.push(`_Attached:_ ${attachedTo([it])}`, '');
         speaking = 'user';
         bullets = false;
         break;

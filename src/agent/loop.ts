@@ -1,3 +1,4 @@
+import type { MessageFile } from '../context/attached';
 import type { ChatMessage, ToolCall } from '../providers/types';
 import type { Mode } from '../ui/protocol';
 import { announcesWork, ANSWER_NUDGE, APPLY_NUDGE, looksLikePlan, NUDGE } from './prompts';
@@ -14,6 +15,8 @@ export type ConvMessage = ChatMessage & {
   request?: boolean;
   /** the summary that replaced older turns (context/compact.ts) */
   compacted?: boolean;
+  /** what the user attached to it, or the pictures that the model opened. They stand in front of its content */
+  files?: MessageFile[];
 };
 
 export interface ModelReply {

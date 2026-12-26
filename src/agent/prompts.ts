@@ -40,6 +40,8 @@ export interface PromptContext {
   skills?: string;
   /** the user's second brains, and what each of them holds */
   brains?: string;
+  /** the files the user attached before, which the model can open again */
+  attached?: string;
   /** ask for the next step at the end of the answer. `changes`: Build has its tools here, so it can carry out a change */
   suggestNext?: { changes: boolean };
 }
@@ -209,6 +211,7 @@ export function systemPrompt(ctx: PromptContext): string {
   if (ctx.skillPlaces) parts.push(ctx.skillPlaces);
   if (ctx.skills) parts.push(ctx.skills);
   if (ctx.brains) parts.push(ctx.brains);
+  if (ctx.attached) parts.push(ctx.attached);
   if (ctx.links) parts.push(ctx.links);
   if (ctx.place && ctx.format !== 'none') parts.push(placeText(ctx.place, ctx.tools));
   if (ctx.focus) parts.push(ctx.focus);
@@ -223,6 +226,9 @@ export const NUDGE = 'Go ahead: use the tools to do it now.';
 export const ANSWER_NUDGE = 'Your reply was empty. Answer now, from what you have found.';
 /** For a Build reply that shows code but changed nothing: small models often answer a change request that way. */
 export const APPLY_NUDGE = 'If the user asked for a change, apply it now with replace_in_file or write_file instead of showing the code.';
+
+/** Goes with a picture that read_file opened. Only a user message can hold one, and to a small model that looks like a new request. */
+export const OPENED = 'This is what you opened with read_file. Go on with my request.';
 
 const ANNOUNCES = /\b(?:I(?:['’]ll| will|['’]m going to| am going to)|let me)\b(?! not\b)/i;
 /** Work that waits for the user is an offer: "Let me know if…", "If you want, I'll add tests.", "I'll wait for your OK." */

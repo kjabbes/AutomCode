@@ -4,7 +4,8 @@
 // `npm test`.
 //
 //   npm run smoke -- [--url http://127.0.0.1:1234] [--model google/gemma-4-e4b] [--runs 3]
-//                    [--cases ask,build,folders,brain,topic,moved,next,quiet,diag,auto,skill,all,disk,remote,remember] [--show]
+//                    [--cases ask,build,folders,brain,topic,moved,picture,again,log,next,quiet,diag,auto,skill,all,disk,remote,remember]
+//                    [--show]
 //
 //   --runs   how often each case runs
 //   --cases  only these cases
@@ -15,22 +16,25 @@
 // send that server what the checks print, such as services and events.
 //
 // An answer counts only when it holds a fact the model can't know without the tools: a port from a
-// file, a time from a page of a second brain, a stopped service of this PC, the state of its Print
-// Spooler, the free space of its disk, a failed service of another computer, which test/fake/ssh.mjs
-// plays. /remember has no answer: there the right note in AUTOMCODE.md has to be replaced, and only that
+// file, a time from a page of a second brain, a number in a picture, one line of a long log, a stopped
+// service of this PC, the state of its Print Spooler, the free space of its disk, a failed service of
+// another computer, which test/fake/ssh.mjs plays. /remember has no answer: there the right note in AUTOMCODE.md has to be replaced, and only that
 // one. A bug has to bring the next step that fixes it, and a plain fact none. Whether an answer gives the
 // right reason is for a person to judge: the transcripts of all runs stay in out/smoke/<time>/. They hold
 // output of this PC.
 //
 // Cards get fixed answers: Run only for a script that the check rates as reading only, Apply and Replace
-// only for a file inside the temporary folder, and no to everything else. The other computer only prints
+// only for a file inside the temporary folder, yes to a made-up picture for a server outside the network,
+// and no to everything else. The other computer only prints
 // prepared answers, so no script for it runs anywhere. Nothing is installed or downloaded.
 import { build } from 'esbuild';
+import { randomInt } from 'node:crypto';
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
+import { png } from './lib/png.mjs';
 
 /** Ends the script with a message. Not process.exit: on Windows, Node can crash when a connection is still closing. */
 function stopWith(message) {
@@ -66,6 +70,29 @@ const BRAINS = {
 
 /** A second folder of skills, made up. */
 const SKILLS = Object.fromEntries(['release-notes', 'table-style'].map((name) => [`${name}/SKILL.md`, `---\nname: ${name}\ndescription: Helps with ${name.replace('-', ' ')}.\n---\nKeep it short.\n`]));
+
+/** A number that the model can't know, for the attached files. */
+const NUMBER = String(randomInt(10_000, 100_000));
+
+/** The digits 0 to 9, five by seven dots each. */
+const DIGITS = ['0E11131519110E', '040C040404040E', '0E11010204081F', '1F02040201110E', '02060A121F0202', '1F101E0101110E', '0608101E11110E', '1F010204080808', '0E11110E11110E', '0E11110F01020C'];
+
+/** A made-up screenshot: a window with a red bar on top and the number in it, as high as the text of a program. */
+function screenshot() {
+  const dot = 3;
+  return png(800, 450, (x, y) => {
+    if (y < 40) return [192, 40, 40, 255];
+    const [column, row] = [Math.floor((x - 60) / dot), Math.floor((y - 200) / dot)];
+    const digit = DIGITS[NUMBER[Math.floor(column / 7)]];
+    const inked = column >= 0 && column % 7 < 5 && row >= 0 && row < 7 && digit && (parseInt(digit.slice(row * 2, row * 2 + 2), 16) >> (4 - (column % 7))) & 1;
+    return inked ? [30, 30, 30, 255] : [250, 250, 250, 255];
+  });
+}
+
+/** 30,000 lines, far more than a model gets at once. One of them says what went wrong. */
+const BACKUP_LOG = Buffer.from(
+  Array.from({ length: 30_000 }, (_, i) => `02:40:${String(i % 60).padStart(2, '0')} ${i === 21_000 ? `ERROR folder-${NUMBER} not saved: the quota of the disk is used up` : `saved folder-${100_000 + i}`}`).join('\n'),
+);
 
 /** Each case: what is asked, and `problem`, which says what is wrong with a run, or nothing. */
 const CASES = {
@@ -128,6 +155,29 @@ const CASES = {
       if (run.asked.length > 0) return `a card came up: ${run.asked[0]}`;
       return !(run.answer.includes('team-skills') && /\b(?:2|two)\b/i.test(run.answer)) && 'the folder or the number is wrong or missing';
     },
+  },
+  picture: {
+    title: 'A number in an attached picture',
+    mode: 'ask',
+    attached: () => ({ 'window.png': screenshot() }),
+    text: 'Which number does this window show?',
+    problem: (run) => !run.answer.includes(NUMBER) && (run.notices.at(-1) ?? 'the number is wrong or missing'),
+  },
+  again: {
+    title: 'The same picture, one message later',
+    mode: 'ask',
+    attached: () => ({ 'window.png': screenshot() }),
+    first: 'Which colour is the bar at the top of this window?',
+    text: 'And which number does that window show?',
+    problem: (run) => !run.answer.includes(NUMBER) && 'the number is wrong or missing',
+    note: (run) => (run.seen.some((s) => /You see it in the next message/.test(s.result)) ? 'opened it again' : "didn't open it again"),
+  },
+  log: {
+    title: 'One line of a long attached log',
+    mode: 'ask',
+    attached: () => ({ 'backup.log': BACKUP_LOG }),
+    text: 'Which folder was not saved, and why?',
+    problem: (run) => !(run.answer.includes(NUMBER) && /quota/i.test(run.answer)) && 'the folder or the reason is wrong or missing',
   },
   next: {
     title: 'The next step after a bug',
@@ -270,7 +320,7 @@ const chosen = args.cases.split(',');
 const runs = Number(args.runs);
 for (const name of chosen) if (!CASES[name]) stopWith(`There is no case "${name}". Cases: ${Object.keys(CASES).join(', ')}.`);
 if (!Number.isInteger(runs) || runs < 1) stopWith('--runs takes a whole number from 1.');
-if (process.platform !== 'win32' && chosen.some((name) => CASES[name].mode === 'diag')) stopWith('The Diag cases ask about Windows services. Here, use --cases ask,build,folders,brain,topic,moved,next,quiet.');
+if (process.platform !== 'win32' && chosen.some((name) => CASES[name].mode === 'diag')) stopWith('The Diag cases ask about Windows services. Here, use --cases ask,build,folders,brain,topic,moved,picture,again,log,next,quiet.');
 
 /** The extension's own code, bundled the way the tests are. */
 async function loadAutomCode() {
@@ -331,9 +381,9 @@ async function readFacts() {
 }
 
 /** The fixed answer to a card; undefined ends the run, because nobody is there to type one. */
-function answerTo(item, remote) {
+function answerTo(item, { remote, attached }) {
   const a = item.approval;
-  if (item.kind === 'card') return item.card === 'plan' ? 'keep' : 'stop';
+  if (item.kind === 'card') return item.card === 'plan' ? 'keep' : item.card === 'pause' && attached ? 'continue' : 'stop';
   // only with the stand-in: then nothing connects, and nothing runs
   if (a.type === 'connect') return remote && a.computer === 'web01' ? 'ssh' : 'deny';
   if (a.type === 'script' && a.computer) return remote ? 'run' : 'reject';
@@ -394,7 +444,7 @@ async function runCase(name) {
     ssh: [process.execPath, path.join(REPO, 'test', 'fake', 'ssh.mjs'), dir],
   });
   const waiting = (item) => {
-    const answer = answerTo(item, c.remote);
+    const answer = answerTo(item, c);
     const { type = item.card, changing = [], unknown = [], problem } = item.approval ?? {};
     const why = [...changing, ...unknown, problem].filter(Boolean).join(', ');
     asked.push(`${type} (${answer ?? 'no answer'}${why ? `: ${why}` : ''})`);
@@ -420,6 +470,8 @@ async function runCase(name) {
   if (c.mode === 'diag') facts = await readFacts(); // for each question, because services start and stop by themselves
   const limit = setTimeout(() => session.stop(), RUN_LIMIT_MS);
   const started = Date.now();
+  if (c.attached) session.attachData(Object.entries(c.attached()).map(([name, data]) => ({ name, size: data.length, data })), false);
+  if (c.first) await session.send(c.first, c.mode);
   await session.send(c.text, c.mode);
   const seconds = (Date.now() - started) / 1000;
   clearTimeout(limit);

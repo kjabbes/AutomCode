@@ -36,6 +36,7 @@ interface MessagesEvent {
 
 type Block =
   | { type: 'text'; text: string }
+  | { type: 'image'; source: { type: 'base64'; media_type: string; data: string } }
   | { type: 'tool_use'; id: string; name: string; input: Record<string, unknown> }
   | { type: 'tool_result'; tool_use_id: string; content: string };
 
@@ -54,6 +55,7 @@ function toAnthropicMessages(messages: ChatMessage[]): { role: 'user' | 'assista
       if (m.content) push('assistant', { type: 'text', text: m.content });
       for (const c of m.toolCalls ?? []) push('assistant', { type: 'tool_use', id: c.id, name: c.name, input: argsObject(c.args) });
     } else {
+      for (const p of m.pictures ?? []) push('user', { type: 'image', source: { type: 'base64', media_type: p.mime, data: p.data } });
       push('user', { type: 'text', text: m.content });
     }
   }
@@ -102,8 +104,8 @@ export class AnthropicProvider implements Provider {
     return listApiModels(this.net, this.endpoint, this.headers(), signal);
   }
 
-  async supportsTools(): Promise<boolean | undefined> {
-    return undefined;
+  async abilities(): Promise<{ tools?: boolean; vision?: boolean }> {
+    return {};
   }
 
   /** The context LM Studio loaded the model with; other servers have no such list, and the request fails. */

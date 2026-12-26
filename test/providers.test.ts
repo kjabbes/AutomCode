@@ -7,8 +7,9 @@ import { createGuardedFetch } from '../src/net/guard';
 import { createProvider, discoverLocal, probeServer, ProbeTarget } from '../src/providers/discovery';
 import { ApiStyleSetting, parseServerUrl } from '../src/providers/servers';
 import { TOOL_SPECS } from '../src/agent/tools';
-import { ApiStyle, ChatMessage, ChatRequest, contextOverflow, endlessList, Endpoint, isNoToolsError, StreamEvent, ToolCall } from '../src/providers/types';
+import { ApiStyle, ChatMessage, ChatRequest, contextOverflow, endlessList, Endpoint, isNoPicturesError, isNoToolsError, StreamEvent, ToolCall } from '../src/providers/types';
 import { stripThinking } from '../src/shared/think';
+import { pngOf } from './pictures';
 
 type Mock = Awaited<ReturnType<typeof startMockServer>>;
 let mock: Mock;
@@ -343,6 +344,84 @@ test('"no tools" answers are recognized in the wording of each server', () => {
   }
 });
 
+// ---------- pictures ----------
+
+test('a picture reaches the model in the form of each API, in front of the text, and a model that sees none refuses it recognizably', async () => {
+  const png = pngOf(800, 450).toString('base64');
+  const jpeg = Buffer.from('\xff\xd8\xff', 'latin1').toString('base64');
+  const pictures = [{ mime: 'image/png' as const, data: png, tokens: 460 }, { mime: 'image/jpeg' as const, data: jpeg, tokens: 256 }];
+  const messages: ChatMessage[] = [{ role: 'user', content: 'What is this?', pictures }];
+  const expected = {
+    ollama: { role: 'user', content: 'What is this?', images: [png, jpeg] },
+    openai: {
+      role: 'user',
+      content: [
+        { type: 'image_url', image_url: { url: `data:image/png;base64,${png}` } },
+        { type: 'image_url', image_url: { url: `data:image/jpeg;base64,${jpeg}` } },
+        { type: 'text', text: 'What is this?' },
+      ],
+    },
+    anthropic: {
+      role: 'user',
+      content: [
+        { type: 'image', source: { type: 'base64', media_type: 'image/png', data: png } },
+        { type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: jpeg } },
+        { type: 'text', text: 'What is this?' },
+      ],
+    },
+  };
+  await withMock({ models: ['mock-vision:35b', 'mock-coder:7b'], tokenDelayMs: 0 }, async (gw) => {
+    for (const style of ['ollama', 'openai', 'anthropic'] as const) {
+      const { text } = await run(style, request('', { model: 'mock-vision:35b', messages }), undefined, gw.url);
+      assert.match(text, /^I see 2 pictures: 800×450, JPEG\.\n/, style);
+      assert.deepEqual(gw.stats.bodies.at(-1)?.messages.at(-1), expected[style]);
+      // a message without one keeps the plain form, which every server takes
+      await run(style, request('hello', { model: 'mock-vision:35b' }), undefined, gw.url);
+      assert.deepEqual(gw.stats.bodies.at(-1)?.messages.at(-1).content, style === 'anthropic' ? [{ type: 'text', text: 'hello' }] : 'hello');
+
+      const { last } = await run(style, request('', { messages }), undefined, gw.url);
+      assert.ok(isNoPicturesError(last.type === 'done' ? last.message : ''), `${style}: ${last.type === 'done' && last.message}`);
+    }
+  });
+});
+
+test('"I can\'t see" answers are recognized in the wording of each server', () => {
+  for (const message of [
+    'image input is not supported - hint: if this is unexpected, you may need to provide the mmproj', // llama-server
+    'The server answered 500: this model is missing data required for image input', // Ollama
+    'Vision add-on is not loaded, but images were provided for processing', // LM Studio
+    'my-model is not a multimodal model', // vLLM
+    'At most 0 image(s) may be provided in one prompt.',
+    'This model does not support images',
+    "The model doesn't support image input.",
+    'Invalid content type. image_url is only supported by certain models.',
+    'No endpoints found that support image input',
+  ]) {
+    assert.ok(isNoPicturesError(message), message);
+  }
+  for (const message of ['The image data you provided does not represent a valid image.', 'image exceeds 5 MB maximum', 'Request Entity Too Large', 'This model does not support tools', "This model's maximum context length is 32768 tokens.", undefined]) {
+    assert.ok(!isNoPicturesError(message), String(message));
+  }
+});
+
+test("llama.cpp and LM Studio say in their lists which models see pictures, and other servers don't", async () => {
+  const models = ['mock-vision:35b', 'mock-coder:7b'];
+  const seen = async (options: Parameters<typeof startMockServer>[0]): Promise<unknown[]> => {
+    let found: unknown[] = [];
+    await withMock({ apis: ['openai', 'anthropic'], models, contextLength: 8192, ...options }, async (gw) => {
+      const lists = await Promise.all((['openai', 'anthropic'] as const).map((style) => createProvider({ baseUrl: gw.url, style, flavor: style }, net).listModels()));
+      assert.deepEqual(lists[0], lists[1]);
+      found = lists[0].map((m) => m.vision);
+    });
+    return found;
+  };
+  assert.deepEqual(await seen({ contextFrom: 'lmstudio' }), [true, false]);
+  // llama-server runs one model
+  assert.deepEqual(await seen({ contextFrom: 'llamacpp', models: ['mock-vision:35b'] }), [true]);
+  assert.deepEqual(await seen({ contextFrom: 'llamacpp', models: ['mock-coder:7b'] }), [false]);
+  assert.deepEqual(await seen({ contextFrom: 'vllm' }), [undefined, undefined]);
+});
+
 test('a prompt too long for the context is recognised, with the size when the server names it', () => {
   const cases: [string, number | undefined][] = [
     ["This model's maximum context length is 32768 tokens. However, you requested 40000 tokens.", 32768], // vLLM, OpenAI
@@ -366,10 +445,15 @@ for (const style of ['openai', 'anthropic'] as const) {
   });
 }
 
-test('Ollama says which models take tools', async () => {
+test('Ollama says which models take tools, and which see pictures; the other APIs say nothing about one model', async () => {
   const provider = createProvider({ baseUrl: mock.url, style: 'ollama', flavor: 'ollama' }, net);
-  assert.equal(await provider.supportsTools('mock-coder:7b', AbortSignal.timeout(3000)), true);
-  assert.equal(await provider.supportsTools('mock-notools:1b', AbortSignal.timeout(3000)), false);
+  const ask = (model: string) => provider.abilities(model, AbortSignal.timeout(3000));
+  assert.deepEqual(await ask('mock-coder:7b'), { tools: true, vision: false });
+  assert.deepEqual(await ask('mock-notools:1b'), { tools: false, vision: false });
+  assert.deepEqual(await ask('mock-vision:35b'), { tools: true, vision: true });
+  for (const style of ['openai', 'anthropic'] as const) {
+    assert.deepEqual(await createProvider({ baseUrl: mock.url, style, flavor: style }, net).abilities('mock-vision:35b', AbortSignal.timeout(3000)), {});
+  }
 });
 
 // ---------- token counts and context size (Phase 4) ----------

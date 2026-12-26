@@ -34,7 +34,7 @@ export function refuseBinary(type: string): string | undefined {
             ? 'an archive or a font'
             : undefined;
   if (!what) return undefined;
-  const hint = what === 'a PDF' ? ' Copy the text you need into the chat instead.' : '';
+  const hint = what === 'a PDF' ? ' Copy the text you need into the chat instead.' : what === 'an image' ? ' To show it to the model, save it and attach it.' : '';
   return `This link is ${what}. AutomCode reads web pages, text documents and JSON.${hint}`;
 }
 

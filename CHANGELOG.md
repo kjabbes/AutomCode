@@ -1,5 +1,24 @@
 # Changelog
 
+## Unreleased
+You can show the model a screenshot now, or give it a file with your message.
+
+**Screenshots and files in the chat**
+- **Any file can go with a message.** Paste a screenshot with **Ctrl+V**, drag files from your file manager onto the chat, or click the paper clip in the text field ([how it works](GUIDE.md#attach-files)).
+- **What a file holds decides what the model gets,** not its name: text as text, and a picture as a picture, if the model sees pictures. PDF, Office and other files go only with their name, type and size so far, and a note above the text field says so before you send. In Build and Diag, the model can suggest a script that opens such a file.
+- **The model can look at them again,** also in later chats of the project: it knows the files by name and opens the one it needs. A picture that you paste belongs to its chat. The model can open the pictures in your project too.
+- **The Focus view lists them** under **Attached files**. There you can open them, attach them again, or delete AutomCode's copy.
+- **A card asks before a picture goes to a server outside your network,** because AutomCode can't mask a password in a picture.
+
+**Also**
+- A drop on the text in the empty Focus view counts now. Before, VS Code took drops only in the space below it.
+- **Add to Chat**, **+** and a drop on the Focus view put a picture, a PDF or another file without text into your next message. Before, they pinned it, and the model learned nothing from it.
+- Text files in UTF-16 and from older Windows programs can be read now. Before, the model couldn't open the first, and got the second without their umlauts.
+- The model can search a single file of up to 20 MB, instead of 1 MB.
+- The trash can in the chat history also deletes the pictures that you pasted into the chat.
+- Some models, such as Mistral's, can refuse a message that comes right behind the result of a tool, as after **Stop** or a rejected change. AutomCode puts a short "OK." in between now.
+- The context line counts tables and numbers in your messages more exactly.
+
 ## 0.11.0
 A reply can suggest the next step now, and one key puts it into the text field. And a second brain can be on your NAS.
 

@@ -91,6 +91,39 @@ test('a chat that 0.8.1 saved opens in every later version, and writes the same 
   assert.equal(untimed(renderTranscript(SessionRecord.from(record), items)), untimed(await readFile('test/fixtures/chat-0.8.1.md', 'utf8')));
 });
 
+test('the files of a message come back with it: the card, what the model got of a text, and the small picture as it was', async () => {
+  // a small picture is base64, and a part of it can look like a key
+  const thumb = 'iVBORw0KGgo+AKIAIOSFODNN7EXAMPLE/AAAA';
+  const files = [
+    { label: 'error.png', what: 'PNG picture, 800×450', picture: true as const, thumb, path: path.resolve('attached/error.png') },
+    { label: 'notes.txt', what: 'text file, 2 lines', path: path.resolve('attached/notes.txt') },
+  ];
+  const c = chat({
+    items: [{ kind: 'user', id: 'u1', text: 'What is wrong here?', mode: 'ask', files }],
+    conversation: [
+      {
+        role: 'user',
+        content: 'What is wrong here?',
+        request: true,
+        files: [
+          { path: path.resolve('attached/error.png'), name: 'attached/error.png', what: 'PNG picture, 800×450', picture: true },
+          { path: path.resolve('attached/notes.txt'), name: 'attached/notes.txt', what: 'text file, 2 lines', text: 'one\nAPI_KEY=abcdef123456' },
+        ],
+      },
+    ],
+  });
+  const back = await readChat(await save(c));
+  assert.deepEqual(back.items, c.items);
+  const [asked] = back.conversation;
+  assert.deepEqual(
+    asked.files?.map((f) => [f.name, f.picture, f.text]),
+    [
+      ['attached/error.png', true, undefined],
+      ['attached/notes.txt', undefined, 'one\nAPI_KEY=«masked»'],
+    ],
+  );
+});
+
 test('secrets are masked in every text before it reaches the disk; ids and paths stay as they are', async () => {
   const dir = path.resolve(`repo-${SECRET}`);
   const c = chat({
@@ -194,6 +227,16 @@ test('the list has the latest chat first, and leaves out every file that is no c
     ],
   );
   assert.equal(chats[1].title.length, 100);
+  // the id finds the folder with the pictures of a chat, so that one can be deleted with it
+  assert.deepEqual(chats.map((c) => c.id), [ID, ID, ID]);
+});
+
+test('the list has no id for a chat of an older version, nor one that leads out of its folder', async () => {
+  const dir = await tempDir();
+  const line = (id?: string): string => `${JSON.stringify({ version: 1, id, title: String(id), mode: 'ask', updated: 1 })}\n`;
+  await writeFile(path.join(dir, 'older.json'), line());
+  await writeFile(path.join(dir, 'changed.json'), line('../../projects'));
+  assert.deepEqual((await listChats([dir])).map((c) => [c.title, c.id]).sort(), [['../../projects', undefined], ['undefined', undefined]]);
 });
 
 test('a file that is gone or damaged says so', async () => {
@@ -208,7 +251,7 @@ test('a file that is gone or damaged says so', async () => {
     whole.replace('"notes":[]', '"notes":{}'),
     whole.replace('"notes":[]', '"notes":[],"worked":{}'),
     // it names a folder in the cache
-    whole.replace(ID, '../../projects'),
+    whole.replace(`\n{"id":"${ID}"`, '\n{"id":"../../projects"'),
   ];
   for (const text of damaged) {
     const file = path.join(dir, 'chat.json');

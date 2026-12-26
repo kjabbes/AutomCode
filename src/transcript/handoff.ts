@@ -2,7 +2,7 @@ import { maskSecrets } from '../secrets/filter';
 import { visibleText } from '../shared/think';
 import type { AssistantItem, CardItem, ThreadItem, ToolItem } from '../ui/protocol';
 import { MODE_LABEL } from '../ui/protocol';
-import { changesTable, closeFences, fileOf, SessionRecord } from './record';
+import { attachedTo, changesTable, closeFences, fileOf, SessionRecord } from './record';
 import { clock, day } from './slug';
 
 /** The one LLM call of a handoff: a short paragraph, from the conversation only. */
@@ -81,6 +81,7 @@ export function renderHandoff(h: HandoffInput): string {
   const rejected = rows.filter((r) => r.status === 'Rejected' || r.status === 'Kept');
   const undone = rows.filter((r) => r.status === 'Undone');
   const open = unfinished(items);
+  const attached = attachedTo(items);
 
   const lines: string[] = [
     `# Handoff · ${m.slug}`,
@@ -101,6 +102,7 @@ export function renderHandoff(h: HandoffInput): string {
   lines.push('', '## Focus and key files', '', `- Focus: ${h.focus}`);
   if (applied.length) lines.push(`- Changed: ${applied.map((r) => `${r.file} (${r.change})`).join(', ')}`);
   if (read.length) lines.push(`- Read: ${read.slice(0, 12).join(', ')}${read.length > 12 ? `, and ${read.length - 12} more` : ''}`);
+  if (attached) lines.push(`- Attached: ${attached}`);
 
   lines.push('', '## Done', '');
   if (applied.length) lines.push(...changesTable(applied));
@@ -144,7 +146,7 @@ export function renderHandoff(h: HandoffInput): string {
 export function conversationText(record: SessionRecord, items: readonly ThreadItem[], maxChars: number): string {
   const parts: string[] = [];
   for (const it of items) {
-    if (it.kind === 'user') parts.push(`User (${MODE_LABEL[it.mode]}): ${it.text.trim()}`);
+    if (it.kind === 'user') parts.push(`User (${MODE_LABEL[it.mode]}): ${it.text.trim()}${it.files?.length ? `\n(attached: ${attachedTo([it])})` : ''}`);
     else if (it.kind === 'assistant') {
       const text = visibleText(it.text).text.trim();
       if (text) parts.push(`AutomCode: ${text}`);

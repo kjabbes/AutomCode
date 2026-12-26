@@ -10,8 +10,9 @@ AutomCode is a coding agent for VS Code that works with your own LLM server: on 
 
 **Status:** the current version is 0.11.0, published on the [VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=visualgate.automcode).
 - **New in this version:** a reply can [suggest the next step](#the-next-step), and a [second brain](#second-brains) can be on a NAS or another server in your network. The [changelog](CHANGELOG.md) lists every change.
-- **More than 800 tests** cover the features below, against a test server and mostly on Windows.
-- **Three real models have been tried** so far, all over the OpenAI-compatible API, among them `google/gemma-4-e4b` in LM Studio. Second brains and the next step have been tried with one of the three, and a second brain in the network only with a share on a Windows PC. Ollama's and Anthropic's own APIs have only been tried with the test server.
+- **Coming with the next version:** [screenshots and other files](GUIDE.md#attach-files) that go with your message.
+- **More than 900 tests** cover the features below, against a test server and mostly on Windows.
+- **Three real models have been tried** so far, all over the OpenAI-compatible API, among them `google/gemma-4-e4b` in LM Studio. Second brains, the next step and attached files have been tried with one of the three, and a second brain in the network only with a share on a Windows PC. Ollama's and Anthropic's own APIs have only been tried with the test server.
 
 **On this page:** [What it does](#what-it-does) · [Get started](#get-started) · [Modes and commands](#modes-and-commands) · [Skills](#skills) · [Second brains](#second-brains) · [Settings](#settings) · [Files](#files) · [Privacy](#privacy) · [Report a problem](#report-a-problem) · [Documents](#documents)
 
@@ -21,6 +22,7 @@ AutomCode is a coding agent for VS Code that works with your own LLM server: on 
 - **Suggests the next step,** such as the fix for a bug it found. One key puts it into the text field ([how it looks](#the-next-step)).
 - **Finds faults on this PC and on others.** Diag writes short scripts for your system, such as for services, event logs or disks, runs them after your OK, and answers from their output. It can do the same on [another computer](GUIDE.md#diag-find-problems) with Windows, Linux or macOS, over SSH or PowerShell remoting.
 - **Looks into your notes.** Connect folders with your own notes as [second brains](#second-brains), and every chat finds the pages that fit your message.
+- **Takes screenshots and other files.** Paste a picture, or attach a log or any other file. The model reads text, sees pictures if it can, and [opens both again](GUIDE.md#attach-files) when it needs them. A PDF or an Office file goes only by its name so far.
 - **Follows your instructions.** A [skill](#skills) holds the steps for one kind of task, and [`AUTOMCODE.md`](#project-notes) what the model should always know about a project.
 - **Uses your models.** Ollama, LM Studio, llama.cpp, vLLM and other servers with an OpenAI-compatible or Anthropic-compatible API. Each mode can have a model of its own.
 - **Reads links you paste:** web pages, text documents and API descriptions (OpenAPI or Swagger JSON). It asks before it contacts a new host, and never calls an API itself.
@@ -61,7 +63,7 @@ Type `/` in the empty text field. The menu has the modes, the commands and the [
 | `/skills` | Lists the modes and skills, and opens their files |
 | `/undo` | Undoes the last change |
 
-**Enter** sends, **Shift+Enter** starts a new line, and **Esc** stops a reply but keeps what arrived. Click the model in the header to pick another one. The buttons next to it open the chat's transcript, write a handoff, list your earlier chats and start a new one.
+**Enter** sends, **Shift+Enter** starts a new line, and **Esc** stops a reply but keeps what arrived. **Ctrl+V** pastes a screenshot too, and the paper clip attaches files. Click the model in the header to pick another one. The buttons next to it open the chat's transcript, write a handoff, list your earlier chats and start a new one.
 
 ### The next step
 When something clearly follows from a reply, the empty text field shows it in gray. **Tab** takes it, and **Enter** sends it. AutomCode never sends it by itself, and a change shows the same card as any other.
@@ -214,19 +216,19 @@ Everything AutomCode writes for itself goes into one folder in your user profile
 ```text
 %LOCALAPPDATA%\.automcode\     on macOS and Linux: ~/.local/share/.automcode
 ├─ skills\                     the modes, the default skills and your own
-├─ projects\                   one folder per project, with its chats, transcripts and handoffs
+├─ projects\                   one folder per project: chats, attached files, transcripts and handoffs
 └─ cache\                      Diag's scripts, the copies for Undo, and the problem log
 ```
 
 - **You can delete the cache** at any time; only Undo for earlier changes and the problem log are lost. AutomCode also cleans it up by itself: each time it starts, it deletes what is older than two weeks, or [older than you say](GUIDE.md#where-automcode-keeps-its-files).
-- **Chats, transcripts and handoffs** stay until you delete them.
+- **Chats, attached files, transcripts and handoffs** stay until you delete them.
 - **If you uninstall AutomCode,** the folder stays. Delete it if you don't need it any more. Your second brains aren't in it: they stay in the folders you chose.
 
 ## Privacy
 - **No telemetry.** AutomCode has no analytics, crash reporting, update checks or cloud fallback. There is no such code, so there is nothing to switch off. Its own problems are only noted in a file on this PC, and only you can [hand it on](#report-a-problem).
 - **Network guard.** Every request goes through one guarded function. It lets AutomCode reach this PC, the servers you set up, the hosts you add to `automcode.network.allowedHosts`, and a link you paste, once you allow its host. Everything else is blocked. Public hosts need HTTPS, and while one is in use the header shows "Remote".
 - **No cloud models.** Some local servers also offer models that run in their provider's cloud. AutomCode refuses them.
-- **Secrets stay out.** `.env` files, keys and certificates reach the model only after you say yes. Values that look like keys or passwords are masked in everything the model sees, and in transcripts, handoffs and saved chats.
+- **Secrets stay out.** `.env` files, keys and certificates reach the model only after you say yes. Values that look like keys or passwords are masked in all text the model sees, and in transcripts, handoffs and saved chats. In a picture nothing can be masked, so a card asks before one goes to a server outside your network.
 - **Private notes stay in your network.** Name a tag in a second brain, and [pages with this tag](#private-notes) never go to a server outside your network.
 - **Other computers only after your OK.** For a computer you name in Diag, AutomCode starts your system's own `ssh` or PowerShell remoting. It never asks for a password, and shows you every script first.
 - **Isolated chat view.** The chat page has no network access at all: no CDNs, web fonts or remote scripts.

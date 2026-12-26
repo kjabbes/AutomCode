@@ -148,6 +148,24 @@
         "icon": "$(clear-all)"
       },
       {
+        "command": "automcode.attachFiles",
+        "title": "Attach Files…",
+        "category": "AutomCode",
+        "icon": "$(attach)"
+      },
+      {
+        "command": "automcode.attachAgain",
+        "title": "Attach to Next Message",
+        "category": "AutomCode",
+        "icon": "$(attach)"
+      },
+      {
+        "command": "automcode.removeAttached",
+        "title": "Remove Attached File",
+        "category": "AutomCode",
+        "icon": "$(trash)"
+      },
+      {
         "command": "automcode.newChat",
         "title": "New Chat",
         "category": "AutomCode"
@@ -265,9 +283,14 @@
           "group": "navigation@1"
         },
         {
+          "command": "automcode.attachFiles",
+          "when": "view == automcode.focus || view == automcode.focusSecondary",
+          "group": "navigation@2"
+        },
+        {
           "command": "automcode.clearPins",
           "when": "(view == automcode.focus || view == automcode.focusSecondary) && automcode.hasPins",
-          "group": "navigation@2"
+          "group": "navigation@3"
         }
       ],
       "view/item/context": [
@@ -280,6 +303,26 @@
           "command": "automcode.unpin",
           "when": "viewItem == automcode.pin",
           "group": "automcode@1"
+        },
+        {
+          "command": "automcode.attachAgain",
+          "when": "viewItem == automcode.attached",
+          "group": "inline@1"
+        },
+        {
+          "command": "automcode.removeAttached",
+          "when": "viewItem == automcode.attached || viewItem == automcode.waiting",
+          "group": "inline@2"
+        },
+        {
+          "command": "automcode.attachAgain",
+          "when": "viewItem == automcode.attached",
+          "group": "automcode@1"
+        },
+        {
+          "command": "automcode.removeAttached",
+          "when": "viewItem == automcode.attached || viewItem == automcode.waiting",
+          "group": "automcode@2"
         }
       ],
       "explorer/context": [
@@ -351,6 +394,14 @@
         },
         {
           "command": "automcode.unpin",
+          "when": "false"
+        },
+        {
+          "command": "automcode.attachAgain",
+          "when": "false"
+        },
+        {
+          "command": "automcode.removeAttached",
           "when": "false"
         },
         {

@@ -13,6 +13,8 @@ export interface PlaceInput {
   scratch?: string;
   /** the user's second brains: a path such as brains/<name>/wiki/index.md leads there */
   brains?: readonly { name: string; dir: string }[];
+  /** the files the user attached: the folder of the chat's own pictures, and the one of a project (context/attached.ts) */
+  attached?: { pictures?: string; of(project: string | undefined): string };
 }
 
 const slashes = (p: string): string => p.split(path.sep).join('/');
@@ -29,6 +31,9 @@ export const listed = (items: readonly string[]): string => (items.length > 1 ? 
 
 /** A path that means everything the chat works in: none, "." or "/". */
 export const isEverything = (raw: string | undefined): boolean => /^\.?[\\/]*$/.test(raw?.trim() ?? '');
+
+/** A path that means all files the user attached. */
+export const isAllAttached = (raw: string | undefined): boolean => /^(?:\.{0,2}[\\/]+)*attached[\\/]*$/i.test(raw?.trim() ?? '');
 
 /** A path that means all of the user's brains. Models often look for them next to the project: "../brains". */
 export const isAllBrains = (raw: string | undefined): boolean => /^(?:\.{0,2}[\\/]+)*brains[\\/]*$/i.test(raw?.trim() ?? '');
@@ -65,12 +70,16 @@ export class Place {
   readonly files: readonly string[];
   /** the projects of the whole chat: these, and the earlier ones */
   readonly worked: readonly string[];
+  /** the project that keeps the chat and the files attached in it: a workspace folder, because the history of the window lists only those */
+  readonly filedUnder: string | undefined;
+  /** the folders of the attached files, the chat's own pictures first */
+  readonly attached: readonly string[];
   private readonly roots: readonly string[];
   /** what a path can start with, by folder */
   private readonly names: ReadonlyMap<string, string>;
   private readonly brains: NonNullable<PlaceInput['brains']>;
 
-  constructor({ pins, roots, earlier = [], scratch = '', brains = [] }: PlaceInput) {
+  constructor({ pins, roots, earlier = [], scratch = '', brains = [], attached }: PlaceInput) {
     const pinned = pins.filter((p) => p.kind === 'folder').map((p) => p.path);
     const outside = pinned.filter((p) => !around(p, roots));
     const ofFolders = pinned.map((p) => around(p, roots) ?? (around(p, outside, true) as string));
@@ -84,6 +93,8 @@ export class Place {
     this.roots = roots;
     this.names = namesOf(unique([...this.worked, ...roots]));
     this.brains = brains;
+    this.filedUnder = this.projects.find((p) => this.inWorkspace(p)) ?? roots[0];
+    this.attached = attached ? unique([...(attached.pictures ? [attached.pictures] : []), ...[this.filedUnder, ...this.worked].map((p) => attached.of(p))]) : [];
   }
 
   /** Paths start with the folder's name. That stays for the chat, because older paths in it could be meant otherwise. */
@@ -110,19 +121,25 @@ export class Place {
     return around(abs, this.roots) !== undefined;
   }
 
-  /** What a path from the model means: something in a project, or in a brain. What the project has itself comes first. */
+  /** What a path from the model means: something in a project, in a brain, or an attached file. What the project has itself comes first. */
   resolve(raw: string, creating = false): { abs: string } | { problem: string } {
     const own = this.inProjects(raw, creating);
-    const brain = this.inBrain(raw);
-    return brain && !('abs' in own && existsSync(own.abs)) ? { abs: brain } : own;
+    const other = this.elsewhere(raw, creating);
+    return other && !('abs' in own && existsSync(own.abs)) ? { abs: other } : own;
   }
 
-  /** The place in a brain that a path such as brains/<name>/wiki/index.md means. */
-  private inBrain(raw: string): string | undefined {
+  /** The place in a brain that a path such as brains/<name>/wiki/index.md means, or the file behind attached/error.png. */
+  private elsewhere(raw: string, creating: boolean): string | undefined {
     const parts = partsOf(path.normalize(raw));
-    const [first, name, ...rest] = parts.slice(parts.findIndex((p) => p !== '..' && p !== '.'));
+    const [first, ...rest] = parts.slice(parts.findIndex((p) => p !== '..' && p !== '.'));
+    if (first?.toLowerCase() === 'attached') {
+      const files = this.attached.map((dir) => path.join(dir, ...rest));
+      // a new file goes into the project
+      return files.find((f) => existsSync(f)) ?? (creating ? undefined : files.at(0));
+    }
+    const [name, ...inside] = rest;
     const brain = first?.toLowerCase() === 'brains' ? this.brains.find((b) => b.name.toLowerCase() === name?.toLowerCase()) : undefined;
-    return brain && path.join(brain.dir, ...rest);
+    return brain && path.join(brain.dir, ...inside);
   }
 
   /**
@@ -168,6 +185,8 @@ export class Place {
   private write(abs: string, named: boolean): string | undefined {
     const base = !named && isInside(abs, this.main) ? this.main : around(abs, [...this.names.keys()]);
     if (base === undefined) {
+      const files = this.attached.find((dir) => isInside(abs, dir));
+      if (files) return ['attached', slashes(path.relative(files, abs))].filter(Boolean).join('/');
       const brain = this.brains.find((b) => isInside(abs, b.dir));
       return brain && ['brains', brain.name, slashes(path.relative(brain.dir, abs))].filter(Boolean).join('/');
     }

@@ -46,6 +46,8 @@ export interface ModelInfo {
    * llama.cpp's n_ctx, or the context LM Studio loaded the model with
    */
   contextLength?: number;
+  /** whether it sees pictures, where the list says so: LM Studio and llama.cpp */
+  vision?: boolean;
 }
 
 /** Ollama gives a model without a tag the tag latest, so "qwen2.5-coder" is "qwen2.5-coder:latest". */
@@ -71,10 +73,35 @@ export interface ToolSpec {
   parameters: Record<string, unknown>;
 }
 
+/** A picture for a model that can see: PNG or JPEG, because every server reads these two. */
+export interface Picture {
+  mime: 'image/png' | 'image/jpeg';
+  /** base64 */
+  data: string;
+  /** about how many tokens the model spends on it */
+  tokens: number;
+}
+
 export type ChatMessage =
-  | { role: 'user'; content: string }
+  | { role: 'user'; content: string; pictures?: Picture[] }
   | { role: 'assistant'; content: string; toolCalls?: ToolCall[] }
   | { role: 'tool'; callId: string; name: string; content: string };
+
+type UserMessage = Extract<ChatMessage, { role: 'user' }>;
+
+/** Adds a user message to the one in front of it: some chat templates want the roles to take turns. */
+export function joinUser(to: UserMessage, next: UserMessage): void {
+  to.content += `\n\n${next.content}`;
+  if (next.pictures?.length) to.pictures = [...(to.pictures ?? []), ...next.pictures];
+}
+
+/**
+ * The same templates, such as the ones of Mistral's models, want an answer between the result of a tool and a user message
+ * right behind it: a picture that the model opened, or the next message after Stop.
+ */
+export function takeTurns(messages: readonly ChatMessage[]): ChatMessage[] {
+  return messages.flatMap((m, i): ChatMessage[] => (m.role === 'user' && messages[i - 1]?.role === 'tool' ? [{ role: 'assistant', content: 'OK.' }, m] : [m]));
+}
 
 export interface ChatRequest {
   model: string;
@@ -103,8 +130,8 @@ export type StreamEvent =
 export interface Provider {
   readonly endpoint: Endpoint;
   listModels(signal?: AbortSignal): Promise<ModelInfo[]>;
-  /** Whether the model accepts native tool definitions; undefined when the server can't tell. */
-  supportsTools(model: string, signal?: AbortSignal): Promise<boolean | undefined>;
+  /** Whether the model accepts native tool definitions, and whether it sees pictures. Left out: the server doesn't say here. */
+  abilities(model: string, signal?: AbortSignal): Promise<{ tools?: boolean; vision?: boolean }>;
   /** Never throws: errors end the stream with { type: 'done', reason: 'error' }. */
   chat(req: ChatRequest, signal: AbortSignal): AsyncGenerator<StreamEvent>;
   /** Context size and GPU fit of a loaded model, where the server reports them (Ollama). */
@@ -154,6 +181,18 @@ export function isNoToolsError(message: string | undefined): boolean {
   );
 }
 
+/**
+ * Servers answer this way when a model can't see: llama-server "image input is not supported", Ollama "… missing data
+ * required for image input", LM Studio "Vision add-on is not loaded, but images were provided", vLLM "… is not a
+ * multimodal model" and "At most 0 image(s) may be provided", and gateways "does not support images", "image_url is
+ * only supported by certain models" or "No endpoints found that support image input".
+ */
+export function isNoPicturesError(message: string | undefined): boolean {
+  return /image input is not supported|missing data required for image|vision add-?on is not loaded|not a multimodal model|at most 0 image|does(?: not|n't) support (?:image|vision|multimodal)|(?:image_url|images?|vision) (?:is|are) (?:only supported by certain|not supported)|support image input/i.test(
+    message ?? '',
+  );
+}
+
 // What a server sends is checked field by field: a buggy server, or a proxy's error page, must
 // end a reply with a clear message, never with "Cannot read properties of null".
 
@@ -162,6 +201,9 @@ export const textOf = (v: unknown): string | undefined => (typeof v === 'string'
 
 /** A token count, or undefined. */
 export const countOf = (v: unknown): number | undefined => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : undefined);
+
+/** True or false, or undefined for anything else. */
+export const boolOf = (v: unknown): boolean | undefined => (typeof v === 'boolean' ? v : undefined);
 
 /** A JSON object, or undefined for anything else (null, an array, a string). */
 export function objectOf(v: unknown): Record<string, unknown> | undefined {

@@ -3,6 +3,7 @@ import { hideNext, visibleText } from '../../src/shared/think';
 import { h, setHidden } from '../dom';
 import { icon, IconName } from '../icons';
 import { renderMarkdown } from '../markdown';
+import { fileCard } from './fileCard';
 
 export interface ThreadActions {
   onRetry(): void;
@@ -63,6 +64,8 @@ interface Node {
   el: HTMLElement;
   body?: HTMLElement;
   foot?: HTMLElement;
+  /** what the user attached */
+  files?: HTMLElement;
   tool?: ToolParts;
 }
 
@@ -181,8 +184,9 @@ export class Thread {
   private create(item: ThreadItem): Node {
     switch (item.kind) {
       case 'user': {
+        const files = h('div', { class: 'files', role: 'list', 'aria-label': 'Attached files' });
         const body = h('div', { class: 'bubble' });
-        return { item, el: h('div', { class: 'msg user' }, body), body };
+        return { item, el: h('div', { class: 'msg user' }, files, body), body, files };
       }
       case 'assistant': {
         const body = h('div', { class: 'md' });
@@ -225,6 +229,7 @@ export class Thread {
     switch (item.kind) {
       case 'user':
         (node.body as HTMLElement).textContent = item.text;
+        node.files?.replaceChildren(...(item.files ?? []).map((f) => fileCard(f, { onOpen: f.path === undefined ? undefined : () => this.actions.onOpenFile(f.path as string) })));
         return;
       case 'assistant':
         this.renderAssistant(node, item);

@@ -1,12 +1,12 @@
 #!/usr/bin/env node
 // Draws media/icon.png, the extension icon in the Extensions view: the glyph of media/automcode.svg
 // (a speech bubble with < >) in white on a dark olive rounded square. Plain Node, no browser and no
-// network: shapes are tested per sample (4 x 4 per pixel) and the PNG is written with zlib. The
-// background is also the galleryBanner color in package.json, so the Marketplace header matches.
+// network: shapes are tested per sample (4 x 4 per pixel). The background is also the galleryBanner
+// color in package.json, so the Marketplace header matches.
 //
 //   node scripts/icon.mjs
 import { writeFileSync } from 'node:fs';
-import { crc32, deflateSync } from 'node:zlib';
+import { png } from './lib/png.mjs';
 
 const SIZE = 256; // pixels; the design is 128 units wide
 const UNIT = SIZE / 128;
@@ -58,57 +58,27 @@ function inSquare(x, y) {
 
 const onGlyph = (x, y) => segments.some((s) => distance([x, y], s) <= HALF_STROKE);
 
-// rows of RGBA, each with PNG filter byte 0 in front
-const raw = Buffer.alloc(SIZE * (SIZE * 4 + 1));
-for (let py = 0; py < SIZE; py++) {
-  const row = py * (SIZE * 4 + 1);
-  for (let px = 0; px < SIZE; px++) {
-    let r = 0;
-    let g = 0;
-    let b = 0;
-    let a = 0;
-    for (let sy = 0; sy < SAMPLES; sy++) {
-      for (let sx = 0; sx < SAMPLES; sx++) {
-        const x = (px + (sx + 0.5) / SAMPLES) / UNIT;
-        const y = (py + (sy + 0.5) / SAMPLES) / UNIT;
-        if (!inSquare(x, y)) continue;
-        const c = onGlyph(x, y) ? GLYPH : BACKGROUND;
-        r += c[0];
-        g += c[1];
-        b += c[2];
-        a += 1;
-      }
+function colorAt(px, py) {
+  let r = 0;
+  let g = 0;
+  let b = 0;
+  let a = 0;
+  for (let sy = 0; sy < SAMPLES; sy++) {
+    for (let sx = 0; sx < SAMPLES; sx++) {
+      const x = (px + (sx + 0.5) / SAMPLES) / UNIT;
+      const y = (py + (sy + 0.5) / SAMPLES) / UNIT;
+      if (!inSquare(x, y)) continue;
+      const c = onGlyph(x, y) ? GLYPH : BACKGROUND;
+      r += c[0];
+      g += c[1];
+      b += c[2];
+      a += 1;
     }
-    const at = row + 1 + px * 4;
-    if (a > 0) {
-      raw[at] = Math.round(r / a);
-      raw[at + 1] = Math.round(g / a);
-      raw[at + 2] = Math.round(b / a);
-    }
-    raw[at + 3] = Math.round((255 * a) / (SAMPLES * SAMPLES));
   }
+  return a > 0 ? [r / a, g / a, b / a, (255 * a) / (SAMPLES * SAMPLES)].map(Math.round) : [0, 0, 0, 0];
 }
 
-function chunk(type, data) {
-  const head = Buffer.alloc(8);
-  head.writeUInt32BE(data.length, 0);
-  head.write(type, 4, 'ascii');
-  const crc = Buffer.alloc(4);
-  crc.writeUInt32BE(crc32(Buffer.concat([head.subarray(4), data])) >>> 0, 0);
-  return Buffer.concat([head, data, crc]);
-}
-
-const header = Buffer.alloc(13);
-header.writeUInt32BE(SIZE, 0);
-header.writeUInt32BE(SIZE, 4);
-header[8] = 8; // bits per channel
-header[9] = 6; // RGBA
-const png = Buffer.concat([
-  Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
-  chunk('IHDR', header),
-  chunk('IDAT', deflateSync(raw, { level: 9 })),
-  chunk('IEND', Buffer.alloc(0)),
-]);
+const icon = png(SIZE, SIZE, colorAt);
 const out = new URL('../media/icon.png', import.meta.url);
-writeFileSync(out, png);
-console.log(`icon: wrote media/icon.png (${SIZE} x ${SIZE}, ${png.length} bytes).`);
+writeFileSync(out, icon);
+console.log(`icon: wrote media/icon.png (${SIZE} x ${SIZE}, ${icon.length} bytes).`);

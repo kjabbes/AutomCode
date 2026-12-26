@@ -21,6 +21,8 @@ const HEAD_BYTES = 2048;
 const TITLE_CHARS = 100;
 
 export interface ChatHead {
+  /** names the folder with its pictures; missing in older chats, which have none */
+  id?: string;
   /** the first message, on one line */
   title: string;
   /** the mode of the latest message */
@@ -58,8 +60,8 @@ export interface SavedChat {
   transcript?: string;
 }
 
-/** Ids and paths have to stay as they are. */
-const NOT_MASKED = new Set(['id', 'itemId', 'callId', 'path', 'dir', 'transcript']);
+/** Ids, paths and small pictures have to stay as they are. */
+const NOT_MASKED = new Set(['id', 'itemId', 'callId', 'path', 'dir', 'transcript', 'thumb']);
 
 /** Masks each text by itself: a rule that takes the rest of a line would take the end of the JSON with it. */
 const masked = (key: string, value: unknown): unknown => (typeof value === 'string' && !NOT_MASKED.has(key) ? maskSecrets(value).text : value);
@@ -72,14 +74,15 @@ function titleOf(text: string): string {
 
 export function renderChat(chat: Omit<SavedChat, 'record'> & { record: SessionRecord }): string {
   const messages = chat.items.filter((i) => i.kind === 'user');
-  const head: ChatHead = { title: titleOf(messages[0]?.text ?? ''), mode: messages.at(-1)?.mode ?? 'ask', updated: Date.now() };
+  const head: ChatHead = { id: chat.id, title: titleOf(messages[0]?.text ?? ''), mode: messages.at(-1)?.mode ?? 'ask', updated: Date.now() };
   return `${JSON.stringify({ version: VERSION, ...head }, masked)}\n${JSON.stringify(chat, masked)}\n`;
 }
 
 function headIn(line: string): ChatHead | undefined {
   try {
-    const { version, title, mode, updated } = JSON.parse(line) as ChatHead & { version: number };
-    return version === VERSION && typeof title === 'string' && MODES.includes(mode) && Number.isFinite(updated) ? { title, mode, updated } : undefined;
+    const { version, id, title, mode, updated } = JSON.parse(line) as ChatHead & { version: number };
+    if (version !== VERSION || typeof title !== 'string' || !MODES.includes(mode) || !Number.isFinite(updated)) return undefined;
+    return { ...(id !== undefined && CHAT_ID.test(id) ? { id } : {}), title, mode, updated };
   } catch {
     return undefined;
   }

@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto';
-import { mkdir, readdir, readFile, stat } from 'node:fs/promises';
+import { mkdir, open, readdir, readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { ConvMessage, ModelReply, parsedArgs, runTurn, ToolRun, TurnHost } from '../agent/loop';
-import { defaultModeText, ModeText, PromptContext, systemPrompt, ToolFormat, withCommands } from '../agent/prompts';
+import { defaultModeText, ModeText, OPENED, PromptContext, systemPrompt, ToolFormat, withCommands } from '../agent/prompts';
 import { specsFor, toolsFor } from '../agent/tools';
 import { diagScriptIn, ParsedText, parseTextToolCalls, toTextConversation } from '../agent/toolText';
 import { normalizeToolName, validateCall } from '../agent/validate';
@@ -11,12 +11,14 @@ import { BrainReader } from '../brains/brain';
 import { BrainGate, FOUND } from '../brains/gate';
 import { linksIn, MAX_LINKS_PER_MESSAGE } from '../link/read';
 import { pagePromptText } from '../page/page';
+import { aboutOf, ATTACHED, attachedFolder, attachedIndex, cleanName, describeFile, fileBlock, keepFile, keptFiles, KeptFile, limitsFor, MessageFile, noteFiles, readyPicture, startOf, THUMB, tooSmallToRead } from '../context/attached';
 import { compactionCut, SUMMARY_SYSTEM, summaryInput, summaryMessage } from '../context/compact';
 import { COMPARE_SYSTEM, comparison, flaggedIn, FlaggedNote, missingPaths, Note, NOTES_FILE, NOTES_LINES, notesFrom, notesIn } from '../context/notes';
-import { Focus, folderLabel, isInside, pinLabel, samePath } from '../context/paths';
-import { Place } from '../context/place';
-import { charsThatFit, promptChars, TokenMeter, weight } from '../context/tokens';
-import { isBinaryBuffer, renderTree, walk } from '../context/tree';
+import { kindOf, pictureSize } from '../context/kinds';
+import { expandFolder, Focus, folderLabel, isInside, pinLabel, samePath, withoutHome } from '../context/paths';
+import { listed, Place } from '../context/place';
+import { CHARS_PER_TOKEN, charsThatFit, promptChars, TokenMeter, weight } from '../context/tokens';
+import { renderTree, walk } from '../context/tree';
 import { rateScript } from '../diag/rate';
 import { commandsLike, commandsOf, knownComputer } from '../diag/system';
 import { computerIn } from '../exec/remote';
@@ -25,16 +27,16 @@ import { classifyHost, NetFetch } from '../net/guard';
 import { isOwnProblem, type Where } from '../problems';
 import { createProvider, discoverLocal, probeServer } from '../providers/discovery';
 import { allowedHostsFor, isHidden, modelsOf, planRoutes, readServers, resolveRef, RouteChoice, RoutePlan, ServerConfig, ServerEntry, ServerView } from '../providers/servers';
-import { ChatMessage, contextOverflow, endlessList, Endpoint, isNoSystemRoleError, isNoToolsError, ModelInfo, Provider, ProviderError, ToolCall } from '../providers/types';
+import { ChatMessage, contextOverflow, endlessList, Endpoint, isNoPicturesError, isNoSystemRoleError, isNoToolsError, joinUser, ModelInfo, Picture, Provider, ProviderError, takeTurns, ToolCall } from '../providers/types';
 import { isSensitiveFile, maskSecrets, maskSecretsKeepingLines } from '../secrets/filter';
 import { makeFolder, skillsFolder } from '../home';
 import { findTools, hostBlock, today } from '../host/profile';
 import { callIn, commandIn, MODE_HINT, modeIn } from '../shared/slash';
 import { defaultFiles, installDefaults } from '../skills/defaults';
 import { folderNotes, problemWith, readLibrary, Skill, SkillLibrary, skillPlaces, skillSources } from '../skills/library';
-import { activeBlock, catalogText, hasBlock, parseSkill, readMode } from '../skills/skills';
+import { activeBlock, catalogText, hasBlock, parseSkill, plain, readMode } from '../skills/skills';
 import { splitNext, stripThinking, visibleText } from '../shared/think';
-import { Decision, executeTool, HostHooks, MAX_FILE_BYTES, titleText, ToolEnv, ToolOutcome, toolTitle } from '../tools/execute';
+import { Decision, executeTool, HostHooks, titleText, ToolEnv, ToolOutcome, toolTitle } from '../tools/execute';
 import { rememberNote } from '../tools/remember';
 import { conversationText, HANDOFF_SYSTEM, renderHandoff } from '../transcript/handoff';
 import { chatsDir, handoffDir, prepareRoot, RecordRoot, recordRoot, transcriptsDir } from '../transcript/location';
@@ -46,16 +48,21 @@ import { ChatEntry, listChats, newChatFile, readChat, renderChat, SavedChat, tak
 import {
   Approval,
   AssistantItem,
+  Attachment,
   CardItem,
   CHOICES,
   ContextInfo,
   EndpointKind,
+  FileChip,
+  MAX_FILE_BYTES,
+  MAX_FILES,
   Mode,
   MODE_LABEL,
   MODES,
   ModelRoute,
   NoticeEntry,
   NoticeItem,
+  PictureLimits,
   Pin,
   RecordsInfo,
   ServerStatus,
@@ -114,6 +121,10 @@ export interface SessionHooks extends HostHooks {
   openRecord?(file: string, kind: 'transcript' | 'handoff'): Promise<void>;
   /** lists the second brains, to connect them and to switch them on or off */
   manageBrains?(): Promise<void>;
+  /** a picture as PNG or JPEG within the limits, or none when it can't be read. The chat page does it, because Node.js can't: undefined while none is in view */
+  convertPicture?(data: Buffer, limits: PictureLimits): Promise<{ picture?: Picture } | undefined>;
+  /** moves a file or a folder to the recycle bin */
+  trash?(file: string): Promise<void>;
 }
 
 export interface SessionDeps {
@@ -166,6 +177,27 @@ interface Route {
   model: string;
   routed: boolean;
   note?: string;
+}
+
+/** A file in the message field. */
+interface Waiting extends Attachment {
+  /** what it holds, or where it is when it stays there: a file of the project itself, or one that AutomCode keeps already */
+  from: Buffer | string;
+  /** a picture that was pasted stays with its chat, every other file with the project */
+  pasted: boolean;
+  /** AutomCode can't read what is in it */
+  unread: boolean;
+  /** a text that may hold secrets */
+  secret: boolean;
+  /** of a picture that says them at its start */
+  dimensions?: { width: number; height: number };
+}
+
+/** A new message with files, which have no place yet. */
+interface NewMessage {
+  item: UserItem;
+  message: ConvMessage;
+  files: readonly Waiting[];
 }
 
 /** Servers found on loopback ports are named by what they are: ollama, lmstudio, ollama-11435. */
@@ -240,6 +272,11 @@ export class ChatSession {
   private sink?: (event: SessionEvent) => void;
   /** more listeners for pin changes, such as the Focus view next to the chat */
   private readonly pinListeners = new Set<(pins: Pin[]) => void>();
+  /** the files in the message field, for the next message. Like the text in it, they survive New chat */
+  private waiting: Waiting[] = [];
+  /** the files that the open chat can look up again, for the Focus view */
+  private kept: KeptFile[] = [];
+  private readonly fileListeners = new Set<() => void>();
   /** the skills the model may use in the current turn */
   private catalog: Skill[] = [];
   /** where the skills are, for the model, as read for the current turn */
@@ -266,6 +303,10 @@ export class ChatSession {
   /** rows whose Undo is running */
   private readonly undoing = new Set<string>();
   private readonly toolSupport = new Map<string, boolean>();
+  /** which models see pictures, from what Ollama says and from what other servers refused */
+  private readonly sight = new Map<string, boolean>();
+  /** the server and model of the latest turn */
+  private turnRoute?: Route;
   /** models whose chat template has no system role: their instructions go into the first user message */
   private readonly noSystemRole = new Set<string>();
   private callSeq = 0;
@@ -442,6 +483,7 @@ export class ChatSession {
       }
     };
     drop(this.toolSupport);
+    drop(this.sight);
     drop(this.noSystemRole);
     drop(this.loaded);
     drop(this.checkedContext);
@@ -487,7 +529,7 @@ export class ChatSession {
     const choices = [plan.default, ...Object.values(plan.modes)].filter((c): c is RouteChoice => c !== undefined);
     for (const c of choices) {
       const provider = this.servers[c.index]?.provider;
-      if (provider) await this.detectTools(provider, c.model);
+      if (provider) await this.detectAbilities(provider, c.model);
     }
     // a newer search or a newer choice counts, however long the servers took to answer
     if (seq !== this.discoverySeq || run !== this.routeSeq) return;
@@ -581,16 +623,22 @@ export class ChatSession {
     return `${ep.baseUrl}${ep.apiPrefix ?? ''}|${ep.style}|${model}`;
   }
 
-  /** Asks the server whether the model takes tool definitions (Ollama knows; others can't say). */
-  private async detectTools(provider: Provider, model: string): Promise<void> {
+  /** Asks the server whether the model takes tool definitions and sees pictures (Ollama knows; others can't say here). */
+  private async detectAbilities(provider: Provider, model: string): Promise<void> {
     const key = this.toolKey(provider, model);
     if (this.toolSupport.has(key)) return;
     try {
-      const supported = await provider.supportsTools(model, AbortSignal.timeout(3000));
-      if (supported !== undefined) this.toolSupport.set(key, supported);
+      const { tools, vision } = await provider.abilities(model, AbortSignal.timeout(3000));
+      if (tools !== undefined) this.toolSupport.set(key, tools);
+      if (vision !== undefined) this.sight.set(key, vision);
     } catch {
-      // unknown: try native tools and switch if the server refuses them
+      // unknown: try it, and do without when the server refuses it
     }
+  }
+
+  /** Whether the model sees pictures. Undefined when its server doesn't say. */
+  private sees({ server, provider, model }: Route): boolean | undefined {
+    return this.sight.get(this.toolKey(provider, model)) ?? server.models.find((m) => m.id === model)?.vision;
   }
 
   // ---------- tools on or off ----------
@@ -619,9 +667,10 @@ export class ChatSession {
     return undefined;
   }
 
-  /** Why the tools are off or limited in a mode. */
+  /** Why the tools are off or limited in a mode, and what its model won't get of the files in the message field. */
   toolsNote(mode: Mode): string | undefined {
-    return this.noteFor(this.chat, mode, this.routeFor(mode));
+    const route = this.routeFor(mode);
+    return [this.noteFor(this.chat, mode, route), this.filesNote(mode, route)].filter(Boolean).join(' ') || undefined;
   }
 
   toolsNotes(): Partial<Record<Mode, string>> {
@@ -696,8 +745,8 @@ export class ChatSession {
 
   /**
    * The conversation for the model: tool output from before the user's last 3 requests shrinks to
-   * one line, the latest request has the mode's commands in front of it, neighbouring user messages
-   * merge, and it always starts with a user message.
+   * one line, the latest request has the mode's commands in front of it, attached files stand in front
+   * of their message, neighbouring user messages merge, and it always starts with a user message.
    */
   private historyOf(chat: Chat): ChatMessage[] {
     const conv = chat.conversation;
@@ -710,18 +759,30 @@ export class ChatSession {
       if (requests === 1) latest = i;
       if (requests === 3) cut = i;
     }
+    /** the last message that names a picture is the one that shows it */
+    const shows = new Map(conv.flatMap((m) => (m.files ?? []).map((f) => [f.path, m] as const)));
     const out: ChatMessage[] = [];
     conv.forEach((m, i) => {
+      const last = out[out.length - 1];
       let msg: ChatMessage;
       if (m.role === 'tool') {
         msg = { role: 'tool', callId: m.callId, name: m.name, content: i < cut && m.summary ? shortResult(m.summary) : m.content };
       } else if (m.role === 'assistant') {
         msg = m.toolCalls?.length ? { role: 'assistant', content: m.content, toolCalls: m.toolCalls } : { role: 'assistant', content: m.content };
       } else {
-        msg = { role: 'user', content: i === latest && this.commands ? withCommands(this.commands, m.content) : m.content };
+        const text = i === latest && this.commands ? withCommands(this.commands, m.content) : m.content;
+        const pictures: Picture[] = [];
+        const before = last?.role === 'user' ? (last.pictures?.length ?? 0) : 0;
+        const files = (m.files ?? []).map((f) => {
+          const picture = shows.get(f.path) === m ? chat.pictures.get(f.path) : undefined;
+          if (picture) pictures.push(picture);
+          return fileBlock(f.name, picture ? `Picture ${before + pictures.length} of this message (${f.what}).` : (f.text ?? `${f.what}. ${this.notShown(chat, f)}`));
+        });
+        const head = files.length > 0 && m.request ? [ATTACHED] : [];
+        msg = { role: 'user', content: [[...head, ...files].join('\n'), text].filter(Boolean).join('\n\n') };
+        if (pictures.length > 0) msg.pictures = pictures;
       }
-      const last = out[out.length - 1];
-      if (msg.role === 'user' && last?.role === 'user') last.content += `\n\n${msg.content}`;
+      if (msg.role === 'user' && last?.role === 'user') joinUser(last, msg);
       else if (msg.role === 'assistant' && last?.role === 'assistant' && !last.toolCalls && !msg.toolCalls) last.content += `\n\n${msg.content}`;
       else out.push(msg);
     });
@@ -729,12 +790,18 @@ export class ChatSession {
     return out;
   }
 
+  /** What stands in place of a picture from an earlier turn, or of a text that had to give way. */
+  private notShown(chat: Chat, file: MessageFile): string {
+    if (file.picture && this.turnRoute && this.sees(this.turnRoute) === false) return "You can't see pictures, so you only know that it is there.";
+    return this.toolsOffReason(chat, this.lastMode) ? "It isn't shown any more. If you need it, ask the user to attach it again." : "It isn't shown any more. To look at it, call read_file with this path.";
+  }
+
   // ---------- user actions ----------
 
   /** Nothing here waits before turn() marks the chat as busy, so two messages at once can't both start. */
   async send(text: string, mode: Mode): Promise<void> {
     const content = text.trim();
-    if (!content || this.controller) return;
+    if ((!content && this.waiting.length === 0) || this.controller) return;
     // "/plan …" is the same as choosing Plan and sending the text; the mode's own text never enters the history
     const chosen = modeIn(content);
     if (chosen?.rest) {
@@ -743,12 +810,23 @@ export class ChatSession {
     }
     const command = this.slashCommand(content);
     if (command) return command;
+    const files = this.waiting;
+    this.waiting = [];
+    if (files.length > 0) this.emitAttachments();
+    await this.start(content || `Look at ${listed(files.map((f) => f.label))}.`, mode, files);
+  }
+
+  /** Adds a message to the chat and has it answered. */
+  private async start(content: string, mode: Mode, files: readonly Waiting[] = []): Promise<void> {
     const { chat } = this;
     this.startRecord(chat, content, mode);
-    this.add(chat, { kind: 'user', id: randomUUID(), text: content, mode });
+    const item: UserItem = { kind: 'user', id: randomUUID(), text: content, mode };
+    if (files.length > 0) item.files = files.map(chipOf);
+    this.add(chat, item);
     const notes = chat.notes.splice(0);
-    this.remember(chat, { role: 'user', content: notes.length ? `${notes.map((n) => `[${n}]`).join('\n')}\n\n${content}` : content, request: true });
-    await this.turn(mode);
+    const message: ConvMessage = { role: 'user', content: notes.length ? `${notes.map((n) => `[${n}]`).join('\n')}\n\n${content}` : content, request: true };
+    this.remember(chat, message);
+    await this.turn(mode, files.length > 0 ? { item, message, files } : undefined);
   }
 
   /** Runs a command; undefined when the text is none, so it goes to the model. */
@@ -822,6 +900,7 @@ export class ChatSession {
     this.emit({ type: 'cleared' });
     this.emitContext(chat);
     void this.refreshRecords();
+    void this.refreshKept();
   }
 
   setAuto(auto: boolean): void {
@@ -897,7 +976,8 @@ export class ChatSession {
 
   /** Where a chat works, by the pins it has now. */
   private place(chat: Chat): Place {
-    return new Place({ pins: this.pinsOf(chat), roots: this.deps.workspace().roots, earlier: chat.worked, scratch: chat.scratch.dir, brains: this.brains?.brains });
+    const attached = { pictures: chat.pictureFolder, of: (project: string | undefined) => attachedFolder(this.deps.home, project) };
+    return new Place({ pins: this.pinsOf(chat), roots: this.deps.workspace().roots, earlier: chat.worked, scratch: chat.scratch.dir, brains: this.brains?.brains, attached });
   }
 
   /** The same for a tool, with what needs no question there. */
@@ -922,6 +1002,7 @@ export class ChatSession {
     this.turnCache = undefined;
     this.notifyPins();
     this.refreshToolsNotes(); // without an open folder, a pinned one turns the tools on
+    void this.refreshKept(); // another project has other files
   }
 
   private notifyPins(): void {
@@ -968,6 +1049,320 @@ export class ChatSession {
   private async addToFocus(chat: Chat, abs: string): Promise<Pick<ToolEnv, 'place' | 'focus'>> {
     await this.addPins([...this.place(chat).folders, abs], chat);
     return this.placeAndFocus(chat);
+  }
+
+  // ---------- attached files ----------
+
+  /** The files in the message field. */
+  get attachments(): Attachment[] {
+    return this.waiting.map((w) => ({ id: w.id, ...chipOf(w) }));
+  }
+
+  private emitAttachments(): void {
+    this.emit({ type: 'attachments', files: this.attachments });
+    this.refreshToolsNotes(); // they say what a model won't get of them
+    for (const listener of this.fileListeners) listener();
+  }
+
+  /** What the model of a mode won't get of the files in the message field, before they are sent. */
+  private filesNote(mode: Mode, route: Route | undefined): string {
+    const tools = this.toolFormat(this.chat, mode, route) !== 'none';
+    const blind = route !== undefined && this.sees(route) === false;
+    const pictures = this.waiting.filter((w) => w.picture && !w.unread);
+    const size = route ? this.contextSizeOf(route) : 0;
+    const shrunk = (limits: PictureLimits): Waiting[] => (route && !blind ? pictures.filter((w) => w.dimensions && tooSmallToRead(w.dimensions, limits)) : []);
+    const long = shrunk(limitsFor(Infinity));
+    const tiny = shrunk(limitsFor(size / 2 / Math.max(1, this.waiting.length))).filter((w) => !long.includes(w)); // as openAttached shares the room
+    const about = (files: Waiting[], say: (names: string, it: string) => string): string => (files.length > 0 ? say(listed(files.map((f) => f.label)), files.length === 1 ? 'it' : 'them') : '');
+    return [
+      about(this.waiting.filter((w) => w.unread), (names, it) => `AutomCode can't read what is in ${names}: the model gets only the name, the type and the size.${tools && runsScripts(mode) ? ` It can suggest a script that opens ${it}.` : ''}`),
+      about(this.waiting.filter((w) => w.secret), (names, it) => `${names} may hold secrets: ${tools ? `the model gets ${it} only if you allow it.` : 'the model gets only the name.'}`),
+      about(blind ? pictures : [], (names) => `${route?.model} can't see pictures: it gets only the name of ${names}.`),
+      about(tiny, (names, it) => `The context is small (${size.toLocaleString('en-US')} tokens), so the model gets ${names} much smaller: small text in ${it} may be unreadable.`),
+      about(long, (names, it) => `The model gets ${names} much smaller, because one side is so long: small text in ${it} may be unreadable. Shorter pictures work better.`),
+    ].filter(Boolean).join(' ');
+  }
+
+  /** Files that the chat page has read: pasted into it, or dropped on it from the file manager. */
+  attachData(files: readonly { name: string; size: number; data?: Buffer }[], pasted: boolean): void {
+    // the page reads no more than a message takes
+    this.notAttached(files.map((f, i) => (i < MAX_FILES ? this.wait({ ...f, pasted }) : tooMany(f.name))));
+    this.emitAttachments();
+  }
+
+  /** Files on disk for the next message. One of the project itself or of a brain stays where it is, of any other AutomCode keeps a copy. */
+  async attachFiles(paths: readonly string[]): Promise<void> {
+    const place = this.place(this.chat);
+    const stays = (file: string): boolean => place.projectOf(file) !== undefined || place.attached.some((dir) => isInside(file, dir)) || this.inBrain(file);
+    const problems: (string | undefined)[] = [];
+    for (const file of paths) {
+      const name = path.basename(file);
+      try {
+        const { size } = await stat(file);
+        const data = size > MAX_FILE_BYTES || this.waiting.length >= MAX_FILES ? undefined : await readFile(file);
+        problems.push(this.wait({ name, size, data, at: stays(file) ? file : undefined }));
+      } catch (e) {
+        this.check('attach', e);
+        problems.push(`${name}: ${messageOf(e)}`);
+      }
+    }
+    this.notAttached(problems);
+    this.emitAttachments();
+  }
+
+  /** Puts a file into the message field. Returns why it can't go there, if it can't. `at`: where it is, when it stays there. */
+  private wait({ name, size, data, at, pasted = false }: { name: string; size: number; data?: Buffer; at?: string; pasted?: boolean }): string | undefined {
+    if (this.waiting.length >= MAX_FILES) return tooMany(name);
+    if (size > MAX_FILE_BYTES) return `${name} is too large (${(size / 1048576).toFixed(1)} MB). AutomCode reads files up to ${MAX_FILE_BYTES / 1048576} MB.`;
+    if (!data) return `${name} can't be read. If it is a folder, drop it on the Focus view.`;
+    if (data.length === 0) return `${name} is empty.`;
+    const from = at ?? data;
+    if (this.waiting.some((w) => (typeof from === 'string' || typeof w.from === 'string' ? w.from === from : w.from.equals(from)))) return undefined; // it is there already
+    const kind = kindOf(data, name);
+    const picture = kind.sort === 'picture';
+    const file: Waiting = {
+      id: randomUUID(),
+      // the browser calls a picture from the clipboard image.png, whatever it shows
+      label: pasted && picture && /^image\.\w+$/i.test(name) ? this.nextPicture(path.extname(name)) : cleanName(name),
+      what: describeFile(data, kind),
+      from,
+      pasted: pasted && picture,
+      unread: kind.sort === 'other',
+      secret: kind.sort === 'text' && isSensitiveFile(name),
+      dimensions: picture ? pictureSize(data) : undefined,
+    };
+    this.waiting.push(file);
+    if (picture) {
+      file.picture = true;
+      void this.preview(file, data);
+    }
+    return undefined;
+  }
+
+  /** Says which files can't go with the message, in one notice. */
+  private notAttached(problems: readonly (string | undefined)[]): void {
+    const list = problems.filter((p) => p !== undefined);
+    if (list.length === 1) this.notice(this.chat, `Not attached: ${list[0]}`);
+    if (list.length > 1) this.notice(this.chat, `${list.length} files aren't attached.`, { details: list.map((p) => `- ${plain(p)}`).join('\n'), label: 'Show why' });
+  }
+
+  /** "picture-3.png" for the third one that is pasted into this chat. */
+  private nextPicture(ext: string): string {
+    const labels = [...this.chat.items.flatMap((i) => (i.kind === 'user' ? (i.files ?? []) : [])), ...this.waiting].map((f) => f.label);
+    return `picture-${Math.max(0, ...labels.map((l) => Number(/^picture-(\d+)\./.exec(l)?.[1] ?? 0))) + 1}${ext.toLowerCase()}`;
+  }
+
+  /** The small picture for the chat. The page also finds out that way whether it can open the picture at all. */
+  private async preview(file: Waiting, data: Buffer): Promise<void> {
+    const made = await this.deps.hooks?.convertPicture?.(data, THUMB);
+    if (!made) return;
+    if (made.picture) file.thumb = made.picture.data;
+    else file.unread = true;
+    if (this.waiting.includes(file)) this.emitAttachments();
+  }
+
+  /** Takes a file out of the message field again. */
+  detach(id: string): void {
+    this.waiting = this.waiting.filter((w) => w.id !== id);
+    this.emitAttachments();
+  }
+
+  /**
+   * Files and folders that the user drops, picks or adds with "Add to Chat". What has text is pinned: the model then has it
+   * in every message. A picture or a PDF would give it nothing there, so that goes with the next message.
+   */
+  async pinOrAttach(paths: readonly string[]): Promise<void> {
+    const isPin = await Promise.all(paths.map(async (p) => kindOf(await startOfFile(p), p).sort === 'text'));
+    await this.addPins(paths.filter((_, i) => isPin[i]));
+    const files = paths.filter((_, i) => !isPin[i]);
+    if (files.length > 0) await this.attachFiles(files);
+  }
+
+  /** The files the open chat can look up again, the latest first. */
+  get keptFiles(): readonly KeptFile[] {
+    return this.kept;
+  }
+
+  /** Calls `listener` whenever these files change, or the ones in the message field. */
+  onFiles(listener: () => void): { dispose(): void } {
+    this.fileListeners.add(listener);
+    return { dispose: () => void this.fileListeners.delete(listener) };
+  }
+
+  /** Looks again which files there are. */
+  async refreshKept(): Promise<void> {
+    const { chat } = this;
+    const kept = await this.keptBy(chat, this.place(chat));
+    if (chat !== this.chat) return;
+    this.kept = kept;
+    for (const listener of this.fileListeners) listener();
+  }
+
+  /** The chat's own pictures and the files of its projects. Of the pictures, the chat knows more than their folder does. */
+  private async keptBy(chat: Chat, place: Place): Promise<KeptFile[]> {
+    const told = new Map(chat.items.flatMap((i) => (i.kind === 'user' ? (i.files ?? []).map((f) => [f.path, { what: f.what, about: aboutOf(i.text) }] as const) : [])));
+    return (await keptFiles(place.attached)).map((f) => ({ ...f, ...told.get(f.path) }));
+  }
+
+  /** Moves AutomCode's copy of an attached file to the recycle bin. */
+  async removeKept(file: string): Promise<void> {
+    if (!this.kept.some((k) => k.path === file)) return;
+    await this.deps.hooks?.trash?.(file);
+    this.chat.attachedIndex = undefined;
+    if (this.waiting.some((w) => w.from === file)) {
+      this.waiting = this.waiting.filter((w) => w.from !== file);
+      this.emitAttachments();
+    }
+    await this.refreshKept();
+  }
+
+  /** The files of a new message go where they stay: a pasted picture to its chat, the others to the project. */
+  private async fileAway(chat: Chat, { item, message, files }: NewMessage): Promise<void> {
+    const place = this.place(chat);
+    const project = attachedFolder(this.deps.home, place.filedUnder);
+    const kept: MessageFile[] = [];
+    const chips: NonNullable<UserItem['files']> = [];
+    for (const f of files) {
+      try {
+        const file = typeof f.from === 'string' ? f.from : await keepFile((f.pasted && chat.pictureFolder) || project, f.label, f.from);
+        kept.push({ path: file, name: place.show(file), what: f.what, ...(f.picture ? { picture: true } : {}) });
+        chips.push({ ...chipOf(f), label: path.basename(file), path: file });
+      } catch (e) {
+        this.check('attach', e);
+        this.notice(chat, `Not attached: ${f.label}: ${messageOf(e)}`);
+      }
+    }
+    const noted = kept.filter((f) => isInside(f.path, project));
+    if (noted.length > 0) await noteFiles(project, noted, item.text).catch((e: unknown) => this.check('attach', e));
+    message.files = kept;
+    item.files = chips;
+    this.update(chat, item);
+    if (chat === this.chat) await this.refreshKept();
+  }
+
+  /**
+   * What the model gets of the files in the latest message: of a text as much as fits into half the context together with the
+   * others, and each picture, for this turn only. Retry does it again, because another model may have another context and may
+   * see. False when the user stops here.
+   */
+  private async openAttached(chat: Chat, mode: Mode, route: Route, signal: AbortSignal): Promise<boolean> {
+    const tools = this.toolFormat(chat, mode, route) !== 'none';
+    const requests = chat.conversation.filter((m) => m.role === 'user' && m.request);
+    const files = requests.at(-1)?.files ?? [];
+    const half = this.contextSizeOf(route) / 2;
+    // without tools the model can't look at a picture again, so there it goes on seeing the ones of the latest three requests.
+    // Not where the user said no: a new message must not ask about an old picture
+    const pictures = requests.slice(tools || !this.picturesMayGo(chat, route) ? -1 : -3).flatMap((m) => m.files ?? []).filter((f) => f.picture);
+    if (pictures.length > 0 && this.sees(route) !== false) {
+      if (!(await this.maySee(chat, route, signal))) return false;
+      for (const f of pictures) {
+        if (signal.aborted) return false;
+        f.text = await this.showPicture(chat, f.path, half / Math.max(files.length, pictures.length), half);
+      }
+    }
+    const place = this.place(chat);
+    const texts: [MessageFile, string][] = [];
+    for (const f of files) {
+      if (signal.aborted) return false;
+      f.name = place.show(f.path);
+      if (f.picture) continue;
+      const read = await this.textIn(f.path, mode, tools);
+      if ('text' in read) texts.push([f, read.text]);
+      else f.text = `${f.what}. ${read.why}`;
+    }
+    // small texts go in whole, and the larger ones share what they leave
+    let room = (half - tokensOf(chat.pictures)) * CHARS_PER_TOKEN;
+    texts.sort((a, b) => weight(a[1]) - weight(b[1]));
+    texts.forEach(([f, text], i) => {
+      f.text = startOf(text, room / (texts.length - i), tools);
+      room -= weight(f.text);
+    });
+    return true;
+  }
+
+  /** The text of an attached file, masked, or why the model doesn't get it. */
+  private async textIn(file: string, mode: Mode, tools: boolean): Promise<{ text: string } | { why: string }> {
+    const st = await stat(file).catch(() => undefined);
+    const data = st && st.size <= MAX_FILE_BYTES ? await readFile(file).catch(() => undefined) : undefined;
+    if (!data) return { why: st ? "It can't be read now." : "It isn't there any more." };
+    const kind = kindOf(data, file);
+    const secret = isSensitiveFile(file);
+    if (kind.sort !== 'text') {
+      // a script can open what AutomCode can't, and it needs the user's OK like any other
+      return { why: tools && runsScripts(mode) && !secret ? `You can't read what is in it, unless a script opens it. For a script, its path is ${withoutHome(file).replace(/^~/, () => '$HOME')}` : "You can't read what is in it. Say so if the question is about that." };
+    }
+    if (secret) return { why: tools ? 'It may hold secrets: read it with read_file, and the user decides.' : 'It may hold secrets, so you only know that it is there.' };
+    const whole = toLf(kind.text);
+    // without tools no brain is open, and then nobody can say which of its notes stay in the user's network
+    const text = this.brains ? await this.brains.pass(file, whole) : this.inBrain(file) ? undefined : whole;
+    return text === undefined ? { why: "It stays in the user's network, so you only know that it is there." } : { text: maskSecrets(text).text };
+  }
+
+  private inBrain(file: string): boolean {
+    const { brains, brainsOff } = this.deps.settings();
+    return [...brains, ...brainsOff].some((b) => isInside(file, expandFolder(b) ?? b));
+  }
+
+  /**
+   * Shows the model a picture until the end of the turn, and says why when that can't be. `tokens`: the room for it. Together
+   * the pictures of a turn take at most `all`: the oldest make way for a new one.
+   */
+  private async showPicture(chat: Chat, file: string, tokens: number, all: number): Promise<string | undefined> {
+    const data = await readFile(file).catch(() => undefined);
+    if (!data) return "This picture isn't there any more.";
+    const limits = limitsFor(tokens);
+    const ready = readyPicture(data, limits);
+    const made = ready ? { picture: ready } : await this.deps.hooks?.convertPicture?.(data, limits);
+    // while the chat is out of sight no page can make it smaller, so the server has to
+    const picture = made ? made.picture : readyPicture(data);
+    if (!picture) return made ? "This picture can't be opened: it may be damaged." : 'This picture can only be opened while the chat is in view. Tell the user.';
+    chat.pictures.delete(file);
+    chat.pictures.set(file, picture);
+    for (const old of chat.pictures.keys()) {
+      if (old === file || tokensOf(chat.pictures) <= all) break;
+      chat.pictures.delete(old);
+    }
+    return undefined;
+  }
+
+  /** Nothing can be masked in a picture, so a server outside the user's network gets the first one of a chat only with an OK. */
+  private picturesMayGo(chat: Chat, route: Route): boolean {
+    const { kind, host } = this.where(route.server);
+    return kind !== 'remote' || chat.picturesTo.has(host);
+  }
+
+  private async maySee(chat: Chat, route: Route, signal: AbortSignal): Promise<boolean> {
+    if (this.picturesMayGo(chat, route)) return true;
+    const { host } = this.where(route.server);
+    const yes = (await this.pause(chat, `${host} is outside your network, and gets the pictures of this chat if you continue. AutomCode can't mask a password in a picture.`, signal)) === 'continue';
+    if (yes) chat.picturesTo.add(host);
+    return yes;
+  }
+
+  /** read_file on a picture: the model sees it with its next request, in a message behind the results of this step. */
+  private async openPicture(chat: Chat, file: string, name: string, signal: AbortSignal): Promise<ToolOutcome> {
+    const route = this.turnRoute;
+    if (!route || this.sees(route) === false) return { content: `${name} is a picture, and you can't see pictures.`, state: 'done', meta: 'not seen' };
+    if (chat.pictures.has(file)) return { content: `You see ${name} already: it is in one of the messages above.`, state: 'done', meta: 'seen already' };
+    if (!(await this.maySee(chat, route, signal))) return { content: "The user didn't allow pictures to go to this server.", state: 'rejected', meta: 'not allowed', endTurn: true };
+    const size = this.contextSizeOf(route);
+    const problem = await this.showPicture(chat, file, size / 4, size / 2);
+    if (problem) return { content: `Error: ${name}: ${problem}`, state: 'error', meta: 'not opened', details: problem, failed: true };
+    const data = await readFile(file);
+    const what = describeFile(data, kindOf(data, file));
+    chat.opened.push({ path: file, name, what, picture: true });
+    return { content: `${name} is a picture. You see it in the next message.`, state: 'done', meta: what };
+  }
+
+  /** What the model can look up again of the files attached before, for the system prompt. The ones in the conversation are named there. */
+  private async attachedBefore(chat: Chat, place: Place, maxChars: number): Promise<string | undefined> {
+    const folders = place.attached.join('\n');
+    if (chat.attachedIndex?.folders !== folders) {
+      const here = new Set(chat.conversation.flatMap((m) => (m.files ?? []).map((f) => f.path)));
+      const files = (await this.keptBy(chat, place)).filter((f) => !here.has(f.path));
+      chat.attachedIndex = { folders, text: attachedIndex(files.map((f) => ({ ...f, name: place.show(f.path) })), maxChars) };
+    }
+    return chat.attachedIndex.text;
   }
 
   /** "Use as Context" on a transcript or handoff. */
@@ -1324,6 +1719,7 @@ export class ChatSession {
     const tenth = Math.floor(this.contextSizeOf(route) * 0.4);
     ctx.skills = catalogText(this.catalog, tenth, format !== 'none');
     ctx.brains = this.brains?.main(tenth);
+    if (format !== 'none') ctx.attached = await this.attachedBefore(chat, place, tenth);
     if (format === 'none') {
       ctx.toolsOff = this.noteFor(chat, mode, route);
     } else {
@@ -1412,13 +1808,14 @@ export class ChatSession {
     return running;
   }
 
-  private async turn(mode: Mode): Promise<void> {
+  private async turn(mode: Mode, sent?: NewMessage): Promise<void> {
     const route = await this.busyWith(async (chat, signal) => {
       const start = chat.items.length;
       this.lastMode = mode;
       this.turnCache = undefined;
       chat.denied = [];
       try {
+        if (sent) await this.fileAway(chat, sent);
         return await this.answer(chat, mode, signal);
       } catch (e) {
         this.deps.log(`The turn failed: ${messageOf(e)}`);
@@ -1428,6 +1825,12 @@ export class ChatSession {
         return undefined;
       } finally {
         if (signal.aborted) this.sayStopped(chat, mode, start);
+        // a picture goes along for one turn: each further request would send all of it again
+        if (chat.pictures.size > 0) {
+          chat.pictures.clear();
+          this.emitContext(chat);
+        }
+        chat.opened.length = 0;
       }
     });
     // also after a refused reply: LM Studio loads the model first, maybe with less context than the prompt needs
@@ -1439,7 +1842,7 @@ export class ChatSession {
     }
   }
 
-  /** The turn's work: finds the model, checks the system, reads links, looks into the brains, adds the skill, then runs the agent loop. Returns the model used. */
+  /** The turn's work: finds the model, checks the system, reads links and attached files, looks into the brains, adds the skill, then runs the agent loop. Returns the model used. */
   private async answer(chat: Chat, mode: Mode, signal: AbortSignal): Promise<Route | undefined> {
     await untilStop(this.reconnectIfNeeded(mode), signal);
     if (signal.aborted) return undefined;
@@ -1451,6 +1854,7 @@ export class ChatSession {
       this.add(chat, { kind: 'assistant', id: randomUUID(), text: '', status: 'error', mode, error: this.noRouteProblem() });
       return undefined;
     }
+    this.turnRoute = route;
     this.recordRoute(chat, route);
     this.commands = this.toolFormat(chat, mode, route) === 'none' ? '' : ((this.modeText ?? defaultModeText(mode)).commands ?? '');
     this.refused.clear();
@@ -1463,6 +1867,7 @@ export class ChatSession {
       chat.shownNotes.add(route.note);
       this.notice(chat, route.note);
     }
+    if (!(await this.openAttached(chat, mode, route, signal))) return undefined;
     this.lookUp(chat);
     await this.activateSkill(chat, route, signal);
     const host: TurnHost = {
@@ -1541,6 +1946,7 @@ export class ChatSession {
     const s = this.deps.settings();
     const format = this.toolFormat(chat, mode, route);
     const names = this.toolsOf(mode);
+    if (chat.opened.length > 0) this.remember(chat, { role: 'user', content: OPENED, files: chat.opened.splice(0) });
     const place = this.place(chat);
     if (format !== 'none') chat.worked.push(...place.projects.filter((p) => !chat.worked.some((w) => samePath(w, p))));
     const system = await this.buildSystemPrompt(chat, mode, format, route, place);
@@ -1549,7 +1955,8 @@ export class ChatSession {
     if (signal.aborted) return { status: 'stopped', text: '', calls: [] };
     const history = this.historyOf(chat);
     // without native tools, earlier calls and results go as text: a tool-less request must not carry tool messages
-    const messages = format === 'native' ? history : toTextConversation(history);
+    const messages = format === 'native' ? takeTurns(history) : toTextConversation(history);
+    const withPictures = messages.some((m) => m.role === 'user' && m.pictures);
     const key = this.toolKey(provider, model);
     const chars = promptChars(system, messages, tools);
     chat.lastPrompt = {
@@ -1594,7 +2001,7 @@ export class ChatSession {
           calls.push(ev.call);
         } else if (ev.type === 'usage') {
           usage = `, ${ev.input ?? '?'} tokens in, ${ev.output ?? '?'} out`;
-          this.meter.calibrate(key, chars, ev.input);
+          if (!withPictures) this.meter.calibrate(key, chars, ev.input); // what a picture takes differs by model
         } else if (ev.reason === 'aborted') {
           status = 'stopped';
         } else if (ev.reason === 'error') {
@@ -1627,6 +2034,18 @@ export class ChatSession {
       this.noSystemRole.add(key);
       this.deps.log(`${model}'s chat template has no system role; its instructions go into the first user message.`);
       this.remove(chat, item.id);
+      return this.callModel(chat, mode, route, signal, mayRetry);
+    }
+    // the model can't see, or the server didn't like the picture, which it doesn't always say: ask again without it
+    const blind = isNoPicturesError(error);
+    if (status === 'error' && withPictures && (blind || (cause instanceof ProviderError && [400, 413, 415, 422].includes(cause.status ?? 0) && !contextOverflow(error)))) {
+      if (blind) this.sight.set(key, false);
+      chat.pictures.clear();
+      this.deps.log(`Asking ${model} again without the pictures.`);
+      this.remove(chat, item.id);
+      const why = blind ? `${model} can't see pictures on this server, so it gets only their names.` : 'The server refused the request with the picture, so AutomCode asks again without it.';
+      this.noticeOnce(chat, why, { details: plain(error ?? ''), label: "Show the server's answer" });
+      this.refreshToolsNotes();
       return this.callModel(chat, mode, route, signal, mayRetry);
     }
     // the prompt didn't fit: count with the size the server names (else a quarter less), compact, ask once more
@@ -1809,6 +2228,7 @@ export class ChatSession {
       },
       addToFocus: (p) => this.addToFocus(chat, p),
       rememberDiff: (file, before, after) => chat.diffs.set(item.id, { file, before, after }),
+      openPicture: (file, name) => this.openPicture(chat, file, name, signal),
     };
   }
 
@@ -1884,7 +2304,7 @@ export class ChatSession {
         this.update(chat, card);
         if (d.choice === 'build') {
           this.emit({ type: 'mode', mode: 'build' });
-          void this.send('Build the plan above.', 'build');
+          void this.start('Build the plan above.', 'build');
         }
       },
     });
@@ -2014,6 +2434,7 @@ export class ChatSession {
    * the older turns are summarised first. One long turn can't be summarised, so then its older tool
    * results shrink to their one line, oldest first, and the latest two only as far as the answer needs
    * room. In Diag every output of the turn may hold the answer, so there the longest gives way first.
+   * The text of an attached file gives way like a result, and in the latest message like one of the latest two.
    */
   private async compactIfFull(chat: Chat, mode: Mode, route: Route, system: string, tools: unknown[] | undefined, signal: AbortSignal, refused = false): Promise<void> {
     const size = this.contextSizeOf(route);
@@ -2027,32 +2448,35 @@ export class ChatSession {
       if (signal.aborted) return; // the chat says that the context is as it was
       over = used() >= size * AUTO_COMPACT;
     }
-    const results = chat.conversation.filter((m): m is ConvMessage & { summary: string } => m.role === 'tool' && !!m.summary && m.content !== shortResult(m.summary));
-    const shrunk = new Set<ConvMessage>();
-    const change = (m: ConvMessage, content: string): void => {
-      m.content = content;
-      shrunk.add(m);
+    const parts = chat.conversation.flatMap(partsOf);
+    const results = parts.filter((p) => !p.file);
+    const shrunk = new Set<Part>();
+    const change = (p: Part, text?: string): void => {
+      p.text = text ?? '';
+      p.save(text);
+      shrunk.add(p);
       over = used() >= size * AUTO_COMPACT;
     };
-    const toOneLine = (list: typeof results): void => {
-      for (const m of list) if (over) change(m, shortResult(m.summary));
+    const toOneLine = (list: Part[]): void => {
+      for (const p of list) if (over) change(p);
     };
-    const bitByBit = (list: typeof results): void => {
+    const bitByBit = (list: Part[]): void => {
       while (over) {
-        const [longest] = [...list].sort((a, b) => weight(b.content) - weight(a.content));
-        if (!longest || longest.content.length < 1000) return;
-        change(longest, withoutItsEnd(longest.content));
+        const [longest] = [...list].sort((a, b) => weight(b.text) - weight(a.text));
+        if (!longest || longest.text.length < 1000) return;
+        change(longest, withoutItsEnd(longest.text));
       }
     };
+    const start = chat.conversation.map((m) => Boolean(m.request)).lastIndexOf(true);
     if (mode === 'diag') {
-      const start = chat.conversation.map((m) => Boolean(m.request)).lastIndexOf(true);
-      const here = results.filter((m) => chat.conversation.indexOf(m) > start);
-      toOneLine(results.filter((m) => !here.includes(m)));
+      const here = parts.filter((p) => p.at >= start);
+      toOneLine(parts.filter((p) => p.at < start));
       bitByBit(here);
-      toOneLine(here.slice(0, -2));
+      toOneLine(here.filter((p) => !p.file).slice(0, -2));
     } else {
-      toOneLine(results.slice(0, -2));
-      bitByBit(results.slice(-2));
+      const latest = parts.filter((p) => (p.file ? p.at === start : results.indexOf(p) >= results.length - 2));
+      toOneLine(parts.filter((p) => !latest.includes(p)));
+      bitByBit(latest);
     }
     if (shrunk.size === 0) return;
     this.deps.log(`Shortened ${shrunk.size} tool ${shrunk.size === 1 ? 'result' : 'results'} to fit the context.`);
@@ -2091,6 +2515,7 @@ export class ChatSession {
       return 'failed';
     }
     chat.conversation.splice(0, cut, summaryMessage(summary, this.pinsOf(chat).map((p) => p.label)));
+    chat.attachedIndex = undefined; // it names the files of the messages that are gone now
     const after = this.contextInfo(chat)?.used;
     const sizes = before && after ? ` (≈${tokensLabel(before)} → ≈${tokensLabel(after)} tokens)` : '';
     const lead = autoAt ? `The context was ${autoAt} % full, so AutomCode compacted it` : 'Compacted the context';
@@ -2115,14 +2540,8 @@ export class ChatSession {
     return `${w.kind === 'loopback' ? 'Local' : w.kind === 'lan' ? 'LAN' : 'Remote'} (${w.host})`;
   }
 
-  /** The project that keeps the chat: a workspace folder, because the history of the window lists only those. */
-  private filedUnder(chat: Chat): string | undefined {
-    const place = this.place(chat);
-    return place.projects.find((p) => place.inWorkspace(p)) ?? this.deps.workspace().roots[0];
-  }
-
   private recordRootNow(chat: Chat, folder = this.deps.settings().transcriptsFolder): RecordRoot {
-    return recordRoot({ folder, project: this.filedUnder(chat), home: this.deps.home });
+    return recordRoot({ folder, project: this.place(chat).filedUnder, home: this.deps.home });
   }
 
   /** The first message of a chat starts its transcript and its entry in the history (ARCHITECTURE.md, section 16). */
@@ -2142,7 +2561,8 @@ export class ChatSession {
       record.askedFor(id);
       record.applied(id);
     }
-    const dir = chatsDir(this.deps.home, this.filedUnder(chat));
+    const dir = chatsDir(this.deps.home, this.place(chat).filedUnder);
+    chat.pictureFolder = path.join(dir, chat.id);
     this.keepFiles(chat, record, this.recordRootNow(chat), makeFolder(dir).then(() => newChatFile(dir)));
   }
 
@@ -2214,6 +2634,16 @@ export class ChatSession {
     return chats.filter((c) => !open || !samePath(c.file, open));
   }
 
+  /** Moves a saved chat to the recycle bin, with the pictures that were pasted into it. Its transcript stays. */
+  async deleteChat({ file, id }: Pick<ChatEntry, 'file' | 'id'>): Promise<void> {
+    const dir = path.dirname(file);
+    await this.deps.hooks?.trash?.(file);
+    // open in two windows, one chat has two files
+    if (!id || id === this.chat.id || (await listChats([dir])).some((c) => c.id === id)) return;
+    const pictures = path.join(dir, id);
+    if (await stat(pictures).catch(() => undefined)) await this.deps.hooks?.trash?.(pictures);
+  }
+
   /**
    * Opens a saved chat as it was, to go on with it: the thread, what the model knows, the pins, Undo and
    * the transcript. The open chat ends as with New chat. Returns what went wrong, if anything did.
@@ -2232,6 +2662,7 @@ export class ChatSession {
     }
     const own = await takeOver(file);
     const chat = Chat.from(this.deps.home, saved);
+    chat.pictureFolder = path.join(path.dirname(own), chat.id);
     this.startOver(chat);
     this.keepFiles(chat, record, saved.place, Promise.resolve(own), saved.transcript);
     chat.recordFile?.touch(); // it may be gone, or miss the last step
@@ -2344,8 +2775,9 @@ async function pinnedFile(file: string, rel: string, brains?: BrainGate): Promis
   if (size > MAX_FILE_BYTES) return `${rel} (${Math.round(size / 1048576)} MB: too large to read; search_code and read_file can't open it either)`;
   const buf = await readFile(file).catch(() => undefined);
   if (!buf) return `${rel} (can't be read)`;
-  if (isBinaryBuffer(buf)) return `${rel} (binary file)`;
-  const whole = toLf(buf.toString('utf8'));
+  const kind = kindOf(buf, file);
+  if (kind.sort !== 'text') return `${rel} (${kind.label}${kind.sort === 'picture' ? ': read_file opens it' : ''})`;
+  const whole = toLf(kind.text);
   const text = brains ? await brains.pass(file, whole) : whole;
   if (text === undefined) return "A pinned file stays in the user's network, so you can't read it.";
   const lines = text.split('\n');
@@ -2353,8 +2785,47 @@ async function pinnedFile(file: string, rel: string, brains?: BrainGate): Promis
   return `${rel}:\n\`\`\`\n${shown}\n\`\`\`${lines.length > 400 ? `\n[First 400 of ${lines.length} lines; read_file shows the rest.]` : ''}`;
 }
 
+/** Enough of a file to say what it is; empty for a folder, and when it can't be read. */
+async function startOfFile(file: string): Promise<Buffer> {
+  const handle = await open(file).catch(() => undefined);
+  try {
+    const { buffer, bytesRead } = (await handle?.read(Buffer.alloc(65_536), 0, 65_536, 0)) ?? {};
+    return buffer?.subarray(0, bytesRead) ?? Buffer.alloc(0);
+  } catch {
+    return Buffer.alloc(0);
+  } finally {
+    await handle?.close();
+  }
+}
+
+const tooMany = (name: string): string => `${name}: a message takes at most ${MAX_FILES} files.`;
+
+/** What a view shows of a file. */
+const chipOf = ({ label, what, picture, thumb }: FileChip): FileChip => ({ label, what, ...(picture ? { picture } : {}), ...(thumb ? { thumb } : {}) });
+
+const tokensOf = (pictures: ReadonlyMap<string, Picture>): number => [...pictures.values()].reduce((n, p) => n + p.tokens, 0);
+
+const runsScripts = (mode: Mode): boolean => toolsFor(mode).includes('run_command');
+
 /** Compaction starts once a request would fill this much of the context. */
 const AUTO_COMPACT = 0.85;
+
+/** What can give way in a full context: the result of a tool, or the text of an attached file. */
+interface Part {
+  /** where its message is in the conversation */
+  at: number;
+  file: boolean;
+  text: string;
+  /** without a text, one line stays that says what it was */
+  save(text: string | undefined): void;
+}
+
+function partsOf(m: ConvMessage, at: number): Part[] {
+  if (m.role !== 'tool') return (m.files ?? []).flatMap((f) => (f.text && f.text.length >= 1000 ? [{ at, file: true, text: f.text, save: (text) => (f.text = text) }] : []));
+  const { summary, content } = m;
+  if (!summary || content === shortResult(summary)) return [];
+  return [{ at, file: false, text: content, save: (text) => (m.content = text ?? shortResult(summary)) }];
+}
 
 /**
  * For the third identical read of a turn. With a small context, two parts of a long output push each other

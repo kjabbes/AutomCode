@@ -21,6 +21,7 @@ export type Where =
   | 'compare notes'
   | 'handoff'
   | 'save chat'
+  | 'attach'
   | 'open chat'
   | 'default skills'
   | 'mode instructions'

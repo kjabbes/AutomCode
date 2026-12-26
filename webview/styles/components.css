@@ -310,7 +310,14 @@
 
 .msg.user {
   display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: var(--space-1);
+}
+
+.msg.user .files {
   justify-content: flex-end;
+  max-width: 92%;
 }
 
 .msg.user .bubble {
@@ -1359,6 +1366,89 @@
 .chip-x:hover {
   background: var(--surface-hover);
   color: var(--text);
+}
+
+/* ---------- attached files, in the message field and in a message ---------- */
+
+.files {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+  cursor: default;
+}
+
+.files:empty {
+  display: none;
+}
+
+.composer .files {
+  margin: 2px 0 var(--space-1);
+}
+
+.file-card {
+  display: inline-flex;
+  max-width: min(100%, 230px);
+  height: 42px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  background: var(--surface-1);
+  font-size: var(--text-small);
+  color: var(--text);
+}
+
+.file-open {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  padding: 0 var(--space-2) 0 3px;
+  border-radius: var(--radius-sm);
+  text-align: left;
+}
+
+button.file-open:hover {
+  background: var(--surface-hover);
+}
+
+.file-pic {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  overflow: hidden;
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+  color: var(--text-muted);
+}
+
+.file-pic canvas {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.file-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  line-height: 1.35;
+}
+
+.file-name,
+.file-what {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.file-what {
+  color: var(--text-muted);
+}
+
+.file-card .chip-x {
+  margin-left: calc(-1 * var(--space-1));
+  border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
 }
 
 .focus-badge {

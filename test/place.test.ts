@@ -5,7 +5,7 @@ import path from 'node:path';
 import { after, before, test } from 'node:test';
 import { placeText } from '../src/agent/prompts';
 import { toolsFor } from '../src/agent/tools';
-import { isAllBrains, isEverything, Place } from '../src/context/place';
+import { isAllAttached, isAllBrains, isEverything, Place } from '../src/context/place';
 
 // Where a chat works, and what a path means there. The folders are real: a path without a folder's name
 // counts where it leads to something.
@@ -192,6 +192,44 @@ test('brains/<name>/… leads into a brain from everywhere, and what the project
 test('"brains" means all of them, also from a folder below', () => {
   for (const raw of ['brains', './brains', '../brains/', '/brains', '..\\brains\\', ' Brains ']) assert.equal(isAllBrains(raw), true, raw);
   for (const raw of [undefined, '', '.', 'brains/home', 'mybrains', 'src/brains']) assert.equal(isAllBrains(raw), false, `${raw}`);
+});
+
+test('attached/… leads to a file the user attached: the pictures of the chat first, then the ones of its projects', async () => {
+  for (const rel of ['kept/chat/picture-1.png', 'kept/web/report.pdf', 'kept/web/error.png', 'kept/blog/error.png', 'kept/none/loose.txt', 'web/attached/own.txt']) {
+    await mkdir(path.dirname(at(rel)), { recursive: true });
+    await writeFile(at(rel), 'x');
+  }
+  const attached = { pictures: at('kept/chat'), of: (project?: string) => at(`kept/${project ? path.basename(project) : 'none'}`) };
+  const withFiles = (pins: string[], roots: string[], earlier: string[] = []): Place =>
+    new Place({ pins: pins.map((p) => ({ path: at(p), kind: 'folder' })), roots: roots.map(at), earlier: earlier.map(at), scratch: at('scratch'), attached });
+
+  const web = withFiles([], ['blog', 'shop'], ['web']);
+  // the project that keeps the chat, then the ones it worked in
+  assert.deepEqual([web.filedUnder, ...web.attached].map((p) => rel(p ?? '')), ['blog', 'kept/chat', 'kept/blog', 'kept/shop', 'kept/web']);
+  assert.equal(meant(web, 'attached/picture-1.png'), 'kept/chat/picture-1.png');
+  assert.equal(meant(web, 'attached/error.png'), 'kept/blog/error.png');
+  assert.equal(meant(web, 'attached/report.pdf'), 'kept/web/report.pdf', 'attached while the chat worked in another project');
+  for (const raw of ['./attached/error.png', '../attached/error.png', 'Attached\\error.png'.replace('\\', path.sep)]) assert.equal(meant(web, raw), 'kept/blog/error.png', raw);
+  // a new file is one of the project, never one that the user attached
+  assert.equal(meant(withFiles(['web'], ['web']), 'attached/new.md', true), 'web/attached/new.md');
+  // what is shown leads back
+  for (const f of ['kept/chat/picture-1.png', 'kept/blog/error.png', 'kept/web/report.pdf']) assert.equal(meant(web, web.show(at(f))), f);
+  assert.equal(web.show(at('kept/web/report.pdf')), 'attached/report.pdf');
+
+  // what the project has itself comes first
+  const own = withFiles(['web'], ['web', 'blog']);
+  assert.deepEqual([own.filedUnder, own.attached.at(1)].map((p) => rel(p ?? '')), ['web', 'kept/web']);
+  assert.equal(meant(withFiles([], ['web']), 'attached/own.txt'), 'web/attached/own.txt');
+  // nothing leads out of the folders, and a folder outside the workspace keeps no files: the history of a window doesn't know it
+  for (const raw of ['attached/../../beside.md', 'attached/../report.pdf', 'attachedfiles/error.png']) assert.doesNotMatch(meant(web, raw), /^(?:beside|kept\/web\/report)/, raw);
+  assert.equal(rel(withFiles(['other'], ['web']).filedUnder ?? ''), 'web');
+  assert.deepEqual([withFiles([], []).filedUnder, meant(withFiles([], []), 'attached/loose.txt')], [undefined, 'kept/none/loose.txt']);
+  assert.deepEqual(place([], ['web']).attached, []);
+});
+
+test('"attached" means all of them, also from a folder below', () => {
+  for (const raw of ['attached', './attached', '../attached/', '/attached', '..\\attached\\', ' Attached ']) assert.equal(isAllAttached(raw), true, raw);
+  for (const raw of [undefined, '', '.', 'attached/a.png', 'unattached', 'src/attached']) assert.equal(isAllAttached(raw), false, `${raw}`);
 });
 
 test('the model is told where it works, and how to write a path there', () => {

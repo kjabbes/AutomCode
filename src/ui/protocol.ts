@@ -73,11 +73,34 @@ export interface ServerStatus {
 
 export type MessageStatus = 'streaming' | 'done' | 'stopped' | 'error';
 
+/** The largest file AutomCode reads, for a tool or for a message. */
+export const MAX_FILE_BYTES = 20 * 1024 * 1024;
+
+/** As many files go with one message. */
+export const MAX_FILES = 10;
+
+/** A file that goes with a message. */
+export interface FileChip {
+  label: string;
+  /** "PNG picture, 1920×1080", "text file, 340 lines" */
+  what: string;
+  picture?: true;
+  /** a small version of a picture, as base64 of a PNG or a JPEG */
+  thumb?: string;
+}
+
+/** One in the message field, which goes with the next message. */
+export interface Attachment extends FileChip {
+  id: string;
+}
+
 export interface UserItem {
   kind: 'user';
   id: string;
   text: string;
   mode: Mode;
+  /** what the user attached; without a path until AutomCode has filed it away */
+  files?: (FileChip & { path?: string })[];
 }
 
 export interface AssistantItem {
@@ -259,6 +282,8 @@ export interface ViewState {
   /** missing until the chat's first reply */
   context?: ContextInfo;
   records: RecordsInfo;
+  /** the files in the message field */
+  attachments: Attachment[];
 }
 
 export type HostToView =
@@ -277,10 +302,28 @@ export type HostToView =
   | { type: 'mode'; mode: Mode }
   | { type: 'toolsNotes'; notes: Partial<Record<Mode, string>> }
   | { type: 'context'; context?: ContextInfo }
-  | { type: 'records'; records: RecordsInfo };
+  | { type: 'records'; records: RecordsInfo }
+  | { type: 'attachments'; files: Attachment[] }
+  /** a picture that has to be smaller, or a PNG or JPEG: the page can do that, Node.js can't. It answers with `converted` */
+  | { type: 'convert'; id: string; data: Uint8Array; limits: PictureLimits };
 
 /** What the session tells the views: every message except the ones the view builds itself. */
-export type SessionEvent = Exclude<HostToView, { type: 'snapshot' | 'appearance' }>;
+export type SessionEvent = Exclude<HostToView, { type: 'snapshot' | 'appearance' | 'convert' }>;
+
+/** How large a picture may be. Above `maxBytes` it becomes a JPEG. */
+export interface PictureLimits {
+  maxSide: number;
+  maxPixels: number;
+  maxBytes: number;
+}
+
+/** A picture as the page made it. */
+export interface Converted {
+  mime: 'image/png' | 'image/jpeg';
+  data: Uint8Array;
+  width: number;
+  height: number;
+}
 
 export type ViewToHost =
   | { type: 'ready' }
@@ -312,6 +355,13 @@ export type ViewToHost =
   | { type: 'showFocus' }
   /** files and folders dropped on the chat; the host pins those inside the workspace */
   | { type: 'drop'; uris: string[]; paths: string[] }
+  /** files pasted into the chat, or dropped on it from the file manager. A page gets no paths from there, only what the files hold. It leaves out what is too large */
+  | { type: 'attach'; files: { name: string; size: number; data?: Uint8Array }[]; pasted: boolean }
+  | { type: 'pickAttachments' }
+  /** takes one out of the message field again */
+  | { type: 'detach'; id: string }
+  /** the answer to `convert`: no picture when the page can't read it either */
+  | { type: 'converted'; id: string; picture?: Converted }
   /** this chat's transcript, or the last one while the chat is empty */
   | { type: 'openTranscript' }
   | { type: 'createHandoff' }

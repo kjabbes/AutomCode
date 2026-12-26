@@ -1,4 +1,4 @@
-import { type Appearance, type HostToView, type Mode, MODES, type Pin, type RecordsInfo, type ServerStatus, type ViewToHost } from '../src/ui/protocol';
+import { type Appearance, type HostToView, MAX_FILE_BYTES, MAX_FILES, type Mode, MODES, type Pin, type RecordsInfo, type ServerStatus, type ViewToHost } from '../src/ui/protocol';
 import { Composer } from './components/composer';
 import { createContextLine } from './components/contextLine';
 import { createDropZone } from './components/dropZone';
@@ -6,6 +6,7 @@ import { createHeader } from './components/header';
 import { Thread } from './components/thread';
 import { createWelcome } from './components/welcome';
 import { h, setHidden } from './dom';
+import { convert } from './pictures';
 
 /** What survives the view being hidden and shown again (the host keeps the thread, pins and Auto). */
 interface UiState {
@@ -35,6 +36,15 @@ const report = (e: unknown): void => {
 addEventListener('error', (ev) => report(ev.error));
 addEventListener('unhandledrejection', (ev) => report(ev.reason));
 const persist = (): void => vscode.setState(ui);
+
+/** Hands files to the host, which says why one can't go with the message. What is too large, or a folder, comes without data. */
+async function attach(files: File[], pasted: boolean): Promise<void> {
+  const read = files.map(async (file, i) => {
+    const data = i < MAX_FILES && file.size <= MAX_FILE_BYTES ? await file.arrayBuffer().catch(() => undefined) : undefined;
+    return { name: file.name, size: file.size, data: data && new Uint8Array(data) };
+  });
+  post({ type: 'attach', files: await Promise.all(read), pasted });
+}
 
 const scroller = h('div', { class: 'scroll' });
 let stickToBottom = true;
@@ -77,6 +87,8 @@ const composer = new Composer({
   },
   onUnpin: (path) => post({ type: 'unpin', path }),
   onOpenPin: (path) => post({ type: 'openFile', path }),
+  onAttach: () => post({ type: 'pickAttachments' }),
+  onDetach: (id) => post({ type: 'detach', id }),
 });
 
 const thread = new Thread({
@@ -103,7 +115,10 @@ const welcome = createWelcome({
   onOpenTranscript: () => post({ type: 'openTranscript' }),
 });
 
-const dropZone = createDropZone((items) => post({ type: 'drop', uris: items.uris, paths: items.paths }));
+const dropZone = createDropZone(
+  (items) => post({ type: 'drop', uris: items.uris, paths: items.paths }),
+  (files) => void attach(files, false),
+);
 
 scroller.append(welcome.el, thread.el);
 document.getElementById('app')?.append(header.el, scroller, contextLine.el, composer.el);
@@ -177,6 +192,7 @@ window.addEventListener('message', (event: MessageEvent<HostToView>) => {
       applyToolsNotes(m.toolsNotes);
       contextLine.set(m.context);
       applyRecords(m.records);
+      composer.setFiles(m.attachments);
       stickToBottom = true;
       keepBottom();
       break;
@@ -231,7 +247,23 @@ window.addEventListener('message', (event: MessageEvent<HostToView>) => {
     case 'records':
       applyRecords(m.records);
       break;
+    case 'attachments':
+      composer.setFiles(m.files);
+      break;
+    case 'convert':
+      void convert(m.data, m.limits).then((picture) => post({ type: 'converted', id: m.id, picture }));
+      break;
   }
+});
+
+document.addEventListener('paste', (ev) => {
+  const files = Array.from(ev.clipboardData?.files ?? []);
+  const names = files.map((f) => f.name.normalize());
+  const text = ev.clipboardData?.getData('text/plain').normalize() ?? '';
+  // cells from a spreadsheet come as text and as a picture of them: the text is what the user means. With files, macOS adds only their names
+  if (files.length === 0 || text.split(/[\r\n]+/).some((line) => line.trim() && !names.includes(line.trim()))) return;
+  ev.preventDefault();
+  void attach(files, true);
 });
 
 document.addEventListener('keydown', (ev) => {

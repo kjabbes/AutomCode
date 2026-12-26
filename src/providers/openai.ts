@@ -4,6 +4,7 @@ import { eventJson, notStreamed, readSse } from './stream';
 import {
   apiUrl,
   argsObject,
+  boolOf,
   ChatMessage,
   ChatRequest,
   countOf,
@@ -63,41 +64,48 @@ function toOpenAiMessages(messages: ChatMessage[]): unknown[] {
         })),
       };
     }
+    if (m.role === 'user' && m.pictures?.length) {
+      const pictures = m.pictures.map((p) => ({ type: 'image_url', image_url: { url: `data:${p.mime};base64,${p.data}` } }));
+      return { role: 'user', content: [...pictures, { type: 'text', text: m.content }] };
+    }
     return { role: m.role, content: m.content };
   });
 }
 
-/** The context LM Studio loaded a model with, from its /api/v1/models; undefined while it isn't loaded. */
-function loadedContext(list: unknown, id: string): number | undefined {
+/** What LM Studio's /api/v1/models says about a model: whether it sees pictures, and the context of its loaded instance. */
+function inLmStudio(list: unknown, id: string): { contextLength?: number; vision?: boolean } {
   for (const item of listOf(objectOf(list)?.models)) {
     const model = objectOf(item);
-    for (const loaded of listOf(model?.loaded_instances)) {
-      const instance = objectOf(loaded);
-      const size = countOf(objectOf(instance?.config)?.context_length);
-      if (size && (model?.key === id || instance?.id === id)) return size;
-    }
+    const instances = listOf(model?.loaded_instances).map(objectOf);
+    if (model?.key !== id && !instances.some((i) => i?.id === id)) continue;
+    const sizes = instances.filter((i) => model?.key === id || i?.id === id).map((i) => countOf(objectOf(i?.config)?.context_length));
+    return { contextLength: sizes.find(Boolean), vision: boolOf(objectOf(model?.capabilities)?.vision) };
   }
-  return undefined;
+  return {};
 }
 
 /**
- * The model list of an OpenAI or Anthropic style server, with the context each model runs with where
- * the server says so: vLLM's max_model_len in the list, llama.cpp's n_ctx in /props, LM Studio's
- * loaded context in /api/v1/models. Those two are asked of any server and fail quietly where they
- * don't exist, since a URL that names the API leaves the flavor unknown.
+ * The model list of an OpenAI or Anthropic style server, with the context each model runs with and whether
+ * it sees pictures, where the server says so: vLLM's max_model_len in the list, llama.cpp's n_ctx and
+ * modalities in /props, LM Studio's loaded context and capabilities in /api/v1/models. Those two are asked of
+ * any server and fail quietly where they don't exist, since a URL that names the API leaves the flavor unknown.
  */
 export async function listApiModels(net: NetFetch, endpoint: Endpoint, headers: Record<string, string>, signal?: AbortSignal): Promise<ModelInfo[]> {
   const extra = (path: string): Promise<unknown> => requestJson<unknown>(net, joinUrl(endpoint.baseUrl, path), { headers, signal }).catch(() => undefined);
   const [list, props, lmStudio] = await Promise.all([requestJson<unknown>(net, apiUrl(endpoint, '/models'), { headers, signal }), extra('/props'), extra('/api/v1/models')]);
   // llama-server gives each request one slot; default_generation_settings.n_ctx is the context of one
   const slot = countOf(objectOf(objectOf(props)?.default_generation_settings)?.n_ctx);
+  const sees = boolOf(objectOf(objectOf(props)?.modalities)?.vision);
   return listOf(objectOf(list)?.data).flatMap((item): ModelInfo[] => {
     const id = textOf(objectOf(item)?.id);
     if (!id) return [];
     // Ollama's OpenAI API lists its cloud models too
     const info: ModelInfo = { id, remote: isCloudModelName(id) };
-    const size = countOf(objectOf(item)?.max_model_len) || loadedContext(lmStudio, id) || slot;
+    const studio = inLmStudio(lmStudio, id);
+    const size = countOf(objectOf(item)?.max_model_len) || studio.contextLength || slot;
     if (size) info.contextLength = size;
+    const vision = studio.vision ?? sees;
+    if (vision !== undefined) info.vision = vision;
     // LM Studio lists its embedding models here too, such as text-embedding-nomic-embed-text-v1.5
     if (looksLikeEmbeddingModel(id)) {
       info.chat = false;
@@ -115,7 +123,7 @@ export async function lmStudioLoaded(
   model: string,
   signal?: AbortSignal,
 ): Promise<{ contextLength: number; partialOffload: boolean } | undefined> {
-  const contextLength = loadedContext(await requestJson<unknown>(net, joinUrl(endpoint.baseUrl, '/api/v1/models'), { headers, signal }), model);
+  const { contextLength } = inLmStudio(await requestJson<unknown>(net, joinUrl(endpoint.baseUrl, '/api/v1/models'), { headers, signal }), model);
   return contextLength ? { contextLength, partialOffload: false } : undefined;
 }
 
@@ -176,9 +184,9 @@ export class OpenAiProvider implements Provider {
     return listApiModels(this.net, this.endpoint, this.headers(), signal);
   }
 
-  /** LM Studio and llama.cpp give every model a tool format; others can't say. */
-  async supportsTools(): Promise<boolean | undefined> {
-    return undefined;
+  /** LM Studio and llama.cpp give every model a tool format, and the model list says whether it sees pictures; others can't say. */
+  async abilities(): Promise<{ tools?: boolean; vision?: boolean }> {
+    return {};
   }
 
   /** The context LM Studio loaded the model with; other servers have no such list, and the request fails. */

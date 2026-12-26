@@ -50,7 +50,12 @@ export async function showFile(file: string, gone = `${vscode.workspace.asRelati
   try {
     const st = await vscode.workspace.fs.stat(uri);
     if (st.type & vscode.FileType.Directory) await vscode.commands.executeCommand('revealInExplorer', uri);
-    else await vscode.window.showTextDocument(uri, { preview: true });
+    else {
+      await vscode.window.showTextDocument(uri, { preview: true }).then(undefined, (e: unknown) => {
+        if (String(e).includes('allowedUNCHosts')) throw e;
+        return vscode.commands.executeCommand('vscode.open', uri, { preview: true }); // a picture, or another file without text
+      });
+    }
   } catch (e) {
     // the editors are in another process of VS Code, which gets to know an allowed server only after a restart
     const restart = `VS Code opens files on ${serverOf(file)} in an editor only after you restart it. AutomCode can use them already.`;

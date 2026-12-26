@@ -1,11 +1,13 @@
+import { randomUUID } from 'node:crypto';
 import * as vscode from 'vscode';
 import type { ChatSession } from '../chat/session';
 import type { Where } from '../problems';
+import type { Picture } from '../providers/types';
 import { readAppearance } from '../settings';
 import type { DroppedItems } from '../shared/dropData';
-import { asDroppedItems } from './drops';
+import { asDroppedItems, asFiles, asPicture } from './drops';
 import { renderHtml } from './html';
-import { HostToView, Mode, MODES, ViewToHost } from './protocol';
+import { HostToView, Mode, MODES, PictureLimits, ViewToHost } from './protocol';
 
 export interface ViewActions {
   selectModel(): Promise<void>;
@@ -19,6 +21,8 @@ export interface ViewActions {
   showFocus(): Promise<void>;
   /** files and folders dropped on the chat, as the webview read them: not yet checked */
   drop(items: DroppedItems): Promise<void>;
+  /** a dialog for files that go with the next message */
+  pickAttachments(): Promise<void>;
   /** after a card decision, e.g. to close the diff editor of that change */
   decided(id: string): void;
   /** the list of earlier chats, to open one */
@@ -38,6 +42,9 @@ function asMode(value: unknown): Mode {
 
 const str = (v: unknown): string | undefined => (typeof v === 'string' ? v : undefined);
 
+/** A picture is converted in a fraction of a second. A page that doesn't answer for so long (ms) has a problem. */
+const CONVERT_MS = 10_000;
+
 /**
  * The chat. Forwards session events to the webview and webview actions to the session. One provider
  * serves both chat views: package.json shows the one for the Primary or the Secondary Side Bar,
@@ -51,6 +58,8 @@ export class ChatView implements vscode.WebviewViewProvider {
    */
   static readonly launcherId = 'automcode.launcher';
   private readonly views = new Map<string, vscode.WebviewView>();
+  /** the pictures that a page is converting */
+  private readonly converting = new Map<string, (made?: { picture?: Picture }) => void>();
 
   constructor(
     private readonly extensionUri: vscode.Uri,
@@ -92,6 +101,25 @@ export class ChatView implements vscode.WebviewViewProvider {
     for (const view of this.views.values()) void view.webview.postMessage(message);
   }
 
+  /** Has the page convert a picture, or make it smaller, because Node.js can't. Undefined when no page is in view to do it. */
+  convert(data: Buffer, limits: PictureLimits): Promise<{ picture?: Picture } | undefined> {
+    const view = [...this.views.values()].find((v) => v.visible);
+    if (!view) return Promise.resolve(undefined);
+    const id = randomUUID();
+    return new Promise((resolve) => {
+      const finish = (made?: { picture?: Picture }): void => {
+        clearTimeout(timer);
+        this.converting.delete(id);
+        resolve(made);
+      };
+      const timer = setTimeout(finish, CONVERT_MS);
+      this.converting.set(id, finish);
+      // a copy, because VS Code would send a Buffer as a list of numbers
+      const message: HostToView = { type: 'convert', id, data: new Uint8Array(data), limits };
+      void view.webview.postMessage(message).then((sent) => sent || finish());
+    });
+  }
+
   private handle(m: ViewToHost, from: vscode.WebviewView): void {
     if (!m || typeof m !== 'object') return;
     switch (m.type) {
@@ -108,6 +136,7 @@ export class ChatView implements vscode.WebviewViewProvider {
           toolsNotes: this.session.toolsNotes(),
           context: this.session.context,
           records: this.session.records,
+          attachments: this.session.attachments,
         } satisfies HostToView);
         void this.session.listSkills();
         break;
@@ -188,6 +217,18 @@ export class ChatView implements vscode.WebviewViewProvider {
         if (items) void this.actions.drop(items);
         break;
       }
+      case 'attach':
+        this.session.attachData(asFiles(m.files), m.pasted === true);
+        break;
+      case 'pickAttachments':
+        void this.actions.pickAttachments();
+        break;
+      case 'detach':
+        if (str(m.id)) this.session.detach(m.id);
+        break;
+      case 'converted':
+        this.converting.get(str(m.id) ?? '')?.({ picture: asPicture(m.picture) });
+        break;
       case 'openTranscript':
         void this.actions.openTranscript();
         break;

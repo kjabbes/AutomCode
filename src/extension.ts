@@ -17,12 +17,11 @@ import type { HostHooks } from './tools/execute';
 import { manageBrains } from './ui/brains';
 import { DiffDocs } from './ui/diffDocs';
 import { byWorkspace, localPaths } from './ui/drops';
-import { FocusTree, NOT_LOCAL } from './ui/focusView';
+import { type FocusRow, FocusTree, NOT_LOCAL } from './ui/focusView';
 import { showHistory } from './ui/history';
-import type { Pin } from './ui/protocol';
 import { reportProblem } from './ui/report';
 import { addServer, assignModels, clearApiKey, manageLlms, selectModel, ServerCommandDeps, setApiKey } from './ui/serverCommands';
-import { showFile, useAllowedServers } from './ui/share';
+import { canReach, showFile, useAllowedServers } from './ui/share';
 import { ChatView } from './ui/view';
 
 /** The session of the window and its problem log, so deactivate can write what is left. */
@@ -57,6 +56,8 @@ export function activate(context: vscode.ExtensionContext): void {
       ...editorHooks(),
       openRecord: (file, kind) => openRecord(file, kind),
       manageBrains: openBrains,
+      convertPicture: (data, limits) => view.convert(data, limits),
+      trash: async (file) => vscode.workspace.fs.delete(vscode.Uri.file(file), { recursive: true, useTrash: true }),
     },
   });
   active = { session, problems };
@@ -87,7 +88,7 @@ export function activate(context: vscode.ExtensionContext): void {
     await focusView();
   };
 
-  /** Dropped on the chat: the webview read the drop, so only paths inside the workspace are pinned (see drops.ts). */
+  /** Dropped on the chat: the webview read the drop, so only paths inside the workspace count (see drops.ts). */
   const dropOnChat = async (items: DroppedItems): Promise<void> => {
     const { paths, refused } = localPaths(items);
     if (paths.length === 0) {
@@ -96,7 +97,7 @@ export function activate(context: vscode.ExtensionContext): void {
     }
     const roots = readWorkspace().roots;
     const { inside, outside } = roots.length > 0 ? await byWorkspace(paths, roots) : { inside: [], outside: paths };
-    if (inside.length > 0) await session.addPins(inside);
+    if (inside.length > 0) await session.pinOrAttach(inside);
     if (outside.length > 0) {
       const one = outside.length === 1;
       const them = one ? 'it' : 'them';
@@ -114,10 +115,23 @@ export function activate(context: vscode.ExtensionContext): void {
     await diffs.open(id, vscode.workspace.asRelativePath(change.file), change.before, change.after, pending);
   };
 
-  /** Only files the chat showed (tool rows and pins) open from the webview. */
+  /** Only files the chat shows open from the webview: tool rows, pins, and what was attached. */
   const openFile = async (file: string): Promise<void> => {
-    const known = session.items.some((i) => i.kind === 'tool' && i.path !== undefined && samePath(i.path, file)) || session.pinList.some((p) => samePath(p.path, file));
-    if (known) await showFile(file);
+    const shown = session.items.flatMap((i) => (i.kind === 'tool' ? [i.path] : i.kind === 'user' ? (i.files ?? []).map((f) => f.path) : []));
+    if ([...shown, ...session.pinList.map((p) => p.path)].some((p) => p !== undefined && samePath(p, file))) await showFile(file);
+  };
+
+  /** Files for the next message. */
+  const attach = async (paths: readonly string[]): Promise<void> => {
+    const files: string[] = [];
+    for (const p of paths) if (await canReach(p)) files.push(p);
+    if (files.length === 0) return;
+    await focusView(); // the files show there, and only a page in view makes the small pictures
+    await session.attachFiles(files);
+  };
+  const pickAttachments = async (): Promise<void> => {
+    const picked = await vscode.window.showOpenDialog({ title: 'AutomCode: Attach Files', openLabel: 'Attach', canSelectMany: true });
+    await attach((picked ?? []).map((uri) => uri.fsPath));
   };
 
   /** The SKILL.md of a mode or a skill. The name comes from the chat page: only one that is there opens. */
@@ -197,6 +211,7 @@ export function activate(context: vscode.ExtensionContext): void {
     pickFiles: () => pickFiles(session),
     showFocus: () => showFocus(session),
     drop: dropOnChat,
+    pickAttachments,
     decided: (id) => void diffs.close(id),
     showHistory: chatHistory,
     openTranscript,
@@ -229,6 +244,13 @@ export function activate(context: vscode.ExtensionContext): void {
       }
     });
 
+  /** What a command of the Focus view is for. Inline button or context menu: the row, or the selection it belongs to; Delete key: the selection. */
+  const rowsFor = (row?: FocusRow, selected?: readonly FocusRow[]): readonly FocusRow[] => {
+    const id = (r: FocusRow): unknown => focusTree.getTreeItem(r).id;
+    return row ? (selected?.some((s) => id(s) === id(row)) ? selected : [row]) : focusTree.selection;
+  };
+  const removeRows = (row?: FocusRow, selected?: readonly FocusRow[]): Promise<void> => focusTree.remove(rowsFor(row, selected));
+
   // what fails in work that nobody waits for: a promise, or the callback of a timer or a process
   const inBackground = (e: unknown): void => problems.add('background', e);
   process.on('unhandledRejection', inBackground);
@@ -252,11 +274,10 @@ export function activate(context: vscode.ExtensionContext): void {
     }),
     registerCommand('automcode.chatHistory', chatHistory),
     registerCommand('automcode.pickFiles', () => pickFiles(session)),
-    registerCommand('automcode.unpin', (pin?: Pin, selected?: readonly Pin[]) => {
-      // inline button or context menu: the item, or the selection it belongs to; Delete key: the selection
-      const targets = pin ? (selected?.some((s) => s.path === pin.path) ? selected : [pin]) : focusTree.selection;
-      for (const p of targets) if (typeof p?.path === 'string') session.removePin(p.path);
-    }),
+    registerCommand('automcode.attachFiles', pickAttachments),
+    registerCommand('automcode.attachAgain', (row?: FocusRow, selected?: readonly FocusRow[]) => attach(rowsFor(row, selected).flatMap((r) => (typeof r === 'object' && 'added' in r ? [r.path] : [])))),
+    registerCommand('automcode.removeAttached', removeRows),
+    registerCommand('automcode.unpin', removeRows),
     registerCommand('automcode.clearPins', () => session.clearPins()),
     registerCommand('automcode.selectModel', () => selectModel(servers)),
     registerCommand('automcode.assignModels', () => assignModels(servers)),
@@ -273,8 +294,8 @@ export function activate(context: vscode.ExtensionContext): void {
         void vscode.window.showInformationMessage(NOT_LOCAL);
         return;
       }
-      await session.addPins(files);
-      await focusView();
+      await focusView(); // first: only a page in view makes the small pictures
+      await session.pinOrAttach(files);
     }),
     registerCommand('automcode.undo', () => session.undoLast()),
     registerCommand('automcode.applyEdit', decideFromEditor('apply')),
@@ -301,6 +322,7 @@ export function activate(context: vscode.ExtensionContext): void {
       if (e.affectsConfiguration('security.allowedUNCHosts')) useAllowedServers();
     }),
     vscode.workspace.onDidChangeWorkspaceFolders(() => {
+      void session.refreshKept();
       session.refreshToolsNotes();
       focusTree.refresh();
       void session.refreshRecords();
@@ -333,6 +355,7 @@ export function activate(context: vscode.ExtensionContext): void {
   void session.listSkills(); // the skills folder and its default files are there from the start
   void session.findServer();
   void session.refreshRecords();
+  void session.refreshKept();
 }
 
 /** Writes the last steps of the chat; VS Code waits for it while the window closes. */
@@ -442,7 +465,7 @@ async function pickFiles(session: ChatSession): Promise<void> {
   }
   const chosen = await picked;
   qp.dispose();
-  if (chosen.length > 0) await session.addPins(chosen.map((i) => i.file));
+  if (chosen.length > 0) await session.pinOrAttach(chosen.map((i) => i.file));
 }
 
 type FocusItem = vscode.QuickPickItem & { file?: string; action?: 'pick' | 'clear' };

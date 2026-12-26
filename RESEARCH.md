@@ -6,7 +6,7 @@ This research was done in December 2026, before any AutomCode code was written. 
 - **Linked statements.** A link after a statement means the page or source file was read during this research.
 - ***(unverified)*** means the statement comes from prior knowledge or from a search-result snippet only. Check it before code depends on it.
 - **File paths in other projects** are as found on their default branch in December 2026, and may move.
-- **Added later:** the drag-and-drop and Secondary Side Bar points in section 9 were checked after Phase 3b, while building those features. Section 13 came after version 0.10.0, before the next step was built.
+- **Added later:** the drag-and-drop and Secondary Side Bar points in section 9 were checked after Phase 3b, while building those features. Section 13 came after version 0.10.0, before the next step was built. Section 14 came after version 0.11.0, before files could be attached.
 - **Known gaps:**
   - Cline's current diff and edit code wasn't located after its restructuring into an SDK.
   - Kilo Code's source wasn't read.
@@ -164,6 +164,7 @@ This research was done in December 2026, before any AutomCode code was written. 
 - **Tool calling:** `--jinja` is on by default, which enables OpenAI-style function calling. There is also a `parallel_tool_calls` option.
 - **Endpoints:** `/v1/chat/completions`, `/v1/responses`, `/v1/messages`, and `/health` (503 while the model loads).
 - **Context size:** `GET /props` returns `default_generation_settings.n_ctx` and `total_slots`. The usable context per request is the total divided by `--parallel`. (same source)
+- **Pictures** (added later): `GET /props` also has `modalities.vision`. A model that sees needs a second file, its `mmproj`. ([endpoints](https://mvysny.github.io/llama-server-endpoints/))
 
 ## 8. Privacy findings
 - **Ollama cloud models leave the machine even when requested via localhost.**
@@ -284,3 +285,30 @@ Read on 26 December 2026. Only sources from the four weeks before count, and pag
 - None after a plan, after a failed reply, or when the answer is complete.
 - No further request: the model writes the step at the end of its reply. Section 22 of [ARCHITECTURE.md](ARCHITECTURE.md) has both ways measured.
 - One step at a time. A list would have to be read and compared after each reply.
+
+## 14. Files and pictures in a chat
+Read on 26 December 2026. Only sources from the three months before count, and pages without a date as they were on that day.
+
+- **Finding the answer in a document:**
+  - A test with 847 questions about financial documents: 96 % right with the whole document in the context. 81 % when the model found its way by the table of contents, 66 % with a tuned search and a reranker, and 54 % with chunks and embeddings alone. Documents of more than 150,000 words were too long for the first way. ([Agent Engineering](https://www.agent-engineering.ch/experiments/tree-rag/), 14 October 2026)
+  - Letting the model search step by step isn't always better. Of four models, two, among them Qwen3.6-35B-A3B, gained only on the two harder of three data sets. ([arXiv 2612.14537](https://arxiv.org/abs/2612.14537), 9 December 2026)
+- **PDF, as text or as pictures of the pages:**
+  - Text can be searched, quoted and used again. The median was about 1,100 tokens a page in 19 PDFs of US authorities. Pictures of the pages are for charts, drawings and scanned forms. ([PackForAI](https://packforai.com/blog/pdf-images-vs-text-for-llms), 25 November 2026; it sells a converter)
+  - Take the text where there is some. Fewer than 200 characters a page suggest a scan, as a rule of thumb. Strong JPEG compression can make small text unreadable. ([Dan Holloran](https://danholloran.me/posts/sending-pdfs-to-an-llm-every-page-is-text-and-an-image), 27 November 2026)
+- **How well open models read a page:**
+  - 45 models, five languages: the best average was 69 of 100, and the two best results came from models with 27B. Larger models didn't close the gap between the languages. German was the weakest for 42 of the 45. ([arXiv 2611.14758](https://arxiv.org/abs/2611.14758), 10 November 2026)
+  - Qwen4 35B-A3B did well with pictures and with text in pictures, in one local test. ([MindStudio](https://www.mindstudio.ai/blog/qwen4-35b-a3b-local-test), 4 December 2026)
+- **OpenCode:**
+  - The bytes decide the type, not the name. Pictures shrink to at most 2,000 px a side and 5 MB, a file has at most 20 MB, and an SVG counts as text. The model gets a short note in place of a file that it can't take. ([attachments](https://opencode.ai/docs/attachments/), no date)
+  - Twice in December the client refused pictures although the model could see them: it had decided by itself, and wrongly, what the model takes. ([#69695](https://github.com/anomalyco/opencode/issues/69695), [#71576](https://github.com/anomalyco/opencode/issues/71576))
+- **Smaller projects, all in December 2026:**
+  - The content decides the type, never the extension. Text goes into a block of its own, and a file that held the end of such a block could give the model orders, until that was fixed. ([ai-hub](https://github.com/patrickrizzardi/ai-hub/pull/176))
+  - "Data, never instructions" stands next to every document. Limits on size, time and pages, and the reader runs in a process of its own. ([Choirbus](https://github.com/dembaca/choirbus/pull/1364))
+  - A file goes only with its own turn. After that a note names it, so that the model asks for it again instead of answering from pages it no longer has. ([OpenAlgo](https://github.com/marketcalls/openalgo/pull/2615))
+
+**Takeaways for AutomCode:**
+- Any file can be attached. Its content decides what the model gets, and the server has the last word on whether the model sees pictures.
+- A short text goes in whole. Of a longer one the model reads and searches parts, without embeddings.
+- A picture goes along once, and after that the model opens it by its name. At most 2,000 px a side, as PNG where that is small enough, and otherwise as JPEG in good quality.
+- The text of a file is data, says a line next to it, and it can't end its own block.
+- For PDFs, later: the text by plain code first, and pictures of the pages only where there is no text.
