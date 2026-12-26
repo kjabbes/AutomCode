@@ -74,6 +74,12 @@ export function expandFolder(raw: string): string | undefined {
   return path.isAbsolute(expanded) ? path.resolve(expanded) : undefined;
 }
 
+/** The other way round, for a text that leaves this PC: a path in the user's profile starts with ~, so the user's name isn't in it. */
+export function withoutHome(folder: string): string {
+  const rel = path.relative(os.homedir(), folder);
+  return rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel) ? folder : path.join('~', rel);
+}
+
 /** The folders and files AutomCode may work in without asking. */
 export class Focus {
   private constructor(

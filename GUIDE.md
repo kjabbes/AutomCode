@@ -278,7 +278,7 @@ A skill holds instructions for one kind of task. Type **/**, pick the skill and 
 
 **If a skill isn't offered,** `/skills` also shows what AutomCode skipped, with the reason. The usual ones: the `name` isn't the folder's name, the `description` is missing, or the skill has the name of a mode or a command, such as `plan` or `compact`.
 
-**A second folder,** for example one you share with others, goes into your user settings: `"automcode.skills.folder": "C:\\skills"`. It is an absolute path, or one that starts with `~`. Of two skills with the same name, the one in this folder counts.
+**A second folder,** for example one you share with others, goes into your user settings: `"automcode.skills.folder": "C:\\skills"`. It is an absolute path, or one that starts with `~`. Of two skills with the same name, the one in this folder counts. A change counts from your next message on, and you can ask in the chat where your skills come from.
 
 The model can read a skill's other files (for example `references/api.md`) with `read_skill`, but never files that may hold secrets, and it never runs a skill's scripts. With a small context, the text of a skill is shortened to fit.
 

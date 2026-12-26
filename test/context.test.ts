@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import os, { tmpdir } from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
-import { displayPath, expandFolder, Focus, isInside, pathProblem } from '../src/context/paths';
+import { displayPath, expandFolder, Focus, isInside, pathProblem, withoutHome } from '../src/context/paths';
 import { isBinaryBuffer, renderTree, walk } from '../src/context/tree';
 
 const temps: string[] = [];
@@ -61,8 +61,12 @@ test('a folder from the settings is an absolute path or starts with ~', () => {
   assert.equal(expandFolder('~other/notes'), undefined);
   assert.equal(expandFolder('~'), path.resolve(os.homedir()));
   assert.equal(expandFolder('~/notes'), path.join(os.homedir(), 'notes'));
-  const abs = path.join(tmpdir(), 'records');
+  const abs = path.resolve('/records');
   assert.equal(expandFolder(` ${abs} `), abs);
+  // and back, for the model
+  for (const folder of ['~', path.join('~', 'notes')]) assert.equal(withoutHome(expandFolder(folder)!), folder);
+  assert.equal(withoutHome(abs), abs);
+  assert.equal(withoutHome(`${os.homedir()}2`), `${os.homedir()}2`);
 });
 
 test('the focus follows real paths, so .. cannot escape it', async () => {

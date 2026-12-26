@@ -34,6 +34,8 @@ export interface PromptContext {
   toolsOff?: string;
   /** the <local_environment> block: OS, shell and tools found; the same for every turn of a chat */
   host?: string;
+  /** the folders AutomCode reads skills from */
+  skillPlaces?: string;
   /** the <available_skills> catalog, once a skill was called in the chat */
   skills?: string;
   /** the user's second brains, and what each of them holds */
@@ -184,6 +186,7 @@ export function systemPrompt(ctx: PromptContext): string {
     if (ctx.format === 'text') parts.push(textToolPrompt(ctx.tools, ctx.place?.prefixes));
   }
   if (ctx.host) parts.push(ctx.host);
+  if (ctx.skillPlaces) parts.push(ctx.skillPlaces);
   if (ctx.skills) parts.push(ctx.skills);
   if (ctx.brains) parts.push(ctx.brains);
   if (ctx.links) parts.push(ctx.links);

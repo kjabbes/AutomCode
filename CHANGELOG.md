@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+- **The model knows where your skills are.** Every chat is told which folders AutomCode reads skills from, how many in each can be used, and that `automcode.skills.folder` names the second one. Before, after you had moved your skills, the model searched the disk and said that only AutomCode's own folder counts. It still hears the name of a skill only once you call it.
+- The model can write a path in your profile with `~`, such as `~/notes/a.md`. Outside the focus it asks first, as before.
+
 ## 0.9.1
 Only what the Marketplace says about AutomCode has changed, so that a search for second brains finds it.
 

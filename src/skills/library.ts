@@ -1,3 +1,4 @@
+import { withoutHome } from '../context/paths';
 import { noSkillsReason, plain, scanSkills, SkillMeta, SkillScan, skippedText } from './skills';
 
 /**
@@ -51,6 +52,25 @@ export function problemWith(library: SkillLibrary, name: string): string | undef
     if (problem) return problem;
   }
   return undefined;
+}
+
+/**
+ * What the model is told in every chat: which folders AutomCode reads skills from, and what came of it. Without
+ * this, it looks for the folder on the disk and takes AutomCode's own for the only one. No names of skills are
+ * in it, because the model must not pick one by itself.
+ */
+export function skillPlaces(library: SkillLibrary): string {
+  const count = (n: number): string => `${n} usable ${n === 1 ? 'skill' : 'skills'}`;
+  const places = library.scans.map(({ source, scan }) => {
+    if (scan.folder === 'unset') return '- no second folder: the VS Code setting automcode.skills.folder is empty or not an absolute path';
+    const found = scan.folder === 'read' ? count(scan.skills.length) + (scan.problems.length > 0 ? `, ${scan.problems.length} skipped` : '') : scan.folder === 'missing' ? "this folder doesn't exist" : "this folder can't be read";
+    return `- ${withoutHome(source.folder)} (${source.id === 'home' ? "AutomCode's own folder, also with the modes" : 'from the VS Code setting automcode.skills.folder'}): ${found}`;
+  });
+  return [
+    'AutomCode reads skills from these folders, anew for every message:',
+    ...places,
+    'Only the user calls a skill, with / and its name. /skills lists all of them, and why one was skipped.',
+  ].join('\n');
 }
 
 /** What /skills says below its list, as Markdown: where the skills are, and what in the folders isn't used. */

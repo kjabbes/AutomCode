@@ -4,7 +4,7 @@
 // `npm test`.
 //
 //   npm run smoke -- [--url http://127.0.0.1:1234] [--model google/gemma-4-e4b] [--runs 3]
-//                    [--cases ask,build,folders,brain,topic,diag,auto,skill,all,disk,remote,remember] [--show]
+//                    [--cases ask,build,folders,brain,topic,moved,diag,auto,skill,all,disk,remote,remember] [--show]
 //
 //   --runs   how often each case runs
 //   --cases  only these cases
@@ -61,6 +61,9 @@ const BRAINS = {
   'garden/wiki/Tomatoes.md': '# Tomatoes\n\nSown on 12 March on the window sill, planted out on 20 May.\n',
 };
 
+/** A second folder of skills, made up. */
+const SKILLS = Object.fromEntries(['release-notes', 'table-style'].map((name) => [`${name}/SKILL.md`, `---\nname: ${name}\ndescription: Helps with ${name.replace('-', ' ')}.\n---\nKeep it short.\n`]));
+
 /** Each case: what is asked, and `problem`, which says what is wrong with a run, or nothing. */
 const CASES = {
   ask: {
@@ -111,6 +114,16 @@ const CASES = {
       if (run.asked.length > 0) return `a card came up: ${run.asked[0]}`;
       if (run.notices.length > 0) return 'the question shares words with a page';
       return !/\b23\b/.test(run.said) && 'the time is wrong or missing';
+    },
+  },
+  moved: {
+    title: 'Skills in another folder',
+    mode: 'ask',
+    skills: SKILLS,
+    text: 'I moved some of my skills to another folder and set the path in the settings. Which folder do you load them from now, and how many usable skills are in it?',
+    problem: (run) => {
+      if (run.asked.length > 0) return `a card came up: ${run.asked[0]}`;
+      return !(run.answer.includes('team-skills') && /\b(?:2|two)\b/i.test(run.answer)) && 'the folder or the number is wrong or missing';
     },
   },
   diag: {
@@ -240,7 +253,7 @@ const chosen = args.cases.split(',');
 const runs = Number(args.runs);
 for (const name of chosen) if (!CASES[name]) stopWith(`There is no case "${name}". Cases: ${Object.keys(CASES).join(', ')}.`);
 if (!Number.isInteger(runs) || runs < 1) stopWith('--runs takes a whole number from 1.');
-if (process.platform !== 'win32' && chosen.some((name) => CASES[name].mode === 'diag')) stopWith('The Diag cases ask about Windows services. Here, use --cases ask,build,folders,brain,topic.');
+if (process.platform !== 'win32' && chosen.some((name) => CASES[name].mode === 'diag')) stopWith('The Diag cases ask about Windows services. Here, use --cases ask,build,folders,brain,topic,moved.');
 
 /** The extension's own code, bundled the way the tests are. */
 async function loadAutomCode() {
@@ -337,6 +350,7 @@ async function runCase(name) {
   if (c.remote) await writeFile(path.join(dir, 'web01.json'), JSON.stringify(WEB01));
   for (const root of roots) await writeFiles(root, { ...PROJECT, ...c.files });
   await writeFiles(path.join(dir, 'brains'), c.brains ?? {});
+  await writeFiles(path.join(dir, 'team-skills'), c.skills ?? {});
   const brains = [...new Set(Object.keys(c.brains ?? {}).map((file) => path.join(dir, 'brains', file.split('/')[0])))];
 
   /** replies and tool rows in order, to see how the model called each tool */
@@ -346,7 +360,7 @@ async function runCase(name) {
   let context;
   const session = new ChatSession({
     net: createGuardedFetch(() => allowedHostsFor(settings)),
-    settings: () => ({ ...settings, brains }),
+    settings: () => ({ ...settings, brains, skillsFolder: c.skills ? path.join(dir, 'team-skills') : '' }),
     apiKeys: async () => Object.fromEntries(readServers(settings).entries.map((s) => [s.baseUrl, AUTOMCODE_KEY])),
     log: (line) => {
       const reply = /^Reply (\w+) after (\d+) ms(?:.*?(\d+) tool call)?/.exec(line);

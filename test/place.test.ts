@@ -69,6 +69,14 @@ test('with one project, paths are relative to it, and its own name in front coun
   assert.deepEqual([p.name(p.main), p.name(at('web/src')), p.title, p.prefixes], ['web', 'web/src', 'web/src/', []]);
 });
 
+test("a path that starts with ~ is in the user's profile", () => {
+  for (const p of [place([], ['web']), place(['web', 'blog'], ['web', 'blog']), place([], [])]) {
+    assert.deepEqual(p.resolve('~/notes/a.md'), { abs: path.join(homedir(), 'notes', 'a.md') });
+    assert.deepEqual(p.resolve('~'), { abs: path.join(homedir()) });
+  }
+  assert.equal(meant(place([], ['web']), '~draft.md'), 'web/~draft.md', 'a file name can start with it');
+});
+
 test('a path that starts with / or \\ is meant from the project', WINDOWS, () => {
   const p = place([], ['web']);
   for (const raw of ['/src/app.ts', '\\src\\app.ts', '/web/src/app.ts']) assert.equal(meant(p, raw), 'web/src/app.ts', raw);

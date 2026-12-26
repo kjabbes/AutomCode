@@ -13,6 +13,7 @@ import { defaultModeText, modeFile, withCommands } from '../src/agent/prompts';
 import { ChatSession, SessionHooks, SessionSettings, WorkspaceInfo } from '../src/chat/session';
 import { SUMMARY_MARK } from '../src/context/compact';
 import { DEFAULT_DENIED_COMMANDS, DEFAULT_SAFE_COMMANDS } from '../src/exec/policy';
+import { withoutHome } from '../src/context/paths';
 import { cacheFolder, projectFolder, skillsFolder } from '../src/home';
 import { createGuardedFetch } from '../src/net/guard';
 import { allowedHostsFor } from '../src/providers/servers';
@@ -2086,6 +2087,28 @@ test('a message that starts with /name uses that skill', async () => {
   assert.equal(bodyText(lastBody()).match(/<active_skill name=/g)?.length, 1);
   assert.equal(notices(session).length, 2);
   assert.equal(mock.stats.bodies.length, before + 3, 'one request per message: no extra one about skills');
+});
+
+test('the model knows which folders the skills come from, also after the setting changes', async () => {
+  const first = await project({ 'git-review/SKILL.md': GIT_SKILL });
+  const moved = await project({ 'git-review/SKILL.md': GIT_SKILL, 'pdf-helper/SKILL.md': PDF_SKILL, 'broken-one/SKILL.md': '# no frontmatter\n' });
+  const { session, settings, home } = await makeSession({ root: await project(), settings: { skillsFolder: first } });
+  const line = (folder: string, rest: string): string => `\n- ${withoutHome(folder)} (from the VS Code setting automcode.skills.folder): ${rest}\n`;
+  await session.send('where are my skills?', 'ask');
+  assert.ok(systemOf(lastBody()).includes(line(first, '1 usable skill')));
+  assert.ok(systemOf(lastBody()).includes(`\n- ${withoutHome(skillsFolder(home))} (AutomCode's own folder, also with the modes): `));
+  // the same chat, without a reload
+  settings.skillsFolder = moved;
+  await session.send('and now?', 'ask');
+  assert.ok(systemOf(lastBody()).includes(line(moved, '2 usable skills, 1 skipped')));
+  assert.ok(!systemOf(lastBody()).includes(withoutHome(first)));
+  assert.doesNotMatch(bodyText(lastBody()), /git-review|pdf-helper/, 'no names, so the model picks no skill by itself');
+  settings.skillsFolder = path.join(moved, 'gone');
+  await session.send('and now?', 'ask');
+  assert.ok(systemOf(lastBody()).includes(line(settings.skillsFolder, "this folder doesn't exist")));
+  settings.skillsFolder = '';
+  await session.send('and now?', 'ask');
+  assert.match(systemOf(lastBody()), /\n- no second folder: the VS Code setting automcode\.skills\.folder is empty or not an absolute path\n/);
 });
 
 test('/name alone is a message: the model is told to follow the skill, once', async () => {

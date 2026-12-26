@@ -133,6 +133,8 @@ export class Place {
     // "/src/app.ts" is meant from the project: on Windows, no full path looks like that
     const given = path.normalize(IS_WINDOWS ? raw.replace(/^[\\/](?![\\/])/, '') : raw);
     if (path.isAbsolute(given)) return { abs: path.resolve(given) };
+    // the model reads paths in the user's profile that way, such as those of the skills
+    if (partsOf(given)[0] === '~') return { abs: path.join(os.homedir(), given.slice(1)) };
     const start = this.startOf(given);
     if (!this.named) {
       const abs = path.resolve(this.main, given);

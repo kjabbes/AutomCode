@@ -30,7 +30,7 @@ import { makeFolder, skillsFolder } from '../home';
 import { findTools, hostBlock, today } from '../host/profile';
 import { callIn, commandIn, MODE_HINT, modeIn } from '../shared/slash';
 import { defaultFiles, installDefaults } from '../skills/defaults';
-import { folderNotes, problemWith, readLibrary, Skill, SkillLibrary, skillSources } from '../skills/library';
+import { folderNotes, problemWith, readLibrary, Skill, SkillLibrary, skillPlaces, skillSources } from '../skills/library';
 import { activeBlock, catalogText, hasBlock, parseSkill, plain, readMode } from '../skills/skills';
 import { stripThinking, visibleText } from '../shared/think';
 import { Decision, executeTool, HostHooks, MAX_FILE_BYTES, titleText, ToolEnv, ToolOutcome, toolTitle } from '../tools/execute';
@@ -237,6 +237,8 @@ export class ChatSession {
   private readonly pinListeners = new Set<(pins: Pin[]) => void>();
   /** the skills the model may use in the current turn */
   private catalog: Skill[] = [];
+  /** where the skills are, for the model, as read for the current turn */
+  private skillPlaces?: string;
   /** the instructions of the current turn's mode, from the skills folder; undefined for the ones AutomCode comes with */
   private modeText?: ModeText;
   /** the mode's commands, in front of the latest question; empty when it has none, or no tools */
@@ -1194,9 +1196,9 @@ export class ChatSession {
   /** The skills the model may use in this turn: the ones this chat called with /name. */
   private async loadCatalog(chat: Chat, signal: AbortSignal): Promise<Skill[]> {
     const call = callIn(this.lastMessage(chat)?.text ?? '');
-    if (!call && chat.calledSkills.size === 0) return [];
     const library = await this.readSkills();
     if (signal.aborted) return [];
+    this.skillPlaces = skillPlaces(library);
     if (call) {
       const found = library.skills.some((s) => s.name === call.name);
       if (found) chat.calledSkills.add(call.name);
@@ -1294,6 +1296,7 @@ export class ChatSession {
     const day = today();
     if (chat.hostText?.shell !== shell || chat.hostText.system !== system || chat.hostText.day !== day) chat.hostText = { shell, system, day, text: hostBlock(shell, findTools(), undefined, system, day) };
     ctx.host = chat.hostText.text;
+    ctx.skillPlaces = this.skillPlaces;
     // a tenth of the context for the catalog, and as much for the brains
     const tenth = Math.floor(this.contextSizeOf(route) * 0.4);
     ctx.skills = catalogText(this.catalog, tenth, format !== 'none');
