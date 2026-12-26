@@ -1148,10 +1148,10 @@ export class ChatSession {
     return this.installed;
   }
 
-  /** Reads the skills anew; the log names every folder that holds no usable skill, once. */
-  private async readSkills(): Promise<SkillLibrary> {
+  /** Reads the skills anew; the log names every folder that holds no usable skill, once. `inTime`: see readLibrary() */
+  private async readSkills(inTime = false): Promise<SkillLibrary> {
     await this.installDefaults();
-    const library = await readLibrary(skillSources(this.deps.settings().skillsFolder, skillsFolder(this.deps.home)));
+    const library = await readLibrary(skillSources(this.deps.settings().skillsFolder, skillsFolder(this.deps.home)), inTime);
     const log = library.scans
       .filter((x) => x.scan.problems.length > 0)
       .map((x) => `Not usable in ${x.source.folder}: ${x.scan.problems.join('; ')}`)
@@ -1212,7 +1212,8 @@ export class ChatSession {
   /** The skills the model may use in this turn: the ones this chat called with /name. */
   private async loadCatalog(chat: Chat, signal: AbortSignal): Promise<Skill[]> {
     const call = callIn(this.lastMessage(chat)?.text ?? '');
-    const library = await this.readSkills();
+    // a message without a skill only says where they are, so it doesn't wait for a folder that doesn't answer
+    const library = await this.readSkills(!call && chat.calledSkills.size === 0);
     if (signal.aborted) return [];
     this.skillPlaces = skillPlaces(library);
     if (call) {

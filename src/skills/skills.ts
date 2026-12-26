@@ -128,8 +128,8 @@ function skillLines(skills: readonly SkillMeta[], maxChars: number): string[] {
   return lines;
 }
 
-/** A skills folder: none is set, it isn't there, it can't be read, or it was read. */
-export type SkillFolderState = 'unset' | 'missing' | 'unreadable' | 'read';
+/** A skills folder: none is set, it isn't there, it can't be read, it didn't answer in time, or it was read. */
+export type SkillFolderState = 'unset' | 'missing' | 'unreadable' | 'slow' | 'read';
 
 /** What a skills folder holds. */
 export interface SkillScan {
@@ -203,6 +203,7 @@ export function noSkillsReason(folder: string, scan: SkillScan): string | undefi
   if (scan.skills.length > 0 || scan.folder === 'unset') return undefined;
   if (scan.folder === 'missing') return `the skills folder ${folder} doesn't exist`;
   if (scan.folder === 'unreadable') return `the skills folder ${folder} can't be read`;
+  if (scan.folder === 'slow') return `the skills folder ${folder} doesn't answer`;
   return `the skills folder ${folder} has no usable skill`;
 }
 

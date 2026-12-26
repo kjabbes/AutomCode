@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { readFileSync, rmSync } from 'node:fs';
-import { access, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import fs, { access, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer as createHttpServer } from 'node:http';
+import { syncBuiltinESMExports } from 'node:module';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -2110,10 +2111,51 @@ test('the model knows which folders the skills come from, also after the setting
   assert.doesNotMatch(bodyText(lastBody()), /git-review|pdf-helper/, 'no names, so the model picks no skill by itself');
   settings.skillsFolder = path.join(moved, 'gone');
   await session.send('and now?', 'ask');
-  assert.ok(systemOf(lastBody()).includes(line(settings.skillsFolder, "this folder doesn't exist")));
+  assert.ok(systemOf(lastBody()).includes(line(settings.skillsFolder, "this folder doesn't exist or can't be reached")));
   settings.skillsFolder = '';
   await session.send('and now?', 'ask');
   assert.match(systemOf(lastBody()), /\n- no second folder: the VS Code setting automcode\.skills\.folder is empty or not an absolute path\n/);
+});
+
+test("a skills folder that doesn't answer holds up only a message that calls a skill", { timeout: 20_000 }, async (t) => {
+  const share = await project({ 'git-review/SKILL.md': GIT_SKILL });
+  const { session } = await makeSession({ root: await project(), settings: { skillsFolder: share } });
+  const told = (): string | undefined => systemOf(lastBody()).split('\n').find((l) => l.includes('automcode.skills.folder'))?.split('): ')[1];
+  // like a network share that can't be reached: reading it ends only after a long time
+  let reads = 0;
+  let answer = (): void => undefined;
+  const answered = new Promise<void>((resolve) => (answer = resolve));
+  const read = fs.readdir as (...args: unknown[]) => Promise<unknown>;
+  const hanging = t.mock.method(fs, 'readdir', async (...args: unknown[]) => {
+    if (args[0] === share) {
+      reads++;
+      await answered;
+    }
+    return read(...args);
+  });
+  syncBuiltinESMExports();
+  try {
+    await session.send('hello', 'ask');
+    assert.equal(told(), "this folder didn't answer within a second; a network folder can be slow or out of reach");
+    await session.send('are you there?', 'ask');
+    assert.deepEqual([replies(session).length, reads], [2, 1], 'it is still being read, so no second read starts');
+    // this one needs the folder, so it waits
+    let over = false;
+    const called = session.send('/git-review the last change', 'ask').finally(() => (over = true));
+    while (reads < 2 && !over) await new Promise((r) => setTimeout(r, 5));
+    assert.deepEqual([reads, over], [2, false]);
+    answer();
+    await called;
+    assert.match(lastUser(), /^<active_skill name="git-review"/);
+    assert.equal(told(), '1 usable skill');
+    session.newChat();
+    await session.send('hello', 'ask');
+    assert.deepEqual([told(), reads], ['1 usable skill', 3], 'once it answers, every message reads it again');
+  } finally {
+    answer();
+    hanging.mock.restore();
+    syncBuiltinESMExports();
+  }
 });
 
 test('/name alone is a message: the model is told to follow the skill, once', async () => {

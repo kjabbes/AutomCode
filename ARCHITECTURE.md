@@ -1681,7 +1681,8 @@ Asked for by the user: several second brains, one for each topic, each in a fold
 ### Where the skills are (after 0.9.1)
 A user moved some skills to a second folder and set `automcode.skills.folder`. The skills worked, but the model said in the chat that nothing pointed to that folder: it knew of no skill and no setting, searched the disk, and found only AutomCode's own folder.
 - **The system prompt names the folders.** `skillPlaces()` in `src/skills/library.ts` writes one line for each source: the folder, the setting it comes from, and how many skills in it can be used or were skipped. A folder that is missing or can't be read, and a setting that names none, stand there too.
-- **It is read for every message,** so a change counts in an open chat. While nothing changes, the text is the same, and the server can use its cache.
+- **It is read for every message,** so a change counts in an open chat. While nothing changes, the text is the same, and the server can use its cache. A local folder with 30 skills takes about 10 ms.
+- **Only a chat that uses a skill waits for a folder that doesn't answer,** because the skill can be in there. One on a network share that couldn't be reached took 33 s to fail. Every other message waits for a second, and the model is told that the folder didn't answer.
 - **No names of skills.** The decision that only the user picks a skill stays, and the model can't pick what it doesn't know. For the names it can look into the folder, which asks like any other folder outside the focus, or point to `/skills`.
 - **A path in the user's profile starts with `~`,** so the user's name isn't in the prompt. `Place.resolve()` reads such a path back.
 

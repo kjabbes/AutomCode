@@ -115,6 +115,7 @@ test('no folder set, a folder that is not there, and one without a usable skill 
   const file = path.join(await folder({ 'notes.txt': 'x' }), 'notes.txt');
   assert.deepEqual(await scanSkills(file), { folder: 'unreadable', skills: [], problems: [] });
   assert.equal(await why(file), `the skills folder ${file} can't be read`);
+  assert.equal(noSkillsReason(file, { folder: 'slow', skills: [], problems: [] }), `the skills folder ${file} doesn't answer`);
 
   const empty = await folder({});
   assert.deepEqual(await scanSkills(empty), { folder: 'read', skills: [], problems: [] });
