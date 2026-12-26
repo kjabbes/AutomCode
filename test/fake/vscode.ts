@@ -42,7 +42,9 @@ export class Uri {
     readonly authority = '',
   ) {}
   static file(p: string): Uri {
-    return new Uri('file', pathToFileURL(p).pathname, '');
+    // of a network path, the server is the authority. A URL can't do that: it drops the name localhost
+    const [, server, rest] = /^\\\\([^\\]+)(\\.*)$/.exec(p) ?? [];
+    return server ? new Uri('file', rest.replaceAll('\\', '/'), '', server) : new Uri('file', pathToFileURL(p).pathname, '');
   }
   static from(o: { scheme: string; path?: string; query?: string }): Uri {
     return new Uri(o.scheme, o.path ?? '', o.query ?? '');
@@ -52,10 +54,11 @@ export class Uri {
     return new Uri(u.protocol.slice(0, -1), u.pathname, u.search.slice(1), u.host);
   }
   static joinPath(base: Uri, ...parts: string[]): Uri {
-    return new Uri(base.scheme, path.posix.join(base.path, ...parts), base.query);
+    return new Uri(base.scheme, path.posix.join(base.path, ...parts), base.query, base.authority);
   }
   get fsPath(): string {
-    return this.scheme === 'file' ? fileURLToPath(`file://${this.path}`) : this.path;
+    if (this.scheme !== 'file') return this.path;
+    return this.authority ? `\\\\${this.authority}${this.path.replaceAll('/', '\\')}` : fileURLToPath(`file://${this.path}`);
   }
   toString(): string {
     return `${this.scheme}:${this.authority && `//${this.authority}`}${this.path}${this.query ? `?${this.query}` : ''}`;

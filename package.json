@@ -690,7 +690,7 @@
           },
           "default": {},
           "scope": "machine",
-          "markdownDescription": "Your second brains: folders with your own notes, one for each topic, and whether chats look into them, for example `{ \"D:/Brains/homelab\": true }`. A folder is an absolute path, or one starting with `~`. [AutomCode: Second Brains](command:automcode.brains), or `/brains` in the chat, connects a folder, creates what is missing in it and switches brains on and off."
+          "markdownDescription": "Your second brains: folders with your own notes, one for each topic, and whether chats look into them, for example `{ \"D:/Brains/homelab\": true }`. A folder is an absolute path, also one in your network such as `//nas/notes/homelab`, or one starting with `~`. [AutomCode: Second Brains](command:automcode.brains), or `/brains` in the chat, connects a folder, creates what is missing in it and switches brains on and off."
         },
         "automcode.transcripts.folder": {
           "type": "string",

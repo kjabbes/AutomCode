@@ -1,4 +1,5 @@
 import { withoutHome } from '../context/paths';
+import { readOnce, within } from '../context/share';
 import { noSkillsReason, plain, scanSkills, SkillMeta, SkillScan, skippedText } from './skills';
 
 /**
@@ -33,43 +34,14 @@ export function skillSources(settingFolder: string, homeFolder: string): SkillSo
   ];
 }
 
-interface FolderRead {
-  scan: Promise<SkillScan>;
-  since: number;
-}
-
-/** The reads that are still running, by folder. */
-const running = new Map<string, FolderRead>();
-
-/**
- * Reads a folder, or joins the read of it that is still running. Each read holds one of the four threads that Node.js
- * has for files. With all four on a network share that couldn't be reached, no other file could be read for 31 s.
- */
-function readFolder(folder: string, modes: boolean): FolderRead {
-  const key = `${folder}|${modes}`;
-  let read = running.get(key);
-  if (!read) {
-    read = { scan: scanSkills(folder, modes).finally(() => running.delete(key)), since: Date.now() };
-    running.set(key, read);
-  }
-  return read;
-}
-
-/** The same, but goes on without the folder once its read has taken a second. */
-async function readInTime(folder: string, modes: boolean): Promise<SkillScan> {
-  const { scan, since } = readFolder(folder, modes);
-  let timer: NodeJS.Timeout | undefined;
-  const limit = new Promise<SkillScan>((resolve) => {
-    timer = setTimeout(() => resolve({ folder: 'slow', skills: [], problems: [] }), Math.max(0, since + 1000 - Date.now()));
-  });
-  return Promise.race([scan, limit]).finally(() => clearTimeout(timer));
-}
-
 /** Reads every source. What was read isn't kept, so a new or changed skill counts at once. `inTime`: without a folder that takes too long. */
 export async function readLibrary(sources: readonly SkillSource[], inTime = false): Promise<SkillLibrary> {
-  const read = inTime ? readInTime : (folder: string, modes: boolean): Promise<SkillScan> => readFolder(folder, modes).scan;
-  // the modes are in AutomCode's own folder only; anywhere else their names are taken
-  const scans = await Promise.all(sources.map(async (source) => ({ source, scan: await read(source.folder, source.id === 'home') })));
+  const scan = ({ id, folder }: SkillSource): Promise<SkillScan> => {
+    // the modes are in AutomCode's own folder only; anywhere else their names are taken
+    const read = readOnce(`skills ${id} ${folder}`, () => scanSkills(folder, id === 'home'));
+    return inTime ? within(read, 1000, { folder: 'slow', skills: [], problems: [] }) : read.result;
+  };
+  const scans = await Promise.all(sources.map(async (source) => ({ source, scan: await scan(source) })));
   const byName = new Map<string, Skill>();
   for (const { source, scan } of scans) {
     for (const skill of scan.skills) if (!byName.has(skill.name)) byName.set(skill.name, { ...skill, source });
@@ -91,6 +63,7 @@ export function problemWith(library: SkillLibrary, name: string): string | undef
 const NOT_READ = {
   missing: "this folder doesn't exist or can't be reached",
   unreadable: "this folder can't be read",
+  blocked: 'VS Code blocks the server of this folder until the user adds it to the VS Code setting security.allowedUNCHosts',
   slow: "this folder didn't answer within a second; a network folder can be slow or out of reach",
 };
 

@@ -9,6 +9,7 @@ import { BrainGate, FOUND } from '../src/brains/gate';
 import { countWords, WordSearch } from '../src/brains/search';
 import { walk } from '../src/context/tree';
 import { MASK } from '../src/secrets/filter';
+import { beforeFiles, blockServers, failure } from './network-share';
 
 // Second brains without a session: what is read from the folders, what a message finds, and what a model may have.
 
@@ -221,6 +222,53 @@ test("a folder that can't be used says why, and the others still work", async ()
     if (typeof problem === 'string') assert.equal(problems[i].problem, problem);
     else assert.match(problems[i].problem, problem);
   }
+});
+
+test('a brain on a server that VS Code blocks or that is out of reach says so, and the others still work', async (t) => {
+  const good = await folder(HOMELAB);
+  const allowed = blockServers(t);
+  const [blocked, away] = ['\\\\brains-blocked\\notes\\garden', '\\\\brains-away\\notes\\kitchen'];
+  allowed.add('brains-away');
+  const touched: string[] = [];
+  beforeFiles(t, (p) => {
+    if (!p.startsWith(away)) return;
+    touched.push(p);
+    throw failure('UNKNOWN');
+  });
+  const set = await new BrainReader().read([blocked, away, good]);
+  assert.deepEqual(set.brains.map((b) => b.dir), [good]);
+  assert.deepEqual(set.problems, [
+    { dir: blocked, problem: 'VS Code blocks the server brains-blocked until you allow it', blocked: true },
+    { dir: away, problem: "the folder can't be reached", blocked: false },
+  ]);
+  assert.deepEqual(touched, [away], 'one look is enough: each further file could take half a minute');
+  // nobody knows which of their notes are local, so all of them are
+  const gate = new BrainGate(set, true, new Set());
+  for (const dir of [blocked, away]) assert.deepEqual([gate.guards(dir), gate.guards(path.join(dir, 'wiki'))], [true, true]);
+});
+
+test('a brain that is out of reach for a while keeps what was read, also which notes are local', async (t) => {
+  const dir = await folder(HOMELAB);
+  let away = false;
+  const read: string[] = [];
+  beforeFiles(t, (p) => {
+    if (!p.startsWith(dir)) return;
+    if (away) throw failure('UNKNOWN');
+    if (p.endsWith('.md')) read.push(p);
+  });
+  const reader = new BrainReader();
+  const first = await reader.read([dir]);
+  away = true;
+  const without = await reader.read([dir]);
+  assert.deepEqual([without.brains, without.problems.map((p) => p.problem), without.others], [[], ["the folder can't be reached"], first.brains]);
+  const gate = new BrainGate(without, true, new Set());
+  const pass = (rel: keyof typeof HOMELAB): Promise<string | undefined> => gate.pass(path.join(dir, rel), HOMELAB[rel]);
+  assert.deepEqual([await pass('wiki/network/Router.md'), await pass('wiki/network/Logins.md')], [HOMELAB['wiki/network/Router.md'], undefined]);
+  away = false;
+  read.length = 0;
+  const again = await reader.read([dir]);
+  assert.equal(again.brains[0], first.brains[0]);
+  assert.equal(read.filter((p) => /Router|Logins|Backup/.test(p)).length, 3, 'each page is only listed, not read again');
 });
 
 test('a brain without a name in BRAIN.md is called like its folder', async () => {

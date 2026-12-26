@@ -21,6 +21,7 @@ import { allowedHostsFor } from '../src/providers/servers';
 import { plain } from '../src/skills/skills';
 import { chatsDir } from '../src/transcript/location';
 import type { AssistantItem, CardItem, Mode, NoticeItem, Pin, ServerStatus, SessionEvent, ToolItem } from '../src/ui/protocol';
+import { blockServers } from './network-share';
 
 // npm must not look for its own updates while the tests run commands
 process.env.npm_config_update_notifier = 'false';
@@ -141,6 +142,8 @@ async function makeSession(opts: Options = {}) {
   const modes: Mode[] = [];
   /** everything a view would hear, in order */
   const events: SessionEvent[] = [];
+  /** the lines of the output channel */
+  const logs: string[] = [];
   const home = opts.home ?? (await tempDir('home'));
   // as in extension.ts: configured servers count as allowed
   const net = createGuardedFetch(() => allowedHostsFor(settings));
@@ -148,7 +151,7 @@ async function makeSession(opts: Options = {}) {
     net: (url, init) => net(url.replace(OUTSIDE, mockB.url), init),
     settings: () => settings,
     apiKeys: async () => (typeof opts.keys === 'function' ? opts.keys() : { ...opts.keys }),
-    log: () => undefined,
+    log: (m) => void logs.push(m),
     problem: (where, error) => void problems.push({ where, error }),
     workspace: () => workspace,
     home,
@@ -173,7 +176,7 @@ async function makeSession(opts: Options = {}) {
     else if (e.type === 'mode') modes.push(e.mode);
   });
   await session.findServer();
-  return { session, statuses, deltas, asked, modes, events, settings, workspace, home };
+  return { session, statuses, deltas, asked, modes, events, logs, settings, workspace, home };
 }
 
 const toolRows = (s: ChatSession): ToolItem[] => s.items.filter((i): i is ToolItem => i.kind === 'tool');
@@ -3679,12 +3682,16 @@ test('with a brain, Ask and Plan work without a folder, and its pages are read w
   assert.deepEqual(Object.keys(session.toolsNotes()).sort(), ['ask', 'build', 'plan']);
 });
 
-test('a brain that cannot be used says so once in a chat, and the other one still works', async () => {
+test('a brain that cannot be used says so once in a chat and in the log, and the other one still works', async (t) => {
   const other = await project({ 'wiki/a.md': 'x' }, 'other');
-  const { session } = await makeSession({ root: await project(), settings: { brains: [other, await homelab()] } });
+  const [blocked, off] = ['\\\\session-blocked\\notes\\garden', '\\\\session-blocked\\notes\\kitchen'];
+  blockServers(t);
+  const { session, logs } = await makeSession({ root: await project(), settings: { brains: [other, blocked, await homelab()], brainsOff: [off] } });
   await session.send('hello', 'ask');
   await session.send('hello again', 'ask');
-  assert.deepEqual(notices(session).map((n) => n.text), [`The brain in ${plain(other)} isn't used: it has no BRAIN.md. Type /brains to see your brains.`]);
+  const why = [[other, 'it has no BRAIN.md'], [blocked, 'VS Code blocks the server session-blocked until you allow it']];
+  assert.deepEqual(notices(session).map((n) => n.text), why.map(([dir, problem]) => `The brain in ${plain(dir)} isn't used: ${problem}. Type /brains to see your brains.`));
+  assert.deepEqual(logs.filter((l) => l.includes('brain')), why.map(([dir, problem]) => `The brain in ${dir} isn't used: ${problem}.`));
   assert.match(sentMessages()[0].content, /- brains\/homelab: /);
 });
 

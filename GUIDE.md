@@ -193,12 +193,18 @@ homelab\
 
 The pages are ordinary Markdown files. Write them in VS Code, Obsidian or any other editor; a change counts from your next message on.
 
+**The folder can be on a NAS or another server in your network,** such as `\\nas\notes\homelab`:
+- **AutomCode asks once for each server.** On Windows, VS Code blocks the files on a server until you allow it, because Windows signs in there with your account. So allow only a server you trust. Your yes goes into the VS Code setting `security.allowedUNCHosts`, which counts for all extensions.
+- **Editors need a restart.** AutomCode uses the folder at once. To open one of its files in an editor, close all windows of VS Code and start it again first.
+- **While the server is off,** chats go on without the brain after about three seconds, and say so. AutomCode looks for it again with each message.
+- **A drive letter** for the share, such as `N:\homelab`, works without the question.
+
 **What happens in a chat:**
 1. The built-in **Main Brain** tells the model which brains there are and what they are about: the description in `BRAIN.md`, and as topics the headings of `wiki/index.md` that have a page below them.
 2. For each message, AutomCode looks for pages that share words with it, on this PC and without asking a model. It puts a line for each in front of your message, eight at most. The chat says so, for example "2 pages of your brains share words with this message.", and **Show the pages** lists them with these words.
 3. The model reads the pages it needs, without a card. Each one is a step in the chat, as for any other file.
 
-**The list behind `/brains`,** or **AutomCode: Second Brains**, shows all of them. A click switches one on or off. The buttons on the right open its `BRAIN.md` and disconnect it, which leaves the folder and its files as they are.
+**The list behind `/brains`,** or **AutomCode: Second Brains**, shows all of them. A click switches one on or off. The buttons on the right open its `BRAIN.md` and disconnect it, which leaves the folder and its files as they are. If a brain isn't used, the list says why.
 
 - **A good index helps most.** The search goes by words, not by meaning. So give each page a line in `wiki/index.md` with the words you would use in a question. `/brains` says how many pages have none.
 - **New pages:** write them yourself, or ask for one in Build, for example "Add a page about the new router to brains/homelab". AutomCode asks before it writes there, and shows the change. In Auto it asks too, unless the brain's folder is open or pinned.
@@ -287,7 +293,7 @@ A skill holds instructions for one kind of task. Type **/**, pick the skill and 
 
 **If a skill isn't offered,** `/skills` also shows what AutomCode skipped, with the reason. The usual ones: the `name` isn't the folder's name, the `description` is missing, or the skill has the name of a mode or a command, such as `plan` or `compact`.
 
-**A second folder,** for example one you share with others, goes into your user settings: `"automcode.skills.folder": "C:\\skills"`. It is an absolute path, or one that starts with `~`. Of two skills with the same name, the one in this folder counts. A change counts from your next message on, and you can ask in the chat where your skills come from. If the folder is on a network share that doesn't answer, messages go on without it after a second. Only a chat that uses a skill waits until your system gives up, which can take half a minute, because the skill can be in that folder.
+**A second folder,** for example one you share with others, goes into your user settings: `"automcode.skills.folder": "C:\\skills"`. It is an absolute path, or one that starts with `~`. Of two skills with the same name, the one in this folder counts. A change counts from your next message on, and you can ask in the chat where your skills come from. If the folder is on a network share that doesn't answer, messages go on without it after a second. Only a chat that uses a skill waits until your system gives up, which can take half a minute, because the skill can be in that folder. On Windows, VS Code blocks a network server until you allow it: add its name, such as `["nas"]`, to the VS Code setting `security.allowedUNCHosts`.
 
 The model can read a skill's other files (for example `references/api.md`) with `read_skill`, but never files that may hold secrets, and it never runs a skill's scripts. With a small context, the text of a skill is shortened to fit.
 
@@ -349,6 +355,7 @@ All its files are in one folder, and none are in your projects. On Windows it is
 - **Other computers.** In Diag, AutomCode can start your system's own `ssh` or PowerShell remoting, only for a computer that you allowed on a card in this chat, and every script for it asks first.
 - **Secrets.** `.env` files, keys, certificates and credential files reach the model only after you say yes, also when they are named another way, such as by a Windows short name. Values that look like keys or passwords are masked in everything the model sees and in transcripts, handoff documents and saved chats.
 - **Private notes.** In a [second brain](#second-brains), notes with a tag that you choose never go to a server outside your network.
+- **Folders on a network server.** Your system opens them, and signs in there with your account. AutomCode reads one only where you chose it, such as for a second brain, and on Windows only after you have allowed the server. If the model names a network path itself, its file tools refuse it, unless your project is on one.
 - **The chat view** loads nothing from the internet: no fonts, scripts or images.
 - **VS Code itself** has online features of its own, such as its telemetry (`telemetry.telemetryLevel`) and the settings tagged `@tag:usesOnlineServices`. AutomCode doesn't change them.
 
@@ -375,7 +382,9 @@ The **AutomCode** output channel (**View › Output**, then AutomCode) logs each
 | "The instructions of … in your skills folder can't be used" | The file of that mode is broken, for the reason in the message, so AutomCode takes its own text. Type `/skills` and click the mode to repair it, or delete the file to get the original back. |
 | "Saved, but not compared with the older notes. …" | The model couldn't be asked, for the reason in the message. The note is in `AUTOMCODE.md`. To compare it later, undo it and send it again. |
 | `/remember` shows an older note that is still right | Click **Keep both**, or untick that note. If it happens often, try a larger model for `summary` in `automcode.models`. |
-| "The brain in … isn't used: …" | The reason is in the message. Type `/brains` to see the folder, and open its `BRAIN.md` with the button on the right. |
+| "The brain in … isn't used: …" | The reason is in the message. Type `/brains` to see the folder, and open its `BRAIN.md` with the button on the right. If VS Code blocks its server, click the brain to allow it. |
+| "UNC host '…' access is not allowed", or VS Code blocks the server of a skills folder | VS Code uses files on a network server only once you allow it. For a second brain, AutomCode asks you. For any other folder, add the server's name to the VS Code setting `security.allowedUNCHosts`, such as `["nas"]`. |
+| "VS Code opens files on … in an editor only after you restart it" | Close all windows of VS Code and start it again; **Reload Window** isn't enough. AutomCode reads and changes the files there without that. |
 | The model doesn't find a page of a second brain | Use a word that is on the page, or give the page a line in `wiki/index.md` with the words you use, below a heading for its topic. The page has to be in `wiki`. |
 | Lines from a second brain that have nothing to do with the question | Nothing to do: the model ignores them. If it happens often, switch the brain off with `/brains` while you work on something else. |
 | "Couldn't undo the change to …: its copy from before the change is gone" | The cache was deleted since. Git or VS Code's Timeline may still have the earlier version. |
@@ -432,7 +441,7 @@ All settings start with `automcode.`. The most used:
 | `transcripts.folder` | (empty) | Another folder for transcripts and handoff documents. |
 | `cache.keep` | `2W` | How long AutomCode keeps its problem log, Diag's scripts and the copies for Undo: a number and `D`, `W` or `M` for days, weeks or months. |
 | `skills.folder` | (empty) | A second folder with skills, one folder per skill. An absolute path, or one that starts with `~`. |
-| `brains` | `{}` | Your [second brains](#second-brains), each with `true` for on or `false` for off. `/brains` fills it. |
+| `brains` | `{}` | Your [second brains](#second-brains), each with `true` for on or `false` for off. `/brains` fills it. A folder in your network looks like `//nas/notes/homelab`. |
 | `appearance.theme` | `claude` | The chat's look; `vscode` follows your VS Code theme. |
 | `appearance.font` | `sans` | The font for replies; `serif` is the other choice. |
 | `location` | `secondarySideBar` | Where the chat lives. |

@@ -8,7 +8,7 @@ It works with any chat model. A model without native tool calls gets the tools i
 
 **Status:** the current version is 0.10.0, published on the [VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=visualgate.automcode).
 - **All features below are built** and covered by more than 800 tests against a test server.
-- **Coming with the next version:** replies that [suggest the next step](GUIDE.md#the-next-step).
+- **Coming with the next version:** replies that [suggest the next step](GUIDE.md#the-next-step), and [second brains on a NAS](GUIDE.md#second-brains) or another server in your network.
 - **Three real models have been tried** so far, all over the OpenAI-compatible API, among them `google/gemma-4-e4b` in LM Studio. Second brains and the next step have been tried with one of the three. Ollama's and Anthropic's own APIs have only been tried with the test server.
 
 **On this page:** [What it does](#what-it-does) · [Get started](#get-started) · [Modes and commands](#modes-and-commands) · [Skills](#skills) · [Second brains](#second-brains) · [Settings](#settings) · [Files](#files) · [Privacy](#privacy) · [Report a problem](#report-a-problem) · [Development](#development) · [Documents](#documents)
@@ -179,7 +179,7 @@ To use skills from another place as well, such as a shared folder, name it in yo
 "automcode.skills.folder": "C:\\skills"
 ```
 
-A change counts from your next message on, and you can ask in the chat where your skills come from. If the folder is on a network share that doesn't answer, messages go on without it after a second; only a chat that uses a skill waits longer.
+A change counts from your next message on, and you can ask in the chat where your skills come from. If the folder is on a network share that doesn't answer, messages go on without it after a second; only a chat that uses a skill waits longer. On Windows, VS Code blocks a network server until you allow it: add its name, such as `["nas"]`, to the VS Code setting `security.allowedUNCHosts`.
 
 ## Second brains
 A second brain is a folder with your own notes on one topic, such as your network at home or your garden. Connect one for each topic, as many as you like. Every chat then looks into them, in every mode and whatever project is open.
@@ -201,6 +201,7 @@ homelab\
 
 - **The pages are Markdown files.** Write them in VS Code, Obsidian or any other editor. AutomCode understands links such as `[[Backup]]`, tags and properties, and a change counts from your next message on. Put notes that you already have into `wiki`.
 - **`/brains` lists them all.** A click switches a brain on or off. The buttons next to it open its `BRAIN.md` or disconnect it, and the folder stays as it is.
+- **The folder can be in your network,** such as `\\nas\notes\homelab`. On Windows, VS Code blocks a server until you allow it, so AutomCode asks you once. While the server is off, chats go on without that brain and say so.
 - **The model can write pages too.** In Build, ask for example "Add a page about the new router to brains/homelab". AutomCode shows the change and asks first.
 
 ### How a chat finds a page

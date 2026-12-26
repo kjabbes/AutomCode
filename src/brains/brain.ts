@@ -1,6 +1,7 @@
 import { readdir, readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { canonical } from '../context/paths';
+import { outOfReach, serverOf } from '../context/share';
 import { toLf } from '../edits/text';
 import { parseSkill } from '../skills/skills';
 import { countWords, WordSearch } from './search';
@@ -295,6 +296,9 @@ async function readNote(root: string, { rel, stamp, changed }: NoteFile): Promis
   };
 }
 
+/** Without its BRAIN.md nobody knows which notes of a brain are local, so all of them are. */
+const headless = (dir: string): BrainHead => ({ name: brainNameFrom(dir), description: '', localOnly: [EVERY] });
+
 /** What BRAIN.md says, or why the folder can't be used. */
 export async function readHead(dir: string): Promise<BrainHead | { problem: string }> {
   const text = await readText(path.join(dir, HEAD_FILE));
@@ -317,8 +321,8 @@ export interface BrainSet {
   search: WordSearch<Page>;
   /** those that are off or can't be used: chats don't look into them, but their folder can be in the focus, and their local notes stay local */
   others: readonly Brain[];
-  /** the folders that can't be used, and why */
-  problems: { dir: string; problem: string }[];
+  /** the folders that can't be used, and why. `blocked`: only because VS Code blocks their server */
+  problems: { dir: string; problem: string; blocked?: boolean }[];
 }
 
 /** Reads brains, and keeps what it read until a file changes. */
@@ -331,9 +335,9 @@ export class BrainReader {
     const others: Brain[] = [];
     const problems: BrainSet['problems'] = [];
     for (const dir of folders) {
-      const { brain, broken } = await this.brain(dir);
+      const { brain, broken, blocked } = await this.brain(dir);
       const problem = broken ?? (brains.some((b) => b.name.toLowerCase() === brain.name.toLowerCase()) ? `another brain is called ${brain.name} too` : undefined);
-      if (problem) problems.push({ dir, problem });
+      if (problem) problems.push({ dir, problem, blocked });
       (problem ? others : brains).push(brain);
     }
     for (const dir of off) others.push((await this.brain(dir)).brain);
@@ -344,15 +348,20 @@ export class BrainReader {
   }
 
   /** One brain, and why it can't be used. Its files are listed each time, and only those that changed are read. */
-  private async brain(dir: string): Promise<{ brain: Brain; broken?: string }> {
+  private async brain(dir: string): Promise<{ brain: Brain; broken?: string; blocked?: boolean }> {
+    const before = this.known.get(dir);
+    const away = await outOfReach(dir);
+    if (away) {
+      // none of its files is touched, because each one could take half a minute. What is known of its tags still counts
+      const broken = away === 'blocked' ? `VS Code blocks the server ${serverOf(dir)} until you allow it` : "the folder can't be reached";
+      return { brain: before?.brain ?? new Brain(headless(dir), dir, dir, []), broken, blocked: away === 'blocked' };
+    }
     const found = await readHead(dir);
     const broken = 'problem' in found ? found.problem : undefined;
-    // without its BRAIN.md nobody knows which notes are local, so all of them are
-    const head = 'problem' in found ? { name: brainNameFrom(dir), description: '', localOnly: [EVERY] } : found;
+    const head = 'problem' in found ? headless(dir) : found;
     const wiki = path.join(dir, WIKI);
     const files = (await notesIn(wiki)).sort((a, b) => (a.rel < b.rel ? -1 : 1));
     const stamp = JSON.stringify([head, files.map((f) => [f.rel, f.stamp])]);
-    const before = this.known.get(dir);
     if (before?.stamp === stamp) return { brain: before.brain, broken };
 
     const index = files.find((f) => f.rel.toLowerCase() === INDEX);

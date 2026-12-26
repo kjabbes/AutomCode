@@ -22,6 +22,7 @@ import { showHistory } from './ui/history';
 import type { Pin } from './ui/protocol';
 import { reportProblem } from './ui/report';
 import { addServer, assignModels, clearApiKey, manageLlms, selectModel, ServerCommandDeps, setApiKey } from './ui/serverCommands';
+import { showFile, useAllowedServers } from './ui/share';
 import { ChatView } from './ui/view';
 
 /** The session of the window and its problem log, so deactivate can write what is left. */
@@ -37,6 +38,12 @@ export function activate(context: vscode.ExtensionContext): void {
   const source = context.extensionMode === vscode.ExtensionMode.Production ? '' : ' from source';
   const about = `AutomCode ${version}${source} · VS Code ${vscode.version} · ${process.platform} ${os.release()} ${process.arch}`;
   const problems = new ProblemLog(problemsFile(home), about, path.basename(context.extensionUri.fsPath), (m) => log.warn(m));
+  useAllowedServers();
+  const openBrains = (): Promise<void> =>
+    manageBrains((text, e) => {
+      log.warn(text);
+      problems.add('command', e);
+    });
   const session = new ChatSession({
     net,
     settings: readSettings,
@@ -49,7 +56,7 @@ export function activate(context: vscode.ExtensionContext): void {
     hooks: {
       ...editorHooks(),
       openRecord: (file, kind) => openRecord(file, kind),
-      manageBrains,
+      manageBrains: openBrains,
     },
   });
   active = { session, problems };
@@ -110,22 +117,15 @@ export function activate(context: vscode.ExtensionContext): void {
   /** Only files the chat showed (tool rows and pins) open from the webview. */
   const openFile = async (file: string): Promise<void> => {
     const known = session.items.some((i) => i.kind === 'tool' && i.path !== undefined && samePath(i.path, file)) || session.pinList.some((p) => samePath(p.path, file));
-    if (!known) return;
-    const uri = vscode.Uri.file(file);
-    try {
-      const st = await vscode.workspace.fs.stat(uri);
-      if (st.type & vscode.FileType.Directory) await vscode.commands.executeCommand('revealInExplorer', uri);
-      else await vscode.window.showTextDocument(uri, { preview: true });
-    } catch {
-      void vscode.window.showWarningMessage(`${vscode.workspace.asRelativePath(file)} doesn't exist any more.`);
-    }
+    if (known) await showFile(file);
   };
 
   /** The SKILL.md of a mode or a skill. The name comes from the chat page: only one that is there opens. */
   const openInstructions = async (name: string): Promise<void> => {
     const file = await session.instructionsOf(name);
-    if (file) await vscode.window.showTextDocument(vscode.Uri.file(file), { preview: true });
-    else void vscode.window.showWarningMessage(`/${name} isn't there any more. Type /skills to see what is.`);
+    const gone = `/${name} isn't there any more. Type /skills to see what is.`;
+    if (file) await showFile(file, gone);
+    else void vscode.window.showWarningMessage(gone);
   };
 
   /** The command shows the folder around a path, so it gets one that is in the skills folder: a new skill goes next to it. */
@@ -261,7 +261,7 @@ export function activate(context: vscode.ExtensionContext): void {
     registerCommand('automcode.selectModel', () => selectModel(servers)),
     registerCommand('automcode.assignModels', () => assignModels(servers)),
     registerCommand('automcode.manageLlms', () => manageLlms(servers)),
-    registerCommand('automcode.brains', manageBrains),
+    registerCommand('automcode.brains', openBrains),
     registerCommand('automcode.findServer', () => session.findServer()),
     registerCommand('automcode.addServer', () => addServer(servers)),
     registerCommand('automcode.setApiKey', () => setApiKey(servers)),
@@ -298,6 +298,7 @@ export function activate(context: vscode.ExtensionContext): void {
       if (['automcode.appearance', 'automcode.suggestNextStep'].some((k) => e.affectsConfiguration(k))) view.postAppearance();
       if (e.affectsConfiguration('automcode.transcripts')) void session.refreshRecords();
       if (e.affectsConfiguration('automcode.brains')) session.refreshToolsNotes(); // with a brain, Ask and Plan have tools without a folder
+      if (e.affectsConfiguration('security.allowedUNCHosts')) useAllowedServers();
     }),
     vscode.workspace.onDidChangeWorkspaceFolders(() => {
       session.refreshToolsNotes();
@@ -467,12 +468,7 @@ async function showFocus(session: ChatSession): Promise<void> {
   if (!pick) return;
   if (pick.action === 'pick') return pickFiles(session);
   if (pick.action === 'clear') return session.clearPins();
-  if (pick.file) {
-    const uri = vscode.Uri.file(pick.file);
-    const st = await vscode.workspace.fs.stat(uri).then(undefined, () => undefined);
-    if (st && st.type & vscode.FileType.Directory) await vscode.commands.executeCommand('revealInExplorer', uri);
-    else if (st) await vscode.window.showTextDocument(uri, { preview: true });
-  }
+  if (pick.file) await showFile(pick.file);
 }
 
 async function openLink(url: string): Promise<void> {

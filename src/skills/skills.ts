@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { lstat, readdir, readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
 import type { ModeText } from '../agent/prompts';
+import { isBlocked, serverOf } from '../context/share';
 import { maskSecrets } from '../secrets/filter';
 import { reservedName } from '../shared/slash';
 import { Mode, MODES } from '../ui/protocol';
@@ -128,8 +129,8 @@ function skillLines(skills: readonly SkillMeta[], maxChars: number): string[] {
   return lines;
 }
 
-/** A skills folder: none is set, it isn't there, it can't be read, it didn't answer in time, or it was read. */
-export type SkillFolderState = 'unset' | 'missing' | 'unreadable' | 'slow' | 'read';
+/** A skills folder: none is set, it isn't there, it can't be read, VS Code blocks its server, it didn't answer in time, or it was read. */
+export type SkillFolderState = 'unset' | 'missing' | 'unreadable' | 'blocked' | 'slow' | 'read';
 
 /** What a skills folder holds. */
 export interface SkillScan {
@@ -146,9 +147,9 @@ export async function scanSkills(folder: string, modes = false): Promise<SkillSc
   let entries;
   try {
     entries = await readdir(folder, { withFileTypes: true });
-  } catch {
+  } catch (e) {
     const there = await stat(folder).catch(() => undefined);
-    return { folder: there ? 'unreadable' : 'missing', skills: [], problems: [] };
+    return { folder: isBlocked(e) ? 'blocked' : there ? 'unreadable' : 'missing', skills: [], problems: [] };
   }
   const skills: SkillMeta[] = [];
   const problems: string[] = [];
@@ -203,6 +204,7 @@ export function noSkillsReason(folder: string, scan: SkillScan): string | undefi
   if (scan.skills.length > 0 || scan.folder === 'unset') return undefined;
   if (scan.folder === 'missing') return `the skills folder ${folder} doesn't exist`;
   if (scan.folder === 'unreadable') return `the skills folder ${folder} can't be read`;
+  if (scan.folder === 'blocked') return `the skills folder ${folder} can't be read, because VS Code blocks its server. Add ${serverOf(folder)} to the VS Code setting security.allowedUNCHosts`;
   if (scan.folder === 'slow') return `the skills folder ${folder} doesn't answer`;
   return `the skills folder ${folder} has no usable skill`;
 }

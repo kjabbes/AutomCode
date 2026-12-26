@@ -1268,7 +1268,9 @@ export class ChatSession {
     const found = await this.brainReader.read(brains, brainsOff);
     for (const { dir, problem } of found.problems) {
       const text = `The brain in ${plain(dir)} isn't used: ${plain(problem)}. Type /brains to see your brains.`;
-      if (!chat.items.some((i) => i.kind === 'notice' && i.text === text)) this.notice(chat, text);
+      if (chat.items.some((i) => i.kind === 'notice' && i.text === text)) continue;
+      this.notice(chat, text);
+      this.deps.log(`The brain in ${dir} isn't used: ${problem}.`);
     }
     return new BrainGate(found, this.where(route.server).kind === 'remote', chat.localNotes);
   }

@@ -5,10 +5,11 @@ import path from 'node:path';
 import { after, test } from 'node:test';
 import { findTools, hostBlock } from '../src/host/profile';
 import { activeBlock, bodyForModel, catalogText, escapeTags, hasBlock, noSkillsReason, parseSkill, scanSkills, skippedText } from '../src/skills/skills';
-import { problemWith, readLibrary, skillSources } from '../src/skills/library';
+import { problemWith, readLibrary, skillPlaces, skillSources } from '../src/skills/library';
 import type { ValidCall } from '../src/agent/validate';
 import { MASK } from '../src/secrets/filter';
 import { executeTool, ToolEnv } from '../src/tools/execute';
+import { blockServers } from './network-share';
 
 const temps: string[] = [];
 after(async () => {
@@ -103,7 +104,7 @@ test('a folder with valid skills lists them sorted, and every other folder with 
   assert.match(result.skills[0].hash, /^[0-9a-f]{12}$/);
 });
 
-test('no folder set, a folder that is not there, and one without a usable skill are told apart', async () => {
+test('no folder set, a folder that is not there, and one without a usable skill are told apart', async (t) => {
   const why = async (dir: string): Promise<string | undefined> => noSkillsReason(dir, await scanSkills(dir));
   assert.deepEqual(await scanSkills(''), { folder: 'unset', skills: [], problems: [] });
   assert.equal(await why(''), undefined, 'a further folder is optional');
@@ -116,6 +117,10 @@ test('no folder set, a folder that is not there, and one without a usable skill 
   assert.deepEqual(await scanSkills(file), { folder: 'unreadable', skills: [], problems: [] });
   assert.equal(await why(file), `the skills folder ${file} can't be read`);
   assert.equal(noSkillsReason(file, { folder: 'slow', skills: [], problems: [] }), `the skills folder ${file} doesn't answer`);
+  blockServers(t);
+  const share = '\\\\skills-blocked\\team\\skills';
+  assert.equal(await why(share), `the skills folder ${share} can't be read, because VS Code blocks its server. Add skills-blocked to the VS Code setting security.allowedUNCHosts`);
+  assert.match(skillPlaces(await readLibrary(skillSources(share, file))), /automcode\.skills\.folder\): VS Code blocks the server of this folder until the user adds it to the VS Code setting security\.allowedUNCHosts\n/);
 
   const empty = await folder({});
   assert.deepEqual(await scanSkills(empty), { folder: 'read', skills: [], problems: [] });

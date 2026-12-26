@@ -13,7 +13,8 @@ import { cacheFolder, homeFolder, problemsFile, projectFolder, skillsFolder } fr
 import { chatsDir } from '../src/transcript/location';
 import { clock, day } from '../src/transcript/slug';
 import type { HostToView } from '../src/ui/protocol';
-import { config, events, ExtensionMode, quickPicks, registered, reset, ui, Uri, webviews, webviewView, workspace } from './fake/vscode';
+import { config, ConfigurationTarget, events, ExtensionMode, quickPicks, registered, reset, ui, Uri, webviews, webviewView, window, workspace } from './fake/vscode';
+import { asShare, beforeFiles, blockServers, failure, NO_SHARE } from './network-share';
 
 // The extension as VS Code starts it: its commands, its views and what a change in VS Code sets off.
 
@@ -328,6 +329,31 @@ test('a name in /skills opens its SKILL.md, of a mode, a default skill or one of
 /** the documents that were opened */
 const opened = (): unknown[] => ui.ran.filter(([command]) => command === 'showTextDocument').map(([, file]) => file);
 
+test('a click on the row of a file opens it, or says why that is not possible', async (t) => {
+  const root = await folder({ 'a.md': 'x\n' });
+  const file = path.join(root, 'a.md');
+  const { page, posted } = await start(root);
+  page.receive({ type: 'send', text: 'read a.md', mode: 'ask' });
+  await until(() => posted.some((m) => m.type === 'busy' && !m.busy));
+  /** what a click opens and says */
+  const click = async (): Promise<unknown[]> => {
+    const [files, said] = [opened().length, ui.messages.length];
+    page.receive({ type: 'openFile', path: file });
+    await until(() => opened().length + ui.messages.length > files + said);
+    await new Promise((r) => setTimeout(r, 50));
+    return [...opened().slice(files), ...ui.messages.slice(said)];
+  };
+  assert.deepEqual(await click(), [file]);
+  let off = true;
+  beforeFiles(t, (p) => {
+    if (off && p === file) throw failure('UNKNOWN');
+  });
+  assert.deepEqual(await click(), [`${file} can't be reached right now.`]);
+  off = false;
+  await rm(file);
+  assert.deepEqual(await click(), ["a.md doesn't exist any more."]);
+});
+
 test('/brains lists the second brains: a click switches one on or off, and the list stays open', async () => {
   const homelab = await folder({
     'BRAIN.md': '---\nname: homelab\ndescription: My servers\nlocal-only: private\n---\n',
@@ -339,7 +365,7 @@ test('/brains lists the second brains: a click switches one on or off, and the l
   const { page } = await start(await folder({}));
   config.user['automcode.brains'] = { [homelab]: true, [noBrain]: true };
   page.receive({ type: 'send', text: '/brains', mode: 'ask' });
-  await until(() => quickPicks[0]?.shown);
+  await until(() => quickPicks[0]?.items.length > 0);
   const [list] = quickPicks;
   const rows = () => list.items.map((i) => [i.label, i.description, i.detail]);
   const other = [
@@ -409,6 +435,117 @@ test('"Add a brain" asks for the folder, its name and what it holds, and creates
   await until(() => opened().length > 0);
   assert.deepEqual([ui.messages, opened()], [["This brain can't be used yet: BRAIN.md: local-only needs the name of a tag, such as private."], [path.join(broken, 'BRAIN.md')]]);
   assert.deepEqual([await readdir(broken), Object.keys(config.user['automcode.brains'] as object)], [['BRAIN.md'], [homelab, kitchen]]);
+});
+
+/** Runs "Add a brain" on a folder, with these answers to the two questions. */
+async function addBrain(run: (command: string) => Promise<unknown>, dir: string, name = 'kitchen', about = 'Recipes'): Promise<void> {
+  ui.open = () => [Uri.file(dir)];
+  ui.input = (o) => (o.title?.includes('1 of 2') ? name : about);
+  const shown = quickPicks.length;
+  await run('automcode.brains');
+  quickPicks[shown].accept('$(add) Add a brain…');
+}
+
+test("a brain that can't be created is in the output channel with its reason, and in the problem log without its path", async () => {
+  const dir = await folder({ inbox: 'a file where the folder has to go\n' });
+  const { run } = await start(await folder({}));
+  await addBrain(run, dir);
+  await until(() => ui.messages.length === 1);
+  assert.match(ui.messages[0], /^Couldn't create the brain in .+: EEXIST/);
+  assert.deepEqual([ui.warned, config.user['automcode.brains']], [ui.messages, undefined]);
+  await deactivate();
+  assert.deepEqual(await noted(), [`command · ${VERSIONS}\nError EEXIST mkdir`]);
+});
+
+// ---------- folders on a network share ----------
+
+const asks = (server: string): string =>
+  `VS Code blocks files on the server ${server} until you allow it.\nAllow it only if you trust this server. AutomCode then adds ${server} to the VS Code setting security.allowedUNCHosts, which counts for all extensions.`;
+const ASKS = asks('localhost');
+const RESTART = 'VS Code opens files on localhost in an editor only after you restart it. AutomCode can use them already.';
+
+test('"Add a brain" on a network share asks once whether to allow its server, and then goes on', { skip: NO_SHARE }, async (t) => {
+  const local = await folder({ 'raw/soup.md': 'my soup\n' });
+  const [kitchen, garden] = [asShare(local), asShare(await folder({}))];
+  const allowed = blockServers(t);
+  const { run } = await start(await folder({}));
+  config.user['security.allowedUNCHosts'] = ['Other'];
+  const state = (): unknown[] => [ui.messages.splice(0), config.user['security.allowedUNCHosts'], Object.keys((config.user['automcode.brains'] as object) ?? {})];
+
+  // Cancel leaves everything as it is
+  await addBrain(run, kitchen);
+  await until(() => ui.messages.length === 1);
+  await new Promise((r) => setTimeout(r, 50));
+  assert.deepEqual([...state(), await readdir(local)], [[ASKS], ['Other'], [], ['raw']]);
+
+  ui.button = (message, [first]) => (message === ASKS ? first : undefined);
+  await addBrain(run, kitchen);
+  await until(() => ui.messages.length === 2);
+  assert.deepEqual(state(), [[ASKS, 'Connected the brain kitchen. New in the folder: inbox/, wiki/, BRAIN.md, wiki/index.md, wiki/log.md. It has no pages yet: chats read the Markdown files in its wiki folder.'], ['Other', 'localhost'], [kitchen]]);
+  assert.deepEqual([...allowed], ['other', 'localhost'], 'this process has it at once, without a restart');
+  await addBrain(run, garden, 'garden');
+  await until(() => ui.messages.length === 1);
+  assert.match(ui.messages[0], /^Connected the brain garden\./, 'the server is not asked about again');
+});
+
+test('a server that VS Code still blocks after the user allowed it needs a restart, and no brain is added', async (t) => {
+  const allowed = blockServers(t);
+  allowed.add = () => allowed; // a list that can't be changed
+  const { run } = await start(await folder({}));
+  ui.button = (_message, [first]) => first;
+  await addBrain(run, '\\\\locked\\notes\\kitchen');
+  await until(() => ui.messages.length === 2);
+  assert.deepEqual(ui.messages, [asks('locked'), 'VS Code allows locked once it has started again. Close all its windows, open it, and try again.']);
+  assert.deepEqual([config.user['security.allowedUNCHosts'], config.user['automcode.brains']], [['locked'], undefined]);
+});
+
+test('a click on a brain that VS Code blocks asks for its server, and its files open in an editor after a restart', { skip: NO_SHARE }, async (t) => {
+  const homelab = asShare(await folder({ 'BRAIN.md': '---\nname: homelab\ndescription: My servers\n---\n', 'wiki/Router.md': '# Router\n' }));
+  blockServers(t);
+  const { run, page, posted } = await start(await folder({}));
+  config.user['automcode.brains'] = { [homelab]: false };
+  const row = () => quickPicks.at(-1)?.items.map((i) => [i.label, i.description])[0];
+  const blocked = [`$(warning) ${path.basename(homelab)}`, "isn't used: VS Code blocks the server localhost until you allow it"];
+  await run('automcode.brains');
+  assert.deepEqual(row(), blocked);
+  quickPicks[0].press(blocked[0]);
+  await until(() => ui.messages.length === 1);
+  await run('automcode.brains');
+  assert.deepEqual([ui.messages.splice(0), opened()], [[ASKS], []], 'its BRAIN.md asks too, and Cancel opens nothing');
+  quickPicks[1].accept(blocked[0]);
+  await until(() => quickPicks[2]?.items.length > 0);
+  assert.deepEqual([ui.messages.splice(0), row(), config.user['automcode.brains']], [[ASKS], blocked, { [homelab]: false }], 'after Cancel, the list is there again');
+  ui.button = (_message, [first]) => first;
+  quickPicks[2].accept(blocked[0]);
+  await until(() => quickPicks[3]?.items.length > 0);
+  assert.deepEqual([ui.messages.splice(0), row()], [[ASKS], ['$(pass-filled) homelab', 'on · 1 page · 1 not in the index']]);
+
+  // its pages can be read from now on, but the editors belong to another process of VS Code
+  t.mock.method(window, 'showTextDocument', async () => {
+    throw new Error("cannot open file://localhost/x. Detail: Unable to read file 'x' (Unknown (FileSystemError): UNC host 'localhost' access is not allowed. Please update the 'security.allowedUNCHosts' setting if you want to allow this host.)");
+  });
+  quickPicks[3].press('$(pass-filled) homelab');
+  await until(() => ui.messages.length === 1);
+  page.receive({ type: 'send', text: 'read brains/homelab/wiki/Router.md', mode: 'ask' });
+  await until(() => posted.some((m) => m.type === 'busy' && !m.busy));
+  const read = posted.flatMap((m) => (m.type === 'itemUpdate' && m.item.kind === 'tool' ? [m.item] : [])).at(-1);
+  assert.deepEqual([read?.title, read?.state], ['Read brains/homelab/wiki/Router.md', 'done']);
+  page.receive({ type: 'openFile', path: read?.path });
+  await until(() => ui.messages.length === 2);
+  assert.deepEqual(ui.messages, [RESTART, RESTART]);
+});
+
+test('servers that the user has allowed count from the start and after each change, but not those of a workspace', async (t) => {
+  const allowed = blockServers(t);
+  await start(await folder({}), true, async () => {
+    config.user['security.allowedUNCHosts'] = ['NAS'];
+    config.workspace['security.allowedUNCHosts'] = ['from-a-workspace'];
+  });
+  assert.deepEqual([...allowed], ['nas']);
+  await workspace.getConfiguration('security').update('allowedUNCHosts', ['NAS', 'other'], ConfigurationTarget.Global);
+  assert.deepEqual([...allowed], ['nas', 'other']);
+  await workspace.getConfiguration('security').update('allowedUNCHosts', 'broken', ConfigurationTarget.Global);
+  assert.deepEqual([...allowed], ['nas', 'other']);
 });
 
 // ---------- the problem log ----------

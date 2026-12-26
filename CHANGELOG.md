@@ -1,11 +1,19 @@
 # Changelog
 
 ## Unreleased
-A reply can suggest the next step now, and one key puts it into the text field.
+A reply can suggest the next step now, and one key puts it into the text field. And a second brain can be on your NAS.
 
-- **The next step stands in gray in the empty text field** when something clearly follows from a reply, such as the fix for a bug it found. **Tab**, or a click on the small button next to it, puts it into the field. You can change it there, and **Enter** sends it. A step that changes something starts with `/build`, so it goes to Build, with the same cards as any other message. AutomCode never sends it by itself ([how it works](GUIDE.md#the-next-step)).
+**The next step**
+- **It stands in gray in the empty text field** when something clearly follows from a reply, such as the fix for a bug it found. **Tab**, or a click on the small button next to it, puts it into the field. You can change it there, and **Enter** sends it. A step that changes something starts with `/build`, so it goes to Build, with the same cards as any other message. AutomCode never sends it by itself ([how it works](GUIDE.md#the-next-step)).
 - It takes no further request, because the model writes the step at the end of its reply. When nothing clearly follows, there is none. After a plan, **Build this plan** stays the next step.
 - `automcode.suggestNextStep` switches it off.
+
+**Second brains in your network**
+- **A second brain can be on a NAS or another server,** such as `\\nas\notes\homelab`. On Windows, VS Code blocks the files on a server until you allow it, so adding such a brain ended with "UNC host '…' access is not allowed". Now AutomCode asks you once for each server and then goes on, without a restart ([how it works](GUIDE.md#second-brains)).
+- **A server that is off holds up a message for about three seconds,** and then the chat goes on without that brain. Before, it could take half a minute.
+- If a brain can't be created or used, the reason is in the **AutomCode** output channel too.
+- A click on a file whose server is off says that it can't be reached. Before, it said that the file doesn't exist any more.
+- If VS Code blocks the server of your skills folder, `/skills` and the model say so, and which setting allows it.
 
 ## 0.10.0
 The model knows where your skills are now, and AutomCode notes its own problems in a file that you can hand on to its developer.

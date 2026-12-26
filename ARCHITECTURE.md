@@ -92,7 +92,8 @@ AutomCode/
 │  ├─ context/                place.ts (where a chat works, and what a path means there), paths.ts (path checks, `~`
 │  │                          in folder settings), tree.ts (ignore-aware walker), tokens.ts (estimate and
 │  │                          calibration), compact.ts (what is summarised, and how), notes.ts (the notes in
-│  │                          AUTOMCODE.md: which ones a new note corrects, and the changed file)
+│  │                          AUTOMCODE.md: which ones a new note corrects, and the changed file), share.ts (folders
+│  │                          on a network server that is blocked or doesn't answer) (section 14.3)
 │  ├─ secrets/filter.ts
 │  ├─ skills/                 skills.ts (reads and checks a folder of skills and a mode's file, bounds their text),
 │  │                          library.ts (the sources skills come from, and which one wins a name), defaults.ts (puts
@@ -111,6 +112,7 @@ AutomCode/
 │                             modelSettings.ts (what a choice writes into which settings file),
 │                             history.ts (the list of earlier chats), brains.ts (the list of second brains),
 │                             report.ts (hands the problem log on),
+│                             share.ts (asks for a network server, and opens files in an editor),
 │                             focusView.ts (the Focus tree and its drops), drops.ts (checks dropped paths)
 ├─ webview/
 │  ├─ main.ts                 entry, message router, state
@@ -602,7 +604,7 @@ homelab/
 ```
 - **Connecting:** `/brains` or "AutomCode: Second Brains" lists the folders of `automcode.brains` (`ui/brains.ts`). A click switches a brain on or off. Two buttons open its `BRAIN.md` and disconnect it, which leaves the folder as it is. "Add a brain…" asks for a folder, a name and a sentence about what it holds, and creates what is missing. It changes no file that is there, so a folder that has notes already works too.
 - **Chats look only into `wiki/`.** What is in `inbox/` and `raw/` is for the user, and AutomCode sorts nothing by itself.
-- **A folder that can't be used** is named once in a chat, with the reason, and the other brains still work. It has no `BRAIN.md` or a broken one, its `local-only` names no tag, or another brain has the same name.
+- **A folder that can't be used** is named once in a chat, with the reason, and the other brains still work. It has no `BRAIN.md` or a broken one, its `local-only` names no tag, another brain has the same name, or its server is blocked or out of reach (section 14.3).
 
 **What is read** (`brain.ts`)
 - **Pages** are the Markdown files below `wiki/`, without `index.md` and `log.md`. Templates, hidden folders, other brains in there, links and files over 20 MB are left out.
@@ -637,6 +639,21 @@ homelab/
 - **Masking** (section 15) applies to brains as to every other file.
 
 **Why:** the model finds pages in two ways. The search leads to a page that uses the words of the message, before the first reply and without a request. The Main Brain leads to one that doesn't, such as notes in another language. Section 22 has the measurements.
+
+### 14.3 Folders on a network server (`context/share.ts`, `ui/share.ts`)
+A second brain or the second skills folder can be on a NAS or a file server, such as `\\nas\notes\homelab`. Two things are different there.
+
+**VS Code blocks the server** until the user allows it. Windows signs in to a server as soon as a program opens a path there, and [a hostile server can use that](https://www.github.com/microsoft/vscode/security/advisories/GHSA-mmfh-4pv3-39hr). So the Node.js in VS Code throws `ERR_UNC_HOST_NOT_ALLOWED` for each file there, and `existsSync` just says no. Each process of VS Code has the list of allowed servers in `process.uncHostAllowlist`. It is filled from the user setting `security.allowedUNCHosts`, but only when VS Code starts.
+- **AutomCode asks** (`canReach`) when the user adds such a brain, clicks one in the list, or opens a file there. A yes adds the server to that setting. It is the only setting of VS Code itself that AutomCode writes, and the question says that it counts for all extensions. A message never asks: it goes on without the brain and says why.
+- **AutomCode can use the server at once.** `useAllowedServers` puts the servers of the user setting on the list of its own process, at the start and after each change. Without the first, they would be blocked again after a window reload.
+- **Editors can't,** because they get their files from another process. `showFile`, which opens every file that the user clicks, then says that VS Code needs a restart.
+- **The model gets no way in.** A network path that it names is refused, unless the project itself is on one (section 14). It reaches such a brain only as `brains/<name>/`.
+
+**The server can be out of reach.** Windows then takes up to 32 s to give up, and until then each call holds one of the four threads that Node.js has for files.
+- **One look before anything is read** (`outOfReach`), for each brain and message. A server has three seconds to answer, and one second while it stays away. The look goes on in the background, and whoever needs that server meanwhile joins it (`readOnce`), so it holds one thread at most.
+- **A missing folder isn't out of reach:** its server has answered. So a deleted file and a server that is off get different messages.
+- **What was read of the brain before still counts:** no page is offered, but its local notes stay local. A brain that was never read counts as local as a whole (section 14.2).
+- **The skills folder** has its own limit of a second (section 22).
 
 ## 15. Secret protection (`secrets/filter.ts`)
 - **Sensitive files by name:**
@@ -801,7 +818,7 @@ homelab/
 | `agent.maxIterations` | `25` | Model calls per user turn |
 | `suggestNextStep` | `true` | A reply may end with the next step, which the empty text field then shows in gray (section 9) |
 | `skills.folder` | `""` | A second folder with skills, one folder per skill, next to AutomCode's own: an absolute path, or one that starts with `~` (section 22) |
-| `brains` | `{}` | The second brains: each folder, as an absolute path or one that starts with `~`, and whether chats look into it, such as `{"D:/Brains/homelab": true}` (section 14.2). AutomCode: Second Brains fills it |
+| `brains` | `{}` | The second brains: each folder, as an absolute path or one that starts with `~`, and whether chats look into it, such as `{"D:/Brains/homelab": true, "//nas/notes/garden": true}` (section 14.2). AutomCode: Second Brains fills it |
 | `cache.keep` | `2W` | How long `cache/` keeps things: a number and `D`, `W` or `M` for days, weeks or months of 30 days (section 16) |
 
 **Machine scope:** `servers`, `server.url`, `server.apiStyle`, `hiddenModels`, `network.allowedHosts`, `auto.scope`, `auto.safeCommands`, `auto.deniedCommands`, `exec.shell`, `transcripts.folder`, `skills.folder`, `brains` and `cache.keep` are declared with `"scope": "machine"`, so only user settings count. A workspace's `.vscode/settings.json` can't point AutomCode at another server, widen the allowlist, make more commands run by themselves, send the transcripts elsewhere, bring its own skills, open a folder as a second brain or delete what other projects still need. `model` and `models` may differ per workspace, but they can only choose among the servers in the user settings.
@@ -1192,6 +1209,7 @@ Drop overlay over the chat
     - Compaction (Phase 4): where the cut falls (the last two requests stay, nudges don't count as requests), the summary's input (clipped, masked, an earlier summary kept), and the message that replaces the older turns.
     - The notes in `AUTOMCODE.md` (`notes.test.ts`): what is a note, the question to the model and what its answer flags, where a new note goes, that every other line stays, and which paths aren't there.
     - The second brains (`brains.test.ts`): pages, tags and links in every form people write them; that only changed files are read again; what the search finds and leaves out; what a server inside and one outside the network gets, also of a brain that is off or broken; and that a new brain changes no file that is there.
+    - Folders on a network server (`share.test.ts`): which paths have a server, what counts as blocked, out of reach or only missing, how long a server that doesn't answer holds up, and that it is asked once at a time. `network-share.ts` blocks servers as VS Code does, which plain Node.js doesn't, and turns a folder into a network path through the administrator's share of this PC. Three tests need that share and are skipped without it.
   - Manifest: settings defaults equal the code's defaults, security settings are machine-scoped, every command is registered with the right `when` clauses, and the server entry schema lists every field the code reads.
     - Both locations show one chat and one Focus view, with `when` clauses that match `automcode.location` and the IDs in the code.
     - Each move command shows only where it applies, and the Focus views have no welcome content.
@@ -1262,7 +1280,7 @@ Drop overlay over the chat
   - What is learned about a model is learned again after a search, for a server that comes back and in a new chat.
   - The history: an earlier chat with its thread, the request the model gets, its transcript, pins, Undo, an open plan and the called skills; a reply or a step cut off by New chat or by closing VS Code; a chat that is open in two windows; chats of other projects; a chat that can't be saved; and the ones that 0.8.1 and 0.9.0 saved, the latter with a private note that still asks before it leaves the network.
 - **Tests with a stand-in for VS Code** (`test/fake/vscode.ts`, which replaces the `vscode` module in the test build):
-  - The extension (`extension.test.ts`): activation registers every command, the chat page gets the state, a settings change searches again, only chooses the models anew or reaches the page at once, the picker for pins, the default files after the start, the files and the folder that `/skills` opens, the list of earlier chats with its trash can, the list of second brains with a new one, and what a start cleans up. It works in a folder of its own, never in the user's.
+  - The extension (`extension.test.ts`): activation registers every command, the chat page gets the state, a settings change searches again, only chooses the models anew or reaches the page at once, the picker for pins, the default files after the start, the files and the folder that `/skills` opens, the list of earlier chats with its trash can, the list of second brains with a new one, the question for a network server, a file that can't be opened, and what a start cleans up. It works in a folder of its own, never in the user's.
   - The server commands (`serverCommands.test.ts`): Add LLM Server up to its last step and left before it, Add Anyway, a refused key, Set API Key, the model picker, and which settings file a choice is written to. From 0.7.0 also Assign Models to Modes, hiding a model, and removing a server, with the question for a replacement.
   - The settings (`settings.test.ts`): a fresh install reads the defaults of `package.json`, and values out of range never reach the session.
 - **The problem log** (`problems.test.ts`): what an entry looks like, which lines of a stack are AutomCode's own, which errors count, and the file: each problem once, the latest 200, two windows, a file that the user changed or deleted, and one that can't be written. 3,000 random errors with private text in every field leave none of it in an entry. The session tests collect what is noted too: with servers that are off or fail, wrong keys, stopped replies and wrong calls of the model, that has to be nothing.
@@ -1731,11 +1749,22 @@ Asked for by the user: the chat should suggest the next step to carry out. What 
 - **The conversation keeps the line.** The worry was that the model would then repeat it. Over several turns, the step was right 15 of 15 times with the line kept and 14 of 15 without it, and there was rightly none 18 of 18 and 17 of 18 times. Only in Plan did two of three replies copy the line, so it leaves the reply in every mode.
 - **`/build` only where Build has its tools.** In Diag without a folder, the first version suggested a change that nobody could have carried out there.
 
+### Second brains in the network (after 0.10.0)
+A user picked a folder on a network share, and adding the brain ended with "UNC host '…' access is not allowed". The output channel said nothing about it. Section 14.3 describes how it works now.
+- **The tests couldn't see it,** because plain Node.js blocks no servers. Now they block them too.
+- **A question instead of instructions.** Tried in VS Code 1.151.1 with a small extension: the setting can be written without a question by VS Code, and does nothing until a restart. A server that is added to the list of the process counts at once, also for `workspace.fs`, but not in an editor.
+- **Three seconds, then one.** With a brain at an address that doesn't answer, the first message took 32.5 s. Now it takes 3.1 s, and the next one 0.05 s, because the look is still running. A share on the same PC answers within a few milliseconds. A connection to a NAS can take longer the first time, so one second, as for the skills, could be too short.
+- **A share is slower, but fast enough without an index on disk.** 200 pages on a share of the same PC took 128 ms the first time and 42 to 51 ms for each message after that. On the disk it was 22 ms and 3 to 5 ms.
+- **The list behind `/brains` opens before it has read the folders,** and shows that it is busy. Before, it stayed away as long as the slowest one took.
+- **The reasons are in the output channel too,** and a brain that couldn't be created also in the problem log, there without its path.
+- **One function opens files.** There were four, and a server that was off looked like a file that is gone.
+
 ## 23. Risks and open points
 - **Few real models have been tried:** first `google/gemma-4-e4b`, then another small one, both in LM Studio, and a large one on a server with a key. All of them over the OpenAI-compatible API. The second brains and the next step have only been tried with the large one. Ollama's and Anthropic's API styles, larger models and long chats have been tested against the mock server only. `npm run smoke` tries any model on your own server.
 - **The comparison of `/remember` can be wrong:** it can flag a note that is still right, or miss one. The card, the line in the chat and Undo show what was replaced and bring it back. It has been measured with one small model.
 - **A next step can be weak or missing.** The model writes it, and a small one may follow the rule less well. The user reads each step before it is sent, and `automcode.suggestNextStep` switches it off.
 - **The search in the second brains finds words, not meanings.** For a question in other words or in another language, only the topics lead the model to a page. The same goes for the smaller part of a question about two things. So the headings and the lines of `index.md` matter.
+- **Folders in the network have only been tried with a share of the same PC,** not with a NAS. `process.uncHostAllowlist` isn't part of VS Code's API for extensions. If it goes away, a server that the user allows counts only after a restart, and AutomCode says so.
 - **`local-only` knows tags, not content.** What an open page says about a private note goes out, and so do the name and the description of a brain. In a listing of `inbox/` or `raw/` the names of private files show, though not their text. Transcripts and handoffs are files outside the brain, so pinning one from a chat with private notes gives them to any model.
 - **Embedding models are recognised by name.** One with an unusual name, on a server that doesn't report a family, can still become the default. `automcode.model` fixes that, and the model picker shows "embedding model" where the guess works.
 - **Commands see names, not files.** Rule 6 of section 12 looks up each argument on disk, but a command can still reach a file by a name it builds at run time, for example through a script it runs. Such commands are not on the safe list, so they ask.
