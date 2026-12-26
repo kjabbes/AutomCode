@@ -178,7 +178,7 @@ To use skills from another place as well, such as a shared folder, name it in yo
 "automcode.skills.folder": "C:\\skills"
 ```
 
-A change counts from your next message on, and you can ask in the chat where your skills come from.
+A change counts from your next message on, and you can ask in the chat where your skills come from. If the folder is on a network share that doesn't answer, messages go on without it after a second; only a chat that uses a skill waits longer.
 
 ## Second brains
 A second brain is a folder with your own notes on one topic, such as your network at home or your garden. Connect one for each topic, as many as you like. Every chat then looks into them, in every mode and whatever project is open.
