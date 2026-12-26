@@ -8,6 +8,7 @@ import { kindOf, pictureSize } from '../src/context/kinds';
 import { weight } from '../src/context/tokens';
 import { projectFolder } from '../src/home';
 import { MASK } from '../src/secrets/filter';
+import { para, wordOf, zipOf } from './documents';
 import { jpegOf, pngOf } from './pictures';
 
 // Attached files without a chat: what a file is, what a message holds of it, and where it stays.
@@ -41,13 +42,21 @@ test('the content says what a file is, whatever its name says', () => {
     // no browser opens these two, so no model gets to see them
     [latin('II*\0\x08\0\0\0'), 'other', 'TIFF picture'],
     [latin('\0\0\0\x18ftypheic\0\0\0\0'), 'other', 'HEIC picture'],
-    [latin('%PDF-1.7\n%\xe2\xe3\xcf\xd3'), 'other', 'PDF document'],
-    [latin('\xef\xbb\xbf\r\n%PDF-1.4\n'), 'other', 'PDF document'],
-    [zip('word/document.xml'), 'other', 'Word document'],
-    [zip('xl/workbook.xml'), 'other', 'Excel workbook'],
-    [zip('ppt/presentation.xml'), 'other', 'PowerPoint presentation'],
+    [latin('%PDF-1.7\n%\xe2\xe3\xcf\xd3'), 'document', 'PDF document'],
+    [latin('\xef\xbb\xbf\r\n%PDF-1.4\n'), 'document', 'PDF document'],
+    [zip('word/document.xml'), 'document', 'Word document'],
+    [zip('xl/workbook.xml'), 'document', 'Excel workbook'],
+    [zip('ppt/presentation.xml'), 'document', 'PowerPoint presentation'],
+    // the whole file says more than its start: a presentation has a workbook behind each chart, and an archive has any file
+    [zipOf({ 'ppt/embeddings/book.xlsx': zipOf({ 'xl/workbook.xml': '' }), 'ppt/presentation.xml': '' }, { packed: false }), 'document', 'PowerPoint presentation'],
+    [zipOf({ 'offer.docx': wordOf(para('Hello')) }, { packed: false }), 'other', 'ZIP archive'],
+    [zipOf({ 'xl/workbook.bin': '' }), 'other', 'Excel workbook in the binary format'],
     [zip('mimetypeapplication/vnd.oasis.opendocument.text'), 'other', 'OpenDocument text'],
+    [zipOf({ mimetype: 'application/vnd.oasis.opendocument.spreadsheet', 'content.xml': '' }, { packed: false }), 'other', 'OpenDocument spreadsheet'],
     [zip('readme.md'), 'other', 'ZIP archive'],
+    // its end is cut off, or leads to a place outside of the file
+    [latin('PK\x03\x04 … PK\x05\x06\0\0'), 'other', 'ZIP archive'],
+    [latin(`PK\x03\x04 … PK\x05\x06${'\x7f'.repeat(18)}`), 'other', 'ZIP archive'],
     [ole('WordDocument'), 'other', 'Word document in the old format'],
     [ole('Workbook'), 'other', 'Excel workbook in the old format'],
     [ole('EncryptedPackage'), 'other', 'Office document with a password'],
@@ -80,9 +89,10 @@ test('a text is read in the encoding it has', () => {
   assert.equal(text(utf16), words);
   assert.equal(text(Buffer.from(utf16).swap16()), words);
   assert.equal(text(latin('Gr\xfc\xdfe f\xfcr 20 \x80: \x93na\xefve\x94 \x96 ok\r\n')), words);
-  // each byte of Windows-1252 as every browser reads it
+  // each byte of Windows-1252 as every browser reads it. Node.js 22 itself takes the first 32 for control characters
   const high = Buffer.from(Array.from({ length: 128 }, (_, i) => 128 + i));
-  assert.equal(text(high), new TextDecoder('windows-1252').decode(high));
+  const first = '20ac 81 201a 192 201e 2026 2020 2021 2c6 2030 160 2039 152 8d 17d 8f 90 2018 2019 201c 201d 2022 2013 2014 2dc 2122 161 203a 153 9d 17e 178'.split(' ').map((c) => parseInt(c, 16));
+  assert.deepEqual([...(text(high) ?? '')].map((c) => c.charCodeAt(0)), [...first, ...high.subarray(32)]);
   // one broken letter in a UTF-8 file leaves the others as they are
   assert.equal(text(Buffer.concat([Buffer.from('äöü ß '), latin('\xe4'), Buffer.from(' end')])), 'äöü ß \uFFFD end');
   // what a terminal prints, with its colors

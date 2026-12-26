@@ -1,0 +1,96 @@
+// What the readers of documents have in common (ARCHITECTURE.md, section 14.5).
+
+/** The formats that AutomCode reads itself. */
+export type DocumentFormat = 'pdf' | 'word' | 'excel' | 'powerpoint';
+
+export interface DocumentText {
+  text: string;
+  /** "48 pages", "3 sheets", "12 slides"; nothing for a Word document, which doesn't say where its pages end */
+  size?: string;
+  /** what the text leaves out, as sentences: "Pages 3 to 7 have hardly any text and may be pictures, as in a scan." */
+  missing?: string;
+}
+
+/** The text of a document, or why there is none, as a sentence. `bug`: the reader failed at something that it should know. */
+export type Reading = DocumentText | { why: string; bug?: string };
+
+/** A document that can't be read, and why, as a sentence. */
+export class Unreadable extends Error {
+  constructor(why = 'It is damaged.') {
+    super(why);
+  }
+}
+
+/** Far more than any model reads, and a search still goes through it in a moment. */
+const MAX_CHARS = 5_000_000;
+const MAX_MS = 45_000;
+
+/** Counts what is read of a document, and says when that is enough. */
+export class Room {
+  private left: number;
+  private readonly until: number;
+
+  constructor(maxChars = MAX_CHARS, maxMs = MAX_MS) {
+    this.left = maxChars;
+    this.until = performance.now() + maxMs;
+  }
+
+  /** Puts lines at the end of the text. */
+  add(text: string[], ...lines: string[]): void {
+    for (const l of lines) {
+      text.push(l);
+      this.left -= l.length + 1;
+    }
+  }
+
+  get full(): boolean {
+    return this.left <= 0 || performance.now() > this.until;
+  }
+}
+
+/** "3 sheets" */
+export const count = (n: number, word: string): string => `${n} ${word}${n === 1 ? '' : 's'}`;
+
+/** A raised number behind a text: 10⁵ isn't 105, and 8,935,112³ is a number with a footnote. */
+export const raised = (before: string, text: string): string => (/^\d/.test(text) && /[\p{L}\p{N})\]]$/u.test(before) ? `^${text}` : text);
+
+/** The line above `at`, or at it, that says which part of a document this is: a page, a slide or a sheet, else a heading. */
+export function partOf(lines: readonly string[], at: number): number | undefined {
+  let heading: number | undefined;
+  for (let i = at; i >= 0; i--) {
+    if (/^\[(?:Page|Slide|Sheet) /.test(lines[i])) return i;
+    if (heading === undefined && /^#{1,6} /.test(lines[i])) heading = i;
+  }
+  return heading;
+}
+
+/** Longer than that, a text in a cell that belongs to several columns or rows stands there only once. */
+const REPEATED = 40;
+
+/** What a merged cell shows in the places after its first one, so that each value has its headings. */
+export const again = (text: string): string => (text.length <= REPEATED && !text.includes('\n') ? text : '');
+
+/** The rows of a table, a line for each. A row with several lines in a cell stands on its own. */
+export function tableLines(rows: readonly (readonly string[])[]): string[] {
+  const lines: string[] = [];
+  for (const cells of rows) {
+    const row = cells.join(' | ').replace(/[\s|]+$/, '');
+    if (!row) continue;
+    if (row.includes('\n')) lines.push('', ...row.split('\n'), '');
+    else lines.push(row);
+  }
+  return lines;
+}
+
+/** A whole number in an Office file, from 0 to `max`. A damaged one can have anything there. */
+export const whole = (value: string | undefined, max: number): number => Math.min(Math.max(Math.trunc(Number(value ?? 0)) || 0, 0), max);
+
+/** The level of a list or an outline as Office counts them, from 0 to 8. */
+export const levelOf = (value: string | undefined): number => whole(value, 8);
+
+/** Without empty lines at the edges, and never two of them in a row. */
+export function tidy(lines: readonly string[]): string[] {
+  const kept = lines.filter((l, i) => l !== '' || (i > 0 && lines[i - 1] !== ''));
+  if (kept.at(-1) === '') kept.pop();
+  return kept;
+}

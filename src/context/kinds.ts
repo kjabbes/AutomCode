@@ -1,10 +1,15 @@
 import path from 'node:path';
+import type { DocumentFormat } from '../documents/text';
+import { directoryOf } from '../documents/zip';
 import { isBinaryBuffer } from './tree';
 
 // What a file holds. Its content says it, because a name can be wrong, or say nothing (ARCHITECTURE.md, section 14.4).
 
 /** `label`: "PNG picture", "PDF document", "Word document", "text file", "MP4 file" */
-export type Kind = { sort: 'text'; label: string; text: string } | { sort: 'picture' | 'other'; label: string };
+export type Kind =
+  | { sort: 'text'; label: string; text: string }
+  | { sort: 'document'; label: string; format: DocumentFormat }
+  | { sort: 'picture' | 'other'; label: string };
 
 const at = (buf: Buffer, offset: number, text: string): boolean => buf.toString('latin1', offset, offset + text.length) === text;
 
@@ -25,11 +30,12 @@ const PICTURES: [string, (b: Buffer) => boolean][] = [
 /** Pictures that the chat page can't open either, so no model gets to see them. */
 const NOT_OPENED = new Set(['TIFF', 'HEIC']);
 
-/** What is in a ZIP, by the name of one of its parts. */
-const ZIP_PARTS: [string, string][] = [
-  ['word/document', 'Word document'],
-  ['xl/workbook', 'Excel workbook'],
-  ['ppt/presentation', 'PowerPoint presentation'],
+/** What is in a ZIP, by the name of one of its parts, and how AutomCode reads it, if it does. */
+const ZIP_PARTS: [string, string, DocumentFormat?][] = [
+  ['word/document', 'Word document', 'word'],
+  ['xl/workbook.bin', 'Excel workbook in the binary format'],
+  ['xl/workbook', 'Excel workbook', 'excel'],
+  ['ppt/presentation', 'PowerPoint presentation', 'powerpoint'],
   ['opendocument.text', 'OpenDocument text'],
   ['opendocument.spreadsheet', 'OpenDocument spreadsheet'],
   ['opendocument.presentation', 'OpenDocument presentation'],
@@ -43,12 +49,24 @@ const OLE_PARTS: [string, string][] = [
   ['PowerPoint Document', 'PowerPoint presentation in the old format'],
 ];
 
+/**
+ * Where a ZIP names its parts: in the directory at its end. A part can be a ZIP of its own, with other names in it: the
+ * workbook behind a chart, or the documents in an archive. An OpenDocument file says at its start what it is.
+ */
+function zipNames(buf: Buffer): Buffer {
+  return at(buf, 30, 'mimetype') ? buf.subarray(30, 100) : buf.subarray(directoryOf(buf) ?? 0);
+}
+
 /** `name` is only asked when the content says nothing. */
 export function kindOf(buf: Buffer, name: string): Kind {
   const picture = PICTURES.find(([, is]) => is(buf))?.[0];
   if (picture) return { sort: NOT_OPENED.has(picture) ? 'other' : 'picture', label: `${picture} picture` };
-  if (/^(?:\xef\xbb\xbf)?\s*%PDF-/.test(buf.toString('latin1', 0, 64))) return { sort: 'other', label: 'PDF document' };
-  if (at(buf, 0, 'PK\x03\x04')) return { sort: 'other', label: ZIP_PARTS.find(([part]) => buf.includes(part))?.[1] ?? 'ZIP archive' };
+  if (/^(?:\xef\xbb\xbf)?\s*%PDF-/.test(buf.toString('latin1', 0, 64))) return { sort: 'document', label: 'PDF document', format: 'pdf' };
+  if (at(buf, 0, 'PK\x03\x04')) {
+    const names = zipNames(buf);
+    const [, label, format] = ZIP_PARTS.find(([part]) => names.includes(part)) ?? ['', 'ZIP archive'];
+    return format ? { sort: 'document', label, format } : { sort: 'other', label };
+  }
   if (at(buf, 0, '\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1')) return { sort: 'other', label: OLE_PARTS.find(([part]) => buf.includes(part, 0, 'utf16le'))?.[1] ?? 'Office document in the old format' };
   const text = readText(buf);
   if (text !== undefined) return { sort: 'text', label: 'text file', text };

@@ -9,6 +9,7 @@ import { DEFAULT_DENIED_COMMANDS, DEFAULT_SAFE_COMMANDS } from '../src/exec/poli
 import { scriptsFolder } from '../src/home';
 import { createGuardedFetch } from '../src/net/guard';
 import type { Approval, AssistantItem, ToolItem } from '../src/ui/protocol';
+import { THREAD } from './documents';
 
 /**
  * What the tests of Diag share: a chat with the mock server, and folders that are gone at the end. The chats
@@ -73,6 +74,7 @@ export async function chat(o: ChatOptions = {}) {
     },
     workspace: () => workspace,
     home,
+    documentThread: THREAD,
     ssh: o.ssh,
   });
   session.attach((e) => {

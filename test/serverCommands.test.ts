@@ -12,6 +12,7 @@ import { createGuardedFetch } from '../src/net/guard';
 import { allowedHostsFor } from '../src/providers/servers';
 import { readSettings, readWorkspace } from '../src/settings';
 import { addServer, assignModels, manageLlms, selectModel, setApiKey } from '../src/ui/serverCommands';
+import { THREAD } from './documents';
 import { config, reset, ui } from './fake/vscode';
 
 // The commands that change the server settings, with the dialogs answered by the test.
@@ -54,6 +55,7 @@ async function commands(ports: number[] = []) {
     },
     workspace: readWorkspace,
     home,
+    documentThread: THREAD,
     ports,
   });
   await session.findServer();

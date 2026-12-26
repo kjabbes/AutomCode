@@ -8,10 +8,12 @@ import { BrainReader } from '../src/brains/brain';
 import { BrainGate } from '../src/brains/gate';
 import { Focus } from '../src/context/paths';
 import { Place } from '../src/context/place';
+import { readDocument } from '../src/documents/read';
 import { CheckpointStore } from '../src/edits/checkpoints';
 import { MASK } from '../src/secrets/filter';
 import { Decision, executeTool, ToolEnv } from '../src/tools/execute';
 import type { Approval } from '../src/ui/protocol';
+import { excelOf, para, pdfOf, type PdfPage, wordOf } from './documents';
 import { pngOf } from './pictures';
 
 // One tool call at a time, without a session or a model: what happens on disk, and what the model reads.
@@ -21,7 +23,7 @@ after(async () => {
   await Promise.all(temps.map((d) => rm(d, { recursive: true, force: true })));
 });
 
-async function project(files: Record<string, string>): Promise<string> {
+async function project(files: Record<string, string | Buffer>): Promise<string> {
   const root = await mkdtemp(path.join(tmpdir(), 'automcode-tools-'));
   temps.push(root);
   for (const [rel, content] of Object.entries(files)) {
@@ -68,6 +70,8 @@ async function toolEnv(root: string, answer: (card: Approval) => string | Promis
     update: () => undefined,
     addToFocus: async () => ({ place, focus: await Focus.create([root]) }),
     rememberDiff: () => undefined,
+    // as the chat reads them, but without a thread
+    documents: { read: (data, format) => readDocument(data, format) },
     ...over,
   };
   return { env, asked, run: (call: ValidCall) => executeTool(call, env) };
@@ -212,7 +216,7 @@ test('a picture, and a file that holds no text, say what they are', async () => 
   await writeFile(path.join(root, 'ansi.txt'), Buffer.from('Gr\xfc\xdfe\r\n', 'latin1'));
   const { run } = await toolEnv(root, () => 'stop');
   const read = async (file: string): Promise<string> => (await run({ name: 'read_file', args: { path: file } })).content;
-  assert.equal(await read('a.pdf'), "a.pdf can't be shown as text (PDF document).");
+  assert.equal(await read('a.pdf'), "a.pdf can't be shown as text (PDF document). It is damaged.");
   assert.equal(await read('b.dat'), "b.dat can't be shown as text (DAT file).");
   // where nothing shows a picture to a model
   assert.equal(await read('shot.png'), "shot.png can't be shown as text (PNG picture).");
@@ -220,6 +224,89 @@ test('a picture, and a file that holds no text, say what they are', async () => 
   assert.equal((await run({ name: 'search_code', args: { query: 'grüße' } })).content, 'ansi.txt:1: Grüße');
   // a change would save the whole file in another encoding
   assert.match((await run(edit('ansi.txt', 'Grüße', 'Hallo'))).content, /UTF-8/);
+});
+
+// ---------- documents ----------
+
+/** A page with these lines, one below the other. */
+const pageOf = (...lines: string[]): PdfPage => ({ texts: lines.map((text, i) => ({ text, x: 50, y: 100 + i * 12 })) });
+const PLAN = pdfOf([pageOf('The plan for the new house', 'and its garden.'), pageOf('The roof costs 4711 francs.', 'token=abcdef123456', 'It is made of slate.')]);
+const COSTS = excelOf({ sheets: { Costs: `<row r="1"><c r="A1" t="str"><v>Item</v></c><c r="B1" t="str"><v>Francs</v></c></row>${Array.from({ length: 500 }, (_, i) => `<row r="${i + 2}"><c r="A${i + 2}" t="str"><v>Tile ${i}</v></c><c r="B${i + 2}"><v>${i * 10}</v></c></row>`).join('')}` } });
+
+test('read_file gives the text of a document. A part from its middle says on which page, sheet or chapter it is', async () => {
+  const chapter = (name: string): string => para(name, '<w:outlineLvl w:val="0"/>');
+  const root = await project({ 'plan.pdf': PLAN, 'costs.xlsx': COSTS, 'letter.docx': wordOf([chapter('Price'), para('It is high.'), para('Very high.'), chapter('Date'), para('In May.')].join('')) });
+  const { run, asked } = await toolEnv(root, () => 'stop');
+  const read = async (file: string, offset?: number, limit?: number) => run({ name: 'read_file', args: { path: file, offset, limit } });
+  const whole = await read('plan.pdf');
+  assert.equal(whole.content, `plan.pdf (text of the PDF document, lines 1-8 of 8)\n[Page 1 of 2]\nThe plan for the new house\nand its garden.\n\n[Page 2 of 2]\nThe roof costs 4711 francs.\ntoken=${MASK}\nIt is made of slate.\n[1 secret value masked.]`);
+  assert.deepEqual([whole.state, whole.meta, whole.masked], ['done', '8 lines', 1]);
+  assert.equal((await read('plan.pdf', 8)).content, 'plan.pdf (text of the PDF document, lines 8-8 of 8)\n[Page 2 of 2]\n…\nIt is made of slate.');
+  assert.equal((await read('plan.pdf', 5, 2)).content, 'plan.pdf (text of the PDF document, lines 5-6 of 8)\n[Page 2 of 2]\nThe roof costs 4711 francs.\n[Lines 7-8 not shown. Call read_file with offset=7 to read on.]');
+  // the letters of the columns and the first row say what the numbers are
+  assert.equal((await read('costs.xlsx', 400, 2)).content, 'costs.xlsx (text of the Excel workbook, lines 400-401 of 503)\n[Sheet "Costs"]\n | A | B\n1 | Item | Francs\n…\n398 | Tile 396 | 3960\n399 | Tile 397 | 3970\n[Lines 402-503 not shown. Call read_file with offset=402 to read on.]');
+  assert.match((await read('costs.xlsx', 3, 1)).content, /\)\n\[Sheet "Costs"\]\n \| A \| B\n…\n1 \| Item \| Francs\n/);
+  assert.equal((await read('letter.docx', 3, 1)).content, 'letter.docx (text of the Word document, lines 3-3 of 6)\n# Price\n…\nVery high.\n[Lines 4-6 not shown. Call read_file with offset=4 to read on.]');
+  await writeFile(path.join(root, 'keys.xlsx'), excelOf({ sheets: { Keys: ['API_KEY=abcdef123456', 'x', 'y'].map((v, i) => `<row r="${i + 1}"><c r="A${i + 1}" t="str"><v>${v}</v></c></row>`).join('') } }));
+  assert.equal((await read('keys.xlsx', 5)).content, `keys.xlsx (text of the Excel workbook, lines 5-5 of 5)\n[Sheet "Keys"]\n | A\n1 | API_KEY=${MASK}\n…\n3 | y`);
+  assert.deepEqual(asked, []);
+});
+
+test('a document says what its text leaves out, or why there is none', async () => {
+  const written = pageOf('This page has enough text to be more than a stamp.');
+  const root = await project({ 'mixed.pdf': pdfOf([written, { picture: true }]), 'scan.pdf': pdfOf([{ picture: true }]), 'locked.pdf': pdfOf([written], { password: true }) });
+  const { run } = await toolEnv(root, () => 'stop');
+  const read = async (file: string) => run({ name: 'read_file', args: { path: file } });
+  const search = async (file: string) => (await run({ name: 'search_code', args: { query: 'stamp', path: file } })).content;
+  assert.match((await read('mixed.pdf')).content, /\n\(no text on this page\)\n\[Page 2 has hardly any text and may be pictures, as in a scan\.\]$/);
+  assert.equal(await search('mixed.pdf'), 'mixed.pdf:2 (Page 1 of 2): This page has enough text to be more than a stamp.\n[mixed.pdf: Page 2 has hardly any text and may be pictures, as in a scan.]');
+  const scan = 'It has no text, only pictures: it is most likely a scan (1 page).';
+  assert.deepEqual([(await read('scan.pdf')).content, (await read('scan.pdf')).meta], [`scan.pdf can't be shown as text (PDF document). ${scan}`, 'PDF document']);
+  assert.equal(await search('scan.pdf'), `No matches for "stamp".\n[scan.pdf can't be searched as text (PDF document). ${scan}]`);
+  assert.equal((await read('locked.pdf')).content, "locked.pdf can't be shown as text (PDF document). It has a password.");
+});
+
+test('search_code finds words in a document that the path names or that the user attached, and says on which page', async () => {
+  const kept = await project({ 'demo/plan.pdf': PLAN, 'demo/costs.xlsx': COSTS, 'demo/scan.pdf': pdfOf([{ picture: true }]) });
+  const root = await project({ 'docs/plan.pdf': PLAN, 'docs/costs.xlsx': COSTS, 'readme.md': 'Nothing about slate here.\n' });
+  const read: string[] = [];
+  const place = new Place({ pins: [], roots: [root], attached: { pictures: path.join(kept, 'chat'), of: () => path.join(kept, 'demo') } });
+  const { run, asked } = await toolEnv(root, () => 'stop', { place, home: kept, documents: { read: (data, format) => (read.push(format), readDocument(data, format)) } });
+  const search = async (query: string, at?: string) => (await run({ name: 'search_code', args: { query, path: at } })).content;
+  assert.equal(await search('roof', 'docs/plan.pdf'), 'docs/plan.pdf:6 (Page 2 of 2): The roof costs 4711 francs.');
+  assert.equal(await search('page 2', 'docs/plan.pdf'), 'docs/plan.pdf:5: [Page 2 of 2]');
+  assert.equal(await search('Tile 42 ', 'docs/costs.xlsx'), 'docs/costs.xlsx:46 (Sheet "Costs"): 44 | Tile 42 | 420');
+  assert.equal(await search('4711', 'attached'), "attached/plan.pdf:6 (Page 2 of 2): The roof costs 4711 francs.\n[attached/scan.pdf can't be searched as text (PDF document). It has no text, only pictures: it is most likely a scan (1 page).]");
+  assert.equal(await search('abcdef', 'attached/plan.pdf'), 'No matches for "abcdef".', 'a masked value is not found');
+  // all documents of a project would take minutes, so a search of all of it leaves them out, and says so when it finds nothing
+  read.length = 0;
+  assert.equal(await search('slate'), 'readme.md:1: Nothing about slate here.');
+  assert.equal(await search('francs'), 'No matches for "francs".\n[PDF and Office files are only searched when the path names them: docs/costs.xlsx, docs/plan.pdf.]');
+  assert.equal(await search('francs', 'docs'), 'No matches for "francs".\n[PDF and Office files are only searched when the path names them: docs/costs.xlsx, docs/plan.pdf.]');
+  assert.deepEqual([read, asked], [[], []]);
+});
+
+test('a document is read, but never changed: its text is not what is in the file', async () => {
+  const root = await project({ 'letter.docx': wordOf(para('Dear Anna')) });
+  const { run, asked } = await toolEnv(root, () => 'apply', { auto: true });
+  const before = await readFile(path.join(root, 'letter.docx'));
+  const refused = "Error: letter.docx: you can read the text of this Word document, but not change the file. Offer the user the new text, or write it into a new text file.";
+  for (const call of [edit('letter.docx', 'Dear Anna', 'Dear Peter'), { name: 'write_file', args: { path: 'letter.docx', content: 'Dear Peter' } } as const]) {
+    const r = await run(call);
+    assert.deepEqual([r.content, r.state, r.meta], [refused, 'error', 'only read']);
+  }
+  assert.deepEqual([await readFile(path.join(root, 'letter.docx')), asked], [before, []]);
+});
+
+test('Stop while a document is read ends the call', async () => {
+  const root = await project({ 'plan.pdf': PLAN });
+  for (const call of [{ name: 'read_file', args: { path: 'plan.pdf' } }, { name: 'search_code', args: { query: 'roof', path: 'plan.pdf' } }] as const) {
+    const stop = new AbortController();
+    // as the real reader: it hears of Stop by the signal
+    const read = (_: Buffer, __: unknown, signal?: AbortSignal) => new Promise<{ why: string }>((resolve) => (signal?.addEventListener('abort', () => resolve({ why: 'Stopped.' })), stop.abort()));
+    const { run } = await toolEnv(root, () => 'stop', { signal: stop.signal, documents: { read } });
+    assert.equal((await run(call)).state, 'stopped');
+  }
 });
 
 test('a private key inside an ordinary file stays masked when the excerpt begins in the middle of it', async () => {

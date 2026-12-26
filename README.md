@@ -10,7 +10,7 @@ AutomCode is a coding agent for VS Code that works with your own LLM server: on 
 
 **Status:** the current version is 0.11.0, published on the [VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=visualgate.automcode).
 - **New in this version:** a reply can [suggest the next step](#the-next-step), and a [second brain](#second-brains) can be on a NAS or another server in your network. The [changelog](CHANGELOG.md) lists every change.
-- **Coming with the next version:** [screenshots and other files](GUIDE.md#attach-files) that go with your message.
+- **Coming with the next version:** [screenshots, PDFs, Office documents and other files](GUIDE.md#attach-files) that go with your message.
 - **More than 900 tests** cover the features below, against a test server and mostly on Windows.
 - **Three real models have been tried** so far, all over the OpenAI-compatible API, among them `google/gemma-4-e4b` in LM Studio. Second brains, the next step and attached files have been tried with one of the three, and a second brain in the network only with a share on a Windows PC. Ollama's and Anthropic's own APIs have only been tried with the test server.
 
@@ -22,7 +22,7 @@ AutomCode is a coding agent for VS Code that works with your own LLM server: on 
 - **Suggests the next step,** such as the fix for a bug it found. One key puts it into the text field ([how it looks](#the-next-step)).
 - **Finds faults on this PC and on others.** Diag writes short scripts for your system, such as for services, event logs or disks, runs them after your OK, and answers from their output. It can do the same on [another computer](GUIDE.md#diag-find-problems) with Windows, Linux or macOS, over SSH or PowerShell remoting.
 - **Looks into your notes.** Connect folders with your own notes as [second brains](#second-brains), and every chat finds the pages that fit your message.
-- **Takes screenshots and other files.** Paste a picture, or attach a log or any other file. The model reads text, sees pictures if it can, and [opens both again](GUIDE.md#attach-files) when it needs them. A PDF or an Office file goes only by its name so far.
+- **Takes screenshots, PDFs and other files.** Paste a picture, or attach a log, a PDF, or a Word, Excel or PowerPoint file. The model reads the text, sees pictures if it can, and [opens both again](GUIDE.md#attach-files) when it needs them.
 - **Follows your instructions.** A [skill](#skills) holds the steps for one kind of task, and [`AUTOMCODE.md`](#project-notes) what the model should always know about a project.
 - **Uses your models.** Ollama, LM Studio, llama.cpp, vLLM and other servers with an OpenAI-compatible or Anthropic-compatible API. Each mode can have a model of its own.
 - **Reads links you paste:** web pages, text documents and API descriptions (OpenAPI or Swagger JSON). It asks before it contacts a new host, and never calls an API itself.

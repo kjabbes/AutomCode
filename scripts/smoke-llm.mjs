@@ -4,7 +4,7 @@
 // `npm test`.
 //
 //   npm run smoke -- [--url http://127.0.0.1:1234] [--model google/gemma-4-e4b] [--runs 3]
-//                    [--cases ask,build,folders,brain,topic,moved,picture,again,log,next,quiet,diag,auto,skill,all,disk,remote,remember]
+//                    [--cases ask,build,folders,brain,topic,moved,picture,again,log,invoice,manual,page,table,clause,next,quiet,diag,auto,skill,all,disk,remote,remember]
 //                    [--show]
 //
 //   --runs   how often each case runs
@@ -16,9 +16,10 @@
 // send that server what the checks print, such as services and events.
 //
 // An answer counts only when it holds a fact the model can't know without the tools: a port from a
-// file, a time from a page of a second brain, a number in a picture, one line of a long log, a stopped
-// service of this PC, the state of its Print Spooler, the free space of its disk, a failed service of
-// another computer, which test/fake/ssh.mjs plays. /remember has no answer: there the right note in AUTOMCODE.md has to be replaced, and only that
+// file, a time from a page of a second brain, a number in a picture, one line of a long log, an amount in
+// a PDF, a Word document or an Excel workbook, a stopped service of this PC, the state of its Print
+// Spooler, the free space of its disk, a failed service of another computer, which test/fake/ssh.mjs
+// plays. /remember has no answer: there the right note in AUTOMCODE.md has to be replaced, and only that
 // one. A bug has to bring the next step that fixes it, and a plain fact none. Whether an answer gives the
 // right reason is for a person to judge: the transcripts of all runs stay in out/smoke/<time>/. They hold
 // output of this PC.
@@ -93,6 +94,47 @@ function screenshot() {
 const BACKUP_LOG = Buffer.from(
   Array.from({ length: 30_000 }, (_, i) => `02:40:${String(i % 60).padStart(2, '0')} ${i === 21_000 ? `ERROR folder-${NUMBER} not saved: the quota of the disk is used up` : `saved folder-${100_000 + i}`}`).join('\n'),
 );
+
+/** An invoice. As in many of them, the file has all labels first, and then all values. */
+function invoice() {
+  const rows = [['Invoice number', 'R-2026-0815'], ['Customer number', '47774'], ['Date', '15 January 2027'], ['Payable by', '14 February 2027'], ['Total in francs', `${NUMBER}.50`]];
+  const column = (at, x) => rows.map((row, i) => ({ text: row[at], x, y: 160 + i * 16 }));
+  return pdfOf([[{ text: 'Invoice', x: 50, y: 80, size: 20 }, ...column(0, 50), ...column(1, 220)]]);
+}
+
+/** 60 pages, far more than a model gets at once. One of them has the answer. */
+function manual() {
+  const line = (page, i) => (page === 47 && i === 18 ? `The clamp of the cooling pump is tightened with ${NUMBER} Nm.` : `Check the seal of valve ${page}-${i} once a year, and note the date on the card beside it.`);
+  return pdfOf(Array.from({ length: 60 }, (_, p) => Array.from({ length: 45 }, (_, i) => ({ text: i === 0 ? `Chapter ${p + 1}` : line(p + 1, i), x: 50, y: 60 + i * 15 }))));
+}
+
+/** What 40 places cost in each month, with two headings that stand over six months each. */
+function costs() {
+  const letters = [...'BCDEFGHIJKLM'];
+  const cell = (at, v) => `<c r="${at}" ${typeof v === 'number' ? 's="1"' : 't="str"'}><v>${v}</v></c>`;
+  const places = ['Aarau', 'Basel', 'Bern', 'Chur', 'Genf', 'Kloten', 'Luzern', 'Olten', 'Sion', 'Zug'].flatMap((p) => ['', ' Nord', ' West', ' Hafen'].map((s) => p + s));
+  const rows = [
+    `<row r="1">${cell('B1', 'Half-year 1')}${cell('H1', 'Half-year 2')}</row>`,
+    `<row r="2">${cell('A2', 'Place')}${['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'].map((m, i) => cell(`${letters[i]}2`, m)).join('')}</row>`,
+    ...places.map((p, r) => `<row r="${r + 3}">${cell(`A${r + 3}`, p)}${letters.map((l, i) => cell(`${l}${r + 3}`, p === 'Kloten West' && i === 8 ? Number(NUMBER) : 1000 + r * 37 + i * 11)).join('')}</row>`),
+  ];
+  return excelOf({ sheets: { 'Costs 2026': `<sheetData>${rows.join('')}</sheetData><mergeCells><mergeCell ref="B1:G1"/><mergeCell ref="H1:M1"/></mergeCells>` }, formats: ['#,##0.00 [$CHF-807]'] });
+}
+
+/** A contract whose clauses are numbered by Word: the numbers aren't in its text. */
+function contract() {
+  const level = (n, text) => `<w:lvl w:ilvl="${n}"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="${text}"/></w:lvl>`;
+  const numbering = `<w:abstractNum w:abstractNumId="1">${level(0, '%1')}${level(1, '%1.%2')}</w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="1"/></w:num>`;
+  const styles = '<w:style w:styleId="H1"><w:name w:val="heading 1"/></w:style>';
+  const body = ['Object', 'Rent', 'Costs', 'Deposit', 'Notice'].flatMap((title, i) => [
+    para(title, `<w:pStyle w:val="H1"/><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr>`),
+    ...[1, 2, 3].map((n) => para(`${title}, point ${'abc'[n - 1]}: it is about ${i === 3 && n === 2 ? NUMBER : 1000 * (i + 1) + n} francs.`, '<w:numPr><w:ilvl w:val="1"/><w:numId w:val="1"/></w:numPr>')),
+  ]);
+  return wordOf(body.join(''), { numbering, styles });
+}
+
+/** The digits of an answer, which can have commas, points or spaces in its numbers. */
+const digits = (text) => text.replace(/(?<=\d)[,.'’\s](?=\d{3})/g, '');
 
 /** Each case: what is asked, and `problem`, which says what is wrong with a run, or nothing. */
 const CASES = {
@@ -178,6 +220,42 @@ const CASES = {
     attached: () => ({ 'backup.log': BACKUP_LOG }),
     text: 'Which folder was not saved, and why?',
     problem: (run) => !(run.answer.includes(NUMBER) && /quota/i.test(run.answer)) && 'the folder or the reason is wrong or missing',
+  },
+  invoice: {
+    title: 'Two values in an attached PDF',
+    mode: 'ask',
+    attached: () => ({ 'invoice.pdf': invoice() }),
+    text: 'What is the total of this invoice, and until when do I have to pay it?',
+    problem: (run) => (!digits(run.answer).includes(NUMBER) ? 'the total is wrong or missing' : !/\b14(?:th)?\b/.test(run.answer) && 'the date is wrong or missing'),
+  },
+  manual: {
+    title: 'One line on page 47 of a long PDF',
+    mode: 'ask',
+    attached: () => ({ 'manual.pdf': manual() }),
+    text: 'How tight does the clamp of the cooling pump have to be?',
+    problem: (run) => !digits(run.answer).includes(NUMBER) && 'the number is wrong or missing',
+    note: (run) => (/\b47\b/.test(run.answer) ? 'names the page' : 'names no page'),
+  },
+  page: {
+    title: 'What a page of a long PDF says',
+    mode: 'ask',
+    attached: () => ({ 'manual.pdf': manual() }),
+    text: 'What does page 47 say about the cooling pump?',
+    problem: (run) => !digits(run.answer).includes(NUMBER) && 'the number is wrong or missing',
+  },
+  table: {
+    title: 'A cell in an attached Excel workbook',
+    mode: 'ask',
+    attached: () => ({ 'costs.xlsx': costs() }),
+    text: 'What did Kloten West cost in September?',
+    problem: (run) => !digits(run.answer).includes(NUMBER) && 'the amount is wrong or missing',
+  },
+  clause: {
+    title: 'A clause of an attached Word document, by its number',
+    mode: 'ask',
+    attached: () => ({ 'contract.docx': contract() }),
+    text: 'What is the amount in clause 4.2?',
+    problem: (run) => !digits(run.answer).includes(NUMBER) && 'the amount is wrong or missing',
   },
   next: {
     title: 'The next step after a bug',
@@ -320,23 +398,29 @@ const chosen = args.cases.split(',');
 const runs = Number(args.runs);
 for (const name of chosen) if (!CASES[name]) stopWith(`There is no case "${name}". Cases: ${Object.keys(CASES).join(', ')}.`);
 if (!Number.isInteger(runs) || runs < 1) stopWith('--runs takes a whole number from 1.');
-if (process.platform !== 'win32' && chosen.some((name) => CASES[name].mode === 'diag')) stopWith('The Diag cases ask about Windows services. Here, use --cases ask,build,folders,brain,topic,moved,picture,again,log,next,quiet.');
+if (process.platform !== 'win32' && chosen.some((name) => CASES[name].mode === 'diag')) stopWith(`The Diag cases ask about Windows services. Here, use --cases ${Object.keys(CASES).filter((name) => CASES[name].mode !== 'diag').join(',')}.`);
 
-/** The extension's own code, bundled the way the tests are. */
+/** The thread that reads documents. */
+const DOCUMENTS = path.join(REPO, 'out', 'smoke', 'documents.js');
+
+/** The extension's own code, bundled the way the tests are, and what makes documents for these. */
 async function loadAutomCode() {
   const outfile = path.join(REPO, 'out', 'smoke', 'automcode.mjs');
+  const common = { bundle: true, platform: 'node', target: 'node20', logLevel: 'warning' };
   const contents = `
     export { ChatSession } from './src/chat/session';
     export { isInside } from './src/context/paths';
     export { runCommand } from './src/exec/run';
     export { createGuardedFetch } from './src/net/guard';
     export { allowedHostsFor, readServers } from './src/providers/servers';
-    export { visibleText } from './src/shared/think';`;
-  await build({ stdin: { contents, resolveDir: REPO, loader: 'ts' }, outfile, bundle: true, format: 'esm', platform: 'node', target: 'node20', logLevel: 'warning' });
+    export { visibleText } from './src/shared/think';
+    export { excelOf, para, pdfOf, wordOf } from './test/documents';`;
+  await build({ ...common, stdin: { contents, resolveDir: REPO, loader: 'ts' }, outfile, format: 'esm' });
+  await build({ ...common, entryPoints: [path.join(REPO, 'src', 'documents', 'worker.ts')], outfile: DOCUMENTS, format: 'cjs' });
   return import(pathToFileURL(outfile).href);
 }
 
-const { ChatSession, allowedHostsFor, createGuardedFetch, isInside, readServers, runCommand, visibleText } = await loadAutomCode();
+const { ChatSession, allowedHostsFor, createGuardedFetch, excelOf, isInside, para, pdfOf, readServers, runCommand, visibleText, wordOf } = await loadAutomCode();
 const temp = await mkdtemp(path.join(os.tmpdir(), 'automcode-smoke-'));
 const records = path.join(REPO, 'out', 'smoke', new Date().toISOString().slice(0, 19).replace(/\D/g, '-'));
 
@@ -440,6 +524,7 @@ async function runCase(name) {
     workspace: () => ({ roots, trusted: true, excludes: [], newFileEol: '\n' }),
     home: path.join(dir, 'home'),
     defaultSkills: path.join(REPO, 'examples', 'skills'),
+    documentThread: DOCUMENTS,
     // never the real ssh: a model could name a computer that exists
     ssh: [process.execPath, path.join(REPO, 'test', 'fake', 'ssh.mjs'), dir],
   });

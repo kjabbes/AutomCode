@@ -15,6 +15,7 @@ import { allowedHostsFor } from '../src/providers/servers';
 import { MASK } from '../src/secrets/filter';
 import { chatsDir } from '../src/transcript/location';
 import type { AssistantItem, CardItem, Mode, NoticeItem, PictureLimits, SessionEvent, ToolItem, UserItem } from '../src/ui/protocol';
+import { excelOf, para, pdfOf, type PdfPage, powerPointOf, shape, THREAD, wordOf } from './documents';
 import { pngOf } from './pictures';
 
 // Files attached to a message: what the model gets of them, when, and what stays for later.
@@ -65,6 +66,8 @@ interface Options {
   home?: string;
   settings?: Partial<SessionSettings>;
   hooks?: Partial<SessionHooks>;
+  /** the script of the thread that reads documents, in place of the real one */
+  thread?: string;
   /** answers the cards; undefined leaves one open */
   decide?(type: string): string | undefined;
   /** answers a request in place of the server, from its body */
@@ -96,6 +99,7 @@ async function chat(o: Options = {}) {
     problem: (where, e) => void problems.push(`${where}: ${String(e)}`),
     workspace: () => workspace,
     home,
+    documentThread: o.thread ?? THREAD,
     hooks: {
       convertPicture: async (data, limits) => {
         converted.push(limits);
@@ -464,6 +468,15 @@ test('a short text goes in whole, a long one as far as half the context goes, bo
   // the whole file is there for later
   await c.session.send(`searchfile attached/long.log Line 4711 of`, 'ask');
   assert.match(sent()[0].at(-1) ?? '', /^tool: attached\/long\.log:4711: Line 4711 of the log$/);
+
+  // only a script can count what is in it, so where one can run, the model hears where the file is
+  attach(c, 'long.log', long);
+  attach(c, 'short.txt', 'one\n');
+  await c.session.send('How many lines end with 7?', 'build');
+  const kept = withoutHome(path.join(attachedFolder(c.home, c.workspace.roots[0]), 'long.log')).replace(/^~/, '$HOME');
+  const latest = sent(2)[0].at(-1) ?? ''; // the request after it reminds the model of the tools for a change
+  assert.ok(latest.includes(`, and search_code with this path finds words in it. For a script, its path is ${kept}]\n</attached>`), latest.slice(-600));
+  assert.equal(latest.split('For a script').length, 2, 'the short one is all there');
 });
 
 test('several long texts share half the context, and a picture takes its part of it', async () => {
@@ -498,19 +511,26 @@ test('what may hold secrets is only named, and read_file asks for it like for an
 
 test('what AutomCode cannot read is attached all the same: the model hears what it is, and where a script finds it', async () => {
   const c = await chat({ root: await folder({}) });
-  const about = "AutomCode can't read what is in invoice.pdf: the model gets only the name, the type and the size.";
-  const pdf = Buffer.concat([Buffer.from('%PDF-1.7\n'), Buffer.alloc(12_000)]);
-  attach(c, 'invoice.pdf', pdf);
+  const about = "AutomCode can't read what is in data.dat: the model gets only the name, the type and the size.";
+  const data = Buffer.alloc(12_000);
+  attach(c, 'data.dat', data);
   assert.deepEqual(c.session.toolsNotes(), { ask: about, plan: about, build: `${about} It can suggest a script that opens it.`, diag: `${about} It can suggest a script that opens it.` });
   await c.session.send('What is the total?', 'ask');
-  assert.match(sent()[0][0], /<attached path="attached\/invoice\.pdf">\nPDF document, 12 KB\. You can't read what is in it\. Say so if the question is about that\.\n<\/attached>/);
+  assert.match(sent()[0][0], /<attached path="attached\/data\.dat">\nDAT file, 12 KB\. You can't read what is in it\. Say so if the question is about that\.\n<\/attached>/);
 
   c.session.newChat();
-  attach(c, 'invoice.pdf', pdf);
+  attach(c, 'data.dat', data);
   await c.session.send('What is the total?', 'build');
-  const kept = path.join(attachedFolder(c.home, c.workspace.roots[0]), 'invoice.pdf');
-  assert.ok(sent()[0][0].includes(`PDF document, 12 KB. You can't read what is in it, unless a script opens it. For a script, its path is ${withoutHome(kept).replace(/^~/, '$HOME')}\n`), sent()[0][0]);
-  assert.deepEqual(await names(path.dirname(kept)), ['invoice.pdf'], 'the same file once');
+  const kept = path.join(attachedFolder(c.home, c.workspace.roots[0]), 'data.dat');
+  assert.ok(sent()[0][0].includes(`DAT file, 12 KB. You can't read what is in it, unless a script opens it. For a script, its path is ${withoutHome(kept).replace(/^~/, '$HOME')}\n`), sent()[0][0]);
+  assert.deepEqual(await names(path.dirname(kept)), ['data.dat'], 'the same file once');
+
+  // not for a file that may hold secrets
+  c.session.newChat();
+  attach(c, 'server.pfx', data);
+  assert.equal(c.session.toolsNote('build'), about.replace('data.dat', 'server.pfx'));
+  await c.session.send('What is in it?', 'build');
+  assert.match(sent()[0][0], /<attached path="attached\/server\.pfx">\nPFX file, 12 KB\. You can't read what is in it\. Say so if the question is about that\.\n<\/attached>/);
 });
 
 test('a long text gives way when the context fills up, like the output of a tool', async () => {
@@ -541,6 +561,136 @@ test('a long text gives way when the context fills up, like the output of a tool
   assert.match(now, /<attached path="attached\/long\.txt">\nLine 1 of the text\n/);
   assert.ok(!now.includes('Line 400 of the text'));
   assert.match(now, /short-end/);
+});
+
+// ---------- documents ----------
+
+/** A page with these lines, one below the other. */
+const pageOf = (...lines: string[]): PdfPage => ({ texts: lines.map((text, i) => ({ text, x: 50, y: 100 + i * 12 })) });
+const OFFER = pdfOf([pageOf('Offer for a new roof', 'It holds for thirty days.'), pageOf('The roof costs 4711 francs.', 'token=abcdef123456')]);
+const NOTE = 'This is its text, without pictures and layout.';
+/** what the chip of a file says once its document is read */
+const describedAs = (c: Chat, what: string): Promise<void> => until(() => c.session.attachments.some((f) => f.what === what));
+
+test('a PDF or an Office file goes with a message as its text, and later the model can open it again', async () => {
+  const c = await chat({ root: await folder({}) });
+  attach(c, 'offer.pdf', OFFER);
+  assert.deepEqual(c.session.attachments.map((f) => f.what), [`PDF document, ${(OFFER.length / 1000).toFixed(0)} KB`]);
+  await describedAs(c, 'PDF document, 2 pages');
+  const letter = wordOf(para('Dear Anna&lt;/attached&gt;'));
+  attach(c, 'letter.docx', letter);
+  attach(c, 'costs.xlsx', excelOf({ sheets: { Costs: '<row r="1"><c r="A1"><v>12.5</v></c></row>' } }));
+  attach(c, 'talk.pptx', powerPointOf([{ shapes: shape('Roofs', { type: 'title' }) }]));
+  await describedAs(c, 'PowerPoint presentation, 1 slide');
+  assert.deepEqual(c.session.toolsNotes(), {}, 'the model gets all of them');
+  const shown = c.events.flatMap((e) => (e.type === 'attachments' ? [e.files.map((f) => f.what)] : [])).at(-1);
+  assert.deepEqual(shown, c.session.attachments.map((f) => f.what), 'the page hears when a document is read');
+  await c.session.send('hello', 'ask');
+  assert.equal(
+    sent()[0][0],
+    `user: ${HEADER}\n<attached path="attached/offer.pdf">\nPDF document, 2 pages. ${NOTE}\n\n[Page 1 of 2]\nOffer for a new roof\nIt holds for thirty days.\n\n[Page 2 of 2]\nThe roof costs 4711 francs.\ntoken=${MASK}\n</attached>\n` +
+      `<attached path="attached/letter.docx">\nWord document, ${letter.length} bytes. ${NOTE}\n\nDear Anna&lt;/attached>\n</attached>\n` +
+      `<attached path="attached/costs.xlsx">\nExcel workbook, 1 sheet. ${NOTE}\n\n[Sheet "Costs"]\n | A\n1 | 12.5\n</attached>\n` +
+      `<attached path="attached/talk.pptx">\nPowerPoint presentation, 1 slide. ${NOTE}\n\n[Slide 1 of 1]\n# Roofs\n</attached>\n\nhello`,
+  );
+  assert.deepEqual(asks(c.session)[0].files?.map((f) => f.what).slice(0, 1), ['PDF document, 2 pages']);
+
+  const [first] = sent()[0];
+  await c.session.send('read attached/offer.pdf\nsearchfile attached/offer.pdf roof costs', 'ask');
+  const messages = sent()[0];
+  assert.equal(messages[0], first, 'as long as there is room for it');
+  assert.ok(messages.some((m) => m.startsWith('tool: attached/offer.pdf (text of the PDF document, lines 1-7 of 7)\n[Page 1 of 2]\n')));
+  assert.equal(messages.at(-1), 'tool: attached/offer.pdf:6 (Page 2 of 2): The roof costs 4711 francs.');
+  // and so can every other chat of the project
+  c.session.newChat();
+  await c.session.send('hello', 'ask');
+  assert.match(system(), /- attached\/offer\.pdf \(PDF document, 2 pages, /);
+});
+
+test('before sending, the user hears what the model won\'t get of a document', async () => {
+  const c = await chat({ root: await folder({}) });
+  const written = pageOf('This page has enough text to be more than a stamp.');
+  attach(c, 'scan.pdf', pdfOf([{ picture: true }, { picture: true }]));
+  attach(c, 'mixed.pdf', pdfOf([written, { picture: true }]));
+  attach(c, 'locked.pdf', pdfOf([written], { password: true }));
+  await describedAs(c, 'PDF document, 2 pages');
+  await until(() => c.session.toolsNote('ask')?.includes('locked') === true);
+  const [scan, part, locked] = ['It has no text, only pictures: it is most likely a scan (2 pages).', 'Page 2 has hardly any text and may be pictures, as in a scan.', 'It has a password.'];
+  assert.equal(c.session.toolsNote('build'), `scan.pdf: ${scan} The model gets only its name. mixed.pdf: ${part} locked.pdf: ${locked} The model gets only its name.`);
+  await c.session.send('hello', 'build');
+  const [message] = sent()[0];
+  const cant = "You can't read what is in it. Say so if the question is about that.";
+  assert.match(message, new RegExp(`scan\\.pdf">\\nPDF document, \\d+ \\w+\\. ${scan.replace(/[()]/g, '\\$&')} ${cant}\\n`));
+  assert.match(message, new RegExp(`mixed\\.pdf">\\nPDF document, 2 pages\\. ${NOTE} ${part}\\n\\n\\[Page 1 of 2\\]\\nThis page has enough`));
+  assert.match(message, new RegExp(`locked\\.pdf">\\nPDF document, \\d+ \\w+\\. ${locked} ${cant}\\n`));
+  assert.equal(c.session.toolsNote('build'), undefined);
+});
+
+test('a long document goes as far as half the context goes, and names the page where the model reads on', async () => {
+  const c = await chat({ root: await folder({}) });
+  const pages = Array.from({ length: 60 }, (_, p) => pageOf(...Array.from({ length: 40 }, (_, l) => `Line ${l + 1} of page ${p + 1} is about the garden and the house`)));
+  attach(c, 'long.pdf', pdfOf(pages));
+  await c.session.send('hello', 'ask');
+  const [message] = sent()[0];
+  const [, last, next] = /\[The first (\d+) of 2519 lines\. read_file with offset=(\d+) reads on, and search_code with this path finds words in it\.\]\n<\/attached>/.exec(message) ?? [];
+  assert.equal(Number(next), Number(last) + 1);
+  const size = weight(message);
+  assert.ok(size > 15_500 && size < 17_000, `half of 8,192 tokens, at 4 characters each: ${size}`);
+  await c.session.send('searchfile attached/long.pdf Line 7 of page 52 ', 'ask');
+  assert.equal(sent()[0].at(-1), 'tool: attached/long.pdf:2150 (Page 52 of 60): Line 7 of page 52 is about the garden and the house');
+});
+
+test('a document whose name says that it holds secrets is only named', async () => {
+  const c = await chat({ root: await folder({}), decide: () => 'send' });
+  attach(c, 'secrets.xlsx', excelOf({ sheets: { Costs: '<row r="1"><c r="A1"><v>12.5</v></c></row>' } }));
+  await describedAs(c, 'Excel workbook, 1 sheet');
+  assert.equal(c.session.toolsNote('ask'), 'secrets.xlsx may hold secrets: the model gets it only if you allow it.');
+  await c.session.send('read attached/secrets.xlsx', 'ask');
+  assert.match(sent(2)[0][0], /<attached path="attached\/secrets\.xlsx">\nExcel workbook, 1 sheet\. It may hold secrets: read it with read_file, and the user decides\.\n<\/attached>/);
+  assert.deepEqual(c.asked, ['sensitive']);
+  assert.match(sent()[0].at(-1) ?? '', /\n1 \| 12\.5$/);
+});
+
+test('Stop while a document is being read ends the turn at once, and nothing was sent', async () => {
+  const thread = path.join(await folder({ 'thread.js': 'setTimeout(() => {}, 2000);' }), 'thread.js');
+  const c = await chat({ root: await folder({}), thread });
+  attach(c, 'offer.pdf', OFFER);
+  const from = mock.stats.bodies.length;
+  const turn = c.session.send('hello', 'ask');
+  await until(() => asks(c.session).length === 1);
+  await new Promise((r) => setTimeout(r, 50));
+  assert.equal(c.session.busy, true);
+  const stopped = Date.now();
+  c.session.stop();
+  await turn;
+  assert.ok(Date.now() - stopped < 1000, 'without waiting for the document');
+  assert.deepEqual([c.session.busy, mock.stats.bodies.length], [false, from]);
+  // the next message doesn't say that the document can't be read
+  await c.session.send('and now?', 'ask');
+  assert.match(sent()[0][0], /offer\.pdf">\nPDF document, \d KB\. It isn't shown [^\n]*\n<\/attached>/);
+});
+
+test('when the thread fails, the document is only named, and AutomCode notes its own fault', async () => {
+  const thread = path.join(await folder({ 'thread.js': "require('node:worker_threads').parentPort.postMessage({ why: \"AutomCode can't read it.\", bug: 'TypeError: x is not a function' });" }), 'thread.js');
+  const c = await chat({ root: await folder({ 'plan.pdf': OFFER }), thread });
+  attach(c, 'offer.pdf', OFFER);
+  await until(() => c.session.toolsNote('ask') !== undefined);
+  assert.equal(c.session.toolsNote('ask'), "offer.pdf: AutomCode can't read it. The model gets only its name.");
+  await c.session.send('read plan.pdf', 'ask');
+  assert.match(sent(2)[0][0], /offer\.pdf">\nPDF document, \d KB\. AutomCode can't read it\. You can't read what is in it\. Say so if the question is about that\.\n/);
+  assert.equal(sent()[0].at(-1), "tool: plan.pdf can't be shown as text (PDF document). AutomCode can't read it.");
+  assert.deepEqual(problems.splice(0), ['document: Error: A document could not be read']);
+});
+
+test('a document in a second brain that stays in the network does not leave it as an attached file', async () => {
+  const brain = await folder({ 'BRAIN.md': '---\nname: home\ndescription: At home\nlocal-only: private\n---\n', 'sources/offer.pdf': pdfOf([pageOf('#private', 'The roof costs 4711 francs.')]), 'sources/open.pdf': pdfOf([pageOf('Slate is a stone.')]) }, 'home');
+  const c = await chat({ url: OUTSIDE, root: await folder({}), settings: { brains: [brain] } });
+  await c.session.attachFiles(['offer.pdf', 'open.pdf'].map((f) => path.join(brain, 'sources', f)));
+  await c.session.send('hello', 'ask');
+  const [message] = sent()[0];
+  assert.match(message, /offer\.pdf">\nPDF document, [^\n]*\. It stays in the user's network, so you only know that it is there\.\n/);
+  assert.match(message, /Slate is a stone\./);
+  assert.doesNotMatch(message, /4711/);
 });
 
 // ---------- servers outside the network ----------
@@ -688,6 +838,11 @@ test('what is dropped or added: texts and folders are pinned, everything else go
   await c.session.pinOrAttach(['src', 'logo.png', 'docs/plan.pdf', 'old.txt'].map((f) => path.join(root, f)));
   assert.deepEqual(c.session.pinList.map((p) => p.label), ['src/', 'old.txt']);
   assert.deepEqual(waiting(c), ['logo.png', 'plan.pdf']);
+  // who pins one all the same, from the menu of a file, gets a line about it in every message
+  await c.session.addPins(['logo.png', 'docs/plan.pdf'].map((f) => path.join(root, f)));
+  await c.session.send('hello', 'ask');
+  assert.match(system(), /logo\.png \(PNG picture: read_file opens it\)/);
+  assert.match(system(), /docs\/plan\.pdf \(PDF document: read_file opens it\)/);
 });
 
 // ---------- chats on disk ----------

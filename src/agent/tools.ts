@@ -6,7 +6,7 @@ import type { Mode, ToolName } from '../ui/protocol';
 export const TOOL_SPECS: Record<ToolName, ToolSpec> = {
   read_file: {
     name: 'read_file',
-    description: 'Read a text file. Returns at most 400 lines; use offset to read further.',
+    description: 'Read a file: text, or the text of a PDF, Word, Excel or PowerPoint file. Returns at most 400 lines; use offset to read further.',
     parameters: {
       type: 'object',
       properties: {

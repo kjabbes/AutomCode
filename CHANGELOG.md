@@ -1,18 +1,26 @@
 # Changelog
 
 ## Unreleased
-You can show the model a screenshot now, or give it a file with your message.
+You can show the model a screenshot now, or give it a PDF, an Office document or any other file with your message.
 
 **Screenshots and files in the chat**
 - **Any file can go with a message.** Paste a screenshot with **Ctrl+V**, drag files from your file manager onto the chat, or click the paper clip in the text field ([how it works](GUIDE.md#attach-files)).
-- **What a file holds decides what the model gets,** not its name: text as text, and a picture as a picture, if the model sees pictures. PDF, Office and other files go only with their name, type and size so far, and a note above the text field says so before you send. In Build and Diag, the model can suggest a script that opens such a file.
+- **What a file holds decides what the model gets,** not its name: text as text, of a PDF or an Office file its text, and a picture as a picture, if the model sees pictures. When the model won't get what is in a file, a note above the text field says so before you send.
 - **The model can look at them again,** also in later chats of the project: it knows the files by name and opens the one it needs. A picture that you paste belongs to its chat. The model can open the pictures in your project too.
 - **The Focus view lists them** under **Attached files**. There you can open them, attach them again, or delete AutomCode's copy.
 - **A card asks before a picture goes to a server outside your network,** because AutomCode can't mask a password in a picture.
 
+**PDF and Office files**
+- **The model reads the text of PDF, Word, Excel and PowerPoint files,** in your project and in second brains too. It knows on which page, slide or sheet something stands, so you can ask "What does page 47 say?", or for clause 4.2 of a contract ([what it gets](GUIDE.md#pdf-and-office-files)).
+- **Long documents work too.** The model gets the start, searches the rest and reads on where it finds something.
+- **AutomCode reads them on your PC,** without asking a model. The part that opens them has no network functions.
+- **A scan has no text,** and a file with a password can't be opened. AutomCode says so before you send.
+- The download grows from 0.3 to 0.8 MB, because it contains Mozilla's library for PDFs now. It is loaded only when a document is read.
+
 **Also**
+- The package contains the licenses of the libraries in it, in `dist/licenses.txt`.
 - A drop on the text in the empty Focus view counts now. Before, VS Code took drops only in the space below it.
-- **Add to Chat**, **+** and a drop on the Focus view put a picture, a PDF or another file without text into your next message. Before, they pinned it, and the model learned nothing from it.
+- **Add to Chat**, **+** and a drop on the Focus view put a picture, a PDF or any other file that isn't plain text into your next message. Before, they pinned it, and the model learned nothing from it.
 - Text files in UTF-16 and from older Windows programs can be read now. Before, the model couldn't open the first, and got the second without their umlauts.
 - The model can search a single file of up to 20 MB, instead of 1 MB.
 - The trash can in the chat history also deletes the pictures that you pasted into the chat.

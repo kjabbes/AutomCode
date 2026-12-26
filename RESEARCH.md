@@ -260,7 +260,7 @@ The figures below come from third-party blogs. Treat them as rough and benchmark
 | Diff review | The real file is edited live, and saving can accept by accident | Read-only diff; Apply happens in the chat card or the diff's title bar |
 | Folder context | The folder mention inlines file contents | Tree first; files are read on demand |
 | Telemetry | On by default, opt-out | No telemetry code at all |
-| Code base | SDK monorepos, rewrites, one shutdown | One extension, flat modules, 3 runtime dependencies |
+| Code base | SDK monorepos, rewrites, one shutdown | One extension, flat modules, 4 runtime dependencies |
 | Tool calling | Native only (Roo) or XML only (older versions) | Native when the server reports tool support; an explicit text fallback otherwise |
 
 ## 13. Suggesting the next step
@@ -295,6 +295,14 @@ Read on 26 December 2026. Only sources from the three months before count, and p
 - **PDF, as text or as pictures of the pages:**
   - Text can be searched, quoted and used again. The median was about 1,100 tokens a page in 19 PDFs of US authorities. Pictures of the pages are for charts, drawings and scanned forms. ([PackForAI](https://packforai.com/blog/pdf-images-vs-text-for-llms), 25 November 2026; it sells a converter)
   - Take the text where there is some. Fewer than 200 characters a page suggest a scan, as a rule of thumb. Strong JPEG compression can make small text unreadable. ([Dan Holloran](https://danholloran.me/posts/sending-pdfs-to-an-llm-every-page-is-text-and-an-image), 27 November 2026)
+- **Getting the text out of a PDF:**
+  - A PDF stores signs and their places, no lines, columns or tables. Plain libraries are right for clean files, and models for scans and difficult layouts. ([LlamaIndex](https://www.llamaindex.ai/insights/best-ai-pdf-parsers), 29 November 2026; it sells a parser)
+  - Six open libraries on 200 pages: pypdfium2 took 0.20 s, PyMuPDF 0.21 s, and PDF.js in Node.js 0.75 s with 186 MB of memory. PDF.js and pypdfium2 had two columns in the right order each time, and pdfplumber with its defaults in 52 %. PyMuPDF is under the AGPL. ([PDFs Doctor](https://pdfsdoctor.com/blog/open-source-pdf-libraries-compared-benchmark), 17 November 2026)
+- **Tables for a model:** five models answered questions about tables as HTML, Markdown and CSV about equally well (0.81 of 1 each). A table took 392, 217 and 149 tokens. With headings in several levels, HTML was a little ahead (0.30, 0.29 and 0.27), and none was good. ([arXiv 2610.29188](https://arxiv.org/abs/2610.29188), October 2026)
+- **Projects that read PDF and Office files with plain code:**
+  - A Qwen3.5 with 2B got the raw bytes of a PDF and spent 69 steps on them. Its own script read only the first sheet of a workbook. Since then the file tool gives the text, with a mark for each page, and each sheet under its name. ([GAIA](https://github.com/amd/gaia/pull/11258), 22 December 2026)
+  - Office files with the standard library, PDFs with one library. Page marks, dates as shown, a formula named when it has no result, values of forms, and scans named as such. A question that took 22 tool calls took 3 after that. 12,000 damaged files were tried. ([gptme](https://github.com/gptme/gptme/pull/7172), 25 December 2026)
+  - The reader runs in a process of its own, with limits and page ranges. ([Elitea](https://github.com/elitea-ng/elitea-platform/issues/1220), 10 October 2026)
 - **How well open models read a page:**
   - 45 models, five languages: the best average was 69 of 100, and the two best results came from models with 27B. Larger models didn't close the gap between the languages. German was the weakest for 42 of the 45. ([arXiv 2611.14758](https://arxiv.org/abs/2611.14758), 10 November 2026)
   - Qwen4 35B-A3B did well with pictures and with text in pictures, in one local test. ([MindStudio](https://www.mindstudio.ai/blog/qwen4-35b-a3b-local-test), 4 December 2026)
@@ -311,4 +319,5 @@ Read on 26 December 2026. Only sources from the three months before count, and p
 - A short text goes in whole. Of a longer one the model reads and searches parts, without embeddings.
 - A picture goes along once, and after that the model opens it by its name. At most 2,000 px a side, as PNG where that is small enough, and otherwise as JPEG in good quality.
 - The text of a file is data, says a line next to it, and it can't end its own block.
-- For PDFs, later: the text by plain code first, and pictures of the pages only where there is no text.
+- The text of PDF and Office files by plain code, with a mark for each page, sheet and slide, and limits. Pictures of the pages later, and only where there is no text.
+- A table as one line for each row, with the headings above each value.

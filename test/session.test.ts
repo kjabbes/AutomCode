@@ -21,6 +21,7 @@ import { allowedHostsFor } from '../src/providers/servers';
 import { plain } from '../src/skills/skills';
 import { chatsDir } from '../src/transcript/location';
 import type { AssistantItem, CardItem, Mode, NoticeItem, Pin, ServerStatus, SessionEvent, ToolItem } from '../src/ui/protocol';
+import { THREAD } from './documents';
 import { blockServers } from './network-share';
 
 // npm must not look for its own updates while the tests run commands
@@ -155,6 +156,7 @@ async function makeSession(opts: Options = {}) {
     problem: (where, error) => void problems.push({ where, error }),
     workspace: () => workspace,
     home,
+    documentThread: THREAD,
     hooks: opts.hooks,
     defaultSkills: opts.defaultSkills,
     ports: opts.ports,

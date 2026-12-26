@@ -134,8 +134,9 @@ The files stand above the text field until you send, and × takes one out again.
 | What is in the file | What the model gets |
 |---|---|
 | Text, such as code, a log, CSV or Markdown | The text. Of a long one it gets the start, and it can search the rest and read on. |
+| A PDF, or a Word, Excel or PowerPoint file | The text in it, in the same way ([more](#pdf-and-office-files)). |
 | A picture, such as PNG, JPEG, GIF, WebP or BMP | The picture, if the model sees pictures. |
-| Anything else, such as PDF, Word, Excel or ZIP | Only its name, type and size so far. In Build and Diag, the model can suggest a script that opens it, with the same checks as every script. |
+| Anything else, such as a ZIP | Only its name, type and size. In Build and Diag, the model can suggest a script that opens it, with the same checks as every script. |
 
 What a file holds counts, not its name. When the model won't get what is in a file, a note above the text field says so before you send.
 
@@ -150,6 +151,23 @@ What a file holds counts, not its name. When the model won't get what is in a fi
 - **Check what matters.** A model can misread a number or small text, and it doesn't tell you when it isn't sure.
 - **Show only the part you need.** AutomCode makes large pictures smaller, to at most 2,000 pixels on the longer side. Small text can get unreadable that way, above all in a very long screenshot or when the model's context is small. A note says so before you send.
 - **AutomCode can't mask a password in a picture.** So a card asks before the first one goes to a server outside your network, once for each server and chat.
+
+### PDF and Office files
+AutomCode turns PDF, Word, Excel and PowerPoint files into text, on your PC and without asking a model. That goes for files that you attach, and for the ones in your project or in a second brain. Ask for example "What is the total of this invoice?", "What does page 47 say?" or "What is the amount in clause 4.2?"
+
+| File | What the model knows besides the text |
+|---|---|
+| PDF | The number of each page, the values in a form, and comments. |
+| Word | Headings, the numbers of clauses and lists, tables, footnotes and comments. Text that was deleted with **Track Changes** is left out. |
+| Excel | The name of each sheet, the letter of each column and the number of each row. Amounts look as in the sheet, and dates always as `2027-02-01`. |
+| PowerPoint | The number of each slide, its title, and the notes for the speaker. |
+
+- **A scan has no text.** AutomCode says so before you send, and which pages of a longer document may be pictures. Attach a screenshot of the page instead, if your model sees pictures.
+- **What else can't be read:** a file with a password, the formats of old Office versions (`.doc`, `.xls`, `.ppt`), `.xlsb` and OpenDocument (`.odt`, `.ods`). Save it as `.docx`, `.xlsx`, `.pptx` or PDF, without a password.
+- **Pictures, charts and the layout are missing.** For a drawing or a chart, attach a screenshot.
+- **Check what matters.** A PDF only says which letters stand where, so AutomCode puts lines, columns and tables together again. In an unusual layout, a value can end up next to the wrong label.
+- **For sums over a long table, use Build or Diag.** The model can suggest a script that adds up all rows; by itself it sees only a part of them, and models aren't good at sums.
+- **The model can't change a document.** It can give you a new text, or write it into a text file.
 
 ### The next step
 When something clearly follows from a reply, the empty text field shows it in gray. After Ask has found a bug, for example, it can be `/build Fix the loop start in src/sum.ts`.
@@ -174,7 +192,7 @@ The **focus** is where AutomCode works without asking you for access:
 - **A pinned folder:** only that folder. You can pin several, also of different projects or from outside the workspace.
 - **A pinned file** is no limit: the model gets its text with every message, as much as fits its context, and works in the whole project the file is in. To show it a file only once, [attach](#attach-files) it instead.
 
-Pin with **Add to Chat** in the Explorer or an editor tab, by dropping on the **Focus** view under the chat, or with **+** in that view's title bar. A picture, a PDF or another file without text isn't pinned: it [goes with your next message](#attach-files). The model also gets a list of the files in the folders. Without an open or pinned folder, only Diag has tools, because it can examine this PC, and Ask and Plan while a [second brain](#second-brains) is on. In a workspace you haven't trusted, AutomCode only chats.
+Pin with **Add to Chat** in the Explorer or an editor tab, by dropping on the **Focus** view under the chat, or with **+** in that view's title bar. Only folders and text files are pinned: a picture, a PDF or any other file [goes with your next message](#attach-files). The model also gets a list of the files in the folders. Without an open or pinned folder, only Diag has tools, because it can examine this PC, and Ask and Plan while a [second brain](#second-brains) is on. In a workspace you haven't trusted, AutomCode only chats.
 
 **Outside the focus** a card asks first and shows the full path:
 - **Allow once** lets this one step through.
@@ -223,7 +241,7 @@ homelab\
    └─ log.md       what was added or changed, and when
 ```
 
-The pages are ordinary Markdown files. Write them in VS Code, Obsidian or any other editor; a change counts from your next message on. AutomCode understands links such as `[[Backup]]`, tags and properties. Put notes that you already have into `wiki`.
+The pages are ordinary Markdown files. Write them in VS Code, Obsidian or any other editor; a change counts from your next message on. AutomCode understands links such as `[[Backup]]`, tags and properties. Put notes that you already have into `wiki`. A page can link to a [PDF or Office file](#pdf-and-office-files) in `raw`, and the model can open it.
 
 **The folder can be on a NAS or another server in your network,** such as `\\nas\notes\homelab`:
 - **AutomCode asks once for each server.** On Windows, VS Code blocks the files on a server until you allow it, because Windows signs in there with your account. So allow only a server you trust. Your yes goes into the VS Code setting `security.allowedUNCHosts`, which counts for all extensions.
@@ -430,7 +448,10 @@ The **AutomCode** output channel (**View › Output**, then AutomCode) logs each
 | "*model* can't see pictures: it gets only the name of …" | Choose a model that sees pictures; its description then often says "vision". `llama-server` also needs the model's second file, the `mmproj`. |
 | "The server refused the request with the picture, so AutomCode asks again without it." | Click **Show the server's answer**. Often the model can't see pictures. If the answer is 413 or says "too large", a proxy in front of the server allows only small requests. |
 | "The model gets … much smaller …: small text in it may be unreadable." | Show only the part that matters, and a long page in several pictures. If the note says that the context is small, a larger one in your server's settings helps too. |
-| "AutomCode can't read what is in …" | It can't open this type of file yet. Copy the text into the chat, or attach a screenshot of the page. In Build and Diag you can also ask for a script that reads the file. |
+| "AutomCode can't read what is in …" | It can't open this type of file. Save it as PDF, copy the text into the chat, or attach a screenshot of the page. In Build and Diag you can also ask for a script that reads the file. |
+| "It has no text, only pictures: it is most likely a scan …" or "Pages … have hardly any text …" | Attach screenshots of the pages that matter, if your model sees pictures. Or let a program with text recognition (OCR) make a PDF with text of it first. |
+| "It has a password." | Save a copy without the password, and attach that. |
+| "No text can be read in it …" | The PDF doesn't say which letters its fonts show. Attach a screenshot of the page, if your model sees pictures. |
 | "Not attached: …" | The reason is in the message. A folder can't be attached: drop it on the Focus view to pin it. |
 | "The regular expression took longer than 2 s on one file" | The model searched with a pattern that backtracks without end. It usually retries with a simpler one. |
 | "… ends in a dot or a space, which Windows drops" | Windows would open a different file than the name says, so AutomCode refuses the path. The model retries with the plain name. |

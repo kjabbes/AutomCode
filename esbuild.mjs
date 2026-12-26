@@ -1,7 +1,7 @@
-// Builds the extension (dist/extension.js), the webview (dist/webview.js, dist/webview.css)
-// or, with --tests, the unit tests (out/test/*.test.mjs).
+// Builds the extension (dist/extension.js), the thread that reads documents (dist/documents.js), the webview
+// (dist/webview.js, dist/webview.css) or, with --tests, the unit tests (out/test/*.test.mjs) and that thread for them.
 import * as esbuild from 'esbuild';
-import { readdirSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 
 const production = process.argv.includes('--production');
 const watch = process.argv.includes('--watch');
@@ -30,8 +30,31 @@ const common = {
   plugins: watch ? [watchLog] : [],
 };
 
+/** Loaded only when a document is read: the library for PDFs in it is larger than all the rest. */
+const documents = (outfile) => ({
+  ...common,
+  entryPoints: ['src/documents/worker.ts'],
+  outfile,
+  format: 'cjs',
+  platform: 'node',
+  target: 'node20',
+});
+
+/** The licenses of the libraries that end up in the files above. unpdf has a folder with those of its own parts, such as PDF.js. */
+function licenses() {
+  return Object.keys(JSON.parse(readFileSync('package.json', 'utf8')).dependencies).flatMap((name) => {
+    const found = [name, `${name}/dist/licenses`].flatMap((dir) => {
+      const all = existsSync(`node_modules/${dir}`) ? readdirSync(`node_modules/${dir}`) : [];
+      return all.filter((f) => /^licen[cs]e/i.test(f)).map((f) => `${dir}/${f}`);
+    });
+    if (found.length === 0) throw new Error(`${name} has no license file.`);
+    return found.map((f) => `===== ${f} =====\n\n${readFileSync(`node_modules/${f}`, 'utf8').trim()}\n`);
+  }).join('\n');
+}
+
 const targets = tests
   ? [
+      documents('out/test/documents.js'),
       {
         ...common,
         entryPoints: readdirSync('test')
@@ -57,6 +80,7 @@ const targets = tests
         target: 'node20',
         external: ['vscode'],
       },
+      documents('dist/documents.js'),
       {
         ...common,
         entryPoints: ['webview/main.ts'],
@@ -80,4 +104,5 @@ if (watch) {
   }
 } else {
   await Promise.all(targets.map((t) => esbuild.build(t)));
+  if (!tests) writeFileSync('dist/licenses.txt', licenses());
 }

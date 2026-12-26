@@ -3,10 +3,15 @@ import { test } from 'node:test';
 import { parseTextToolCalls } from '../src/agent/toolText';
 import { toolsFor } from '../src/agent/tools';
 import { validateCall } from '../src/agent/validate';
+import { kindOf } from '../src/context/kinds';
+import { readDocument } from '../src/documents/read';
+import { DocumentReader } from '../src/documents/reader';
+import { directoryOf, Zip } from '../src/documents/zip';
 import type { NetFetch } from '../src/net/guard';
 import { createProvider } from '../src/providers/discovery';
 import type { ApiStyle, ChatRequest, StreamEvent } from '../src/providers/types';
 import type { ToolName } from '../src/ui/protocol';
+import { box, excelOf, field, para, pdfOf, powerPointOf, shape, THREAD, wordOf, wordTable, zipOf } from './documents';
 
 // Seeded, so a failure comes back the same way: the seed is in the message.
 
@@ -264,6 +269,68 @@ test('validateCall never throws, and a valid call has arguments of the right typ
         break;
     }
   }
+});
+
+/** What has no place in a document, or not there. */
+const STRANGE = ['', '-1', '-300', '0', '1.5', '99999999999', 'NaN', 'rId1', 'A1:XFD1048576', '%1%9%0', '../../..', '&#x110000;', '&#0;'];
+
+/** Breaks a few things in a text: a value, a text, an attribute, an element or a single sign. */
+function broken(r: Rand, text: string, numbers = false): string {
+  for (let n = 1 + Math.floor(r() * 3); n > 0; n--) {
+    const strange = pick(r, STRANGE);
+    const [what, put] = numbers
+      ? ([/-?\d+|\/[A-Z]\w+/g, strange] as const)
+      : pick(r, [[/(?<==")[^"]*(?=")/g, strange], [/(?<=>)[^<]+(?=<)/g, strange], [/ [\w:]+="[^"]*"/g, ''], [/<[\w:]+[^<>]*\/>/g, ''], [/[<>"&/]/g, '']] as const);
+    const all = [...text.matchAll(what)];
+    if (all.length === 0) continue;
+    const { index, 0: old } = pick(r, all);
+    text = text.slice(0, index) + put + text.slice(index + old.length);
+  }
+  return text;
+}
+
+test('a broken document is read as far as it goes, or AutomCode says why not: it fails at nothing unforeseen', async () => {
+  const level = (n: number, format: string, text: string): string => `<w:lvl w:ilvl="${n}"><w:start w:val="1"/><w:numFmt w:val="${format}"/><w:lvlText w:val="${text}"/></w:lvl>`;
+  const word = wordOf(['One', 'Two', 'Three'].map((t, i) => para(t, `<w:pStyle w:val="A"/><w:numPr><w:ilvl w:val="${i}"/><w:numId w:val="1"/></w:numPr>`)).join('') + wordTable([['a', 'b'], ['c', 'd']]), {
+    styles: '<w:style w:styleId="A"><w:name w:val="heading 1"/></w:style>',
+    numbering: `<w:abstractNum w:abstractNumId="1">${level(0, 'lowerLetter', '%1)')}${level(1, 'upperRoman', '%2.')}${level(2, 'decimal', '%1.%2.%3')}</w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="1"/><w:lvlOverride w:ilvl="0"><w:startOverride w:val="3"/></w:lvlOverride></w:num>`,
+  });
+  const cells = '<row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" s="1"><v>46419.5</v></c></row><row r="2"><c r="A2" s="2"><v>-0.25</v></c><c r="B2"><f>A1</f></c></row>';
+  const excel = excelOf({ sheets: { A: `<sheetData>${cells}</sheetData><mergeCells><mergeCell ref="A1:A2"/></mergeCells>` }, strings: ['x'], formats: ['dd.mm.yyyy hh:mm', '[h]:mm'] });
+  const powerPoint = powerPointOf([{ shapes: shape('Title', { type: 'title' }) + shape('a\n b', { x: 1, y: 2 }), notes: 'n' }]);
+  const office = ([['word', word], ['excel', excel], ['powerpoint', powerPoint]] as const).map(([format, data]) => {
+    const zip = new Zip(data);
+    const names = data.toString('latin1', directoryOf(data)).match(/(?:_rels|word|xl|ppt)\/[\w./]*(?:xml|rels)/g) ?? [];
+    return { format, parts: names.map((n) => [n, zip.read(n) as string] as const) };
+  });
+  const why = new Map<string, number>();
+  for (let seed = 1; seed <= 3000; seed++) {
+    const r = random(seed);
+    const { format, parts } = pick(r, office);
+    const [name] = pick(r, parts);
+    const reading = await readDocument(zipOf(Object.fromEntries(parts.map(([n, xml]) => [n, n === name ? broken(r, xml) : xml]))), format);
+    if ('why' in reading) why.set(reading.why, (why.get(reading.why) ?? 0) + 1);
+    assert.equal('why' in reading ? reading.bug : undefined, undefined, `seed ${seed}`);
+  }
+  assert.deepEqual([...why.keys()].sort(), ['It has no slides.', 'It has no text.', 'It is damaged.']);
+  // and single bytes of the ZIP around it, or without its end
+  for (let seed = 1; seed <= 3000; seed++) {
+    const r = random(seed);
+    const [format, data] = pick(r, [['word', word], ['excel', excel], ['powerpoint', powerPoint]] as const);
+    const file = Buffer.from(data.subarray(0, chance(r, 0.9) ? data.length : Math.floor(r() * data.length)));
+    // most of the file is packed text, so the names and places at its end get their share
+    for (let n = 1 + Math.floor(r() * 4); n > 0; n--) file[Math.floor((chance(r, 0.5) ? r() : 1 - r() / 5) * file.length)] = pick(r, [0, 1, 0x7f, 0xff, Math.floor(r() * 256)]);
+    assert.ok(kindOf(file, 'x').label);
+    const reading = await readDocument(file, format);
+    assert.equal('why' in reading ? reading.bug : undefined, undefined, `bytes, seed ${seed}`);
+  }
+
+  // PDF.js has its own ways to go on, which only the thread can take
+  const reader = new DocumentReader(THREAD, assert.fail);
+  const pdf = pdfOf([{ texts: [{ text: 'Name', x: 50, y: 100 }], notes: [field('Anna', [120, 100]), box(true, [58, 180])], picture: true }]).toString('latin1');
+  const readings = await Promise.all(Array.from({ length: 16 }, (_, i) => reader.read(Buffer.from(broken(random(i), pdf, true), 'latin1'), 'pdf')));
+  assert.ok(readings.some((x) => 'text' in x));
+  for (const x of readings) assert.doesNotMatch('why' in x ? x.why : '', /AutomCode|too long/);
 });
 
 test('tool blocks in a reply: any text parses without throwing', () => {

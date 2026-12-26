@@ -174,3 +174,8 @@ export function createGuardedFetch(allowedHosts: () => readonly string[]): NetFe
     }
   };
 }
+
+/** Takes the ways into a network from the thread that calls this. The one that reads documents has no use for them (documents/worker.ts). */
+export function closeNetwork(): void {
+  for (const name of ['fetch', 'Request', 'WebSocket', 'EventSource', 'XMLHttpRequest']) Reflect.deleteProperty(globalThis, name);
+}

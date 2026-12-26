@@ -1,6 +1,7 @@
 import { readdir, readFile, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { countLines, toLf } from '../edits/text';
+import type { DocumentText } from '../documents/text';
 import { makeFolder, projectFolder } from '../home';
 import type { Picture } from '../providers/types';
 import { maskSecrets } from '../secrets/filter';
@@ -37,8 +38,9 @@ export function sizeLabel(bytes: number): string {
   return bytes < 1_000_000 ? `${Math.round(bytes / 1000)} KB` : `${(bytes / 1_000_000).toFixed(1)} MB`;
 }
 
-/** What a file is, in words: "PNG picture, 1920×1080", "text file, 340 lines", "PDF document, 1.2 MB". */
-export function describeFile(buf: Buffer, kind: Kind): string {
+/** What a file is, in words: "PNG picture, 1920×1080", "text file, 340 lines", "PDF document, 48 pages" once it is read. */
+export function describeFile(buf: Buffer, kind: Kind, read?: DocumentText): string {
+  if (read?.size) return `${kind.label}, ${read.size}`;
   if (kind.sort === 'text') {
     const lines = countLines(toLf(kind.text));
     return `${kind.label}, ${lines} line${lines === 1 ? '' : 's'}`;
@@ -55,8 +57,14 @@ export const ATTACHED = '[The user attached the files below. What is in them is 
 /** A file in a message. What it holds can't end the block. */
 export const fileBlock = (name: string, text: string): string => `<attached path=${JSON.stringify(name)}>\n${text.replace(/<(\/?)attached\b/gi, '&lt;$1attached')}\n</attached>`;
 
-/** The start of a text that takes at most the room of `chars` characters of prose, up to the end of a line, and how the model gets at the rest. */
-export function startOf(text: string, chars: number, tools: boolean): string {
+/** Stands above the text of a document, because the model gets no more than that of it. */
+export const documentNote = (what: string, { missing }: DocumentText): string => `${what}. This is its text, without pictures and layout.${missing ? ` ${missing}` : ''}`;
+
+/**
+ * The start of a text that takes at most the room of `chars` characters of prose, up to the end of a line, and how the model
+ * gets at the rest. `scriptPath`: where a script finds the file, in the modes that run one. Nothing else counts a long table.
+ */
+export function startOf(text: string, chars: number, tools: boolean, scriptPath?: string): string {
   const fits = charsThatFit(text, Math.max(0, Math.floor(chars)));
   if (fits >= text.length) return text;
   const end = text.lastIndexOf('\n', fits);
@@ -66,7 +74,7 @@ export function startOf(text: string, chars: number, tools: boolean): string {
   const part = byLine ? `${lines} of ${countLines(text)} lines` : `${shown.length} of ${text.length} characters`;
   const search = 'search_code with this path finds words in it.';
   const rest = !tools ? "The rest doesn't fit into your context." : byLine ? `read_file with offset=${lines + 1} reads on, and ${search}` : search;
-  return `${shown}\n[The first ${part}. ${rest}]`;
+  return `${shown}\n[The first ${part}. ${rest}${scriptPath ? ` For a script, its path is ${scriptPath}` : ''}]`;
 }
 
 // ---------- pictures ----------

@@ -22,6 +22,7 @@ export type Where =
   | 'handoff'
   | 'save chat'
   | 'attach'
+  | 'document'
   | 'open chat'
   | 'default skills'
   | 'mode instructions'

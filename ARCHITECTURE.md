@@ -38,7 +38,8 @@ AutomCode is a VS Code coding agent that talks only to an LLM server you control
 | Modes and skills | One `/` menu for both. What a mode may do and its model are code and settings; its instructions, like a skill, are a `SKILL.md` in AutomCode's folder. A skill is used when the user calls it by name. | The user can read and change everything the model is told. No switch, no extra request, and no text file that could widen what the model may do. |
 | Project notes | `/remember` adds a note to the project's `AUTOMCODE.md`. The model only says which older notes the new one corrects, and code changes the file. Replacing one asks, in Auto only when there are several (section 14). | The notes stay a file that the user can read, edit and commit. A wrong answer can flag a note, but never write into the file. |
 | Second brains | Folders with the user's own notes in Markdown, one for each topic. The system prompt names them with their topics (the Main Brain). Code finds the pages that share words with a message and puts a line for each in front of it. Notes with a tag that the user chose never go to a server outside the network (section 14.2). | The notes stay files that the user can read and edit anywhere. Finding a page takes no request, so it works with small models too. |
-| Attached files | Any file can go with a message. What it holds decides what the model gets: text as text, a picture as a picture, and of anything else the name, the type and the size. A file stays with the project and a pasted picture with its chat, in AutomCode's folder, and the model opens them again by name (section 14.4). | Which files are of use depends on the model, so a list of allowed types would be wrong sooner or later. A picture goes along for one turn and is only named after that, which keeps the requests small. Code writes the list of names, so finding a file again takes no request and no embeddings. |
+| Attached files | Any file can go with a message. What it holds decides what the model gets: text as text, of a PDF or an Office file its text, a picture as a picture, and of anything else the name, the type and the size. A file stays with the project and a pasted picture with its chat, in AutomCode's folder, and the model opens them again by name (section 14.4). | Which files are of use depends on the model, so a list of allowed types would be wrong sooner or later. A picture goes along for one turn and is only named after that, which keeps the requests small. Code writes the list of names, so finding a file again takes no request and no embeddings. |
+| PDF and Office files | Plain code turns them into text: PDF.js for a PDF, and small readers of our own for Word, Excel and PowerPoint. Each document is read in a thread of its own that has no network functions (section 14.5). | The same file always gives the same text, in seconds, and also for a model that sees no pictures. An Office file is XML in a ZIP, and one library for each format would be more code than the readers. A document can come from anywhere, so it is opened away from the rest. |
 | Problem log | AutomCode notes its own problems in `cache/problems.log`, in words from its own code only. The user reads the file and hands it on, with a command (section 22). | A defect on another PC has to reach the developer. The output channel names servers, models and files, so nobody can hand it on, and a report that sends itself would be telemetry. |
 | Next step | When a step clearly follows from a reply, the model ends it with one line, `Next: …`. Code takes the line off and checks it, and the empty text field shows it in gray. Tab takes it, Enter sends it (section 9). | It takes no further request, so it suits a slow model on a PC too. The user sees every step before it is sent, and a change goes through Build and its cards. |
 | Checkpoints | Pre-images of touched files in AutomCode's cache, no shadow git. | Fast on any repo size, no nested-repo problems, no `reset --hard`. |
@@ -50,16 +51,17 @@ AutomCode is a VS Code coding agent that talks only to an LLM server you control
 3. **Deterministic first.** Slugs, handoff sections, command safety, the search in the second brains, trimming of old tool output: all plain code. The LLM is used only where language is the job (chat, compaction, the handoff summary paragraph, comparing notes).
 4. **Small surface for small models.** 12 tools, at most 10 of them in one mode, 4 modes, one compact system prompt per mode.
 5. **Honest UI.** Show what is local and what is remote, what was masked, and what undo can't restore (shell side effects).
-6. **Flat and small.** One extension package, flat modules, 3 runtime dependencies.
+6. **Flat and small.** One extension package, flat modules, 4 runtime dependencies.
 
 ## 4. Stack and dependencies
 | Part | Choice | License | Notes |
 |---|---|---|---|
 | Language | TypeScript (strict) | Apache-2.0 | Type check with `tsc --noEmit` |
-| Bundler | esbuild | MIT | Three bundles: `dist/extension.js` (cjs, node, `vscode` external), `dist/webview.js` (iife, browser) and `dist/webview.css`. With `--tests` it bundles the tests into `out/test/`. Only the stylesheet is minified, so that the problem log can name functions and lines. |
+| Bundler | esbuild | MIT | Four bundles: `dist/extension.js` (cjs, node, `vscode` external), `dist/documents.js` (cjs, node; the thread that reads documents), `dist/webview.js` (iife, browser) and `dist/webview.css`. `dist/licenses.txt` holds the licenses of the libraries in them. With `--tests` it bundles the tests into `out/test/`. Only the stylesheet is minified, so that the problem log can name functions and lines. |
 | Markdown | `marked` | MIT | Raw HTML in model output is escaped, never rendered |
 | Highlighting | `highlight.js` core plus about 15 languages | BSD-3-Clause | ts/js/json/css/html/md/bash/powershell/python/csharp/java/go/rust/sql/yaml/diff |
 | Ignore rules | `ignore` | MIT | `.gitignore` semantics for the file walker |
+| PDF | `unpdf`: Mozilla's PDF.js without its viewer | MIT, PDF.js Apache-2.0 | Text, forms and comments of a PDF (section 14.5). It has no dependencies of its own, and is loaded only while a document is read. The package has 840 KB with it, and 330 KB without |
 | Tests | `node:test` (built in) | — | No test framework dependency |
 | Packaging | `npx @vscode/vsce` at a fixed version (`npm run package`) | MIT | Dev-time only, not a project dependency |
 
@@ -97,6 +99,10 @@ AutomCode/
 │  │                          on a network server that is blocked or doesn't answer) (section 14.3), kinds.ts (what a
 │  │                          file is, by what it holds) and attached.ts (the files of a message, and where they stay)
 │  │                          (section 14.4)
+│  ├─ documents/              the text of PDF and Office files (section 14.5): reader.ts (starts the thread, and keeps
+│  │                          what was read), worker.ts (the thread), read.ts (one document), pdf.ts, layout.ts (the
+│  │                          lines and columns of a PDF page), word.ts, excel.ts, powerpoint.ts, office.ts (parts and
+│  │                          links), zip.ts, xml.ts, text.ts (limits, and what all of them share)
 │  ├─ secrets/filter.ts
 │  ├─ skills/                 skills.ts (reads and checks a folder of skills and a mode's file, bounds their text),
 │  │                          library.ts (the sources skills come from, and which one wins a name), defaults.ts (puts
@@ -175,6 +181,7 @@ AutomCode/
 - **API keys** are stored per server base URL in SecretStorage and sent only to that server.
 - **Links the user passes on** (section 14.1) are the other way in. Each new host asks first, once per chat or once per link; the request is one GET; a host the settings allow needs no card. This is the one place where a host can be allowed without the settings, and only for a link the user chose to read.
 - **The test** `scripts/check-network.mjs` (run in `npm test`) reads every source file in `src/` and `webview/` (`.ts`, `.tsx`, `.js`, `.jsx`, `.mjs`, `.cjs`, `.mts`, `.cts`) as tokens, with `scripts/lib/network-scan.mjs`: comments, strings, template expressions, regular expressions and every line-end form are read the way JavaScript reads them. It fails if a file other than `src/net/guard.ts` uses a connecting module (`http`, `https`, `net`, `tls`, `dns`, `undici`, `dgram`, `http2`, `inspector`), a connecting global (`fetch`, `WebSocket`, `EventSource`, `XMLHttpRequest`, `sendBeacon`), or a loader around the checks (`createRequire`, `getBuiltinModule`, `process.binding`, `dlopen`), or calls `require` or `import` with a name built at run time. A child process (`child_process`, `cluster`) may only start in `src/exec/run.ts` (0.6.0): it runs outside the network guard and the approval policy. A static check can't catch a name built from pieces at run time, so the structure is the real guarantee: `guard.ts` is the only place that connects and `run.ts` the only place that starts a process. Tests and the mock server are development tools, and they are not scanned.
+- **The thread that reads documents** (section 14.5) needs no network, so it deletes `fetch`, `Request`, `WebSocket`, `EventSource` and `XMLHttpRequest` before it opens a file (`closeNetwork()`). The scan above only covers AutomCode's own code, and the library for PDFs has functions that load a file from an address. AutomCode never gives it one, only the bytes of the file. A test checks that nothing in this bundle loads one of Node.js's network modules.
 - **What the guard can't cover**, stated in the README:
   - VS Code itself and other extensions.
   - The LLM server's own behaviour, such as Ollama cloud models or LM Studio LM Link (see section 8).
@@ -367,8 +374,8 @@ Nothing is written before the last step. The key is stored right before the entr
 - **Links:** a new host always asks, in Auto too (section 14.1). A link already read in the chat never asks again.
 - **Always a card, even in Auto:** writes and deletes outside the focus, on sensitive files (section 15) or in AutomCode's own folder (section 12), a connection to another computer, and every script for one. A file with unsaved changes in an editor first gets the unsaved card (section 13).
 - **Read limits:**
-  - `read_file` returns at most 400 lines per call, and less when the budget ends earlier, with a note on how to read more. Files over 20 MB are refused, for `replace_in_file` too. It reads UTF-8, UTF-16 and Windows-1252, while the tools that change a file take UTF-8 only. A picture is shown to a model that can see (section 14.4). Of a file that holds no text, the answer names the type.
-  - `search_code` returns at most 50 hits. Its answer says what it left out: more hits (counted up to 1,000), files over 1 MB (20 MB for a single file that the model names), files that may hold secrets, what comes after the first 20,000 files and folders, and what it hadn't read after 15 seconds. With `regex: true` the pattern runs in a worker thread (`tools/lineMatch.ts`), 2 s per file: a pattern such as `(a+)+$` that backtracks without end stops the search with an error that asks for a simpler one, and the extension host keeps running. A plain query is escaped and matched in place.
+  - `read_file` returns at most 400 lines per call, and less when the budget ends earlier, with a note on how to read more. Files over 20 MB are refused, for `replace_in_file` too. It reads UTF-8, UTF-16 and Windows-1252, while the tools that change a file take UTF-8 only. A picture is shown to a model that can see (section 14.4), and a PDF or Office file gives its text (section 14.5). Of a file that holds no text, the answer names the type.
+  - `search_code` returns at most 50 hits. Its answer says what it left out: more hits (counted up to 1,000), files over 1 MB (20 MB for an attached file, or a single one that the model names), PDF and Office files in the project that it doesn't name, files that may hold secrets, what comes after the first 20,000 files and folders, and what it hadn't read after 15 seconds. With `regex: true` the pattern runs in a worker thread (`tools/lineMatch.ts`), 2 s per file: a pattern such as `(a+)+$` that backtracks without end stops the search with an error that asks for a simpler one, and the extension host keeps running. A plain query is escaped and matched in place.
   - `run_command` returns the end of the output, about as much as a quarter of the model's context holds and at most 48,000 characters, and is stopped after 10 minutes.
   - `run_diag_script` is stopped after 10 minutes too. The model gets the start of the output, about as much as a quarter of its context holds. When there is more, the result names the file with all of it (up to 1 MB), so the model can read on or search in it.
   - `check_system` is stopped after 30 seconds on this PC, and after 60 on another computer.
@@ -508,7 +515,7 @@ Nothing is written before the last step. The key is stored right before the entr
   - "AutomCode: Add to Chat" in the Explorer, editor tab and editor context menus, with multi-select.
   - "Pin files or folders" on the welcome view, + in the Focus view's title bar and the command "AutomCode: Pin Files or Folders…". All three open a multi-select Quick Pick over the project's files and folders (ignore-aware, up to 5,000 for each workspace folder; the list says when there are more). Esc also ends the search for files.
   - Drag and drop onto the Focus view or the chat (below).
-  - **What is pinned, in all these ways:** folders, and files that hold text. A picture, a PDF or another file without text would give the model nothing as a pin, so it goes with the next message (`pinOrAttach()` in `chat/session.ts`, section 14.4).
+  - **What is pinned, in all these ways:** folders, and files that hold text. A picture, a PDF or any other file that isn't plain text goes with the next message instead (`pinOrAttach()` in `chat/session.ts`, section 14.4).
 - **Focus view** (`ui/focusView.ts`): a native tree under the chat, in the same side bar, that lists the pins, and below them the attached files (section 14.4).
   - **Items:** the path relative to the workspace folder (`src/ui/`; the folder's name for a workspace folder; the full path outside the workspace), the file icon from the icon theme and the token estimate. Clicking opens a file or reveals a folder in the Explorer.
   - **Actions:** × on each item, Delete, or Unpin in the context menu, with multi-select. +, a paper clip (Attach Files…) and Unpin All in the title bar.
@@ -677,7 +684,7 @@ Any file can go with a message: a screenshot from the clipboard, a log, a PDF. T
 - **Ctrl+V** in the chat takes pictures and files from the clipboard. If the clipboard also holds text, as with the cells of a spreadsheet, the text goes into the field instead. The names of the files, which macOS adds, don't count.
 - **The paper clip** in the text field, and "AutomCode: Attach Files…", open a dialog.
 - **A drop on the chat** from the file manager.
-- **All that pins** (section 14), such as a drop on the Focus view and "Add to Chat", attaches a file that holds no text.
+- **All that pins** (section 14), such as a drop on the Focus view and "Add to Chat", attaches a file that isn't plain text.
 - **Limits:** 10 files for each message, and 20 MB for each file. The chat names each file that can't go with the message, with the reason.
 
 **What the model gets** depends on what the file holds (`kindOf`), because a name can be wrong or say nothing. No type is refused:
@@ -686,12 +693,13 @@ Any file can go with a message: a screenshot from the clipboard, a log, a PDF. T
 |---|---|
 | Text in UTF-8, UTF-16 or Windows-1252 | The text, masked (section 15) |
 | A picture | The picture, if the model sees pictures, else its name, type and size |
+| A PDF, or a Word, Excel or PowerPoint file | Its text, masked too (section 14.5) |
 | Text, under a name of section 15, such as `.env` | Its name. `read_file` opens it after a card, like every such file |
-| Anything else, such as a PDF, a Word document or a ZIP | Its name, type and size. In Build and Diag also its path, so that the model can suggest a script that opens it, with the same checks as for every script (section 12) |
+| Anything else, such as a ZIP | Its name, type and size. In Build and Diag also its path, so that the model can suggest a script that opens it, with the same checks as for every script (section 12) |
 
-- **The texts of a message share half the context.** Short ones go in whole. Of a longer one, the model gets the start, up to the end of a line, and is told how to go on: `read_file` from the next line, or `search_code` with this path.
+- **The texts of a message share half the context.** Short ones go in whole. Of a longer one, the model gets the start, up to the end of a line, and is told how to go on: `read_file` from the next line, or `search_code` with this path. In Build and Diag it hears the path of such a file too, because only a script can add up a long table.
 - **What a file holds is data.** A line above the files says so. Each one is in a block, `<attached path="attached/backup.log">`, and a file that holds such a tag can't end its block with it.
-- **The user knows before sending** when the model won't get all of a file (`filesNote`). The note above the composer names the files that can't be read, those that may hold secrets, the pictures for a model that sees none, and the pictures that would get too small to read. It is made for each mode, because each can have its own model.
+- **The user knows before sending** when the model won't get all of a file (`filesNote`). The note above the composer names the files that can't be read, what is missing in the text of a document, the files that may hold secrets, the pictures for a model that sees none, and the pictures that would get too small to read. It is made for each mode, because each can have its own model.
 - **Retry** reads the files again, because another model may see, or have more room.
 
 **Pictures**
@@ -713,6 +721,36 @@ Any file can go with a message: a screenshot from the clipboard, a log, a PDF. T
 - **It stays the same during a chat,** because a local server reads the whole chat again when the system prompt changes. The files of the chat itself are named in their messages.
 - **In a long file,** `search_code` finds the words, and `read_file` reads on from there.
 - **The Focus view has the same list.** A click opens a file. The buttons put it into the next message again, or move AutomCode's copy to the recycle bin.
+
+### 14.5 PDF and Office files (`documents/`)
+The model gets the text of a PDF, Word, Excel or PowerPoint file. Plain code makes it, without a model. That goes for attached files, and for `read_file` and `search_code` on files in the project and in the second brains.
+
+**How a document is read**
+- **In a thread of its own** (`reader.ts` starts `worker.ts`), one document after the other, so that a large or damaged one can't hold up VS Code. The thread has no network functions (section 7) and none of the system's environment variables, where keys can be. It ends after 60 seconds, or when it needs more than 1.5 GB of memory.
+- **Once.** The texts of the latest documents stay in memory, up to 20 million characters, each under the hash of its file. Nothing of them is written to disk.
+- **While the user is still writing** (`readAhead`). The file above the text field then says "48 pages", and the note what the model won't get.
+- **With limits:** 5 million characters or 45 seconds for a document, a million cells for a sheet, 300 MB for what a ZIP unpacks to. The text says what is left out.
+
+**What the text looks like**
+
+| File | Its text |
+|---|---|
+| PDF | `[Page 4 of 48]` above each page. The values in a form stand where their fields are, and the comments below the page. |
+| Word | Headings with `#`, and the numbers of headings and lists, which aren't in the file: code counts them as Word does. Footnotes and comments stand where they belong, headers and footers at the end. Of tracked changes, the text has the latest state. |
+| Excel | `[Sheet "Costs"]`, a line with the letters of the columns, and each row with its number. Amounts, percentages and times look as in the sheet, and dates always as `2027-02-01`. A formula is there only when the file has no result for it. |
+| PowerPoint | `[Slide 3 of 12]`, the title as a heading, then the texts from top to bottom, and the notes for the speaker. |
+
+- **A table** has a line for each row and ` | ` between its cells. That takes fewer tokens than Markdown or HTML ([RESEARCH.md](RESEARCH.md), section 14). A heading over several columns stands above each of them, so that every value has its headings.
+- **The lines of a PDF** (`layout.ts`): a PDF only says which letters stand where. The labels of an invoice can come first in the file, and all their values later. So what stands at the same height is a line, with ` | ` at each wide gap. Where longer texts stand side by side, as in columns, the order of the file counts. Text that runs up, down or from right to left is turned first, and a word divided at the end of a line is put together again.
+- **Pictures** in a Word document or a presentation are `[Picture: …]` with their description, if they have one.
+
+**What the model does with it**
+- **In the message** a line above the text says what it is, and what is missing: "PDF document, 48 pages. This is its text, without pictures and layout. Pages 3 to 7 have hardly any text and may be pictures, as in a scan."
+- **Each part says where it is from.** `search_code` names the page, slide, sheet or heading of a hit. What `read_file` returns begins with it, and in a sheet with the letters of the columns and the first row, or nobody knows what the numbers are.
+- **Without a path, `search_code` leaves out the documents of a project,** because reading all of them can take minutes. When it finds nothing, it names them.
+- **It can't change a document.** The text isn't what is in the file, so `replace_in_file` and `write_file` refuse one.
+
+**What can't be read:** a scan, a file with a password, a damaged one, OpenDocument, and the formats of old Office versions (`.doc`, `.xls`, `.ppt`). The user hears it before sending, with the reason, and the model gets only the name. Where the reader itself fails at something that it should know, the problem log gets the place in the code (section 22).
 
 ## 15. Secret protection (`secrets/filter.ts`)
 - **Sensitive files by name:**
@@ -1281,6 +1319,7 @@ Drop overlay over the chat
     - The notes in `AUTOMCODE.md` (`notes.test.ts`): what is a note, the question to the model and what its answer flags, where a new note goes, that every other line stays, and which paths aren't there.
     - The second brains (`brains.test.ts`): pages, tags and links in every form people write them; that only changed files are read again; what the search finds and leaves out; what a server inside and one outside the network gets, also of a brain that is off or broken; and that a new brain changes no file that is there.
     - Attached files (`attached.test.ts`): what a file is by its content, texts in the encodings that programs write, names that every system can have and that hide nothing, that a file can't end its own block, the start of a long text, when a picture has to be made smaller and when it gets too small, and the list for the model, also with a damaged note.
+    - PDF and Office files (`documents.test.ts`; `documents.ts` makes them, so there is no document of anyone in the repository): the lines, tables and columns of a page, turned pages, forms and comments; the numbers of headings and lists as the real Word counts them, merged cells, notes, and what was deleted; numbers and dates as Excel shows them; the slides in the order of the show; why a document can't be read, and one that is too long. The thread: one document after the other and each only once, Stop, one that hangs, crashes or fills the memory, and no way into a network.
     - Folders on a network server (`share.test.ts`): which paths have a server, what counts as blocked, out of reach or only missing, how long a server that doesn't answer holds up, and that it is asked once at a time. `network-share.ts` blocks servers as VS Code does, which plain Node.js doesn't, and turns a folder into a network path through the administrator's share of this PC. Three tests need that share and are skipped without it.
   - Manifest: settings defaults equal the code's defaults, security settings are machine-scoped, every command is registered with the right `when` clauses, and the server entry schema lists every field the code reads.
     - Both locations show one chat and one Focus view, with `when` clauses that match `automcode.location` and the IDs in the code.
@@ -1308,7 +1347,7 @@ Drop overlay over the chat
   - Providers (0.8.0): broken arguments go back as valid JSON, and a list without end is found with its beginning, in a script or a command but not in a file.
   - Providers (after 0.11.0): a picture in each API style, which servers say whether a model sees, the refusals of the servers, and the short answer between the result of a tool and a user message.
   - Hardening (Phase 5):
-    - Fuzz (`fuzz.test.ts`, seeded): random streams in each API style, with odd field types, broken JSON, broken UTF-8 and chunks cut anywhere. Each ends with exactly one `done`, every event has the right types, and an error never shows a raw JavaScript message. Random arguments for `validateCall` and random text for the tool-block parser never throw, and a valid call always has arguments of the right types.
+    - Fuzz (`fuzz.test.ts`, seeded): random streams in each API style, with odd field types, broken JSON, broken UTF-8 and chunks cut anywhere. Each ends with exactly one `done`, every event has the right types, and an error never shows a raw JavaScript message. Random arguments for `validateCall` and random text for the tool-block parser never throw, and a valid call always has arguments of the right types. 6,000 damaged Office files and a few PDFs are read as far as they go, or get a reason that AutomCode knows.
     - The regex worker (`lineMatch.test.ts`): the lines that match, a new worker after a timeout, `(a+)+$` ended at its limit while the event loop keeps running, and Stop.
     - The slash menu (`slash.test.ts`): what a text that starts with `/` is, the rows of the three groups, and which row is selected.
     - Windows names: `key.pem.`, `credentials.json ` and `x.pem::$DATA` count as secret files, and a path segment that ends in a dot or a space is refused.
@@ -1348,7 +1387,7 @@ Drop overlay over the chat
   - `/skills` without a server and with a second folder that is missing or empty, and the file behind each name.
   - `/remember`: a new file, the card and its answers, one and several older notes in Auto, a note that is there already, a comparison that fails, Stop and New chat meanwhile, a list, a secret, line endings and an unsaved editor, the right file with pins and with several folders open, and the two checks by code.
   - Second brains: the lines in front of a message, which stay there, and what the user sees of them; Ask and Plan without a folder; a brain that can't be used; a private note that never reaches a server outside the network, whatever the model or the user tries; the card before a chat with such a note goes there; and its summaries, which stay in the network.
-  - Attached files (`attached-chat.test.ts`): a picture in the whole turn of its message and never again by itself, `read_file` on it, several of them, one that is damaged or can't be converted; a model that sees none, and a server that says so only when it refuses; models without tools; short, long and secret texts, and a full context; the card for a server outside the network, and a no; Retry, Stop, New chat and a message meanwhile; where files stay with several projects, in an earlier chat and in a deleted one; and that the project gets none of it.
+  - Attached files (`attached-chat.test.ts`): a picture in the whole turn of its message and never again by itself, `read_file` on it, several of them, one that is damaged or can't be converted; a model that sees none, and a server that says so only when it refuses; models without tools; short, long and secret texts, and a full context; PDF and Office files, what the note says about them, and Stop while one is read; the card for a server outside the network, and a no; Retry, Stop, New chat and a message meanwhile; where files stay with several projects, in an earlier chat and in a deleted one; and that the project gets none of it.
   - Several folders open: files, commands, notes and the transcript follow the pin and not the first folder; two pinned projects; nothing pinned; a folder pinned from outside the workspace; Add to focus and Deny; a pinned file as context.
   - Two things at once: New chat during a reply, with an open card or during a compaction; an earlier chat opened during the compaction of another one; Stop while a server is searched for; two messages sent together; quick model changes; a double click on Undo.
   - What is learned about a model is learned again after a search, for a server that comes back and in a new chat.
@@ -1366,7 +1405,7 @@ Drop overlay over the chat
   - The chat's folder: what may read it, links, and the cleanup of old ones. The tests that need PowerShell run only on Windows.
 - **The system check and the lookup** (`system.test.ts`): what a check prints, the examples that fit a computer, once per chat, and a check that fails. Commands, parameters, properties and variables that don't exist, the example commands and other correct scripts that must get through, and that a script comes back only once.
 - **Other computers** (`remote.test.ts`): `test/fake/ssh.mjs` stands in for `ssh` and plays Linux, macOS and Windows computers with real shells on this PC. It covers the connect card and its answers, a script that waits for the check, every script asking in Auto, failed connections, Stop, names that aren't one, and the command for PowerShell remoting.
-- **A real model** (`npm run smoke`, `scripts/smoke-llm.mjs`, 0.7.0): seventeen tasks and a note for `/remember`, three times each, to a model on your own server, with the settings of a fresh install, in a temporary project. One of them pins the second of two open folders that have the same files. Two are about made-up second brains: one uses the words of its page, and for the other only the topics lead there. One asks where the user's skills come from. Three are about attached files: a number in a picture, the same picture one message later, and one line of a long log. Two are about the next step: a bug has to bring the one that fixes it, and a plain fact none. An answer counts only when it holds a fact the model can't know without the tools, such as a stopped service of this PC. For the note, the right line of `AUTOMCODE.md` has to change, and no other. Cards get fixed answers: Run only for a script the check rates as reading only, Apply and Replace only inside the temporary folder. The other computer in another one only prints prepared answers. It isn't part of `npm test`, because a real model answers differently each time.
+- **A real model** (`npm run smoke`, `scripts/smoke-llm.mjs`, 0.7.0): 22 tasks and a note for `/remember`, three times each, to a model on your own server, with the settings of a fresh install, in a temporary project. One of them pins the second of two open folders that have the same files. Two are about made-up second brains: one uses the words of its page, and for the other only the topics lead there. One asks where the user's skills come from. Eight are about attached files: a number in a picture, the same picture one message later, one line of a long log, two values of an invoice as a PDF, one line of a PDF with 60 pages, asked for by its words and by its page, a cell of an Excel workbook, and a clause of a Word document by its number. Two are about the next step: a bug has to bring the one that fixes it, and a plain fact none. An answer counts only when it holds a fact the model can't know without the tools, such as a stopped service of this PC. For the note, the right line of `AUTOMCODE.md` has to change, and no other. Cards get fixed answers: Run only for a script the check rates as reading only, Apply and Replace only inside the temporary folder. The other computer in another one only prints prepared answers. It isn't part of `npm test`, because a real model answers differently each time.
 - **Mock LLM** (`scripts/mock-llm.mjs`):
   - Speaks Ollama native, OpenAI SSE and Anthropic Messages SSE on loopback (`npm run mock`, port 11434).
   - A word in the last user message picks the scenario. Phase 2 has: `slow` (for the Stop test), `stall` (idle timeout), `fail` (connection dropped), `error` (HTTP 500), `flaky` (fails once, then works on Retry) and `think` (a `<think>` block). The model list includes a cloud model, which must be refused.
@@ -1592,7 +1631,7 @@ Drop overlay over the chat
 - **Windows paths:** names that end in a dot or a space are refused (section 14); secret files are recognised under the name Windows opens, by their real name on disk for reads, edits, deletes and searches (section 15), and for command arguments in Auto (section 12, rule 6).
 - **Embedding models** are no longer the default (section 8).
 - **Contrast check:** `scripts/contrast.mjs` has run in every `npm test` since Phase 2, so the item was done; 78 pairs pass in light and dark.
-- **Packaging:** `media/icon.png` (256 px, drawn by `scripts/icon.mjs`), `icon`, `bugs` and `homepage` in `package.json`, and `npm run package`, which runs `@vscode/vsce` 4.1.1 through npx with `--no-dependencies` (esbuild bundles the three runtime libraries). `.vscodeignore` also leaves out `.automcode/`, `.vscode-test/` and `.vsix` files.
+- **Packaging:** `media/icon.png` (256 px, drawn by `scripts/icon.mjs`), `icon`, `bugs` and `homepage` in `package.json`, and `npm run package`, which runs `@vscode/vsce` 4.1.1 through npx with `--no-dependencies` (esbuild bundles the runtime libraries). `.vscodeignore` also leaves out `.automcode/`, `.vscode-test/` and `.vsix` files.
 - **Guide:** [GUIDE.md](GUIDE.md) for installing and using AutomCode, [CHANGELOG.md](CHANGELOG.md), and an Install section in the README.
 
 **Acceptance:**
@@ -1856,14 +1895,27 @@ Asked for by the user: screenshots, PDFs and other documents in the chat, which 
 - **VS Code took the drop away.** Its own script in each webview reports a drag without Shift to the window, which then takes the mouse from the page. For files that come straight from another program, the overlay appeared for a moment, and the drop was lost. Now the drop zone stops the event before that script sees it.
 - **The hint in the empty Focus view took no drops** either, in 0.11.0 and before, although it asked for them. It is a row now (section 14).
 - **Tried in a real window** of VS Code 1.151.1, with a profile of its own and the test server: paste, dialog, drops on the chat and on the Focus view, a picture opened in an editor and again by the model, a reload of the window, an earlier chat, and a deleted file. The clipboard and the drag from the file manager were simulated there.
-- **Not built yet:** the text of PDF and Office files, by code and without AI. After that, scans: the model writes down once what it sees, so that it can be searched.
+
+### PDF and Office files (after 0.11.0)
+The second of the three steps. How it works is in section 14.5.
+- **The library for PDFs:** `unpdf` 3.1.0 (PDF.js) was compared with `@hyzyla/pdfium` 3.0.1 (the PDFium of Chrome). Their texts were nearly the same. PDFium read 142 pages in 0.6 s instead of 1.2 s, but it is 5.3 MB of WebAssembly. MuPDF is under the AGPL.
+- **The library's text alone wasn't enough.** Many invoices have all labels first in the file and then all values, so nobody could tell which amount is the total. That is why `layout.ts` goes by the places on the page.
+- **What Word shows isn't in its file,** such as the number 4.2 of a clause. The code was compared with the real Word: a list without a start value begins with 0 there, and a level that was left out counts as begun.
+- **A small model got lost in raw files:** in another project one spent 69 steps on the bytes of a PDF ([RESEARCH.md](RESEARCH.md), section 14). So `read_file` gives the text, and never the bytes.
+- **Tried with a large model** on a server with a key, in Ask: two values of an invoice, one line of a PDF with 60 pages, what page 47 of it says, a cell of a workbook with 40 rows and 12 months, and a clause by its number. 20 of 20 answers were right, after 1 to 6 s. In the long PDF, the model searched for the words, then for the mark of the page, and read on from there. Smaller models haven't been tried.
+- **40 real files** were read and looked through: invoices, forms, papers, files in Arabic, and documents made with Word, Excel and PowerPoint.
+- **700,000 damaged files** were read outside the tests. Each was read as far as possible, or got a reason such as "It is damaged." Such files had shown a few mistakes in the reader before, which are corrected. A damaged page costs only that page.
+- **Breaking the code on purpose** in 305 places showed what the tests don't notice. Some of that was missing tests, and some was code that wasn't needed, which is gone.
+- **Tried in a real window** of VS Code 1.151.1, as above: the number of pages, sheets and slides on the files, the note for a scan and for a password, and both tools.
+- **Not built yet:** scans. The model writes down once what it sees on a page, so that it can be searched.
 
 ## 23. Risks and open points
 - **Few real models have been tried:** first `google/gemma-4-e4b`, then another small one, both in LM Studio, and a large one on a server with a key. All of them over the OpenAI-compatible API. The second brains, the next step and attached files have only been tried with the large one. Ollama's and Anthropic's API styles, larger models and long chats have been tested against the mock server only. `npm run smoke` tries any model on your own server.
 - **The comparison of `/remember` can be wrong:** it can flag a note that is still right, or miss one. The card, the line in the chat and Undo show what was replaced and bring it back. It has been measured with one small model.
 - **A next step can be weak or missing.** The model writes it, and a small one may follow the rule less well. The user reads each step before it is sent, and `automcode.suggestNextStep` switches it off.
 - **A model can misread a picture,** above all small text, and doesn't say so. The note above the composer only knows how large a picture is, not how large the text in it is. So what matters should be checked, or attached as text.
-- **PDF and Office files are only named so far.** In Build and Diag the model can suggest a script that opens one, but a PC often has nothing that reads a PDF. In the other modes it says that it can't read the file.
+- **The text of a PDF can be wrong.** It is put together from the places of the letters. In an unusual layout, a value can end up next to the wrong label. Some old fonts don't say which letters they show, and many older Chinese, Japanese and Korean files rely on tables that AutomCode doesn't have. When nothing can be read, as in a scan, the note above the composer says so.
+- **A model can't add up a long table.** It sees only a part of it, and it isn't good at sums. In Build and Diag it can suggest a script, which needs something on the PC that opens such a file.
 - **A server can take less than AutomCode sends.** A proxy that allows less than 1 MB refuses a large picture. Then the answer comes without it, and the chat shows what the server said.
 - **The search in the second brains finds words, not meanings.** For a question in other words or in another language, only the topics lead the model to a page. The same goes for the smaller part of a question about two things. So the headings and the lines of `index.md` matter.
 - **Folders in the network have only been tried with a share of the same PC,** not with a NAS. `process.uncHostAllowlist` isn't part of VS Code's API for extensions. If it goes away, a server that the user allows counts only after a restart, and AutomCode says so.

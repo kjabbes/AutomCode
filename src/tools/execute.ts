@@ -22,6 +22,8 @@ import { kindOf } from '../context/kinds';
 import { isAllAttached, isAllBrains, isEverything, listed, Place } from '../context/place';
 import { charsThatFit, weight } from '../context/tokens';
 import { isBinaryBuffer, renderTree, walk, WalkResult } from '../context/tree';
+import type { DocumentReader } from '../documents/reader';
+import { partOf, type DocumentText } from '../documents/text';
 import { CheckpointStore, readIfExists } from '../edits/checkpoints';
 import { DiffSummary, summarizeDiff } from '../edits/diff';
 import { applyEdits } from '../edits/matcher';
@@ -108,6 +110,8 @@ export interface ToolEnv {
   rememberDiff(file: string, before: string, after: string): void;
   /** shows the model a picture with its next request, or says why that can't be */
   openPicture?(file: string, name: string): Promise<ToolOutcome>;
+  /** reads PDF, Word, Excel and PowerPoint files */
+  documents: Pick<DocumentReader, 'read'>;
 }
 
 export interface ToolOutcome {
@@ -385,11 +389,15 @@ async function readFileTool(args: ToolArgs['read_file'], env: ToolEnv): Promise<
     if (d.choice === 'stop') return stopped();
     if (d.choice !== 'send') return { content: `The user chose not to share ${r.rel}, because it may contain secrets.`, state: 'rejected', meta: 'not shared' };
   }
-  const kind = kindOf(await readFile(r.abs), r.abs);
-  const text = await seenOf(r, kind.sort === 'text' ? toLf(kind.text) : '', env);
+  const data = await readFile(r.abs);
+  const kind = kindOf(data, r.abs);
+  const read = kind.sort === 'document' ? await env.documents.read(data, kind.format, env.signal) : undefined;
+  if (env.signal.aborted) return stopped();
+  const doc: DocumentText | undefined = read && 'text' in read ? read : undefined;
+  const text = await seenOf(r, kind.sort === 'text' ? toLf(kind.text) : (doc?.text ?? ''), env);
   if (typeof text !== 'string') return text;
   if (kind.sort === 'picture' && env.openPicture) return env.openPicture(r.abs, r.rel);
-  if (kind.sort !== 'text') return { content: `${r.rel} can't be shown as text (${kind.label}).`, state: 'done', meta: kind.label };
+  if (kind.sort !== 'text' && !doc) return { content: `${r.rel} can't be shown as text (${kind.label}).${read && 'why' in read ? ` ${read.why}` : ''}`, state: 'done', meta: kind.label };
   // private keys are masked in the whole file first: an excerpt can begin in the middle of one
   const lines = text === '' ? [] : maskKeyBlocks(text).split('\n');
   if (text.endsWith('\n')) lines.pop();
@@ -413,11 +421,21 @@ async function readFileTool(args: ToolArgs['read_file'], env: ToolEnv): Promise<
     .split('\n')
     .map((l) => (l.length > MAX_LINE_CHARS ? `${l.slice(0, MAX_LINE_CHARS)}… [line cut at ${MAX_LINE_CHARS} of ${l.length} characters]` : l))
     .join('\n');
-  let content = `${r.rel} (lines ${offset}-${end} of ${total})\n${shown}`;
+  const place = `lines ${offset}-${end} of ${total}`;
+  let content = `${r.rel} (${doc ? `text of the ${kind.label}, ${place}` : place})\n${doc ? headOf(lines, offset - 1) : ''}${shown}`;
   if (end < total) content += `\n[Lines ${end + 1}-${total} not shown. Call read_file with offset=${end + 1} to read on.]`;
+  if (doc?.missing) content += `\n[${doc.missing}]`;
   if (count) content += `\n[${plural(count, 'secret value')} masked.]`;
   const partial = offset > 1 || end < total;
-  return { content, state: 'done', meta: partial ? `lines ${offset}-${end} of ${total}` : plural(total, 'line'), masked: count };
+  return { content, state: 'done', meta: partial ? place : plural(total, 'line'), masked: count };
+}
+
+/** What stands above a part of a document: its page, slide or heading. For a sheet its columns, too, or nobody knows what the numbers are. */
+function headOf(lines: readonly string[], from: number): string {
+  const at = partOf(lines, from);
+  if (at === undefined || at === from) return '';
+  const head = lines.slice(at, lines[at].startsWith('[Sheet ') ? Math.min(at + 3, from) : at + 1);
+  return `${maskSecrets(head.join('\n')).text}\n…\n`;
 }
 
 async function listFilesTool(args: ToolArgs['list_files'], env: ToolEnv): Promise<ToolOutcome> {
@@ -488,6 +506,8 @@ async function searchCodeTool(args: ToolArgs['search_code'], env: ToolEnv): Prom
   let maskedHits = 0;
   let skippedSensitive = 0;
   let skippedLarge = 0;
+  /** reading all documents of a project can take minutes, so only the ones that the model names or the user attached are searched */
+  const documents: string[] = [];
   /** why some files weren't searched; without it "no matches" would claim too much */
   let incomplete = '';
   const searched = new Set<string>();
@@ -506,17 +526,22 @@ async function searchCodeTool(args: ToolArgs['search_code'], env: ToolEnv): Prom
     }
     const st = await statOrUndefined(abs);
     if (!st || !st.isFile()) return;
-    if (st.size > (named ? MAX_FILE_BYTES : MAX_SEARCH_FILE_BYTES)) {
+    const meant = named || env.place.attached.some((dir) => isInside(abs, dir));
+    if (st.size > (meant ? MAX_FILE_BYTES : MAX_SEARCH_FILE_BYTES)) {
       if (!(await startsBinary(abs).catch(() => true))) skippedLarge++;
       return;
     }
     const buf = await readFile(abs).catch(() => undefined);
     const kind = buf && kindOf(buf, abs);
-    if (kind?.sort !== 'text') {
-      if (named && kind) incomplete = `${env.place.show(abs)} can't be searched as text (${kind.label}).`;
+    if (kind?.sort === 'document' && !meant) documents.push(env.place.show(abs));
+    const read = kind?.sort === 'document' && meant ? await env.documents.read(buf as Buffer, kind.format, env.signal) : undefined;
+    const doc = read && 'text' in read ? read.text : undefined;
+    if (kind?.sort !== 'text' && doc === undefined) {
+      if (kind && (named || read)) incomplete = `${env.place.show(abs)} can't be searched as text (${kind.label}).${read && 'why' in read ? ` ${read.why}` : ''}`;
       return;
     }
-    const original = toLf(kind.text);
+    if (read && 'text' in read && read.missing) incomplete = `${env.place.show(abs)}: ${read.missing}`;
+    const original = doc ?? toLf((kind as { text: string }).text);
     // The search runs on the masked text: a query can't learn a secret from which lines match, and
     // the line numbers still point at the right lines.
     const text = maskSecretsKeepingLines(original);
@@ -533,7 +558,9 @@ async function searchCodeTool(args: ToolArgs['search_code'], env: ToolEnv): Prom
       if (hits.length < MAX_HITS) {
         const line = lines[i].trim();
         if (line !== originals[i].trim()) maskedHits++;
-        hits.push(`${rel}:${i + 1}: ${line.length > 200 ? `${line.slice(0, 197)}…` : line}`);
+        const part = doc === undefined ? undefined : partOf(lines, i);
+        const where = part === undefined || part === i ? '' : ` (${lines[part].replace(/^\[|\]$|^#+ /g, '')})`;
+        hits.push(`${rel}:${i + 1}${where}: ${line.length > 200 ? `${line.slice(0, 197)}…` : line}`);
       } else {
         more++;
       }
@@ -576,11 +603,13 @@ async function searchCodeTool(args: ToolArgs['search_code'], env: ToolEnv): Prom
   } finally {
     worker?.dispose();
   }
+  if (env.signal.aborted) return stopped();
   const total = hits.length + more;
   const many = incomplete !== '' && total > MAX_COUNTED_HITS;
   const counted = many ? `over ${MAX_COUNTED_HITS} hits` : plural(total, 'hit');
   let content = hits.length ? hits.join('\n') : `No matches for "${args.query}".`;
   if (total === 0 && everywhere && env.focus.roots.length > 0 && env.brains?.brains.some((b) => !env.focus.containsLexically(b.dir))) content += '\n[The user\'s brains weren\'t searched: that takes the path "brains".]';
+  if (total === 0 && documents.length > 0) content += `\n[PDF and Office files are only searched when the path names them: ${documents.slice(0, 5).join(', ')}${documents.length > 5 ? ` and ${documents.length - 5} more` : ''}.]`;
   if (more) content += `\n[${MAX_HITS} of ${counted} shown. ${incomplete || 'Narrow the query or the path.'}]`;
   else if (incomplete) content += `\n[${incomplete}]`;
   if (skippedLarge) content += `\n[${plural(skippedLarge, 'file')} over 1 MB ${skippedLarge === 1 ? 'was' : 'were'} not searched.]`;
@@ -606,6 +635,12 @@ export async function settleUnsaved(r: Resolved, env: ToolEnv): Promise<ToolOutc
   }
   if (!(await env.hooks.save?.(r.abs))) return fail(`Couldn't save the open editor of ${r.rel}.`);
   return undefined;
+}
+
+/** The text of a document isn't what is in its file, so no change of a text can be written into it. */
+function onlyRead(r: Resolved, buf: Buffer): ToolOutcome | undefined {
+  const { sort, label } = kindOf(buf, r.abs);
+  return sort === 'document' ? fail(`${r.rel}: you can read the text of this ${label}, but not change the file. Offer the user the new text, or write it into a new text file.`, 'only read') : undefined;
 }
 
 export interface Change extends Resolved {
@@ -690,6 +725,8 @@ async function replaceInFileTool(args: ToolArgs['replace_in_file'], env: ToolEnv
   const unsaved = await settleUnsaved(r, env);
   if (unsaved) return unsaved;
   const buf = await readFile(r.abs);
+  const document = onlyRead(r, buf);
+  if (document) return document;
   const dec = decodeText(buf);
   if (!dec.ok) return fail(dec.reason);
   const seen = await seenOf(r, dec.text, env);
@@ -719,6 +756,8 @@ async function writeFileTool(args: ToolArgs['write_file'], env: ToolEnv): Promis
   const unsaved = await settleUnsaved(r, env);
   if (unsaved) return unsaved;
   const buf = await readFile(r.abs);
+  const document = onlyRead(r, buf);
+  if (document) return document;
   const dec = decodeText(buf);
   if (!dec.ok) return fail(dec.reason);
   const seen = await seenOf(r, dec.text, env);

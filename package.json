@@ -780,6 +780,7 @@
   "dependencies": {
     "highlight.js": "^11.13.0",
     "ignore": "^7.0.18",
-    "marked": "^18.4.4"
+    "marked": "^18.4.4",
+    "unpdf": "^3.1.0"
   }
 }

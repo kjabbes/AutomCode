@@ -11,10 +11,10 @@ import { BrainReader } from '../brains/brain';
 import { BrainGate, FOUND } from '../brains/gate';
 import { linksIn, MAX_LINKS_PER_MESSAGE } from '../link/read';
 import { pagePromptText } from '../page/page';
-import { aboutOf, ATTACHED, attachedFolder, attachedIndex, cleanName, describeFile, fileBlock, keepFile, keptFiles, KeptFile, limitsFor, MessageFile, noteFiles, readyPicture, startOf, THUMB, tooSmallToRead } from '../context/attached';
+import { aboutOf, ATTACHED, attachedFolder, attachedIndex, cleanName, describeFile, documentNote, fileBlock, keepFile, keptFiles, KeptFile, limitsFor, MessageFile, noteFiles, readyPicture, startOf, THUMB, tooSmallToRead } from '../context/attached';
 import { compactionCut, SUMMARY_SYSTEM, summaryInput, summaryMessage } from '../context/compact';
 import { COMPARE_SYSTEM, comparison, flaggedIn, FlaggedNote, missingPaths, Note, NOTES_FILE, NOTES_LINES, notesFrom, notesIn } from '../context/notes';
-import { kindOf, pictureSize } from '../context/kinds';
+import { type Kind, kindOf, pictureSize } from '../context/kinds';
 import { expandFolder, Focus, folderLabel, isInside, pinLabel, samePath, withoutHome } from '../context/paths';
 import { listed, Place } from '../context/place';
 import { CHARS_PER_TOKEN, charsThatFit, promptChars, TokenMeter, weight } from '../context/tokens';
@@ -22,6 +22,7 @@ import { renderTree, walk } from '../context/tree';
 import { rateScript } from '../diag/rate';
 import { commandsLike, commandsOf, knownComputer } from '../diag/system';
 import { computerIn } from '../exec/remote';
+import { DocumentReader } from '../documents/reader';
 import { toLf } from '../edits/text';
 import { classifyHost, NetFetch } from '../net/guard';
 import { isOwnProblem, type Where } from '../problems';
@@ -141,6 +142,8 @@ export interface SessionDeps {
   hooks?: SessionHooks;
   /** the extension's folder with the default skills, which are copied into `home` */
   defaultSkills?: string;
+  /** the script of the thread that reads documents (documents/worker.ts) */
+  documentThread: string;
   /** loopback ports to search when no server is configured; tests set their own */
   ports?: readonly number[];
   /** what starts in place of ssh, with its first arguments; tests have a stand-in */
@@ -187,6 +190,8 @@ interface Waiting extends Attachment {
   pasted: boolean;
   /** AutomCode can't read what is in it */
   unread: boolean;
+  /** of a document: why it can't be read, or what is missing in its text, as sentences */
+  about?: string;
   /** a text that may hold secrets */
   secret: boolean;
   /** of a picture that says them at its start */
@@ -286,6 +291,7 @@ export class ChatSession {
   /** the mode's commands, in front of the latest question; empty when it has none, or no tools */
   private commands = '';
   private readonly brainReader = new BrainReader();
+  private readonly documents: DocumentReader;
   /** the second brains in the current turn, as its model may read them; missing when none is connected, and without tools */
   private brains?: BrainGate;
   /** the default files for the skills folder, read once */
@@ -326,6 +332,7 @@ export class ChatSession {
 
   constructor(private readonly deps: SessionDeps) {
     this.chat = new Chat(deps.home);
+    this.documents = new DocumentReader(deps.documentThread, (e) => deps.problem('document', e));
   }
 
   /** The views get every session event through this one sink. */
@@ -1074,8 +1081,11 @@ export class ChatSession {
     const long = shrunk(limitsFor(Infinity));
     const tiny = shrunk(limitsFor(size / 2 / Math.max(1, this.waiting.length))).filter((w) => !long.includes(w)); // as openAttached shares the room
     const about = (files: Waiting[], say: (names: string, it: string) => string): string => (files.length > 0 ? say(listed(files.map((f) => f.label)), files.length === 1 ? 'it' : 'them') : '');
+    const unread = this.waiting.filter((w) => w.unread && !w.about);
+    const script = tools && runsScripts(mode) && !unread.some((w) => isSensitiveFile(w.label)); // as textIn gives the path
     return [
-      about(this.waiting.filter((w) => w.unread), (names, it) => `AutomCode can't read what is in ${names}: the model gets only the name, the type and the size.${tools && runsScripts(mode) ? ` It can suggest a script that opens ${it}.` : ''}`),
+      about(unread, (names, it) => `AutomCode can't read what is in ${names}: the model gets only the name, the type and the size.${script ? ` It can suggest a script that opens ${it}.` : ''}`),
+      ...this.waiting.filter((w) => w.about).map((w) => `${w.label}: ${w.about}${w.unread ? ' The model gets only its name.' : ''}`),
       about(this.waiting.filter((w) => w.secret), (names, it) => `${names} may hold secrets: ${tools ? `the model gets ${it} only if you allow it.` : 'the model gets only the name.'}`),
       about(blind ? pictures : [], (names) => `${route?.model} can't see pictures: it gets only the name of ${names}.`),
       about(tiny, (names, it) => `The context is small (${size.toLocaleString('en-US')} tokens), so the model gets ${names} much smaller: small text in ${it} may be unreadable.`),
@@ -1128,7 +1138,7 @@ export class ChatSession {
       from,
       pasted: pasted && picture,
       unread: kind.sort === 'other',
-      secret: kind.sort === 'text' && isSensitiveFile(name),
+      secret: (kind.sort === 'text' || kind.sort === 'document') && isSensitiveFile(name),
       dimensions: picture ? pictureSize(data) : undefined,
     };
     this.waiting.push(file);
@@ -1136,7 +1146,16 @@ export class ChatSession {
       file.picture = true;
       void this.preview(file, data);
     }
+    if (kind.sort === 'document') void this.readAhead(file, data, kind);
     return undefined;
+  }
+
+  /** Reads a document while the user is still writing. Then the chat shows how long it is, and what the model won't get of it. */
+  private async readAhead(file: Waiting, data: Buffer, kind: Kind & { sort: 'document' }): Promise<void> {
+    const read = await this.documents.read(data, kind.format);
+    if ('why' in read) Object.assign(file, { unread: true, about: read.why });
+    else Object.assign(file, { what: describeFile(data, kind, read), about: read.missing });
+    if (this.waiting.includes(file)) this.emitAttachments();
   }
 
   /** Says which files can't go with the message, in one notice. */
@@ -1168,8 +1187,8 @@ export class ChatSession {
   }
 
   /**
-   * Files and folders that the user drops, picks or adds with "Add to Chat". What has text is pinned: the model then has it
-   * in every message. A picture or a PDF would give it nothing there, so that goes with the next message.
+   * Files and folders that the user drops, picks or adds with "Add to Chat". A text file is pinned: the model then has it in
+   * every message. A picture or a document goes with the next message.
    */
   async pinOrAttach(paths: readonly string[]): Promise<void> {
     const isPin = await Promise.all(paths.map(async (p) => kindOf(await startOfFile(p), p).sort === 'text'));
@@ -1261,41 +1280,49 @@ export class ChatSession {
       }
     }
     const place = this.place(chat);
-    const texts: [MessageFile, string][] = [];
+    const texts: { file: MessageFile; text: string; note?: string; scriptPath?: string }[] = [];
     for (const f of files) {
-      if (signal.aborted) return false;
       f.name = place.show(f.path);
       if (f.picture) continue;
-      const read = await this.textIn(f.path, mode, tools);
-      if ('text' in read) texts.push([f, read.text]);
+      const read = await this.textIn(f.path, mode, tools, signal);
+      if (signal.aborted) return false;
+      if ('text' in read) texts.push({ file: f, ...read });
       else f.text = `${f.what}. ${read.why}`;
     }
     // small texts go in whole, and the larger ones share what they leave
     let room = (half - tokensOf(chat.pictures)) * CHARS_PER_TOKEN;
-    texts.sort((a, b) => weight(a[1]) - weight(b[1]));
-    texts.forEach(([f, text], i) => {
-      f.text = startOf(text, room / (texts.length - i), tools);
-      room -= weight(f.text);
+    texts.sort((a, b) => weight(a.text) - weight(b.text));
+    texts.forEach(({ file, text, note, scriptPath }, i) => {
+      const start = startOf(text, room / (texts.length - i), tools, scriptPath);
+      file.text = note ? `${note}\n\n${start}` : start;
+      room -= weight(file.text);
     });
     return true;
   }
 
-  /** The text of an attached file, masked, or why the model doesn't get it. */
-  private async textIn(file: string, mode: Mode, tools: boolean): Promise<{ text: string } | { why: string }> {
+  /**
+   * The text of an attached file, masked, or why the model doesn't get it. `note`: what it should know about the text of a
+   * document. `scriptPath`: where a script finds the file, if the mode runs one.
+   */
+  private async textIn(file: string, mode: Mode, tools: boolean, signal: AbortSignal): Promise<{ text: string; note?: string; scriptPath?: string } | { why: string }> {
     const st = await stat(file).catch(() => undefined);
     const data = st && st.size <= MAX_FILE_BYTES ? await readFile(file).catch(() => undefined) : undefined;
     if (!data) return { why: st ? "It can't be read now." : "It isn't there any more." };
     const kind = kindOf(data, file);
     const secret = isSensitiveFile(file);
-    if (kind.sort !== 'text') {
-      // a script can open what AutomCode can't, and it needs the user's OK like any other
-      return { why: tools && runsScripts(mode) && !secret ? `You can't read what is in it, unless a script opens it. For a script, its path is ${withoutHome(file).replace(/^~/, () => '$HOME')}` : "You can't read what is in it. Say so if the question is about that." };
+    // a script needs the user's OK like any other, and can open what AutomCode can't
+    const scriptPath = tools && runsScripts(mode) && !secret ? withoutHome(file).replace(/^~/, () => '$HOME') : undefined;
+    if (kind.sort === 'picture' || kind.sort === 'other') {
+      return { why: scriptPath ? `You can't read what is in it, unless a script opens it. For a script, its path is ${scriptPath}` : "You can't read what is in it. Say so if the question is about that." };
     }
     if (secret) return { why: tools ? 'It may hold secrets: read it with read_file, and the user decides.' : 'It may hold secrets, so you only know that it is there.' };
-    const whole = toLf(kind.text);
+    const read = kind.sort === 'document' ? await this.documents.read(data, kind.format, signal) : undefined;
+    if (read && 'why' in read) return { why: `${read.why} You can't read what is in it. Say so if the question is about that.` };
+    const note = read && documentNote(describeFile(data, kind, read), read);
+    const whole = kind.sort === 'text' ? toLf(kind.text) : (read?.text ?? '');
     // without tools no brain is open, and then nobody can say which of its notes stay in the user's network
     const text = this.brains ? await this.brains.pass(file, whole) : this.inBrain(file) ? undefined : whole;
-    return text === undefined ? { why: "It stays in the user's network, so you only know that it is there." } : { text: maskSecrets(text).text };
+    return text === undefined ? { why: "It stays in the user's network, so you only know that it is there." } : { text: maskSecrets(text).text, note, scriptPath };
   }
 
   private inBrain(file: string): boolean {
@@ -2229,6 +2256,7 @@ export class ChatSession {
       addToFocus: (p) => this.addToFocus(chat, p),
       rememberDiff: (file, before, after) => chat.diffs.set(item.id, { file, before, after }),
       openPicture: (file, name) => this.openPicture(chat, file, name, signal),
+      documents: this.documents,
     };
   }
 
@@ -2776,7 +2804,7 @@ async function pinnedFile(file: string, rel: string, brains?: BrainGate): Promis
   const buf = await readFile(file).catch(() => undefined);
   if (!buf) return `${rel} (can't be read)`;
   const kind = kindOf(buf, file);
-  if (kind.sort !== 'text') return `${rel} (${kind.label}${kind.sort === 'picture' ? ': read_file opens it' : ''})`;
+  if (kind.sort !== 'text') return `${rel} (${kind.label}${kind.sort === 'other' ? '' : ': read_file opens it'})`;
   const whole = toLf(kind.text);
   const text = brains ? await brains.pass(file, whole) : whole;
   if (text === undefined) return "A pinned file stays in the user's network, so you can't read it.";

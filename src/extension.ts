@@ -52,6 +52,7 @@ export function activate(context: vscode.ExtensionContext): void {
     workspace: readWorkspace,
     home,
     defaultSkills: vscode.Uri.joinPath(context.extensionUri, 'examples', 'skills').fsPath,
+    documentThread: vscode.Uri.joinPath(context.extensionUri, 'dist', 'documents.js').fsPath,
     hooks: {
       ...editorHooks(),
       openRecord: (file, kind) => openRecord(file, kind),
