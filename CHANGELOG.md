@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.10.0
+The model knows where your skills are now, and AutomCode notes its own problems in a file that you can hand on to its developer.
+
 - **The model knows where your skills are.** Every chat is told which folders AutomCode reads skills from, how many in each can be used, and that `automcode.skills.folder` names the second one. Before, after you had moved your skills, the model searched the disk and said that only AutomCode's own folder counts. It still hears the name of a skill only once you call it. A folder on a network share that can't be reached holds up a message for a second at most, unless the chat uses a skill.
 - The model can write a path in your profile with `~`, such as `~/notes/a.md`. Outside the focus it asks first, as before.
 - **AutomCode notes its own problems in a file, for its developer.** When something breaks inside AutomCode, the file gets the place in its code, the kind of error, the versions and the time. Nothing from your chats and files goes in there, no model name and no address. **AutomCode: Report a Problem** opens the file, so that you can read all of it first. Then you can copy it into a new issue on GitHub, or send the file yourself. AutomCode never sends it ([how it works](GUIDE.md#report-a-problem)).

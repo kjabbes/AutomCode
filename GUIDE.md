@@ -22,7 +22,7 @@ AutomCode is a coding agent for VS Code that runs against an LLM server you cont
 - **Only to [build it yourself](#build-it-yourself):** Node.js 22 or later and git.
 
 ## 2. Install
-AutomCode is on the [VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=visualgate.automcode). The current version is 0.9.1.
+AutomCode is on the [VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=visualgate.automcode). The current version is 0.10.0.
 - **In VS Code:** open the Extensions view (**Ctrl+Shift+X**), search for **AutomCode** and click **Install**. The extension ID is `visualgate.automcode`.
 - **On the command line:** `code --install-extension visualgate.automcode`
 
@@ -383,7 +383,7 @@ The **AutomCode** output channel (**View › Output**, then AutomCode) logs each
 When something breaks inside AutomCode, it notes that in a file, the problem log. An entry looks like this:
 
 ```text
-2026-12-26 08:19 UTC · tool · replace_in_file · build · AutomCode 0.9.1 · VS Code 1.151.1 · win32 10.0.26100 x64
+2026-12-26 08:19 UTC · tool · replace_in_file · build · AutomCode 0.10.0 · VS Code 1.151.1 · win32 10.0.26100 x64
 TypeError: Cannot read properties of undefined
   at writeChange (extension.js:8347:45)
   at async applyChange (extension.js:8377:19)
