@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+A reply can suggest the next step now, and one key puts it into the text field.
+
+- **The next step stands in gray in the empty text field** when something clearly follows from a reply, such as the fix for a bug it found. **Tab**, or a click on the small button next to it, puts it into the field. You can change it there, and **Enter** sends it. A step that changes something starts with `/build`, so it goes to Build, with the same cards as any other message. AutomCode never sends it by itself ([how it works](GUIDE.md#the-next-step)).
+- It takes no further request, because the model writes the step at the end of its reply. When nothing clearly follows, there is none. After a plan, **Build this plan** stays the next step.
+- `automcode.suggestNextStep` switches it off.
+
 ## 0.10.0
 The model knows where your skills are now, and AutomCode notes its own problems in a file that you can hand on to its developer.
 

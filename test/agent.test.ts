@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { callSignature, ConvMessage, ModelReply, runTurn, ToolRun, TurnHost } from '../src/agent/loop';
-import { announcesWork, ANSWER_NUDGE, defaultModeText, looksLikePlan, APPLY_NUDGE, NUDGE, systemPrompt } from '../src/agent/prompts';
+import { announcesWork, ANSWER_NUDGE, defaultModeText, looksLikePlan, APPLY_NUDGE, nextRule, NUDGE, systemPrompt } from '../src/agent/prompts';
 import { CHANGING_TOOLS, specsFor, TOOL_SPECS, toolsFor } from '../src/agent/tools';
 import { parseTextToolCalls, textToolPrompt, TEXT_TOOL_MARKER, toTextConversation } from '../src/agent/toolText';
 import { normalizeToolName, parseLenient, validateCall } from '../src/agent/validate';
 import type { ToolCall } from '../src/providers/types';
-import { stripToolBlocks, visibleText } from '../src/shared/think';
+import { hideNext, splitNext, stripToolBlocks, visibleText } from '../src/shared/think';
 import type { Mode } from '../src/ui/protocol';
 
 // ---------- tools per mode ----------
@@ -219,6 +219,57 @@ test('announcements and plans are recognized', () => {
   assert.equal(looksLikePlan('**Steps**\n- a'), true);
   assert.equal(looksLikePlan('1. Do this\n2. Then that'), true);
   assert.equal(looksLikePlan('Just an answer.'), false);
+});
+
+// ---------- the next step ----------
+
+test('the rule for the next step ends the prompt, asks for the form that the chat takes off, and names /build only where Build can change something', () => {
+  const prompt = (mode: Mode, suggestNext?: { changes: boolean }): string => systemPrompt({ mode, format: 'native', tools: toolsFor(mode), focus: 'Focus: src/', memory: 'Use tabs.', suggestNext });
+  for (const [mode, changes] of [['ask', true], ['diag', true], ['build', true], ['ask', false], ['diag', false]] as const) {
+    const rule = nextRule(mode, changes);
+    assert.equal(prompt(mode, { changes }), `${prompt(mode)}\n\n${rule}`, mode);
+    assert.deepEqual([rule.includes('start it with /build'), rule.includes('never a change')], [changes && mode !== 'build', !changes], mode);
+    const [intro, form] = rule.split('\n');
+    assert.deepEqual(splitNext(`${intro}\n${form}`), { text: intro, next: '<the message the user would send to get it done>' }, mode);
+    assert.ok(rule.length < 720, `the rule stays short (${rule.length})`);
+  }
+});
+
+test('the next step is the last line of a reply, in whatever dress the model gives it', () => {
+  for (const line of ['Next: Run npm test', 'next: Run npm test  \n', '**Next:** Run npm test', '**Next**: Run npm test', '**Next: Run npm test**', '_Next:_ `Run npm test`', '- Next step: Run `npm test`', '> Next: "Run npm test"', 'Next: “Run npm test”']) {
+    assert.deepEqual(splitNext(`The test fails.\n\n${line}`), { text: 'The test fails.', next: 'Run npm test' }, line);
+  }
+  assert.deepEqual(splitNext('Next: Run npm test'), { text: '', next: 'Run npm test' });
+  for (const next of ['/build Fix the loop in src/sum.ts', '/diag Check why the disk is full', 'Say "hello" in src/greet.ts', 'README.md auf Deutsch übersetzen', 'テストを実行して']) {
+    assert.deepEqual(splitNext(`Done.\nNext: ${next}`), { text: 'Done.', next });
+  }
+});
+
+test('a line that says there is no next step goes, and nothing is offered', () => {
+  for (const rest of ['', ' none', ' None.', ' (none)', ' -', ' n/a', ' nothing', ' Nothing else is needed.', ' No further steps.', ' **none**']) {
+    assert.deepEqual(splitNext(`Done.\n\nNext:${rest}`), { text: 'Done.' }, rest);
+  }
+  assert.equal(splitNext('Done.\nNext: Note the port in README.md').next, 'Note the port in README.md');
+});
+
+test('what the user could not send as it stands stays in the reply', () => {
+  const lines = [
+    "Next: I'll fix the loop", 'Next: I’ll fix the loop', 'Next: Let me run the tests', 'Next: You can now run npm test', 'Next: Shall I fix it?', // the model speaks
+    'Next: /undo', 'Next: /build', 'Next: /remember Use tabs', 'Next: /git-review src', 'Next: /etc/hosts lesen', // only a mode, and with a task
+    'Next: Run npm test\u202e now', 'Next: Run\u200b npm test', // characters that nobody sees
+    `Next: ${'x'.repeat(161)}`,
+    'Next steps: Run npm test', 'Nextcloud: Run npm test', 'What comes next: Run npm test', 'Next: Run npm test\n\nThat is all.', // no such line, or not the last one
+  ];
+  for (const line of lines) assert.deepEqual(splitNext(`Done.\n\n${line}`), { text: `Done.\n\n${line}` }, line);
+  assert.deepEqual(splitNext(''), { text: '' });
+});
+
+test('while a reply streams, its last line is hidden from the word "Next" on, and any other line shows', () => {
+  for (const dress of ['', '**', '- ', '> ']) {
+    const line = `${dress}Next: /build Fix the loop in src/sum.ts`;
+    for (let i = dress.length + 4; i <= line.length; i++) assert.equal(hideNext(`Done.\n\n${line.slice(0, i)}`), 'Done.\n', line.slice(0, i));
+  }
+  for (const text of ['Done.', 'Next, the loop ends too early.', 'Nextcloud', 'The next', 'Next: a\nand b', 'What comes next: a']) assert.equal(hideNext(text), text);
 });
 
 // ---------- the loop ----------

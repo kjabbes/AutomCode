@@ -93,6 +93,8 @@ export interface AssistantItem {
   server?: string;
   /** written by a mode's own model rather than the default: the reply names it */
   routed?: boolean;
+  /** the next step it suggests, as the message the user would send */
+  next?: string;
 }
 
 export interface DiffLine {
@@ -209,6 +211,8 @@ export interface Pin {
 export interface Appearance {
   look: 'claude' | 'vscode';
   font: 'sans' | 'serif';
+  /** the text field may show the next step that a reply suggests; also for a chat from before the setting changed */
+  nextStep: boolean;
 }
 
 /** How full the model's context is, for the context line above the composer. */

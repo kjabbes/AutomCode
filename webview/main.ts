@@ -24,6 +24,8 @@ let busy = false;
 /** why tools are off or limited, per mode */
 let toolsNotes: Partial<Record<Mode, string>> = {};
 let records: RecordsInfo = { transcript: false, last: false };
+/** the setting: the text field may show the next step */
+let nextStep = true;
 
 const post = (message: ViewToHost): void => vscode.postMessage(message);
 /** Errors in this page's own code go into the problem log. */
@@ -118,6 +120,7 @@ function showWelcomeIfEmpty(): void {
 
 function applyChatState(): void {
   header.setChat({ empty: thread.isEmpty, busy, transcript: records.transcript });
+  composer.setNext(busy || !nextStep ? undefined : thread.next);
 }
 
 function applyRecords(next: RecordsInfo): void {
@@ -142,6 +145,8 @@ function applyToolsNotes(notes: Partial<Record<Mode, string>>): void {
 function applyAppearance(a: Appearance): void {
   document.body.dataset.look = a.look;
   document.body.dataset.font = a.font;
+  nextStep = a.nextStep;
+  applyChatState();
 }
 
 function applyBusy(next: boolean): void {

@@ -6,7 +6,7 @@ This research was done in December 2026, before any AutomCode code was written. 
 - **Linked statements.** A link after a statement means the page or source file was read during this research.
 - ***(unverified)*** means the statement comes from prior knowledge or from a search-result snippet only. Check it before code depends on it.
 - **File paths in other projects** are as found on their default branch in December 2026, and may move.
-- **Added later:** the drag-and-drop and Secondary Side Bar points in section 9 were checked after Phase 3b, while building those features.
+- **Added later:** the drag-and-drop and Secondary Side Bar points in section 9 were checked after Phase 3b, while building those features. Section 13 came after version 0.10.0, before the next step was built.
 - **Known gaps:**
   - Cline's current diff and edit code wasn't located after its restructuring into an SDK.
   - Kilo Code's source wasn't read.
@@ -261,3 +261,26 @@ The figures below come from third-party blogs. Treat them as rough and benchmark
 | Telemetry | On by default, opt-out | No telemetry code at all |
 | Code base | SDK monorepos, rewrites, one shutdown | One extension, flat modules, 3 runtime dependencies |
 | Tool calling | Native only (Roo) or XML only (older versions) | Native when the server reports tool support; an explicit text fallback otherwise |
+
+## 13. Suggesting the next step
+Read on 26 December 2026. Only sources from the four weeks before count, and pages without a date as they were on that day.
+
+- **ChatGPT and Codex** ("composer predictions"):
+  - Out of beta for ChatGPT Pro since 4 December 2026. ([release notes](https://help.openai.com/en/articles/6825453-chatgpt-release-notes))
+  - Tab puts the prediction into the message box and doesn't send it. Typing something else replaces it, and it doesn't come after every reply. It uses the conversation only. ([composer predictions](https://learn.chatgpt.com/docs/features/composer-predictions), no date)
+- **Claude Code** ("prompt suggestions"):
+  - Gray italic text in the empty prompt box, which Tab takes. In VS Code it is on by default, with a setting. ([VS Code settings](https://code.claude.com/docs/en/vs-code-settings), no date)
+  - Each suggestion is a further request, mostly read from the prompt cache. There is none in plan mode, after a failed reply, or when the cache is cold. ([interactive mode](https://code.claude.com/docs/en/interactive-mode), no date)
+  - Since 2.1.349 of 16 December 2026, they come less often after 8 turns in a row that background tasks started, to save usage. ([changelog](https://code.claude.com/docs/en/changelog))
+- **Codex in other clients:** a further request in the background after a turn, with the same model and its prompt cache ([ait](https://github.com/ait-app/ait/pull/995), 8 December 2026). There is none in plan mode, and taking it fills the draft without sending it ([Lody](https://github.com/LodyAI/Lody/pull/4333), 13 December 2026).
+- **VS Code:** the author of a custom agent can give it "handoffs", next steps with another agent and a prompt. The user picks one from the buttons below a reply, or from a card in the newer, experimental agent host. ([custom agents](https://code.visualstudio.com/docs/agent-customization/custom-agents), 15 December 2026)
+- **What users and smaller projects ask for:**
+  - Up to five suggestions instead of one, silent when an answer is complete, within the task, and never sent by themselves. ([T3 Code](https://github.com/pingdotgg/t3code/discussions/46461), 1 December 2026)
+  - No further model call, because it takes quota and time after every turn. ([Ledger Craft](https://github.com/jeevan-vj/ledger-craft-app/issues/222), 2 December 2026)
+  - A click that fills the field and never sends. ([Code-XR](https://github.com/Code-XR-Project/Code-XR/issues/586), 6 December 2026)
+
+**Takeaways for AutomCode:**
+- Gray text in the empty field, Tab to take it, Enter to send it, as in both tools.
+- None after a plan, after a failed reply, or when the answer is complete.
+- No further request: the model writes the step at the end of its reply. Section 22 of [ARCHITECTURE.md](ARCHITECTURE.md) has both ways measured.
+- One step at a time. A list would have to be read and compared after each reply.

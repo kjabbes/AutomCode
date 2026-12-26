@@ -253,6 +253,7 @@ export function renderTranscript(record: SessionRecord, items: readonly ThreadIt
         lines.push(assistantHeading(it, at), '');
         const text = visibleText(it.text).text.trim();
         if (text) lines.push(closeFences(text), '');
+        if (it.next) lines.push(`_Suggested next step:_ \`${it.next}\``, '');
         if (it.status === 'stopped') lines.push('_Stopped._', '');
         if (it.status === 'error') lines.push(`_The reply failed: ${firstLine(it.error ?? 'unknown error')}_`, '');
         if (it.note) lines.push(`_${it.note}_`, '');

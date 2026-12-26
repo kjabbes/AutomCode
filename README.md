@@ -8,13 +8,15 @@ It works with any chat model. A model without native tool calls gets the tools i
 
 **Status:** the current version is 0.10.0, published on the [VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=visualgate.automcode).
 - **All features below are built** and covered by more than 800 tests against a test server.
-- **Three real models have been tried** so far, all over the OpenAI-compatible API, among them `google/gemma-4-e4b` in LM Studio. Second brains have been tried with one of the three. Ollama's and Anthropic's own APIs have only been tried with the test server.
+- **Coming with the next version:** replies that [suggest the next step](GUIDE.md#the-next-step).
+- **Three real models have been tried** so far, all over the OpenAI-compatible API, among them `google/gemma-4-e4b` in LM Studio. Second brains and the next step have been tried with one of the three. Ollama's and Anthropic's own APIs have only been tried with the test server.
 
 **On this page:** [What it does](#what-it-does) · [Get started](#get-started) · [Modes and commands](#modes-and-commands) · [Skills](#skills) · [Second brains](#second-brains) · [Settings](#settings) · [Files](#files) · [Privacy](#privacy) · [Report a problem](#report-a-problem) · [Development](#development) · [Documents](#documents)
 
 ## What it does
 - **Changes code.** It reads, searches, edits, creates and deletes files, and runs commands. Each edit shows a diff with **Apply**, **Open diff** and **Reject**. Each applied change can be undone, but not what a command did.
 - **Plans first, if you like.** A plan ends with a **Build this plan** card.
+- **Suggests the next step.** When something clearly follows from a reply, such as the fix for a bug it found, the empty text field [shows it in gray](GUIDE.md#the-next-step). **Tab** takes it and **Enter** sends it. Nothing is sent by itself.
 - **Finds faults on this PC, and on others.** Diag first checks which system it is on. Then it writes short scripts with the commands of that system, such as for services, event logs or disks, runs them after your OK, and answers from their output. It can do the same on [another computer](GUIDE.md#diag-find-problems) with Windows, Linux or macOS, over SSH or PowerShell remoting and with your own login.
 - **Stays in the focus.** That is every open folder until you pin one: drag it onto the Focus view under the chat, or use **Add to Chat** in the Explorer. Anything outside needs your OK, except reading the pages of your second brains. A pinned file gives the model its text.
 - **Uses your models.** Ollama, LM Studio, llama.cpp, vLLM and other servers with an OpenAI-compatible or Anthropic-compatible API. Each mode can have a model of its own.
@@ -385,7 +387,7 @@ After three messages, `/compact` summarises the first one (the test server sends
 
 ### Test it
 - `npm test` runs the unit and integration tests, the network-call scan and the colour contrast check.
-- `npm run smoke -- --url http://127.0.0.1:1234 --model <name>` tries AutomCode with a model on your own server: twelve tasks and a note for `/remember`, three times each, in a temporary project. It takes some minutes and prints how often each one worked. For a server that needs a key, put `AUTOMCODE_URL`, `AUTOMCODE_KEY` and `AUTOMCODE_MODEL` into an `.env` file outside the project and run `node --env-file=<file> scripts/smoke-llm.mjs`. The questions about this PC send that server what the checks print.
+- `npm run smoke -- --url http://127.0.0.1:1234 --model <name>` tries AutomCode with a model on your own server: fourteen tasks and a note for `/remember`, three times each, in a temporary project. It takes some minutes and prints how often each one worked. For a server that needs a key, put `AUTOMCODE_URL`, `AUTOMCODE_KEY` and `AUTOMCODE_MODEL` into an `.env` file outside the project and run `node --env-file=<file> scripts/smoke-llm.mjs`. The questions about this PC send that server what the checks print.
 
 ### Add a default skill
 Put its folder into `examples/skills`. Nothing else has to change: the tests check it, and AutomCode copies it into the user's skills folder.

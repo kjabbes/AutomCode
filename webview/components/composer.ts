@@ -42,6 +42,8 @@ export class Composer {
   private readonly chips: HTMLElement;
   private readonly note: HTMLElement;
   private readonly input: HTMLTextAreaElement;
+  /** "Tab" next to the suggested next step: what the key does, and a button for the mouse */
+  private readonly nextKey: HTMLButtonElement;
   private readonly send: HTMLButtonElement;
   private readonly modeButtons = new Map<Mode, HTMLButtonElement>();
   private readonly autoButton: HTMLButtonElement;
@@ -54,6 +56,8 @@ export class Composer {
   /** "/" was typed and the menu not closed since: a list of skills that arrives now belongs into it */
   private slashTyping = false;
   private mode: Mode = 'ask';
+  /** the next step that the latest reply suggests */
+  private next?: string;
   private auto = false;
   private busy = false;
   private ready = false;
@@ -63,6 +67,7 @@ export class Composer {
     this.input.addEventListener('input', () => this.onInput());
     this.input.addEventListener('keydown', (ev) => this.onKey(ev));
     this.input.addEventListener('blur', () => this.closeSlash());
+    this.nextKey = h('button', { class: 'next-key', type: 'button', title: 'Use the suggested next step (Tab)', 'aria-label': 'Use the suggested next step', onclick: () => this.takeNext() }, 'Tab');
     this.menu = h('div', { class: 'slash-menu hidden', id: 'slash-menu', role: 'listbox', 'aria-label': 'Modes, commands and skills' });
 
     const modes = h('div', { class: 'modes', role: 'group', 'aria-label': 'Mode' });
@@ -82,7 +87,7 @@ export class Composer {
       { class: 'composer' },
       this.menu,
       this.chips,
-      this.input,
+      h('div', { class: 'composer-field' }, this.input, this.nextKey),
       h('div', { class: 'composer-foot' }, h('div', { class: 'foot-left' }, modes), h('div', { class: 'foot-right' }, this.autoButton, this.send)),
     );
     this.card.addEventListener('click', (ev) => {
@@ -103,23 +108,28 @@ export class Composer {
   setDraft(text: string): void {
     this.input.value = text;
     this.closeSlash();
-    this.autosize();
+    this.showNext();
     this.refreshSend();
+  }
+
+  /** Puts text into the field as if it had been typed, with the cursor behind it. */
+  private fill(text: string): void {
+    this.setDraft(text);
+    this.actions.onDraft(text);
+    this.input.setSelectionRange(text.length, text.length);
   }
 
   /** Sets the mode and puts text into the field, e.g. from a quick action. */
   prefill(mode: Mode, text: string): void {
     this.setMode(mode, true);
-    this.setDraft(text);
-    this.actions.onDraft(text);
     this.input.focus();
-    this.input.setSelectionRange(text.length, text.length);
+    this.fill(text);
   }
 
   setMode(mode: Mode, notify: boolean): void {
     this.mode = mode;
     for (const [id, btn] of this.modeButtons) btn.setAttribute('aria-pressed', String(id === mode));
-    this.input.placeholder = PLACEHOLDER[mode];
+    this.showNext();
     if (notify) this.actions.onMode(mode);
   }
 
@@ -170,10 +180,36 @@ export class Composer {
   }
 
   private onInput(): void {
-    this.autosize();
+    this.showNext();
     this.refreshSend();
     this.updateSlash();
     this.actions.onDraft(this.input.value);
+  }
+
+  // ---------- the next step ----------
+
+  /** The next step that the latest reply suggests; undefined for none. */
+  setNext(next: string | undefined): void {
+    if (next === this.next) return;
+    this.next = next;
+    this.showNext();
+  }
+
+  /** It stands in the empty field, in place of the mode's hint. */
+  private showNext(): void {
+    const offered = this.next !== undefined && this.input.value === '';
+    this.input.placeholder = this.next ?? PLACEHOLDER[this.mode];
+    this.card.classList.toggle('offers-next', offered);
+    setHidden(this.nextKey, !offered);
+    this.autosize();
+  }
+
+  /** Puts it into the field, for the user to change or send. False when none is offered. */
+  private takeNext(): boolean {
+    if (this.next === undefined || this.input.value !== '') return false;
+    this.input.focus();
+    this.fill(this.next);
+    return true;
   }
 
   // ---------- slash menu ----------
@@ -259,9 +295,7 @@ export class Composer {
   private pickSlash(i: number, run = true): void {
     const row = this.menuItems[i]?.row;
     if (!row) return;
-    this.setDraft(row.text);
-    this.input.setSelectionRange(row.text.length, row.text.length);
-    this.actions.onDraft(row.text);
+    this.fill(row.text);
     if (row.act === 'run' && run && !this.busy) this.submit();
   }
 
@@ -292,9 +326,10 @@ export class Composer {
     return true;
   }
 
-  /** Enter sends. Esc stops a reply through main.ts, which listens on the whole view. */
+  /** Enter sends, and Tab takes the next step into the empty field. Esc stops a reply through main.ts, which listens on the whole view. */
   private onKey(ev: KeyboardEvent): void {
     if (this.onSlashKey(ev)) return;
+    if (ev.key === 'Tab' && !ev.shiftKey && !ev.ctrlKey && !ev.altKey && !ev.metaKey && this.takeNext()) ev.preventDefault();
     if (ev.key === 'Enter' && !ev.shiftKey && !ev.isComposing) {
       ev.preventDefault();
       if (!this.busy) this.submit();
@@ -310,6 +345,8 @@ export class Composer {
     const text = this.input.value.trim();
     if (!text || (!this.ready && !isCommand(text))) return;
     this.actions.onSend(text);
+    // the step belongs to the reply before this message; a command such as /build leaves it in place
+    if (!isCommand(text)) this.next = undefined;
     this.setDraft('');
     this.actions.onDraft('');
   }

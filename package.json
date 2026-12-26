@@ -672,6 +672,11 @@
           "maximum": 200,
           "description": "Model calls per request before AutomCode pauses and asks whether to go on."
         },
+        "automcode.suggestNextStep": {
+          "type": "boolean",
+          "default": true,
+          "markdownDescription": "When a next step clearly follows from a reply, show it in gray in the empty text field: `Tab` takes it, and `Enter` sends it. The model writes it at the end of its reply, so it takes no further request. Nothing is ever sent by itself."
+        },
         "automcode.skills.folder": {
           "type": "string",
           "default": "",

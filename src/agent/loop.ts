@@ -18,7 +18,7 @@ export type ConvMessage = ChatMessage & {
 
 export interface ModelReply {
   status: 'done' | 'stopped' | 'error';
-  /** the reply without thinking and tool blocks */
+  /** the reply without thinking, tool blocks and the next step it suggests */
   text: string;
   calls: ToolCall[];
 }

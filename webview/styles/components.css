@@ -649,9 +649,16 @@
   border-color: color-mix(in srgb, var(--accent) 60%, transparent);
 }
 
+.composer-field {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+}
+
 .composer textarea {
   display: block;
-  width: 100%;
+  flex: 1;
+  min-width: 0;
   min-height: 22px;
   margin: 0;
   padding: 4px 0 var(--space-2);
@@ -670,6 +677,29 @@
 
 .composer textarea::placeholder {
   color: var(--text-faint);
+}
+
+/* the next step that a reply suggests: text to read, unlike the mode's hint */
+.composer.offers-next textarea::placeholder {
+  font-style: italic;
+  color: var(--text-muted);
+}
+
+.next-key {
+  flex: none;
+  margin-top: 4px;
+  padding: 0 6px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  font-size: var(--text-small);
+  line-height: 18px;
+  color: var(--text-muted);
+  transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
+}
+
+.next-key:hover {
+  background: var(--surface-hover);
+  color: var(--text);
 }
 
 .composer-foot {

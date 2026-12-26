@@ -198,6 +198,16 @@ test('a changed server is searched for again; a changed model only chooses anew'
   assert.ok(mock.stats.requests - before - asked > asked, 'the search asks the server, the choice hardly does');
 });
 
+test('the look, and whether the next step may show, reach an open chat page at once', async () => {
+  const { posted, last } = await start(await folder({}));
+  const { update } = workspace.getConfiguration('automcode');
+  assert.deepEqual(posted[0].type === 'snapshot' && posted[0].appearance, { look: 'claude', font: 'sans', nextStep: true });
+  await update('suggestNextStep', false, 1);
+  assert.deepEqual(last('appearance')?.appearance, { look: 'claude', font: 'sans', nextStep: false });
+  await update('appearance.theme', 'vscode', 1);
+  assert.deepEqual(last('appearance')?.appearance, { look: 'vscode', font: 'sans', nextStep: false });
+});
+
 test('a model given to Diag and a hidden model reach the header at once', async () => {
   const { last, run } = await start(await folder({}));
   const pick = (...labels: string[]): void => {

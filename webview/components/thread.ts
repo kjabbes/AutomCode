@@ -1,5 +1,5 @@
 import { type Approval, type AssistantItem, type CardItem, type DiffLine, FLAG_LABEL, type NoteFlag, type NoticeItem, type RowTool, type ThreadItem, type ToolItem } from '../../src/ui/protocol';
-import { visibleText } from '../../src/shared/think';
+import { hideNext, visibleText } from '../../src/shared/think';
 import { h, setHidden } from '../dom';
 import { icon, IconName } from '../icons';
 import { renderMarkdown } from '../markdown';
@@ -89,6 +89,12 @@ export class Thread {
     return this.nodes.size === 0;
   }
 
+  /** The next step that the latest reply suggests; none once something came after that reply. */
+  get next(): string | undefined {
+    const last = [...this.nodes.values()].at(-1)?.item;
+    return last?.kind === 'assistant' ? last.next : undefined;
+  }
+
   set(items: ThreadItem[]): void {
     this.clear();
     for (const item of items) this.add(item);
@@ -149,7 +155,7 @@ export class Thread {
 
   private announce(before: ThreadItem, after: ThreadItem): void {
     if (after.kind === 'assistant' && before.kind === 'assistant' && before.status === 'streaming') {
-      if (after.status === 'done') this.announcer.textContent = 'Reply finished.';
+      if (after.status === 'done') this.announcer.textContent = after.next ? `Reply finished. Suggested next step: ${after.next}. In the empty message field, Tab takes it.` : 'Reply finished.';
       else if (after.status === 'error') this.announcer.textContent = `Error: ${after.error ?? ''}`;
     } else if (after.kind === 'tool' && after.state === 'waiting' && after.approval && (before.kind !== 'tool' || before.state !== 'waiting')) {
       this.announcer.textContent = `AutomCode is waiting for you: ${after.title}.`;
@@ -264,7 +270,9 @@ export class Thread {
   }
 
   private renderAssistant(node: Node, m: AssistantItem): void {
-    const { text, thinking } = visibleText(m.text);
+    const { text: visible, thinking } = visibleText(m.text);
+    // the host takes the next step off once the reply is finished
+    const text = m.status === 'streaming' ? hideNext(visible) : visible;
     const body = node.body as HTMLElement;
     body.innerHTML = text.trim() ? renderMarkdown(text) : '';
     const foot = node.foot as HTMLElement;

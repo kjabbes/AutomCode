@@ -117,8 +117,17 @@ What a mode may do is fixed in AutomCode, and no text can change it. What the mo
 ### Composer
 The footer has the modes on the left, and **Ⓐ** (Auto) and **Send** on the right.
 - **Enter** sends, **Shift+Enter** starts a new line, **Esc** stops a reply.
+- **Tab** in the empty field takes the gray [next step](#the-next-step), if there is one.
 - **/** in the empty field opens a menu with the [modes](#modes) (`/ask`, `/plan`, `/build`, `/diag`), the commands (`/brains`, `/compact`, `/handoff`, `/new`, `/remember`, `/skills`, `/undo`) and the [skills](#skills). Typing on filters it. The arrow keys and Enter choose, Tab completes and Esc closes it.
 - **Stop** keeps what arrived so far. **Retry** on a failed reply sends the request again.
+
+### The next step
+When something clearly follows from a reply, the empty text field shows it in gray. After Ask has found a bug, for example, it can be `/build Fix the loop start in src/sum.ts`.
+- **Tab** puts it into the field, and so does a click on the small **Tab** button next to it. Change it if you like, and send it with **Enter**. AutomCode never sends it by itself.
+- **If you don't want it,** type something else. It is gone with your next message.
+- **A step that starts with `/build`** goes to Build, because the other modes change nothing. You get the same cards as for any other message.
+- **Often there is none:** after a plain fact, after a question to you, or when the work is done. After a plan, the **Build this plan** card is the next step.
+- **It takes no further request,** because the model writes it at the end of its reply. How good it is depends on the model. To switch it off, set `automcode.suggestNextStep` to `false`.
 
 ### New chat and chat history
 **+** in the header starts a new chat. The **clock** next to it lists the earlier chats of the project, the latest first, also after a restart of VS Code. Type to filter the list, and click a chat to go on with it: the conversation, the mode, the pins and **Undo** are back, the model knows what was said, and the transcript goes on. **AutomCode: Chat History** shows the same list.
@@ -419,6 +428,7 @@ All settings start with `automcode.`. The most used:
 | `auto.deniedCommands` | `git push`, `npm install`, … | Commands that always ask. |
 | `exec.shell` | `powershell` | The shell for commands on Windows. |
 | `agent.maxIterations` | `25` | Model calls per request before AutomCode asks whether to go on. |
+| `suggestNextStep` | `true` | Shows the [next step](#the-next-step) that follows from a reply in gray in the empty text field. |
 | `transcripts.folder` | (empty) | Another folder for transcripts and handoff documents. |
 | `cache.keep` | `2W` | How long AutomCode keeps its problem log, Diag's scripts and the copies for Undo: a number and `D`, `W` or `M` for days, weeks or months. |
 | `skills.folder` | (empty) | A second folder with skills, one folder per skill. An absolute path, or one that starts with `~`. |

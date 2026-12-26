@@ -300,6 +300,17 @@ test('the composer footer holds the modes on the left, Auto and Send on the righ
   assert.ok(!cssRules(COMPONENTS_CSS).some((r) => /skills-toggle|foot-left \.icon-btn/.test(r.selector)));
 });
 
+test('a suggested next step is only put into the field: nothing but Enter and the Send button sends', () => {
+  const composer = readFileSync('webview/components/composer.ts', 'utf8');
+  assert.equal(composer.match(/actions\.onSend\(/g)?.length, 1, 'in submit()');
+  const part = composer.slice(composer.indexOf('// ---------- the next step'), composer.indexOf('// ---------- slash menu'));
+  assert.match(part, /private takeNext\(\)/);
+  assert.doesNotMatch(part, /submit\(|onSend/);
+  // only the plain key, and only while something is offered: Tab and Shift+Tab still leave the field
+  assert.match(composer, /ev\.key === 'Tab' && !ev\.shiftKey && [^\n]* && this\.takeNext\(\)\) ev\.preventDefault\(\);/);
+  assert.match(readFileSync('webview/main.ts', 'utf8'), /composer\.setNext\(busy \|\| !nextStep \? undefined : thread\.next\);/);
+});
+
 test('the slash menu is a listbox with groups, scrolls when it is long, and keeps the selected row in view', () => {
   const composer = readFileSync('webview/components/composer.ts', 'utf8');
   assert.match(composer, /id: 'slash-menu', role: 'listbox'/);

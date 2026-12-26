@@ -48,7 +48,7 @@ test('a chat comes back as it was saved, and its record writes the same transcri
     items: [
       { kind: 'user', id: 'u1', text: 'Fix it', mode: 'build' },
       { kind: 'tool', id: 't1', tool: 'replace_in_file', title: 'Edit src/a.ts', state: 'done', meta: '+1 −1', undo: 'available', path: path.resolve('src/a.ts') },
-      { kind: 'assistant', id: 'a1', text: 'Done.\n\n```ts\nconst a = "x";\n```', status: 'done', mode: 'build', model: 'my-model', server: 'local' },
+      { kind: 'assistant', id: 'a1', text: 'Done.\n\n```ts\nconst a = "x";\n```', status: 'done', mode: 'build', model: 'my-model', server: 'local', next: 'Run npm test' },
       { kind: 'notice', id: 'n1', text: 'Compacted the context.', details: 'All of it', label: 'Show the summary' },
     ],
     conversation: [

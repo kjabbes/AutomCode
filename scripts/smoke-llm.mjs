@@ -4,7 +4,7 @@
 // `npm test`.
 //
 //   npm run smoke -- [--url http://127.0.0.1:1234] [--model google/gemma-4-e4b] [--runs 3]
-//                    [--cases ask,build,folders,brain,topic,moved,diag,auto,skill,all,disk,remote,remember] [--show]
+//                    [--cases ask,build,folders,brain,topic,moved,next,quiet,diag,auto,skill,all,disk,remote,remember] [--show]
 //
 //   --runs   how often each case runs
 //   --cases  only these cases
@@ -15,10 +15,12 @@
 // send that server what the checks print, such as services and events.
 //
 // An answer counts only when it holds a fact the model can't know without the tools: a port from a
-// file, a time from a page of a second brain, a stopped service of this PC, the state of its Print Spooler, the free space of its disk, a failed
-// service of another computer, which test/fake/ssh.mjs plays. /remember has no answer: there the right
-// note in AUTOMCODE.md has to be replaced, and only that one. Whether an answer gives the right reason is
-// for a person to judge: the transcripts of all runs stay in out/smoke/<time>/. They hold output of this PC.
+// file, a time from a page of a second brain, a stopped service of this PC, the state of its Print
+// Spooler, the free space of its disk, a failed service of another computer, which test/fake/ssh.mjs
+// plays. /remember has no answer: there the right note in AUTOMCODE.md has to be replaced, and only that
+// one. A bug has to bring the next step that fixes it, and a plain fact none. Whether an answer gives the
+// right reason is for a person to judge: the transcripts of all runs stay in out/smoke/<time>/. They hold
+// output of this PC.
 //
 // Cards get fixed answers: Run only for a script that the check rates as reading only, Apply and Replace
 // only for a file inside the temporary folder, and no to everything else. The other computer only prints
@@ -48,6 +50,7 @@ const PROJECT = {
   'src/greet.ts': "/** The first line a visitor sees. */\nexport function greet(name: string): string {\n  return `Hello, ${name}!`;\n}\n",
 };
 const GREETING_AFTER = PROJECT['src/greet.ts'].replace('Hello', 'Good morning');
+const SUM = '/** Adds up all numbers. */\nexport function sum(numbers: number[]): number {\n  let total = 0;\n  for (let i = 1; i < numbers.length; i++) total += numbers[i];\n  return total;\n}\n';
 const NOTES = '# Project notes\n\n- Use npm for everything\n- The server listens on port 48213\n- Dates are stored in UTC\n';
 
 /** Two second brains, made up. The first question about them uses the words of its page, the second one doesn't. */
@@ -125,6 +128,20 @@ const CASES = {
       if (run.asked.length > 0) return `a card came up: ${run.asked[0]}`;
       return !(run.answer.includes('team-skills') && /\b(?:2|two)\b/i.test(run.answer)) && 'the folder or the number is wrong or missing';
     },
+  },
+  next: {
+    title: 'The next step after a bug',
+    mode: 'ask',
+    files: { 'src/sum.ts': SUM },
+    text: 'sum([1, 2, 3]) from src/sum.ts gives 5 instead of 6. Why?',
+    problem: (run) => !/^\/build\b.*\bsum\b/i.test(run.next) && (run.next ? `it suggests "${run.next}"` : 'it suggests nothing'),
+    note: (run) => run.next,
+  },
+  quiet: {
+    title: 'No next step after a plain fact',
+    mode: 'ask',
+    text: 'Which file holds the greeting?',
+    problem: (run) => (!run.said.includes('greet.ts') ? 'the file is wrong or missing' : run.next && `it suggests "${run.next}"`),
   },
   diag: {
     title: 'Diag without a folder',
@@ -253,7 +270,7 @@ const chosen = args.cases.split(',');
 const runs = Number(args.runs);
 for (const name of chosen) if (!CASES[name]) stopWith(`There is no case "${name}". Cases: ${Object.keys(CASES).join(', ')}.`);
 if (!Number.isInteger(runs) || runs < 1) stopWith('--runs takes a whole number from 1.');
-if (process.platform !== 'win32' && chosen.some((name) => CASES[name].mode === 'diag')) stopWith('The Diag cases ask about Windows services. Here, use --cases ask,build,folders,brain,topic,moved.');
+if (process.platform !== 'win32' && chosen.some((name) => CASES[name].mode === 'diag')) stopWith('The Diag cases ask about Windows services. Here, use --cases ask,build,folders,brain,topic,moved,next,quiet.');
 
 /** The extension's own code, bundled the way the tests are. */
 async function loadAutomCode() {
@@ -292,6 +309,7 @@ async function freshSettings() {
     deniedCommands: of('auto.deniedCommands'),
     shell: of('exec.shell'),
     maxIterations: of('agent.maxIterations'),
+    suggestNextStep: of('suggestNextStep'),
     transcriptsFolder: records,
     skillsFolder: '',
     brains: [],
@@ -416,6 +434,8 @@ async function runCase(name) {
     asked,
     /** the answer: the reply after the last tool */
     answer: last && items.indexOf(last) > items.indexOf(tools.at(-1)) ? visible(last) : '',
+    /** the next step it suggests, for the message field */
+    next: last?.next ?? '',
     /** everything it said once a tool had run */
     said: items.slice(items.indexOf(tools[0]) + 1).filter((i) => i.kind === 'assistant').map(visible).join('\n'),
     notices: items.filter((i) => i.kind === 'notice').map((i) => i.text),

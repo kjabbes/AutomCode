@@ -295,7 +295,7 @@ export function activate(context: vscode.ExtensionContext): void {
       } else if (['automcode.model', 'automcode.models', 'automcode.hiddenModels'].some((k) => e.affectsConfiguration(k))) {
         void session.reroute();
       }
-      if (e.affectsConfiguration('automcode.appearance')) view.postAppearance();
+      if (['automcode.appearance', 'automcode.suggestNextStep'].some((k) => e.affectsConfiguration(k))) view.postAppearance();
       if (e.affectsConfiguration('automcode.transcripts')) void session.refreshRecords();
       if (e.affectsConfiguration('automcode.brains')) session.refreshToolsNotes(); // with a brain, Ask and Plan have tools without a folder
     }),

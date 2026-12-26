@@ -35,6 +35,7 @@
 //   system <name>    check_system: another computer; a script for it has "computer": "<name>" in its JSON
 //   block <script>   shows the script in a code block instead of calling the tool, as weak models do
 //   skill <name> [path]   read_skill: the text of a skill, or one of its files
+//   next <message>   the answer ends with the line "Next: <message>", the next step for the message field
 // api <link>                 read_link (the overview)     apiop <link> <operation>   read_link with operation
 // apischema <link> <name>    read_link with schema
 // The model mock-notools:1b has no tool support: the server refuses requests that carry tools.
@@ -232,7 +233,7 @@ function tokens(text) {
 
 // ---------- the scripted agent ----------
 
-const VERBS = ['read', 'edit', 'create', 'delete', 'run', 'runin', 'list', 'search', 'regex', 'searchfile', 'ask', 'outside', 'secret', 'badjson', 'cut', 'loop', 'announce', 'sneaky', 'api', 'apiop', 'apischema', 'page', 'pagepart', 'pagesection', 'pagefind', 'script', 'system', 'block', 'skill'];
+const VERBS = ['read', 'edit', 'create', 'delete', 'run', 'runin', 'list', 'search', 'regex', 'searchfile', 'ask', 'outside', 'secret', 'badjson', 'cut', 'loop', 'announce', 'sneaky', 'api', 'apiop', 'apischema', 'page', 'pagepart', 'pagesection', 'pagefind', 'script', 'system', 'block', 'skill', 'next'];
 const DIRECTIVE = new RegExp(`^(${VERBS.join('|')})\\b[ \\t]*(.*)$`, 'i');
 const NUDGE = 'Go ahead: use the tools to do it now.';
 const TEXT_TOOL_MARKER = '```tool';
@@ -446,7 +447,8 @@ function agentStep(view, mode, available) {
     }
     return step;
   }
-  return { text: `Done.\n\n${results.map((r) => `- ${firstLine(r)}`).join('\n')}` };
+  const next = actions.find((a) => a.verb === 'next');
+  return { text: `Done.\n\n${results.map((r) => `- ${firstLine(r)}`).join('\n')}${next ? `\n\nNext: ${next.arg}` : ''}` };
 }
 
 /** Tools the request offers: native definitions, or the list in a text-format system prompt. */

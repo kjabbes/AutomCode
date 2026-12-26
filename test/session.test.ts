@@ -122,6 +122,7 @@ function defaults(): SessionSettings {
     deniedCommands: DEFAULT_DENIED_COMMANDS,
     shell: 'powershell',
     maxIterations: 25,
+    suggestNextStep: true,
     transcriptsFolder: '',
     skillsFolder: '',
     brains: [],
@@ -1418,6 +1419,82 @@ test('old tool output shrinks to one line in the history', async () => {
   for (const q of ['one', 'two', 'three']) await session.send(q, 'ask');
   const tool = session.history().find((m) => m.role === 'tool');
   assert.equal(tool?.content, '[Read package.json · 1 line · output removed to save space]');
+});
+
+// ---------- the next step for the message field ----------
+
+const NEXT = '/build Fix the sum in src/sum.ts';
+/** What the system prompt says about the next step, whatever the API style. */
+const asksForNext = (): boolean => /\nNext: </.test(JSON.stringify(lastBody()).replaceAll('\\n', '\n'));
+
+for (const model of ['mock-coder:7b', 'mock-notools:1b']) {
+  test(`${model}: the next step leaves the reply, stays in the conversation and the records, and works when it is sent`, async () => {
+    const root = await project({ 'src/sum.ts': 'export const sum = 1;\n' });
+    const { session, modes, events } = await makeSession({ root, settings: { model } });
+    await session.send(`read src/sum.ts\nnext ${NEXT}`, 'ask');
+    assert.ok(asksForNext());
+    assert.equal(lastReply(session), 'Done.\n\n- src/sum.ts (lines 1-1 of 1)');
+    assert.deepEqual(replies(session).map((r) => r.next), [NEXT]);
+    const shown = events.flatMap((e) => (e.type === 'itemUpdate' && e.item.kind === 'assistant' ? [[e.item.status, e.item.text, e.item.next]] : []));
+    assert.deepEqual(shown.at(-1), ['done', lastReply(session), NEXT], 'the view gets both together');
+    assert.equal(session.history().at(-1)?.content, `${lastReply(session)}\n\nNext: ${NEXT}`, 'so the model knows what "yes" means');
+    assert.match(await transcriptText(session), /\n- src\/sum\.ts \(lines 1-1 of 1\)\n\n_Suggested next step:_ `\/build Fix the sum in src\/sum\.ts`\n/);
+
+    session.newChat();
+    await openLatest(session);
+    assert.deepEqual(replies(session).map((r) => r.next), [NEXT], 'an earlier chat still offers it');
+    await session.send(NEXT, 'ask');
+    const user = session.items.filter((i) => i.kind === 'user').at(-1);
+    assert.deepEqual([user?.kind === 'user' && [user.mode, user.text], modes.at(-1)], [['build', 'Fix the sum in src/sum.ts'], 'build']);
+  });
+}
+
+test('the model is not asked for the next step in Plan and without tools; with the setting off, a line stays in the reply', async () => {
+  const { session, settings } = await makeSession({ root: await project({ 'a.txt': 'one\n' }) });
+  const ask = async (mode: Mode): Promise<unknown[]> => {
+    await session.send('list\nnext Run npm test', mode);
+    return [asksForNext(), replies(session).at(-1)?.next, lastReply(session).endsWith('Next: Run npm test')];
+  };
+  assert.deepEqual(await ask('diag'), [true, 'Run npm test', false]);
+  assert.deepEqual(await ask('build'), [true, 'Run npm test', false]);
+  // it can copy the line of an earlier reply
+  assert.deepEqual(await ask('plan'), [false, 'Run npm test', false]);
+  settings.suggestNextStep = false;
+  assert.deepEqual(await ask('ask'), [false, undefined, true]);
+
+  // without a folder, Ask has no tools; Diag has some, but Build has none, so nothing could carry out a change
+  const none = await makeSession();
+  await none.session.send('hello', 'ask');
+  assert.equal(asksForNext(), false);
+  await none.session.send('hello', 'diag');
+  assert.deepEqual([asksForNext(), /start it with \/build/.test(bodyText(lastBody())), /never a change/.test(bodyText(lastBody()))], [true, false, true]);
+});
+
+test('a line next to a tool call or cut off at the limit offers nothing, and a reply of only that line counts as empty', async (t) => {
+  const answers: { content: string; call?: string; end?: string }[] = [];
+  const server = createHttpServer((req, res) => {
+    if (req.url === '/v1/models') return void res.end(JSON.stringify({ data: [{ id: 'my-model' }] }));
+    if (req.method !== 'POST') return void res.writeHead(404).end(); // only the chat gets the answers
+    const { content, call, end } = answers.shift() ?? { content: 'Nothing left to say.' };
+    const tool_calls = call ? [{ index: 0, id: 'call_1', type: 'function', function: { name: call, arguments: '{}' } }] : undefined;
+    res.writeHead(200, { 'content-type': 'text/event-stream' });
+    res.end(`data: ${JSON.stringify({ choices: [{ index: 0, delta: { content, tool_calls }, finish_reason: end ?? (call ? 'tool_calls' : 'stop') }] })}\n\ndata: [DONE]\n\n`);
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => server.close());
+  const { port } = server.address() as { port: number };
+  const { session } = await makeSession({ root: await project(), settings: { serverUrl: `http://127.0.0.1:${port}/v1`, apiStyle: 'openai' } });
+  const ask = async (...said: typeof answers): Promise<unknown[]> => {
+    answers.push(...said);
+    const before = replies(session).length;
+    await session.send('hello', 'ask');
+    return replies(session).slice(before).map((r) => [r.text, r.next]);
+  };
+  assert.deepEqual(await ask({ content: 'I look around.\nNext: Run npm test', call: 'list_files' }, { content: 'It is empty.' }), [['I look around.', undefined], ['It is empty.', undefined]]);
+  assert.deepEqual(await ask({ content: 'Next: Run npm test', call: 'list_files' }, { content: 'It is empty.' }), [['It is empty.', undefined]], 'no empty bubble above the tool row');
+  assert.equal(session.items.filter((i) => i.kind === 'tool').length, 2, 'both calls ran');
+  assert.deepEqual(await ask({ content: 'A long answer.\nNext: Run npm te', end: 'length' }), [['A long answer.\nNext: Run npm te', undefined]]);
+  assert.deepEqual(await ask({ content: 'Next: Run npm test' }, { content: 'All tests pass.\nNext: none' }), [['', 'Run npm test'], ['All tests pass.', undefined]], 'it is asked once more');
 });
 
 // ---------- every API style, and models without tools ----------

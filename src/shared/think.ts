@@ -1,3 +1,5 @@
+import { modeIn } from './slash';
+
 /**
  * Reasoning models wrap their thinking in <think>…</think>. It is never shown and
  * never sent back to the model. Shared by the extension host and the webview.
@@ -27,4 +29,38 @@ export function stripToolBlocks(text: string): string {
 export function visibleText(raw: string): { text: string; thinking: boolean } {
   const { text, thinking } = stripThinking(raw);
   return { text: stripToolBlocks(text), thinking };
+}
+
+/** More than the 12 words that the model is asked for need. */
+const MAX_NEXT = 160;
+const NEXT_LINE = /^(?:[-*>]\s+)?([*_]*)next(?: step)?([*_]*):([*_]*)(.*)$/i;
+/** "none", "Nothing else is needed.", or no word at all */
+const NO_STEP = /^[^\p{L}\p{N}]*(?:(?:none|nothing|n\/a|no (?:next|further|more|other|action|suggestion))\b.*)?$/iu;
+/** The model speaks here, not the user: "I'll fix it.", "Let me know if…", "You can now…", "Shall I…?" */
+const MODELS_VOICE = /^(?:I(?:['’]ll|['’]m| will| can| could)|let me|you)\b|\?$/i;
+
+/**
+ * Takes the next step off the end of a reply: its last line, "Next: …", which nextRule() in agent/prompts.ts
+ * asks for. `next` is the message the user can send for it, and missing when the line says that there is none.
+ * What the user couldn't send as it stands stays in the text. That includes a "/" with anything but a mode
+ * behind it, and characters that nobody sees: the model may have the line from a file or a web page.
+ */
+export function splitNext(reply: string): { text: string; next?: string } {
+  const whole = reply.trimEnd();
+  const start = whole.lastIndexOf('\n') + 1;
+  const [, before, behind, after, rest] = NEXT_LINE.exec(whole.slice(start).trim()) ?? [];
+  if (rest === undefined) return { text: reply };
+  const text = whole.slice(0, start).trimEnd();
+  let next = rest.replaceAll('`', '').trim();
+  // **Next: …** as a whole
+  if (before && !behind && !after && next.endsWith(before)) next = next.slice(0, -before.length).trim();
+  next = /^["“]([^"“”]*)["”]$/.exec(next)?.[1].trim() ?? next;
+  if (NO_STEP.test(next)) return { text };
+  const usable = next.length <= MAX_NEXT && !MODELS_VOICE.test(next) && !/\p{C}/u.test(next) && (!next.startsWith('/') || Boolean(modeIn(next)?.rest));
+  return usable ? { text, next } : { text: reply };
+}
+
+/** While a reply streams: without a last line that may become the next step, so that it doesn't show for a moment. */
+export function hideNext(reply: string): string {
+  return reply.replace(/(?:^|\n)[ \t]*(?:[-*>][ \t]+)?[*_]*next(?: step)?[*_]*(?::.*)?\s*$/i, '');
 }

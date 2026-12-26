@@ -25,6 +25,7 @@ test('a fresh install reads the defaults of package.json', () => {
     deniedCommands: DEFAULT_DENIED_COMMANDS,
     shell: 'powershell',
     maxIterations: 25,
+    suggestNextStep: true,
     transcriptsFolder: '',
     skillsFolder: '',
     brains: [],
@@ -32,7 +33,7 @@ test('a fresh install reads the defaults of package.json', () => {
     summaryModel: '',
     hiddenModels: [],
   });
-  assert.deepEqual([readLocation(), readAppearance()], ['secondarySideBar', { look: 'claude', font: 'sans' }]);
+  assert.deepEqual([readLocation(), readAppearance()], ['secondarySideBar', { look: 'claude', font: 'sans', nextStep: true }]);
 });
 
 test('values out of range or of the wrong kind never reach the session', () => {
@@ -46,12 +47,13 @@ test('values out of range or of the wrong kind never reach the session', () => {
     'automcode.auto.scope': 'everything',
     'automcode.auto.safeCommands': ['npm test', '', 5],
     'automcode.agent.maxIterations': 3.7,
+    'automcode.suggestNextStep': 'no',
     'automcode.location': 'panel',
   };
   const s = readSettings();
   assert.deepEqual(
-    [s.servers, s.apiStyle, s.models, s.summaryModel, s.contextWindow, s.temperature, s.timeoutSec, s.autoScope, s.safeCommands, s.maxIterations],
-    [[], 'auto', { plan: 'gpu' }, 'small', 2048, 0.2, 3600, 'editsAndSafeCommands', ['npm test'], 4],
+    [s.servers, s.apiStyle, s.models, s.summaryModel, s.contextWindow, s.temperature, s.timeoutSec, s.autoScope, s.safeCommands, s.maxIterations, s.suggestNextStep, readAppearance().nextStep],
+    [[], 'auto', { plan: 'gpu' }, 'small', 2048, 0.2, 3600, 'editsAndSafeCommands', ['npm test'], 4, true, true],
   );
   assert.equal(readLocation(), 'secondarySideBar');
 });

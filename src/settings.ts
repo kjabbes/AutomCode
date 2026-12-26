@@ -45,6 +45,7 @@ export function readSettings(): SessionSettings {
     deniedCommands: stringList(c.get('auto.deniedCommands'), DEFAULT_DENIED_COMMANDS),
     shell: c.get<string>('exec.shell') === 'pwsh' ? 'pwsh' : 'powershell',
     maxIterations: Math.round(clamp(c.get('agent.maxIterations'), 1, 200, 25)),
+    suggestNextStep: c.get<unknown>('suggestNextStep') !== false,
     transcriptsFolder: (c.get<string>('transcripts.folder', '') ?? '').trim(),
     skillsFolder: expandFolder(c.get<string>('skills.folder', '') ?? '') ?? '',
     brains: foldersIn(c.get<unknown>('brains'), true),
@@ -95,5 +96,6 @@ export function readAppearance(): Appearance {
   return {
     look: c.get<string>('appearance.theme') === 'vscode' ? 'vscode' : 'claude',
     font: c.get<string>('appearance.font') === 'serif' ? 'serif' : 'sans',
+    nextStep: c.get<unknown>('suggestNextStep') !== false,
   };
 }

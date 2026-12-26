@@ -33,7 +33,7 @@ import { callIn, commandIn, MODE_HINT, modeIn } from '../shared/slash';
 import { defaultFiles, installDefaults } from '../skills/defaults';
 import { folderNotes, problemWith, readLibrary, Skill, SkillLibrary, skillPlaces, skillSources } from '../skills/library';
 import { activeBlock, catalogText, hasBlock, parseSkill, plain, readMode } from '../skills/skills';
-import { stripThinking, visibleText } from '../shared/think';
+import { splitNext, stripThinking, visibleText } from '../shared/think';
 import { Decision, executeTool, HostHooks, MAX_FILE_BYTES, titleText, ToolEnv, ToolOutcome, toolTitle } from '../tools/execute';
 import { rememberNote } from '../tools/remember';
 import { conversationText, HANDOFF_SYSTEM, renderHandoff } from '../transcript/handoff';
@@ -83,6 +83,8 @@ export interface SessionSettings extends ServerConfig {
   deniedCommands: readonly string[];
   shell: 'powershell' | 'pwsh';
   maxIterations: number;
+  /** a reply may end with the next step, for the empty text field */
+  suggestNextStep: boolean;
   /** automcode.transcripts.folder: a fixed folder for transcripts and handoffs; empty for the default places */
   transcriptsFolder: string;
   /** automcode.skills.folder: a further folder of skills; empty when none is set */
@@ -1307,8 +1309,10 @@ export class ChatSession {
 
   private async buildSystemPrompt(chat: Chat, mode: Mode, format: ToolFormat, route: Route, place: Place): Promise<string> {
     let room = this.contextRoom(this.contextSizeOf(route));
-    const ctx: PromptContext = { mode, text: this.modeText, format, tools: this.toolsOf(mode), place };
-    const { shell } = this.deps.settings();
+    const { shell, suggestNextStep } = this.deps.settings();
+    // after a plan, its card is the next step, and without tools nothing can be carried out
+    const suggestNext = suggestNextStep && mode !== 'plan' && format !== 'none' ? { changes: !this.toolsOffReason(chat, 'build') } : undefined;
+    const ctx: PromptContext = { mode, text: this.modeText, format, tools: this.toolsOf(mode), place, suggestNext };
     const system = knownComputer(chat.computers)?.system;
     const day = today();
     if (chat.hostText?.shell !== shell || chat.hostText.system !== system || chat.hostText.day !== day) chat.hostText = { shell, system, day, text: hostBlock(shell, findTools(), undefined, system, day) };
@@ -1657,8 +1661,14 @@ export class ChatSession {
       return { ...c, id: this.uniqueCallId(chat, c.id), ...(cut ? { cut } : { args: parsedArgs(c.args) }) };
     });
 
+    // the next step stands apart from the reply. The conversation keeps the line, so that the model knows what a
+    // "yes" is about; it can then copy it in Plan too, where nobody asked for it
+    const { text: shown, next } = status === 'done' && !cutOff && s.suggestNextStep ? splitNext(clean) : { text: clean };
+    if (shown !== clean) item.text = shown;
+    if (next && calls.length === 0) item.next = next;
+
     // no empty bubble above the tool rows, unless it says the reply was cut
-    if (status !== 'error' && clean === '' && calls.length > 0 && !note) {
+    if (status !== 'error' && shown === '' && calls.length > 0 && !note) {
       this.remove(chat, item.id);
     } else {
       item.status = status;
@@ -1669,7 +1679,7 @@ export class ChatSession {
     if ((status === 'done' && (clean || calls.length > 0)) || (status === 'stopped' && clean)) {
       this.remember(chat, { role: 'assistant', content: clean, toolCalls: calls.length > 0 ? calls : undefined, itemId: item.id });
     }
-    return { status, text: clean, calls };
+    return { status, text: shown, calls };
   }
 
   /**
