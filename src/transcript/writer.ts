@@ -30,13 +30,13 @@ export class RecordFile {
   constructor(
     claim: Promise<string>,
     private readonly render: () => string,
-    private readonly log: (message: string) => void,
+    private readonly log: (message: string, error?: unknown) => void,
     private readonly delayMs = 400,
   ) {
     this.ready = claim.then(
       (p) => (this.path = p),
       (e: unknown) => {
-        log(`Couldn't save the chat: ${e instanceof Error ? e.message : String(e)}`);
+        log(`Couldn't save the chat: ${e instanceof Error ? e.message : String(e)}`, e);
         return undefined;
       },
     );
@@ -70,7 +70,7 @@ export class RecordFile {
       try {
         await writeAtomic(file, this.render());
       } catch (e) {
-        this.log(`Couldn't write ${file}: ${e instanceof Error ? e.message : String(e)}`);
+        this.log(`Couldn't write ${file}: ${e instanceof Error ? e.message : String(e)}`, e);
       }
     });
     return this.chain;

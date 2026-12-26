@@ -68,6 +68,9 @@ export async function chat(o: ChatOptions = {}) {
     settings: () => settings,
     apiKeys: async () => ({}),
     log: () => undefined,
+    problem: (where, e) => {
+      throw new Error(`${where}: ${String(e)}`);
+    },
     workspace: () => workspace,
     home,
     ssh: o.ssh,

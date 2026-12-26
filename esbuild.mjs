@@ -22,10 +22,10 @@ const watchLog = {
   },
 };
 
+// the JavaScript isn't minified, not even for the package: the problem log names its functions and lines (src/problems.ts)
 const common = {
   bundle: true,
   sourcemap: !production,
-  minify: production,
   logLevel: watch ? 'silent' : 'warning',
   plugins: watch ? [watchLog] : [],
 };
@@ -45,7 +45,6 @@ const targets = tests
         // VS Code provides this module only inside the editor
         alias: { vscode: './test/fake/vscode.ts' },
         sourcemap: 'inline',
-        minify: false,
       },
     ]
   : [
@@ -70,6 +69,7 @@ const targets = tests
         ...common,
         entryPoints: ['webview/styles/index.css'],
         outfile: 'dist/webview.css',
+        minify: production,
       },
     ];
 

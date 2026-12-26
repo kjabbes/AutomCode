@@ -311,4 +311,6 @@ export type ViewToHost =
   /** this chat's transcript, or the last one while the chat is empty */
   | { type: 'openTranscript' }
   | { type: 'createHandoff' }
-  | { type: 'compact' };
+  | { type: 'compact' }
+  /** an error in the page's own code, for the problem log */
+  | { type: 'problem'; error: { name?: string; message?: string; stack?: string } };

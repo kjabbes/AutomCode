@@ -97,8 +97,8 @@ export type StreamEvent =
   | { type: 'text'; delta: string }
   | { type: 'tool_call'; call: ToolCall }
   | { type: 'usage'; input?: number; output?: number }
-  /** `code` says why an 'error' happened: 'unreachable' when the server didn't answer at all. A 'length' with a `message`: AutomCode ended the reply itself */
-  | { type: 'done'; reason: DoneReason; message?: string; code?: ProviderErrorCode };
+  /** `code` says why an 'error' happened: 'unreachable' when the server didn't answer at all; `cause` is the error itself. A 'length' with a `message`: AutomCode ended the reply itself */
+  | { type: 'done'; reason: DoneReason; message?: string; code?: ProviderErrorCode; cause?: unknown };
 
 export interface Provider {
   readonly endpoint: Endpoint;

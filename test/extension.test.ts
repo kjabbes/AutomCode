@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { release, tmpdir } from 'node:os';
 import path from 'node:path';
 import { after, afterEach, before, test } from 'node:test';
 import type { ExtensionContext } from 'vscode';
@@ -9,11 +9,11 @@ import { startMockServer } from '../scripts/mock-llm.mjs';
 import { modeFile } from '../src/agent/prompts';
 import { listChats } from '../src/chat/saved';
 import { activate, deactivate } from '../src/extension';
-import { homeFolder, projectFolder, skillsFolder } from '../src/home';
+import { homeFolder, problemsFile, projectFolder, skillsFolder } from '../src/home';
 import { chatsDir } from '../src/transcript/location';
 import { clock, day } from '../src/transcript/slug';
 import type { HostToView } from '../src/ui/protocol';
-import { config, events, quickPicks, registered, reset, ui, Uri, webviews, webviewView, workspace } from './fake/vscode';
+import { config, events, ExtensionMode, quickPicks, registered, reset, ui, Uri, webviews, webviewView, workspace } from './fake/vscode';
 
 // The extension as VS Code starts it: its commands, its views and what a change in VS Code sets off.
 
@@ -66,7 +66,8 @@ async function start(root: string, trusted = true) {
     secrets: { get: async (k: string) => kept.get(k), store: async (k: string, v: string) => void kept.set(k, v) },
     globalStorageUri: Uri.file(await folder({})),
     extensionUri: Uri.file(process.cwd()),
-    extension: { id: 'publisher.automcode' },
+    extension: { id: 'publisher.automcode', packageJSON: { version: '1.2.3', bugs: { url: 'https://example.com/issues' } } },
+    extensionMode: ExtensionMode.Production,
     subscriptions: running,
   } as unknown as ExtensionContext);
   const page = webviewView('automcode.chatSecondary');
@@ -397,4 +398,84 @@ test('"Add a brain" asks for the folder, its name and what it holds, and creates
   await until(() => opened().length > 0);
   assert.deepEqual([ui.messages, opened()], [["This brain can't be used yet: BRAIN.md: local-only needs the name of a tag, such as private."], [path.join(broken, 'BRAIN.md')]]);
   assert.deepEqual([await readdir(broken), Object.keys(config.user['automcode.brains'] as object)], [['BRAIN.md'], [homelab, kitchen]]);
+});
+
+// ---------- the problem log ----------
+
+/** The entries of the problem log, without the time. */
+const noted = async (): Promise<string[]> => (await readFile(problemsFile(homeFolder()), 'utf8')).trimEnd().split('\n\n').slice(1).map((e) => e.replace(/^.{16} UTC · /, ''));
+const VERSIONS = `AutomCode 1.2.3 · VS Code 1.151.1 · ${process.platform} ${release()} ${process.arch}`;
+/** What the page sends for an error in its own code. */
+const pageError = { type: 'problem', error: { name: 'TypeError', message: "reading 'my secret' is not a function", stack: "TypeError: reading 'my secret' is not a function\n    at render (https://page/dist/webview.js:3:4)" } };
+
+test('errors of the chat page, of a command and in the background are noted with the versions, and VS Code still gets them', async () => {
+  const listeners = () => [...process.listeners('unhandledRejection'), ...process.listeners('uncaughtExceptionMonitor')] as ((e: unknown) => void)[];
+  const before = listeners();
+  const { page, run } = await start(await folder({}));
+  page.receive(pageError);
+  const nasty = {
+    type: 'setAuto',
+    get auto(): boolean {
+      throw new RangeError('a defect');
+    },
+    get path(): string {
+      throw new TypeError('a defect');
+    },
+  };
+  assert.throws(() => page.receive(nasty), /a defect/);
+  await assert.rejects(run('automcode.unpin', nasty), /a defect/);
+
+  // all extensions share these events
+  const [rejected, thrown] = listeners().filter((l) => !before.includes(l));
+  const at = (extension: string, line: number): Error => Object.assign(new Error('x is not iterable'), { stack: `Error: x is not iterable\n\tat work (c:\\ext\\${extension}\\dist\\extension.js:${line}:1)` });
+  const own = path.basename(process.cwd());
+  rejected(at(own, 1));
+  thrown(at(own, 2));
+  rejected(at('acme.other-1.0.0', 3));
+  await deactivate();
+  assert.deepEqual(await noted(), [
+    `chat page · ${VERSIONS}\nTypeError: … is not a function\n  at render (webview.js:3:4)`,
+    `page message · ${VERSIONS}\nRangeError`,
+    `command · ${VERSIONS}\nTypeError`,
+    `background · ${VERSIONS}\nError: … is not iterable\n  at work (extension.js:1:1)`,
+    `background · ${VERSIONS}\nError: … is not iterable\n  at work (extension.js:2:1)`,
+  ]);
+  for (const s of running.splice(0)) s.dispose();
+  assert.deepEqual(listeners(), before);
+});
+
+test('"Report a Problem" opens the log first; then it copies what the user left of it and opens a new issue, or shows the file', async () => {
+  const { page, run } = await start(await folder({}));
+  const file = problemsFile(homeFolder());
+  /** what the command did, when the user presses this button */
+  const report = async (button?: string): Promise<unknown[][]> => {
+    ui.ran = [];
+    ui.button = () => {
+      ui.ran.push(['asked']);
+      return button;
+    };
+    await run('automcode.reportProblem');
+    return ui.ran.map((step) => step.map((x) => (x instanceof Uri ? x.fsPath : x)));
+  };
+  const issue = ['openExternal', 'https://example.com/issues/new'];
+  const questions = `**What did you do, and what happened?**\n\n\n**Which LLM server and which model?** (only if you want to name them)\n\n\n**Versions**\n${VERSIONS}\n`;
+  assert.deepEqual(await report('Report on GitHub'), [['asked'], ['copy', questions], issue], 'nothing was noted yet');
+  assert.match(ui.messages.at(-1) ?? '', /^AutomCode has noted no problem of its own\..*Everyone can see an issue\.$/);
+
+  page.receive(pageError);
+  const [open, asked, [copy, text], link] = await report('Report on GitHub');
+  assert.deepEqual([open, asked, copy, link], [['showTextDocument', file], ['asked'], 'copy', issue]);
+  assert.equal(text, `${questions}\n**Problem log**\n\`\`\`text\n${(await readFile(file, 'utf8')).trim()}\n\`\`\`\n`);
+  assert.doesNotMatch(String(text), /secret/);
+  assert.match(ui.messages.at(-1) ?? '', /^Read the file first, and delete what you don't want to hand on\..*Everyone can see an issue\.$/);
+  assert.deepEqual(await report('Show in Folder'), [['showTextDocument', file], ['asked'], ['revealFileInOS', file]]);
+  assert.deepEqual(await report(), [['showTextDocument', file], ['asked']], 'closing the message does nothing');
+
+  ui.edited = 'only this';
+  assert.match(String((await report('Report on GitHub'))[2][1]), /```text\nonly this\n```\n$/);
+  // GitHub takes 65,536 characters: the latest ones, from the start of an entry
+  ui.edited = Array.from({ length: 2000 }, (_, i) => `entry ${i}\n${'x'.repeat(40)}`).join('\n\n');
+  const long = String((await report('Report on GitHub'))[2][1]);
+  assert.ok(long.length > 59_000 && long.length < 65_536, String(long.length));
+  assert.match(long, /```text\nentry \d+\nx{40}\n\nentry[\s\S]*entry 1999\nx{40}\n```\n$/);
 });

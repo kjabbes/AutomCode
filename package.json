@@ -239,6 +239,12 @@
         "title": "Use as Context",
         "category": "AutomCode",
         "icon": "$(comment-discussion)"
+      },
+      {
+        "command": "automcode.reportProblem",
+        "title": "Report a Problem",
+        "category": "AutomCode",
+        "icon": "$(report)"
       }
     ],
     "menus": {
@@ -310,6 +316,11 @@
         {
           "command": "automcode.useAsContext",
           "when": "resourceScheme == file && resourceFilename =~ /^\\d{4}-\\d{2}-\\d{2}_\\d{4}_.+\\.md$/",
+          "group": "navigation@1"
+        },
+        {
+          "command": "automcode.reportProblem",
+          "when": "resourceScheme == file && resourcePath =~ /[\\\\/]\\.automcode[\\\\/]cache[\\\\/]problems\\.log$/",
           "group": "navigation@1"
         }
       ],

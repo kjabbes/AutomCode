@@ -547,7 +547,7 @@ async function searchCodeTool(args: ToolArgs['search_code'], env: ToolEnv): Prom
     if (e instanceof SlowPatternError) {
       return fail(`${e.message} Simplify it: nested repeats such as (a+)+ can run for hours on some lines. Or search for plain text (regex false).`, 'too slow');
     }
-    return fail(`The search failed: ${e instanceof Error ? e.message : String(e)}`);
+    throw e;
   } finally {
     worker?.dispose();
   }

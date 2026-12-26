@@ -7,7 +7,7 @@ import { defaultModeText, modeFile, systemPrompt } from '../src/agent/prompts';
 import { toolsFor } from '../src/agent/tools';
 import { textToolPrompt } from '../src/agent/toolText';
 import { IS_WINDOWS } from '../src/context/paths';
-import { cacheFolder, homeFolder, projectFolder, scriptsFolder, skillsFolder } from '../src/home';
+import { cacheFolder, homeFolder, problemsFile, projectFolder, scriptsFolder, skillsFolder } from '../src/home';
 import { defaultFiles, installDefaults } from '../src/skills/defaults';
 import { readMode, scanSkills } from '../src/skills/skills';
 import { MODES } from '../src/ui/protocol';
@@ -36,7 +36,7 @@ test('everything is in one folder: what every project uses, what one project has
     if (before !== undefined) process.env.LOCALAPPDATA = before;
   }
   const at = path.join(tmpdir(), 'home');
-  assert.deepEqual([skillsFolder(at), cacheFolder(at), scriptsFolder(at)], ['skills', 'cache', path.join('cache', 'scripts')].map((p) => path.join(at, p)));
+  assert.deepEqual([skillsFolder(at), cacheFolder(at), scriptsFolder(at), problemsFile(at)], ['skills', 'cache', path.join('cache', 'scripts'), path.join('cache', 'problems.log')].map((p) => path.join(at, p)));
 });
 
 test('a project has a folder with its name, and shares it with no other project of that name', () => {

@@ -368,6 +368,7 @@ async function runCase(name) {
       if (reply) raw = '';
       if (args.show) console.log(`    ${line}`);
     },
+    problem: (where, e) => console.log(`    ! ${where}: ${String(e)}`),
     workspace: () => ({ roots, trusted: true, excludes: [], newFileEol: '\n' }),
     home: path.join(dir, 'home'),
     defaultSkills: path.join(REPO, 'examples', 'skills'),

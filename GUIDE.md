@@ -325,15 +325,16 @@ All its files are in one folder, and none are in your projects. On Windows it is
 │     └─ handoff\
 └─ cache\                     you can delete it at any time
    ├─ scripts\                Diag's scripts and what they printed
-   └─ checkpoints\            copies of changed files, for Undo
+   ├─ checkpoints\            copies of changed files, for Undo
+   └─ problems.log            what broke inside AutomCode, to report it
 ```
 
-- **The cache** can go whenever you like: only Undo for earlier changes is lost. AutomCode cleans it up by itself too, the scripts after seven days, the copies for Undo after 14 days or 20 chats.
+- **The cache** can go whenever you like: only Undo for earlier changes and the problem log are lost. AutomCode cleans it up by itself too, the scripts after seven days, the copies for Undo after 14 days or 20 chats.
 - **Settings and API keys** are not in there. VS Code keeps them.
 - **Transcripts from before** stay where they are, in `.automcode/` in the project, or in VS Code's storage for chats without a folder. AutomCode doesn't look there any more: delete the folder, or move its content into the project's new one.
 
 ## 7. Privacy and safety
-- **No telemetry.** AutomCode has no analytics, crash reporting, update checks or cloud fallback. There is no such code, so there is nothing to switch off.
+- **No telemetry.** AutomCode has no analytics, crash reporting, update checks or cloud fallback. There is no such code, so there is nothing to switch off. Its own problems are only noted in a file on this PC, which you can read and [report](#report-a-problem) yourself.
 - **Network guard.** AutomCode connects only to `localhost`, to the servers you set up, to hosts in `automcode.network.allowedHosts`, and to a link you pass on in the chat after you allow its host. Redirects to another host are refused. Everything else is blocked.
 - **Other computers.** In Diag, AutomCode can start your system's own `ssh` or PowerShell remoting, only for a computer that you allowed on a card in this chat, and every script for it asks first.
 - **Secrets.** `.env` files, keys, certificates and credential files reach the model only after you say yes, also when they are named another way, such as by a Windows short name. Values that look like keys or passwords are masked in everything the model sees and in transcripts, handoff documents and saved chats.
@@ -375,6 +376,29 @@ The **AutomCode** output channel (**View › Output**, then AutomCode) logs each
 | "AutomCode couldn't check the script" | It holds characters that don't show, or loads code from elsewhere, or the check took too long. Outside Windows no script can be checked. Read it before you run it, or ask for a simpler one. |
 | A Diag answer doesn't fit what you see | Open the script's row. Does the script measure what you asked, and does the answer fit the output? Small models get both wrong at times: ask for one thing at a time, or give Diag a larger model. |
 | The chat doesn't pin a file you drop on it | Hold **Shift** while you drop, or drop it on the Focus view instead. |
+| "Something went wrong: …" | Something broke inside AutomCode. The chat can go on: send the message again. Please [report it](#report-a-problem). |
+
+### Report a problem
+When something breaks inside AutomCode, it notes that in a file, the problem log. An entry looks like this:
+
+```text
+2026-12-26 08:19 UTC · tool · replace_in_file · build · AutomCode 0.9.1 · VS Code 1.151.1 · win32 10.0.26100 x64
+TypeError: Cannot read properties of undefined
+  at writeChange (extension.js:8347:45)
+  at async applyChange (extension.js:8377:19)
+```
+
+1. Run **AutomCode: Report a Problem**. It opens the file. Read it, and delete what you don't want to hand on.
+2. Click **Report on GitHub** in the message at the bottom right. AutomCode copies the text and opens a new issue in your browser. Paste the text there, and answer the two questions at its top. Everyone can see an issue. To send the file in another way, click **Show in Folder** instead.
+
+The message goes away after a few seconds. The button at the top right of the file brings it back.
+
+- **What is in the file:** the place in AutomCode's own code, the kind of error, the tool, the mode and the kind of server (such as `ollama`), the versions of AutomCode, VS Code and the system, and the time.
+- **What isn't:** your messages and the replies, your files and their names, commands, keys, the name of a model and the address of a server. What an error says can quote such things, so only its fixed part counts, such as "Cannot read properties of undefined".
+- **What counts as a problem:** an error in AutomCode's code, a request that your server calls malformed, an answer that AutomCode can't read, and a file in AutomCode's folder that it can't open or save. A server that is off, a wrong key or a wrong call of the model doesn't count.
+- **It stays on this PC.** AutomCode never sends the file. It holds the latest 200 problems, each one once, with the last time it happened.
+
+The **AutomCode** output channel is something else: it helps you with your own setup, and it names your server, your models and your files. Read it before you show it to anyone.
 
 ## 9. Settings
 All settings start with `automcode.`. The most used:

@@ -1,5 +1,6 @@
 import * as vscode from 'vscode';
 import type { ChatSession } from '../chat/session';
+import type { Where } from '../problems';
 import { readAppearance } from '../settings';
 import type { DroppedItems } from '../shared/dropData';
 import { asDroppedItems } from './drops';
@@ -27,6 +28,8 @@ export interface ViewActions {
   /** the instructions of a mode or a skill, by its name */
   openInstructions(name: string): Promise<void>;
   openSkillsFolder(): Promise<void>;
+  /** an error for the problem log; what the page sends isn't checked yet */
+  problem(where: Where, error: unknown): void;
 }
 
 function asMode(value: unknown): Mode {
@@ -62,7 +65,14 @@ export class ChatView implements vscode.WebviewViewProvider {
       localResourceRoots: [vscode.Uri.joinPath(this.extensionUri, 'dist')],
     };
     view.webview.html = renderHtml(view.webview, this.extensionUri, readAppearance());
-    view.webview.onDidReceiveMessage((m: ViewToHost) => this.handle(m, view));
+    view.webview.onDidReceiveMessage((m: ViewToHost) => {
+      try {
+        this.handle(m, view);
+      } catch (e) {
+        this.actions.problem('page message', e);
+        throw e;
+      }
+    });
     view.onDidDispose(() => {
       if (this.views.get(view.viewType) === view) this.views.delete(view.viewType);
     });
@@ -186,6 +196,9 @@ export class ChatView implements vscode.WebviewViewProvider {
         break;
       case 'compact':
         void this.session.compact();
+        break;
+      case 'problem':
+        this.actions.problem('chat page', m.error);
         break;
     }
   }

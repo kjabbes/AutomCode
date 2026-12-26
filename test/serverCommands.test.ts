@@ -49,6 +49,9 @@ async function commands(ports: number[] = []) {
     settings: readSettings,
     apiKeys: () => keys.all(),
     log: () => undefined,
+    problem: (where, e) => {
+      throw new Error(`${where}: ${String(e)}`);
+    },
     workspace: readWorkspace,
     home,
     ports,

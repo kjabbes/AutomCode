@@ -5,6 +5,7 @@ import { Appearance } from './protocol';
 /**
  * The webview page. The CSP has no connect-src, so the page can't reach any network;
  * scripts need the per-load nonce, styles come only from the extension, and images and fonts are blocked.
+ * The script comes from another origin than the page: without `crossorigin`, its errors reach the page without their lines.
  */
 export function renderHtml(webview: vscode.Webview, extensionUri: vscode.Uri, appearance: Appearance): string {
   const nonce = randomBytes(16).toString('hex');
@@ -27,7 +28,7 @@ export function renderHtml(webview: vscode.Webview, extensionUri: vscode.Uri, ap
 </head>
 <body data-look="${appearance.look}" data-font="${appearance.font}">
 <div id="app"></div>
-<script nonce="${nonce}" src="${script}"></script>
+<script nonce="${nonce}" crossorigin="anonymous" src="${script}"></script>
 </body>
 </html>`;
 }

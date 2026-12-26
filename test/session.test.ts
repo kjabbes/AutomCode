@@ -31,6 +31,10 @@ let mockB: Mock;
 /** an address outside the user's network, which leads to the second server */
 const OUTSIDE = 'https://llm.example.com';
 const temps: string[] = [];
+/** What the sessions noted for the problem log. A test that provokes a problem takes it out, and the last test finds the rest. */
+const problems: { where: string; error: unknown }[] = [];
+/** What they noted since the last call. */
+const noted = (): string[] => problems.splice(0).map(({ where, error }) => `${where}: ${String(error)}`);
 
 // replies stream without pauses: a pause per word costs a timer tick on Windows (Stop tests use "slow")
 before(async () => {
@@ -143,6 +147,7 @@ async function makeSession(opts: Options = {}) {
     settings: () => settings,
     apiKeys: async () => (typeof opts.keys === 'function' ? opts.keys() : { ...opts.keys }),
     log: () => undefined,
+    problem: (where, error) => void problems.push({ where, error }),
     workspace: () => workspace,
     home,
     hooks: opts.hooks,
@@ -3187,6 +3192,7 @@ test('a chat that can\'t be saved is still answered', async () => {
   assert.equal(replies(session).at(-1)?.status, 'done');
   session.newChat();
   assert.deepEqual(await session.savedChats(), []);
+  assert.match(noted().join('\n'), /^default skills: Error: ENOTDIR[^\n]*$/, 'AutomCode can\'t use its own folder');
 });
 
 // ---------- /remember: a new note in AUTOMCODE.md, and the older ones it corrects ----------
@@ -3665,3 +3671,83 @@ test('a line about a private note marks the chat too, and its summaries stay in 
   assert.equal(asked.length, 2);
   assert.match(await readFile(file ?? '', 'utf8'), /_Not written: it was cancelled\./);
 });
+
+// ---------- the problem log: AutomCode's own problems, for its developer ----------
+
+const defect = (): never => {
+  throw new TypeError('a defect');
+};
+
+test('a defect in a step or in the turn is noted, and the chat says how to report it', async () => {
+  const root = await project({ 'a.txt': 'one\n' });
+  const { session } = await makeSession({ root, hooks: { isDirty: defect } });
+  await session.send('edit a.txt', 'build');
+  assert.deepEqual([toolRows(session).at(-1)?.state, toolRows(session).at(-1)?.details], ['error', 'a defect']);
+  assert.deepEqual(noted(), ['tool · replace_in_file · build: TypeError: a defect']);
+
+  Object.assign(session, { buildSystemPrompt: defect });
+  await session.send('hello', 'ask');
+  assert.equal(lastNotice(session), 'Something went wrong: a defect. To report it, run "AutomCode: Report a Problem".');
+  assert.deepEqual(noted(), ['turn · ask: TypeError: a defect']);
+});
+
+test("a request the server calls malformed is noted, and an answer AutomCode can't read, but not a server that fails", async (t) => {
+  let answer: [status: number, body: string] | undefined;
+  const server = createHttpServer((req, res) => {
+    if (req.url === '/v1/models') return void res.end(JSON.stringify({ data: [{ id: 'my-model' }] }));
+    if (!answer) return void res.destroy();
+    res.writeHead(answer[0], { 'content-type': 'text/plain' });
+    res.end(answer[1]);
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => server.close());
+  const { port } = server.address() as { port: number };
+  const { session } = await makeSession({ settings: { serverUrl: `http://127.0.0.1:${port}/v1`, apiStyle: 'openai' } });
+  const ask = async (status: number, body: string): Promise<string[]> => {
+    answer = [status, body];
+    await session.send('hello', 'ask');
+    assert.equal(replies(session).at(-1)?.status, 'error', body);
+    return noted();
+  };
+  assert.deepEqual(await ask(400, 'unknown field "think"'), ['reply · openai · ask: ProviderError: The server answered 400: unknown field "think"']);
+  assert.match((await ask(200, '<html>Sign in</html>')).join(), /^reply · openai · ask: ProviderError: The server didn't stream its reply/);
+  for (const status of [401, 404, 429, 500, 503]) assert.deepEqual(await ask(status, 'no'), [], String(status));
+  assert.deepEqual(await ask(400, "This model's maximum context length is 4096 tokens."), [], 'the prompt was too long');
+
+  // a request outside a turn: the three above are enough to compact
+  answer = [422, 'unknown field'];
+  await session.compact();
+  assert.match(lastNotice(session), /^Couldn't compact the context: The server answered 422/);
+  assert.deepEqual(noted(), ['compact: ProviderError: The server answered 422: unknown field']);
+  answer = undefined;
+  await session.send('hello', 'ask');
+  assert.equal(replies(session).at(-1)?.status, 'error');
+  assert.deepEqual(noted(), [], 'the server is off');
+});
+
+test("a file of AutomCode that can't be written or read is noted, but not a locked file of the user", async () => {
+  const root = await project({ 'a.txt': 'one\n' });
+  const locked = Object.assign(new Error('EBUSY: resource busy or locked'), { code: 'EBUSY', syscall: 'open', path: path.join(root, 'a.txt') });
+  const { session, home } = await makeSession({ root, hooks: { isDirty: () => { throw locked; } } });
+  const chats = chatsDir(home, root);
+  // a file where the folder of the chats should be
+  await mkdir(path.dirname(chats), { recursive: true });
+  await writeFile(chats, '');
+  await session.send('edit a.txt', 'build');
+  assert.match(toolRows(session).at(-1)?.details ?? '', /locked/);
+  session.newChat();
+  await session.flushRecords();
+  assert.match(noted().join('\n'), /^save chat: Error: E\w+: [^\n]*$/);
+
+  await rm(chats);
+  await mkdir(chats);
+  const damaged = path.join(chats, 'x.json');
+  assert.match((await session.openChat(damaged)) ?? '', /^Couldn't open this chat/);
+  assert.deepEqual(noted(), [], "the user deleted it");
+  await writeFile(damaged, '{');
+  assert.equal(await session.openChat(damaged), "Couldn't open this chat: its file is damaged.");
+  assert.deepEqual(noted(), ['open chat: Error: its file is damaged.']);
+});
+
+// stays the last one: until here, servers were off, keys wrong, replies stopped and calls of the model wrong
+test('in all the tests above, nothing else was noted', () => assert.deepEqual(noted(), []));

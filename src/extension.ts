@@ -6,9 +6,10 @@ import { folderLabel, samePath } from './context/paths';
 import { walk } from './context/tree';
 import { pruneChatFolders } from './diag/folder';
 import { pruneCheckpoints } from './edits/checkpoints';
-import { cacheFolder, homeFolder, scriptsFolder, skillsFolder } from './home';
+import { cacheFolder, homeFolder, problemsFile, scriptsFolder, skillsFolder } from './home';
 import { ApiKeyStore } from './keys';
 import { createGuardedFetch } from './net/guard';
+import { ProblemLog } from './problems';
 import { allowedHostsFor } from './providers/servers';
 import { ChatLocation, readLocation, readSettings, readWorkspace } from './settings';
 import type { DroppedItems } from './shared/dropData';
@@ -19,11 +20,12 @@ import { byWorkspace, localPaths } from './ui/drops';
 import { FocusTree, NOT_LOCAL } from './ui/focusView';
 import { showHistory } from './ui/history';
 import type { Pin } from './ui/protocol';
+import { reportProblem } from './ui/report';
 import { addServer, assignModels, clearApiKey, manageLlms, selectModel, ServerCommandDeps, setApiKey } from './ui/serverCommands';
 import { ChatView } from './ui/view';
 
-/** The session of the window, so deactivate can write the chat's last steps. */
-let active: ChatSession | undefined;
+/** The session of the window and its problem log, so deactivate can write what is left. */
+let active: { session: ChatSession; problems: ProblemLog } | undefined;
 
 export function activate(context: vscode.ExtensionContext): void {
   const log = vscode.window.createOutputChannel('AutomCode', { log: true });
@@ -31,11 +33,16 @@ export function activate(context: vscode.ExtensionContext): void {
   // configured servers count as allowed: they are machine-scoped user settings, like the allowlist
   const net = createGuardedFetch(() => allowedHostsFor(readSettings()));
   const home = homeFolder();
+  const { version, bugs } = context.extension.packageJSON as { version: string; bugs: { url: string } };
+  const source = context.extensionMode === vscode.ExtensionMode.Production ? '' : ' from source';
+  const about = `AutomCode ${version}${source} · VS Code ${vscode.version} · ${process.platform} ${os.release()} ${process.arch}`;
+  const problems = new ProblemLog(problemsFile(home), about, path.basename(context.extensionUri.fsPath), (m) => log.warn(m));
   const session = new ChatSession({
     net,
     settings: readSettings,
     apiKeys: () => keys.all(),
     log: (m) => log.info(m),
+    problem: (where, e) => problems.add(where, e),
     workspace: readWorkspace,
     home,
     defaultSkills: vscode.Uri.joinPath(context.extensionUri, 'examples', 'skills').fsPath,
@@ -45,7 +52,7 @@ export function activate(context: vscode.ExtensionContext): void {
       manageBrains,
     },
   });
-  active = session;
+  active = { session, problems };
   const diffs = new DiffDocs();
 
   const openSettings = async (): Promise<void> => {
@@ -196,6 +203,7 @@ export function activate(context: vscode.ExtensionContext): void {
     createHandoff,
     openInstructions,
     openSkillsFolder,
+    problem: (where, e) => problems.add(where, e),
   });
   session.attach((event) => view.post(event));
   const focusTree = new FocusTree(session, () => readWorkspace().roots);
@@ -210,7 +218,24 @@ export function activate(context: vscode.ExtensionContext): void {
     if (launcher.visible && readLocation() === 'secondarySideBar') void focusView();
   };
 
+  /** VS Code tells the user when a command fails; the problem log gets the error too. */
+  const registerCommand = (id: string, run: (...args: never[]) => unknown): vscode.Disposable =>
+    vscode.commands.registerCommand(id, async (...args: never[]) => {
+      try {
+        return await run(...args);
+      } catch (e) {
+        problems.add('command', e);
+        throw e;
+      }
+    });
+
+  // what fails in work that nobody waits for: a promise, or the callback of a timer or a process
+  const inBackground = (e: unknown): void => problems.add('background', e);
+  process.on('unhandledRejection', inBackground);
+  process.on('uncaughtExceptionMonitor', inBackground);
+
   context.subscriptions.push(
+    { dispose: () => process.off('unhandledRejection', inBackground).off('uncaughtExceptionMonitor', inBackground) },
     log,
     diffs.register(),
     focusTree,
@@ -218,30 +243,30 @@ export function activate(context: vscode.ExtensionContext): void {
     launcher.onDidChangeVisibility(openFromLauncher),
     vscode.window.registerWebviewViewProvider(ChatView.viewIds.primarySideBar, view),
     vscode.window.registerWebviewViewProvider(ChatView.viewIds.secondarySideBar, view),
-    vscode.commands.registerCommand('automcode.openChat', focusView),
-    vscode.commands.registerCommand('automcode.moveToSecondarySideBar', () => moveChat('secondarySideBar')),
-    vscode.commands.registerCommand('automcode.moveToPrimarySideBar', () => moveChat('primarySideBar')),
-    vscode.commands.registerCommand('automcode.newChat', async () => {
+    registerCommand('automcode.openChat', focusView),
+    registerCommand('automcode.moveToSecondarySideBar', () => moveChat('secondarySideBar')),
+    registerCommand('automcode.moveToPrimarySideBar', () => moveChat('primarySideBar')),
+    registerCommand('automcode.newChat', async () => {
       session.newChat();
       await focusView();
     }),
-    vscode.commands.registerCommand('automcode.chatHistory', chatHistory),
-    vscode.commands.registerCommand('automcode.pickFiles', () => pickFiles(session)),
-    vscode.commands.registerCommand('automcode.unpin', (pin?: Pin, selected?: readonly Pin[]) => {
+    registerCommand('automcode.chatHistory', chatHistory),
+    registerCommand('automcode.pickFiles', () => pickFiles(session)),
+    registerCommand('automcode.unpin', (pin?: Pin, selected?: readonly Pin[]) => {
       // inline button or context menu: the item, or the selection it belongs to; Delete key: the selection
       const targets = pin ? (selected?.some((s) => s.path === pin.path) ? selected : [pin]) : focusTree.selection;
       for (const p of targets) if (typeof p?.path === 'string') session.removePin(p.path);
     }),
-    vscode.commands.registerCommand('automcode.clearPins', () => session.clearPins()),
-    vscode.commands.registerCommand('automcode.selectModel', () => selectModel(servers)),
-    vscode.commands.registerCommand('automcode.assignModels', () => assignModels(servers)),
-    vscode.commands.registerCommand('automcode.manageLlms', () => manageLlms(servers)),
-    vscode.commands.registerCommand('automcode.brains', manageBrains),
-    vscode.commands.registerCommand('automcode.findServer', () => session.findServer()),
-    vscode.commands.registerCommand('automcode.addServer', () => addServer(servers)),
-    vscode.commands.registerCommand('automcode.setApiKey', () => setApiKey(servers)),
-    vscode.commands.registerCommand('automcode.clearApiKey', () => clearApiKey(servers)),
-    vscode.commands.registerCommand('automcode.addToChat', async (uri?: vscode.Uri, uris?: vscode.Uri[]) => {
+    registerCommand('automcode.clearPins', () => session.clearPins()),
+    registerCommand('automcode.selectModel', () => selectModel(servers)),
+    registerCommand('automcode.assignModels', () => assignModels(servers)),
+    registerCommand('automcode.manageLlms', () => manageLlms(servers)),
+    registerCommand('automcode.brains', manageBrains),
+    registerCommand('automcode.findServer', () => session.findServer()),
+    registerCommand('automcode.addServer', () => addServer(servers)),
+    registerCommand('automcode.setApiKey', () => setApiKey(servers)),
+    registerCommand('automcode.clearApiKey', () => clearApiKey(servers)),
+    registerCommand('automcode.addToChat', async (uri?: vscode.Uri, uris?: vscode.Uri[]) => {
       const picked = uris?.length ? uris : uri ? [uri] : vscode.window.activeTextEditor ? [vscode.window.activeTextEditor.document.uri] : [];
       const files = picked.filter((u) => u.scheme === 'file').map((u) => u.fsPath);
       if (files.length === 0) {
@@ -251,16 +276,17 @@ export function activate(context: vscode.ExtensionContext): void {
       await session.addPins(files);
       await focusView();
     }),
-    vscode.commands.registerCommand('automcode.undo', () => session.undoLast()),
-    vscode.commands.registerCommand('automcode.applyEdit', decideFromEditor('apply')),
-    vscode.commands.registerCommand('automcode.rejectEdit', decideFromEditor('reject')),
-    vscode.commands.registerCommand('automcode.openTranscript', openTranscript),
-    vscode.commands.registerCommand('automcode.createHandoff', createHandoff),
-    vscode.commands.registerCommand('automcode.compact', async () => {
+    registerCommand('automcode.undo', () => session.undoLast()),
+    registerCommand('automcode.applyEdit', decideFromEditor('apply')),
+    registerCommand('automcode.rejectEdit', decideFromEditor('reject')),
+    registerCommand('automcode.openTranscript', openTranscript),
+    registerCommand('automcode.createHandoff', createHandoff),
+    registerCommand('automcode.compact', async () => {
       await focusView();
       await session.compact();
     }),
-    vscode.commands.registerCommand('automcode.useAsContext', (uri?: vscode.Uri) => useAsContext(uri)),
+    registerCommand('automcode.useAsContext', (uri?: vscode.Uri) => useAsContext(uri)),
+    registerCommand('automcode.reportProblem', () => reportProblem(problems, bugs.url)),
     // the last transcript lives where the pins point
     session.onPins(() => void session.refreshRecords()),
     vscode.workspace.onDidChangeConfiguration((e) => {
@@ -285,12 +311,16 @@ export function activate(context: vscode.ExtensionContext): void {
     }),
   );
 
+  const notCleaned = (what: string) => (e: unknown): void => {
+    log.warn(`Couldn't clean up old ${what}: ${String(e)}`);
+    problems.add('cleanup', e);
+  };
   // before 0.7.0, checkpoints were in VS Code's storage and the scripts in the temp folder: what is left there goes too
   for (const cache of [cacheFolder(home), context.globalStorageUri.fsPath]) {
-    void pruneCheckpoints(cache).catch((e: unknown) => log.warn(`Couldn't clean up old checkpoints: ${String(e)}`));
+    void pruneCheckpoints(cache).catch(notCleaned('checkpoints'));
   }
   for (const scripts of [scriptsFolder(home), path.join(os.tmpdir(), 'automcode')]) {
-    void pruneChatFolders(scripts).catch((e: unknown) => log.warn(`Couldn't clean up old scripts of Diag: ${String(e)}`));
+    void pruneChatFolders(scripts).catch(notCleaned('scripts of Diag'));
   }
   void session.listSkills(); // the skills folder and its default files are there from the start
   void session.findServer();
@@ -299,7 +329,8 @@ export function activate(context: vscode.ExtensionContext): void {
 
 /** Writes the last steps of the chat; VS Code waits for it while the window closes. */
 export async function deactivate(): Promise<void> {
-  await active?.flushRecords();
+  await active?.session.flushRecords();
+  await active?.problems.flush();
 }
 
 function openDocument(file: string): vscode.TextDocument | undefined {

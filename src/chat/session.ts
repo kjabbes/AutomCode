@@ -22,9 +22,10 @@ import { commandsLike, commandsOf, knownComputer } from '../diag/system';
 import { computerIn } from '../exec/remote';
 import { toLf } from '../edits/text';
 import { classifyHost, NetFetch } from '../net/guard';
+import { isOwnProblem, type Where } from '../problems';
 import { createProvider, discoverLocal, probeServer } from '../providers/discovery';
 import { allowedHostsFor, isHidden, modelsOf, planRoutes, readServers, resolveRef, RouteChoice, RoutePlan, ServerConfig, ServerEntry, ServerView } from '../providers/servers';
-import { ChatMessage, contextOverflow, endlessList, Endpoint, isNoSystemRoleError, isNoToolsError, ModelInfo, Provider, ToolCall } from '../providers/types';
+import { ChatMessage, contextOverflow, endlessList, Endpoint, isNoSystemRoleError, isNoToolsError, ModelInfo, Provider, ProviderError, ToolCall } from '../providers/types';
 import { isSensitiveFile, maskSecrets, maskSecretsKeepingLines } from '../secrets/filter';
 import { makeFolder, skillsFolder } from '../home';
 import { findTools, hostBlock, today } from '../host/profile';
@@ -119,6 +120,8 @@ export interface SessionDeps {
   /** stored API keys by base URL */
   apiKeys(): Promise<Record<string, string>>;
   log(message: string): void;
+  /** notes one of AutomCode's own problems for its developer (problems.ts) */
+  problem(where: Where, error: unknown): void;
   workspace(): WorkspaceInfo;
   /** AutomCode's own folder, which holds all its files (home.ts) */
   home: string;
@@ -289,6 +292,11 @@ export class ChatSession {
 
   private emit(event: SessionEvent): void {
     this.sink?.(event);
+  }
+
+  /** An error that the chat shows anyway: the problem log gets it too when AutomCode itself is behind it. */
+  private check(where: Where, e: unknown): void {
+    if (isOwnProblem(e, this.deps.home)) this.deps.problem(where, e);
   }
 
   /** Calls `listener` with the pins whenever they or their token estimates change. */
@@ -464,6 +472,8 @@ export class ChatSession {
     try {
       return { provider, models: await provider.listModels(AbortSignal.timeout(5000)), listed: true, needsKey: false };
     } catch (e) {
+      // what the server answered says nothing here: a wrong address can answer anything
+      if (!(e instanceof ProviderError)) this.check('model list', e);
       return { provider, models: [], listed: false, needsKey: false, problem: `Couldn't get the model list: ${messageOf(e)}` };
     }
   }
@@ -854,6 +864,7 @@ export class ChatSession {
       }
       await chat.checkpoints.restore(checkpoint);
     } catch (e) {
+      this.check('undo', e);
       this.notice(this.chat, `Couldn't undo the change to ${label}: ${messageOf(e)}`);
       return;
     } finally {
@@ -1090,6 +1101,7 @@ export class ChatSession {
       reply = await this.complete(route, COMPARE_SYSTEM, text, AbortSignal.any([signal, limit]), false);
     } catch (e) {
       if (signal.aborted) return { flagged: [] };
+      this.check('compare notes', e);
       return failed(limit.aborted ? `${route.model} took longer than ${COMPARE_MS / 1000} seconds.` : messageOf(e).replace(/[^.?!]$/, '$&.'));
     }
     const flagged = flaggedIn(reply, old.slice(0, asked));
@@ -1130,6 +1142,7 @@ export class ChatSession {
         await installDefaults(skillsFolder(this.deps.home), await this.defaults);
       } catch (e) {
         this.deps.log(`Couldn't write the default skills to ${skillsFolder(this.deps.home)}: ${messageOf(e)}`);
+        this.deps.problem('default skills', e);
       }
     });
     return this.installed;
@@ -1179,7 +1192,10 @@ export class ChatSession {
 
   /** A mode's instructions from the skills folder. When they can't be used, the chat says so once and AutomCode's own count. */
   private async readModeText(chat: Chat, mode: Mode, signal: AbortSignal): Promise<ModeText | undefined> {
-    const found = await readMode(skillsFolder(this.deps.home), mode).catch((e: unknown) => ({ problem: messageOf(e) }));
+    const found = await readMode(skillsFolder(this.deps.home), mode).catch((e: unknown) => {
+      this.check('mode instructions', e);
+      return { problem: messageOf(e) };
+    });
     if (!found || !('problem' in found)) return found;
     if (signal.aborted) return undefined;
     const text = `The instructions of ${MODE_LABEL[mode]} in your skills folder can't be used (${found.problem}), so AutomCode takes its own. Type /skills to open them.`;
@@ -1399,8 +1415,9 @@ export class ChatSession {
         return await this.answer(chat, mode, signal);
       } catch (e) {
         this.deps.log(`The turn failed: ${messageOf(e)}`);
+        this.deps.problem(`turn · ${mode}`, e);
         chat.record?.problem(`Something went wrong: ${messageOf(e)}`);
-        this.notice(chat, `Something went wrong: ${messageOf(e)}`);
+        this.notice(chat, `Something went wrong: ${messageOf(e).replace(/[^.?!]$/, '$&.')} To report it, run "AutomCode: Report a Problem".`);
         return undefined;
       } finally {
         if (signal.aborted) this.sayStopped(chat, mode, start);
@@ -1544,6 +1561,7 @@ export class ChatSession {
     let calls: ToolCall[] = [];
     let status: ModelReply['status'] = 'done';
     let error: string | undefined;
+    let cause: unknown;
     let note: string | undefined;
     let cutOff = false;
     let usage = '';
@@ -1575,6 +1593,7 @@ export class ChatSession {
         } else if (ev.reason === 'error') {
           status = 'error';
           error = ev.message;
+          cause = ev.cause;
           if (ev.code === 'unreachable') this.lostServer = true;
         } else if (ev.reason === 'length') {
           note = ev.message ?? 'The reply stopped at the length limit.';
@@ -1584,6 +1603,7 @@ export class ChatSession {
     } catch (e) {
       status = signal.aborted ? 'stopped' : 'error';
       error = status === 'error' ? messageOf(e) : undefined;
+      cause = e;
     }
     this.deps.log(`Reply ${status} after ${Date.now() - started} ms${usage}${calls.length ? `, ${calls.length} tool call(s)` : ''}${error ? `: ${error}` : ''}`);
 
@@ -1615,6 +1635,7 @@ export class ChatSession {
       await this.compactIfFull(chat, mode, route, await this.buildSystemPrompt(chat, mode, format, route, place), tools, signal, true);
       return this.callModel(chat, mode, route, signal, false);
     }
+    if (status === 'error') this.check(`reply · ${provider.endpoint.flavor} · ${mode}`, cause);
 
     let clean = visibleText(raw).text.trim();
     // text format, or a model that wrote a tool block although it had native tools
@@ -1674,6 +1695,7 @@ export class ChatSession {
     try {
       outcome = await run(await this.toolEnv(chat, item, signal, mode));
     } catch (e) {
+      if (!signal.aborted) this.check(`tool · ${item.tool} · ${mode}`, e);
       outcome = { content: `Error: ${messageOf(e)}`, state: 'error', meta: 'error', details: messageOf(e), failed: true };
     }
     item.state = outcome.state;
@@ -1942,7 +1964,7 @@ export class ChatSession {
     const s = this.deps.settings();
     const key = this.toolKey(route.provider, route.model);
     let raw = '';
-    let failed: string | undefined;
+    let failed: Error | undefined;
     const events = route.provider.chat(
       // the same requested context as the chat, so Ollama doesn't load the model again for it
       { model: route.model, ...this.systemFor(key, system, [{ role: 'user', content: user }]), temperature: route.server.entry.temperature ?? 0.2, contextWindow: this.contextWindowOf(route), idleMs: s.timeoutSec * 1000, think },
@@ -1950,15 +1972,15 @@ export class ChatSession {
     );
     for await (const ev of events) {
       if (ev.type === 'text') raw += ev.delta;
-      else if (ev.type === 'done' && ev.reason === 'aborted') failed = 'Stopped.';
-      else if (ev.type === 'done' && ev.reason === 'error') failed = ev.message ?? 'The request failed.';
+      else if (ev.type === 'done' && ev.reason === 'aborted') failed = new Error('Stopped.');
+      else if (ev.type === 'done' && ev.reason === 'error') failed = ev.cause instanceof Error ? ev.cause : new Error(ev.message ?? 'The request failed.');
     }
     // a request before the first message can be the one that finds this out
-    if (isNoSystemRoleError(failed) && !this.noSystemRole.has(key)) {
+    if (isNoSystemRoleError(failed?.message) && !this.noSystemRole.has(key)) {
       this.noSystemRole.add(key);
       return this.complete(route, system, user, signal, think);
     }
-    if (failed) throw new Error(failed);
+    if (failed) throw failed;
     const text = visibleText(raw).text.trim();
     if (!text) throw new Error('The model sent an empty reply.');
     return text;
@@ -2050,6 +2072,7 @@ export class ChatSession {
       }
       const why = `Couldn't compact the context: ${messageOf(e)}`;
       this.deps.log(why);
+      this.check('compact', e);
       chat.record?.problem(why);
       this.notice(chat, why);
       return 'failed';
@@ -2112,7 +2135,10 @@ export class ChatSession {
 
   /** Writes a chat from now on: its entry in the history, and its transcript, a new one unless it has one. */
   private keepFiles(chat: Chat, record: SessionRecord, place: RecordRoot, entry: Promise<string>, transcript?: string): void {
-    const log = (m: string): void => this.deps.log(m);
+    const log = (m: string, e?: unknown): void => {
+      this.deps.log(m);
+      if (e) this.check('save chat', e);
+    };
     const stem = `${fileStamp(record.meta.started)}_${record.meta.slug}`;
     const claim = transcript ? mkdir(path.dirname(transcript), { recursive: true }).then(() => transcript) : prepareRoot(place).then(() => claimFile(transcriptsDir(place), stem));
     const file = new RecordFile(
@@ -2187,6 +2213,8 @@ export class ChatSession {
       saved = await readChat(file);
       record = SessionRecord.from(saved.record);
     } catch (e) {
+      // AutomCode wrote it, so it should be able to read it, unless it was deleted meanwhile
+      if (await stat(file).catch(() => undefined)) this.deps.problem('open chat', e);
       return `Couldn't open this chat: ${messageOf(e)}`;
     }
     const own = await takeOver(file);
@@ -2269,6 +2297,7 @@ export class ChatSession {
         this.deps.log(`Handoff: ${file}`);
         return { file };
       } catch (e) {
+        this.check('handoff', e);
         return { problem: `Couldn't write the handoff: ${messageOf(e)}` };
       }
     });
@@ -2286,6 +2315,7 @@ export class ChatSession {
     } catch (e) {
       const why = messageOf(e).replace(/[.\s]+$/, '');
       this.deps.log(`The handoff paragraph wasn't written: ${why}.`);
+      this.check('handoff', e);
       return { missing: why === 'Stopped' ? 'it was cancelled.' : `the model didn't answer (${why}).` };
     }
   }

@@ -38,6 +38,7 @@ AutomCode is a VS Code coding agent that talks only to an LLM server you control
 | Modes and skills | One `/` menu for both. What a mode may do and its model are code and settings; its instructions, like a skill, are a `SKILL.md` in AutomCode's folder. A skill is used when the user calls it by name. | The user can read and change everything the model is told. No switch, no extra request, and no text file that could widen what the model may do. |
 | Project notes | `/remember` adds a note to the project's `AUTOMCODE.md`. The model only says which older notes the new one corrects, and code changes the file. Replacing one asks, in Auto only when there are several (section 14). | The notes stay a file that the user can read, edit and commit. A wrong answer can flag a note, but never write into the file. |
 | Second brains | Folders with the user's own notes in Markdown, one for each topic. The system prompt names them with their topics (the Main Brain). Code finds the pages that share words with a message and puts a line for each in front of it. Notes with a tag that the user chose never go to a server outside the network (section 14.2). | The notes stay files that the user can read and edit anywhere. Finding a page takes no request, so it works with small models too. |
+| Problem log | AutomCode notes its own problems in `cache/problems.log`, in words from its own code only. The user reads the file and hands it on, with a command (section 22). | A defect on another PC has to reach the developer. The output channel names servers, models and files, so nobody can hand it on, and a report that sends itself would be telemetry. |
 | Checkpoints | Pre-images of touched files in AutomCode's cache, no shadow git. | Fast on any repo size, no nested-repo problems, no `reset --hard`. |
 | License | MIT. | Permissive; matches the dependencies. |
 
@@ -53,7 +54,7 @@ AutomCode is a VS Code coding agent that talks only to an LLM server you control
 | Part | Choice | License | Notes |
 |---|---|---|---|
 | Language | TypeScript (strict) | Apache-2.0 | Type check with `tsc --noEmit` |
-| Bundler | esbuild | MIT | Three bundles: `dist/extension.js` (cjs, node, `vscode` external), `dist/webview.js` (iife, browser) and `dist/webview.css`. With `--tests` it bundles the tests into `out/test/`. |
+| Bundler | esbuild | MIT | Three bundles: `dist/extension.js` (cjs, node, `vscode` external), `dist/webview.js` (iife, browser) and `dist/webview.css`. With `--tests` it bundles the tests into `out/test/`. Only the stylesheet is minified, so that the problem log can name functions and lines. |
 | Markdown | `marked` | MIT | Raw HTML in model output is escaped, never rendered |
 | Highlighting | `highlight.js` core plus about 15 languages | BSD-3-Clause | ts/js/json/css/html/md/bash/powershell/python/csharp/java/go/rust/sql/yaml/diff |
 | Ignore rules | `ignore` | MIT | `.gitignore` semantics for the file walker |
@@ -69,6 +70,7 @@ AutomCode/
 │  ├─ extension.ts            activation, commands, the pin picker, editor hooks (diagnostics, unsaved files)
 │  ├─ settings.ts, keys.ts    settings with clamping; API keys in SecretStorage
 │  ├─ home.ts                 AutomCode's own folder, and what goes where in it (section 16)
+│  ├─ problems.ts             the problem log: which errors count, what an entry holds, and the file (section 22)
 │  ├─ net/guard.ts            the only network door
 │  ├─ providers/              types.ts, servers.ts (server list, names, model per mode), discovery.ts, http.ts,
 │  │                          stream.ts (NDJSON/SSE), ollama.ts, openai.ts, anthropic.ts
@@ -106,6 +108,7 @@ AutomCode/
 │                             serverCommands.ts (model picker, Assign Models, Manage LLMs, Add LLM Server, API keys),
 │                             modelSettings.ts (what a choice writes into which settings file),
 │                             history.ts (the list of earlier chats), brains.ts (the list of second brains),
+│                             report.ts (hands the problem log on),
 │                             focusView.ts (the Focus tree and its drops), drops.ts (checks dropped paths)
 ├─ webview/
 │  ├─ main.ts                 entry, message router, state
@@ -663,7 +666,8 @@ homelab/
 │     └─ handoff/
 └─ cache/                     can be deleted at any time
    ├─ scripts/<chat id>/      Diag's scripts and their output, 7 days (section 11)
-   └─ checkpoints/<chat id>/  the copies for Undo, 20 chats or 14 days (section 13)
+   ├─ checkpoints/<chat id>/  the copies for Undo, 20 chats or 14 days (section 13)
+   └─ problems.log            AutomCode's own problems, the latest 200 (section 22)
 ```
 - **Where something new goes:** into `cache/<kind>` when it can be deleted at any time, into `projects/<project>/<kind>` when it belongs to a project, and else into a folder of its own next to `skills`.
 - **Projects** with the same name don't share a folder, because of the digits. A project that is moved starts a new one. A window without a folder uses `projects/no-project`.
@@ -812,6 +816,7 @@ homelab/
 - AutomCode: Create Handoff
 - AutomCode: Compact Context
 - AutomCode: Use as Context (also in the editor title bar of a transcript or handoff document)
+- AutomCode: Report a Problem (also in the editor title bar of the problem log)
 
 **Slash commands in the composer:** the modes `/ask`, `/plan`, `/build` and `/diag`, and the commands `/brains`, `/compact`, `/handoff`, `/new`, `/remember`, `/skills` and `/undo`. Typing `/` into the empty composer lists them with the skills (section 22): the arrow keys choose, Enter switches the mode, runs a command or puts a skill's name or `/remember` into the field, Tab completes and Escape closes the list. A text behind a mode's name is sent in that mode, as if its button had been clicked first. `/remember` is the only command that takes a text (section 14). A mode's name alone and the commands work without a model, and are never sent to it or written to the transcript as a message. A skill needs a model, and its message goes there as typed. `src/shared/slash.ts` decides for both sides what a text that starts with `/` is.
 
@@ -819,6 +824,7 @@ homelab/
 - **CSP:** `default-src 'none'; script-src 'nonce-<random>'; style-src ${webview.cspSource}; font-src 'none'`
   - There is no `connect-src` and no `img-src`, so the webview can't reach any network or load an image.
   - Styles come only from bundled CSS files. Dynamic values are set through CSSOM (`el.style.setProperty`), which CSP allows.
+  - The script has `crossorigin="anonymous"`. It comes from another origin than the page, and without this the browser hides the text and the lines of its errors from the page (the problem log, section 22).
 - **Local resources:** `localResourceRoots` = `[dist]`. Assets are local only: no CDN, no web fonts, no remote images.
 - **State:**
   - **Persistence:** `vscode.setState` keeps only the mode and the draft. `retainContextWhenHidden` is not used.
@@ -829,7 +835,7 @@ homelab/
   - Every code block has a Copy button; copying goes through the host's clipboard API.
   - Links render as text buttons. Opening one goes through the host, and external URLs need confirmation.
 - **Messages** are typed in `src/ui/protocol.ts`, which both sides import:
-  - **Webview to host:** `ready`, `send {text, mode}`, `stop`, `retry {mode}`, `newChat`, `showHistory`, `decide {id, choice, text?}`, `undo {id}`, `openDiff {id}`, `openFile {path}`, `setAuto`, `listSkills`, `openSkillsFolder`, `openInstructions {name}`, `pickFiles`, `unpin {path}`, `showFocus`, `drop {uris, paths}`, `selectModel`, `findServer`, `addServer`, `setApiKey`, `openSettings`, `copy {text}`, `openLink {url}`, `openTranscript`, `createHandoff`, `compact`.
+  - **Webview to host:** `ready`, `send {text, mode}`, `stop`, `retry {mode}`, `newChat`, `showHistory`, `decide {id, choice, text?}`, `undo {id}`, `openDiff {id}`, `openFile {path}`, `setAuto`, `listSkills`, `openSkillsFolder`, `openInstructions {name}`, `pickFiles`, `unpin {path}`, `showFocus`, `drop {uris, paths}`, `selectModel`, `findServer`, `addServer`, `setApiKey`, `openSettings`, `copy {text}`, `openLink {url}`, `openTranscript`, `createHandoff`, `compact`, `problem {error}` (an error in the page's own code).
   - **Host to webview:** `snapshot`, `status` (with each mode's server and model), `appearance`, `itemAdd`, `itemUpdate`, `itemDelta`, `itemRemove`, `busy`, `cleared`, `pins`, `auto`, `skills` (their names and descriptions), `mode`, `toolsNotes` (one note per mode), `context` (the context line: tokens used, size, estimated or counted, AUTOMCODE.md, the server's notes, whether there is something to compact; missing until the first reply) and `records` (whether this chat's transcript and an earlier one exist).
   - **Thread items:** user and assistant messages, tool rows (with the card they wait for), plan and pause cards, and notice lines, which can hold more text (the summary of a compaction), the list of `/skills` with a button per mode and skill, and a button that opens the skills folder.
 - **Decisions are checked on the host:** `decide` must name an open card and one of the choices that card offers (`CHOICES` in `protocol.ts`). Anything else is ignored, and Stop answers every open card with "stop". When a card lists several older notes, `text` has the places of the ticked ones, such as `0,2`. `openFile` only opens a path that a tool row or a pin shows, and `openInstructions` takes a name, never a path: only a mode or a skill that is there opens. `drop` must be two arrays of strings, at most 200 entries in all, and pins only paths inside the workspace (section 14).
@@ -1241,6 +1247,7 @@ Drop overlay over the chat
   - The extension (`extension.test.ts`): activation registers every command, the chat page gets the state, a settings change searches again or only chooses the models anew, the picker for pins, the default files after the start, the files and the folder that `/skills` opens, the list of earlier chats with its trash can, and the list of second brains with a new one. It works in a folder of its own, never in the user's.
   - The server commands (`serverCommands.test.ts`): Add LLM Server up to its last step and left before it, Add Anyway, a refused key, Set API Key, the model picker, and which settings file a choice is written to. From 0.7.0 also Assign Models to Modes, hiding a model, and removing a server, with the question for a replacement.
   - The settings (`settings.test.ts`): a fresh install reads the defaults of `package.json`, and values out of range never reach the session.
+- **The problem log** (`problems.test.ts`): what an entry looks like, which lines of a stack are AutomCode's own, which errors count, and the file: each problem once, the latest 200, two windows, a file that the user changed or deleted, and one that can't be written. 3,000 random errors with private text in every field leave none of it in an entry. The session tests collect what is noted too: with servers that are off or fail, wrong keys, stopped replies and wrong calls of the model, that has to be nothing.
 - **Tools** (`tools.test.ts`): one call at a time, without a session: a file that changed while its card was open, Stop before a write, Undo of a delete, what a search leaves out, and a secret in the live output of a command. For second brains: the paths that models write, what needs no card, and what is held back.
 - **Diag** (`diag.test.ts`, `diag-run.test.ts`, `diag-output.test.ts`; 0.7.0). `diag-chat.ts` holds what they share: they start PowerShell many times, so they are several files that run at the same time.
   - The check: scripts of every kind with the verdict each must get, among them every way around it that was found while it was built.
@@ -1676,6 +1683,16 @@ A user moved some skills to a second folder and set `automcode.skills.folder`. T
 - **No names of skills.** The decision that only the user picks a skill stays, and the model can't pick what it doesn't know. For the names it can look into the folder, which asks like any other folder outside the focus, or point to `/skills`.
 - **A path in the user's profile starts with `~`,** so the user's name isn't in the prompt. `Place.resolve()` reads such a path back.
 
+### The problem log (after 0.9.1)
+Asked for by the user: a log that doesn't follow what the user does, but AutomCode's own problems, so that it can go to the developer. `src/problems.ts` decides which errors count and what an entry holds, and writes the file.
+- **The output channel can't be that log.** It helps users with their own setup. In 230 entries of a real one, 113 named the address of a server, and none a place in the code.
+- **An entry has only words from AutomCode's own code.** The text of an error can quote anything: `JSON.parse` repeats what it couldn't read, and a system error names the path. A filter would have to recognise all of that. So an entry is put together from what can't be private: where it happened (a type with fixed words, so nobody can pass a path), the name and the code of the error, a phrase from a short list, the functions and lines of AutomCode's own two scripts, the versions and the time.
+- **Two kinds of errors.** What nobody expects always counts: an error that ends a turn, a command, a message from the page, the page itself, or work in the background. An error that the chat shows anyway only counts when AutomCode is behind it (`isOwnProblem`): a defect such as a `TypeError`, a request that the server calls malformed (HTTP 400, 415 or 422, but not a prompt that is too long), an answer that can't be read, or a file in AutomCode's own folder.
+- **Other code runs next to it.** All extensions share one process, and VS Code has a script of its own in the page. In the background and in the page, an error therefore needs a line of AutomCode in its stack. Many extensions have a `dist/extension.js`, so the name of the extension's folder has to fit too.
+- **The JavaScript isn't minified any more.** Minified, an entry would say `at ko (extension.js:394:748)`, with other names after each build. Readable, it says `at executeTool`. This costs about 65 KB in the package and 2 ms at the start.
+- **It is never in the way.** Noting a problem throws nothing and waits for nothing. A problem is in the file once, with the last time it happened, so one in a loop writes the file once a minute. A file that can't be read isn't written over.
+- **The user hands it on.** The command opens the file first. It then copies the text in the editor, so what the user deleted there stays out. The issue on GitHub opens empty: a link can't hold the whole log.
+
 ## 23. Risks and open points
 - **Few real models have been tried:** first `google/gemma-4-e4b`, then another small one, both in LM Studio, and a large one on a server with a key. All of them over the OpenAI-compatible API. The second brains have only been tried with the large one. Ollama's and Anthropic's API styles, larger models and long chats have been tested against the mock server only. `npm run smoke` tries any model on your own server.
 - **The comparison of `/remember` can be wrong:** it can flag a note that is still right, or miss one. The card, the line in the chat and Undo show what was replaced and bring it back. It has been measured with one small model.
@@ -1703,6 +1720,7 @@ A user moved some skills to a second folder and set `automcode.skills.folder`. T
 - **Transcripts and saved chats hold the project's code and command output.** Masking catches the patterns in section 15, not every secret. A transcript should be read before it is shared.
 - **Saved chats add up.** They stay until the user deletes them, in the list or in the folder. Most are well under 1 MB.
 - **A mode's file can make a mode worse.** A user who drops the rules about tools gets a model that uses them badly, and a changed file doesn't get the improvements of an update. Deleting it brings the current original back.
+- **The problem log doesn't see everything.** Some parts handle an error on their own, such as a search that skips a file it can't read, and that isn't noted. If AutomCode doesn't start at all, only VS Code says so. Two windows that write at the same moment can lose an entry. And without the text of an error, an entry shows where something broke, but not always why.
 - **Marketplace:** AutomCode is on the VS Code Marketplace: 0.6.0, 0.7.0 (the state of f0f147b), 0.8.0 (319b944), 0.8.1 (ec7f697), 0.9.0 (171eb08) and 0.9.1. It takes a number only once. So what comes after a release goes under "Unreleased" in the changelog, and the next release needs a new number in `package.json`. The Marketplace shows the README of the package, so the README has to be right before the package is built, also what its Status says about features that aren't published yet. Open VSX is still open.
 - **Pages and descriptions can try to steer the model.** Their text is labelled as data in the system prompt and in tool results, but a model can still be influenced by text it reads. Read pages and descriptions from sources you trust, and keep Auto off for that chat if you don't.
 - **Hosts are classified by name.** The guard looks at the host name, not at the address it resolves to, so a public-looking name that resolves to a LAN address counts as public. This applies to every connection AutomCode makes, and it was true before links were added.

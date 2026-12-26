@@ -26,6 +26,12 @@ let toolsNotes: Partial<Record<Mode, string>> = {};
 let records: RecordsInfo = { transcript: false, last: false };
 
 const post = (message: ViewToHost): void => vscode.postMessage(message);
+/** Errors in this page's own code go into the problem log. */
+const report = (e: unknown): void => {
+  if (e instanceof Error) post({ type: 'problem', error: { name: e.name, message: e.message, stack: e.stack } });
+};
+addEventListener('error', (ev) => report(ev.error));
+addEventListener('unhandledrejection', (ev) => report(ev.reason));
 const persist = (): void => vscode.setState(ui);
 
 const scroller = h('div', { class: 'scroll' });

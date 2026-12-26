@@ -298,15 +298,15 @@ Everything AutomCode writes for itself goes into one folder in your user profile
 %LOCALAPPDATA%\.automcode\     on macOS and Linux: ~/.local/share/.automcode
 ├─ skills\                     the modes, the default skills and your own
 ├─ projects\                   one folder per project, with its chats, transcripts and handoffs
-└─ cache\                      Diag's scripts, and the copies for Undo
+└─ cache\                      Diag's scripts, the copies for Undo, and the problem log
 ```
 
-You can delete `cache` at any time; only Undo for earlier changes is lost. AutomCode also cleans it up by itself: Diag's scripts after seven days, the copies for Undo after 14 days or 20 chats. Settings and API keys aren't in there, because VS Code keeps them. The guide shows [every folder](GUIDE.md#where-automcode-keeps-its-files).
+You can delete `cache` at any time; only Undo for earlier changes and the problem log are lost. AutomCode also cleans it up by itself: Diag's scripts after seven days, the copies for Undo after 14 days or 20 chats. Settings and API keys aren't in there, because VS Code keeps them. The guide shows [every folder](GUIDE.md#where-automcode-keeps-its-files).
 
 If you uninstall AutomCode, the folder stays. Delete it if you don't need your chats, transcripts and skills any more. Your [second brains](#second-brains) aren't in it: they stay in the folders you chose.
 
 ## Privacy
-- **No telemetry.** AutomCode has no analytics, crash reporting, update checks or cloud fallback. There is no such code, so there is nothing to switch off.
+- **No telemetry.** AutomCode has no analytics, crash reporting, update checks or cloud fallback. There is no such code, so there is nothing to switch off. When something breaks inside AutomCode, it notes that in a file on this PC, without anything from your chats and files. You can read that file and [report the problem](GUIDE.md#report-a-problem) yourself.
 - **Network guard.** Every request goes through one guarded function. It lets AutomCode reach this PC, the servers you set up, the hosts you add to `automcode.network.allowedHosts`, and a link you paste, once you allow its host. Everything else is blocked. Public hosts need HTTPS, and while one is in use the header shows "Remote".
 - **No cloud models.** Some local servers also offer models that run in their provider's cloud. AutomCode refuses them.
 - **Secrets stay out.** `.env` files, keys and certificates reach the model only after you say yes. Values that look like keys or passwords are masked in everything the model sees, and in transcripts, handoffs and saved chats.

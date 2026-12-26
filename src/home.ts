@@ -18,8 +18,11 @@ export function homeFolder(): string {
 /** One folder per skill, and one per mode with its instructions. */
 export const skillsFolder = (home: string): string => path.join(home, 'skills');
 
-/** What Undo and Diag need for a while: `checkpoints` (edits/checkpoints.ts) and `scripts`. */
+/** What is needed for a while: `checkpoints` (edits/checkpoints.ts), `scripts` and the problem log. */
 export const cacheFolder = (home: string): string => path.join(home, 'cache');
+
+/** AutomCode's own problems, for its developer (problems.ts). */
+export const problemsFile = (home: string): string => path.join(cacheFolder(home), 'problems.log');
 
 /** The scripts that ran in the chats and what they printed, in one folder per chat (diag/folder.ts). */
 export const scriptsFolder = (home: string): string => path.join(cacheFolder(home), 'scripts');

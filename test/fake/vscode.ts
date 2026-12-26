@@ -39,6 +39,7 @@ export class Uri {
     readonly scheme: string,
     readonly path: string,
     readonly query: string,
+    readonly authority = '',
   ) {}
   static file(p: string): Uri {
     return new Uri('file', pathToFileURL(p).pathname, '');
@@ -48,7 +49,7 @@ export class Uri {
   }
   static parse(s: string): Uri {
     const u = new URL(s);
-    return new Uri(u.protocol.slice(0, -1), u.pathname, u.search.slice(1));
+    return new Uri(u.protocol.slice(0, -1), u.pathname, u.search.slice(1), u.host);
   }
   static joinPath(base: Uri, ...parts: string[]): Uri {
     return new Uri(base.scheme, path.posix.join(base.path, ...parts), base.query);
@@ -57,10 +58,12 @@ export class Uri {
     return this.scheme === 'file' ? fileURLToPath(`file://${this.path}`) : this.path;
   }
   toString(): string {
-    return `${this.scheme}:${this.path}${this.query ? `?${this.query}` : ''}`;
+    return `${this.scheme}:${this.authority && `//${this.authority}`}${this.path}${this.query ? `?${this.query}` : ''}`;
   }
 }
 
+export const version = '1.151.1';
+export const ExtensionMode = { Production: 1, Development: 2, Test: 3 } as const;
 export const ConfigurationTarget = { Global: 1, Workspace: 2, WorkspaceFolder: 3 } as const;
 export const QuickPickItemKind = { Separator: -1, Default: 0 } as const;
 export const ProgressLocation = { SourceControl: 1, Window: 10, Notification: 15 } as const;
@@ -142,6 +145,8 @@ export const ui = {
   messages: [] as string[],
   /** commands the extension ran, with their arguments */
   ran: [] as unknown[][],
+  /** what the user made of a file in its editor without saving it */
+  edited: undefined as string | undefined,
 };
 
 export const events = {
@@ -161,6 +166,7 @@ export function reset(folder?: string): void {
   ui.button = () => undefined;
   ui.messages = [];
   ui.ran = [];
+  ui.edited = undefined;
   workspace.workspaceFolders = folder ? [{ uri: Uri.file(folder), name: path.basename(folder), index: 0 }] : undefined;
   workspace.isTrusted = true;
   quickPicks.length = 0;
@@ -247,7 +253,10 @@ export const window = {
   showInformationMessage: message,
   showWarningMessage: message,
   showErrorMessage: message,
-  showTextDocument: async (uri: Uri) => void ui.ran.push(['showTextDocument', uri.fsPath]),
+  showTextDocument: async (uri: Uri) => {
+    ui.ran.push(['showTextDocument', uri.fsPath]);
+    return { document: { uri, getText: () => ui.edited ?? readFileSync(uri.fsPath, 'utf8') } };
+  },
   withProgress: async <T>(_options: unknown, task: () => Promise<T>) => task(),
   createQuickPick: () => {
     const qp = new QuickPick();
@@ -297,5 +306,5 @@ export const languages = {
 
 export const env = {
   clipboard: { writeText: async (text: string) => void ui.ran.push(['copy', text]) },
-  openExternal: async () => true,
+  openExternal: async (uri: Uri) => ui.ran.push(['openExternal', uri.toString()]) > 0,
 };

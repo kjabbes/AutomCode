@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { inflateSync } from 'node:zlib';
 import { DEFAULT_DENIED_COMMANDS, DEFAULT_SAFE_COMMANDS } from '../src/exec/policy';
+import { homeFolder, problemsFile } from '../src/home';
 
 interface Manifest {
   icon: string;
@@ -185,6 +186,25 @@ test('Use as Context shows on transcripts and handoff documents, and not on othe
     for (const yes of ['2026-12-23_1430_fix-login-redirect.md', '2026-12-23_1430_session-2.md', '2026-12-23_1510_fix-login-redirect-handoff.md']) assert.ok(names.test(yes), yes);
     for (const no of ['README.md', 'notes-2026-12-23.md', '2026-12-23_1430_fix.txt', 'x2026-12-23_1430_a.md']) assert.ok(!names.test(no), no);
   }
+});
+
+test('the button of "Report a Problem" shows on the problem log, and on no other file', () => {
+  const when = pkg.contributes.menus['editor/title'].find((e) => e.command === 'automcode.reportProblem')?.when ?? '';
+  const m = /^resourceScheme == file && resourcePath =~ \/(.+)\/$/.exec(when);
+  assert.ok(m, when);
+  const paths = new RegExp(m[1]);
+  assert.ok(paths.test(problemsFile(homeFolder())), problemsFile(homeFolder()));
+  for (const no of ['C:\\work\\problems.log', '/work/cache/problems.log', '/home/me/.automcode/cache/problems.log.md', '/home/me/.automcode/cache/xproblems.log']) assert.ok(!paths.test(no), no);
+});
+
+test('the problem log can name the function and the line: only the stylesheet is minified, and the page passes its errors on', () => {
+  const build = readFileSync('esbuild.mjs', 'utf8');
+  assert.deepEqual(build.match(/^\s*minify\b.*$/gm)?.map((l) => l.trim()), ['minify: production,']);
+  assert.match(build, /outfile: 'dist\/webview\.css',\s+minify/);
+  // the script comes from another origin: without this, its errors have no lines
+  assert.match(readFileSync('src/ui/html.ts', 'utf8'), /<script nonce="\$\{nonce\}" crossorigin="anonymous" /);
+  const page = readFileSync('webview/main.ts', 'utf8');
+  for (const event of ['error', 'unhandledrejection']) assert.match(page, new RegExp(`^addEventListener\\('${event}', `, 'm'));
 });
 
 test('every setting the code reads is contributed', () => {
