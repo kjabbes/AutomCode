@@ -420,6 +420,7 @@ All settings start with `automcode.`. The most used:
 | `exec.shell` | `powershell` | The shell for commands on Windows. |
 | `agent.maxIterations` | `25` | Model calls per request before AutomCode asks whether to go on. |
 | `transcripts.folder` | (empty) | Another folder for transcripts and handoff documents. |
+| `cache.keep` | `2W` | How long AutomCode keeps its problem log, Diag's scripts and the copies for Undo: a number and `D`, `W` or `M` for days, weeks or months. |
 | `skills.folder` | (empty) | A second folder with skills, one folder per skill. An absolute path, or one that starts with `~`. |
 | `brains` | `{}` | Your [second brains](#second-brains), each with `true` for on or `false` for off. `/brains` fills it. |
 | `appearance.theme` | `claude` | The chat's look; `vscode` follows your VS Code theme. |

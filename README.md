@@ -8,9 +8,10 @@ It works with any chat model. A model without native tool calls gets the tools i
 
 **Status:** the current version is 0.9.1, published on the [VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=visualgate.automcode).
 - **All features below are built** and covered by more than 800 tests against a test server.
+- **Coming with the next version:** [reporting a problem](#report-a-problem) with AutomCode, a setting for [how long it keeps its files](#files), and chats that know [where your skills are](#add-a-second-folder).
 - **Three real models have been tried** so far, all over the OpenAI-compatible API, among them `google/gemma-4-e4b` in LM Studio. Second brains have been tried with one of the three. Ollama's and Anthropic's own APIs have only been tried with the test server.
 
-**On this page:** [What it does](#what-it-does) · [Get started](#get-started) · [Modes and commands](#modes-and-commands) · [Skills](#skills) · [Second brains](#second-brains) · [Settings](#settings) · [Files](#files) · [Privacy](#privacy) · [Development](#development) · [Documents](#documents)
+**On this page:** [What it does](#what-it-does) · [Get started](#get-started) · [Modes and commands](#modes-and-commands) · [Skills](#skills) · [Second brains](#second-brains) · [Settings](#settings) · [Files](#files) · [Privacy](#privacy) · [Report a problem](#report-a-problem) · [Development](#development) · [Documents](#documents)
 
 ## What it does
 - **Changes code.** It reads, searches, edits, creates and deletes files, and runs commands. Each edit shows a diff with **Apply**, **Open diff** and **Reject**. Each applied change can be undone, but not what a command did.
@@ -47,7 +48,7 @@ Start Ollama, LM Studio or llama.cpp, and AutomCode finds it by itself. If the h
 
 Open a project. The chat is in the Secondary Side Bar on the right, and you can [move it to the left](GUIDE.md#where-it-lives). If it is hidden, click the AutomCode icon in the Activity Bar or press **Ctrl+Alt+B** (**Cmd+Alt+B** on macOS). Write a question, or type `/` to see what there is.
 
-If something doesn't work, the guide has a [list of messages and what to do](GUIDE.md#8-troubleshooting).
+If something doesn't work, the guide has a [list of messages and what to do](GUIDE.md#8-troubleshooting). If AutomCode itself breaks, please [report it](#report-a-problem).
 
 ## Modes and commands
 Type `/` in the empty text field. The menu has the modes, the commands and the [skills](#skills).
@@ -177,6 +178,8 @@ To use skills from another place as well, such as a shared folder, name it in yo
 "automcode.skills.folder": "C:\\skills"
 ```
 
+A change counts from your next message on, and you can ask in the chat where your skills come from.
+
 ## Second brains
 A second brain is a folder with your own notes on one topic, such as your network at home or your garden. Connect one for each topic, as many as you like. Every chat then looks into them, in every mode and whatever project is open.
 
@@ -301,7 +304,7 @@ Everything AutomCode writes for itself goes into one folder in your user profile
 └─ cache\                      Diag's scripts, the copies for Undo, and the problem log
 ```
 
-You can delete `cache` at any time; only Undo for earlier changes and the problem log are lost. AutomCode also cleans it up by itself: each time it starts, it deletes what is older than two weeks. You can choose another time, in days, weeks or months, such as `10D`, `2W` or `3M`:
+You can delete `cache` at any time; only Undo for earlier changes and the problem log are lost. AutomCode also cleans it up by itself: each time it starts, it deletes what is older than two weeks. You can choose another time in your [user settings](#settings), in days, weeks or months, such as `10D`, `2W` or `3M`:
 
 ```jsonc
 "automcode.cache.keep": "10D"
@@ -312,7 +315,7 @@ Your chats, transcripts and handoffs stay until you delete them. Settings and AP
 If you uninstall AutomCode, the folder stays. Delete it if you don't need your chats, transcripts and skills any more. Your [second brains](#second-brains) aren't in it: they stay in the folders you chose.
 
 ## Privacy
-- **No telemetry.** AutomCode has no analytics, crash reporting, update checks or cloud fallback. There is no such code, so there is nothing to switch off. When something breaks inside AutomCode, it notes that in a file on this PC, without anything from your chats and files. You can read that file and [report the problem](GUIDE.md#report-a-problem) yourself.
+- **No telemetry.** AutomCode has no analytics, crash reporting, update checks or cloud fallback. There is no such code, so there is nothing to switch off. Its own problems are only noted in a file on this PC, and only you can [hand it on](#report-a-problem).
 - **Network guard.** Every request goes through one guarded function. It lets AutomCode reach this PC, the servers you set up, the hosts you add to `automcode.network.allowedHosts`, and a link you paste, once you allow its host. Everything else is blocked. Public hosts need HTTPS, and while one is in use the header shows "Remote".
 - **No cloud models.** Some local servers also offer models that run in their provider's cloud. AutomCode refuses them.
 - **Secrets stay out.** `.env` files, keys and certificates reach the model only after you say yes. Values that look like keys or passwords are masked in everything the model sees, and in transcripts, handoffs and saved chats.
@@ -321,6 +324,14 @@ If you uninstall AutomCode, the folder stays. Delete it if you don't need your c
 - **Isolated chat view.** The chat page has no network access at all: no CDNs, web fonts or remote scripts.
 
 AutomCode can't answer for what happens outside it. VS Code and other extensions have online features of their own, such as updates from the Marketplace, and so may your LLM server. A command you approve can do whatever your shell can.
+
+## Report a problem
+When something breaks inside AutomCode, it notes that in a file on your PC, the problem log. An entry has the place in AutomCode's code, the kind of error, the versions and the time. Nothing from your chats and files is in there, no model name and no server address. AutomCode never sends the file, so you hand it on yourself:
+
+1. Run **AutomCode: Report a Problem**. It opens the file. Read it, and delete what you don't want to hand on.
+2. Click **Report on GitHub**. AutomCode copies the text and opens a new issue in your browser, where you paste it. Everyone can see an issue. To send the file in another way, click **Show in Folder** instead.
+
+The guide shows [what an entry looks like, and what counts as a problem](GUIDE.md#report-a-problem).
 
 ## Development
 ### Run it from source
@@ -375,7 +386,7 @@ After three messages, `/compact` summarises the first one (the test server sends
 
 ### Test it
 - `npm test` runs the unit and integration tests, the network-call scan and the colour contrast check.
-- `npm run smoke -- --url http://127.0.0.1:1234 --model <name>` tries AutomCode with a model on your own server: eleven tasks and a note for `/remember`, three times each, in a temporary project. It takes some minutes and prints how often each one worked. For a server that needs a key, put `AUTOMCODE_URL`, `AUTOMCODE_KEY` and `AUTOMCODE_MODEL` into an `.env` file outside the project and run `node --env-file=<file> scripts/smoke-llm.mjs`. The questions about this PC send that server what the checks print.
+- `npm run smoke -- --url http://127.0.0.1:1234 --model <name>` tries AutomCode with a model on your own server: twelve tasks and a note for `/remember`, three times each, in a temporary project. It takes some minutes and prints how often each one worked. For a server that needs a key, put `AUTOMCODE_URL`, `AUTOMCODE_KEY` and `AUTOMCODE_MODEL` into an `.env` file outside the project and run `node --env-file=<file> scripts/smoke-llm.mjs`. The questions about this PC send that server what the checks print.
 
 ### Add a default skill
 Put its folder into `examples/skills`. Nothing else has to change: the tests check it, and AutomCode copies it into the user's skills folder.
