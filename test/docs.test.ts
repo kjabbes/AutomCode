@@ -29,13 +29,13 @@ test('the example skill loads, and the README shows it as it is', async () => {
   assert.ok(read('README.md').includes('```markdown\n' + read('examples/skills/windows-service-check/SKILL.md') + '```\n'));
 });
 
-test('every setting and command that the README and the guide name exists', () => {
+test('every setting and command that the documents name exists', () => {
   const known = new Set([...Object.keys(settings), ...commands.map((c) => c.command)]);
   const titles = new Set(commands.map((c) => `${c.category}: ${c.title}`));
-  for (const file of ['README.md', 'GUIDE.md']) {
+  for (const [file, least] of [['README.md', 5], ['GUIDE.md', 5], ['DEVELOPMENT.md', 1]] as const) {
     const text = read(file);
     const names = [...text.matchAll(/(?<![\w.])automcode\.[\w.]*\w/g)].map((m) => m[0]);
-    assert.ok(names.length > 5, file);
+    assert.ok(names.length > least, file);
     for (const name of names) assert.ok(known.has(name), `${file}: ${name}`);
     for (const [, title] of text.matchAll(/\*\*(AutomCode: [^*]+)\*\*/g)) assert.ok(titles.has(title), `${file}: ${title}`);
   }
@@ -64,7 +64,7 @@ test('the settings in the README and the guide can be pasted as they are', () =>
     }
   }
   // the list replaces the built-in one, so the snippet must not lose any of its commands
-  const auto = /"automcode\.auto\.safeCommands": (\[[^\]]*\])/.exec(read('README.md'))?.[1] ?? '[]';
+  const auto = /"automcode\.auto\.safeCommands": (\[[^\]]*\])/.exec(read('GUIDE.md'))?.[1] ?? '[]';
   assert.deepEqual(JSON.parse(auto), [...DEFAULT_SAFE_COMMANDS, 'npm test']);
 });
 
@@ -74,7 +74,7 @@ test('links between the documents lead to a file and a heading that exist', () =
     const headings = [...read(file).replace(/^```[\s\S]*?^```/gm, '').matchAll(/^#+ (.+)$/gm)];
     return new Set(headings.map((m) => m[1].toLowerCase().replace(/[^\p{L}\p{N}\s_-]/gu, '').replace(/\s/g, '-')));
   };
-  for (const file of ['README.md', 'GUIDE.md', 'ARCHITECTURE.md', 'CHANGELOG.md']) {
+  for (const file of ['README.md', 'GUIDE.md', 'DEVELOPMENT.md', 'ARCHITECTURE.md', 'CHANGELOG.md']) {
     for (const [, target] of read(file).matchAll(/\]\((?!https?:)([^)\s]+)\)/g)) {
       const [to, anchor] = target.split('#');
       assert.ok(!to || existsSync(to), `${file}: ${target}`);
@@ -85,5 +85,9 @@ test('links between the documents lead to a file and a heading that exist', () =
 
 test('the package leaves out the examples, the sources and the tests', () => {
   const ignored = new Set(read('.vscodeignore').split('\n'));
-  for (const line of ['examples/**', 'src/**', 'webview/**', 'test/**', 'out/**', 'scripts/**', 'node_modules/**', 'ARCHITECTURE.md', 'RESEARCH.md', 'media/screenshot.png', 'media/second-brains.png']) assert.ok(ignored.has(line), line);
+  for (const line of ['examples/**', 'src/**', 'webview/**', 'test/**', 'out/**', 'scripts/**', 'node_modules/**', 'ARCHITECTURE.md', 'DEVELOPMENT.md', 'RESEARCH.md']) assert.ok(ignored.has(line), line);
+  // VS Code loads the README's pictures from GitHub
+  const pictures = [...read('README.md').matchAll(/!\[[^\]]*\]\(([^)]+)\)/g)].map((m) => m[1]);
+  assert.ok(pictures.length > 1);
+  for (const picture of pictures) assert.ok(ignored.has(picture), picture);
 });

@@ -15,6 +15,9 @@ A reply can suggest the next step now, and one key puts it into the text field. 
 - A click on a file whose server is off says that it can't be reached. Before, it said that the file doesn't exist any more.
 - If VS Code blocks the server of your skills folder, `/skills` and the model say so, and which setting allows it.
 
+**Also**
+- The README is shorter and has a new order, with a picture of the next step. The details that left it are in the guide, and how to work on AutomCode itself is in [DEVELOPMENT.md](DEVELOPMENT.md).
+
 ## 0.10.0
 The model knows where your skills are now, and AutomCode notes its own problems in a file that you can hand on to its developer.
 

@@ -1,6 +1,6 @@
 # AutomCode: install and usage guide
 
-AutomCode is a coding agent for VS Code that runs against an LLM server you control: one on your PC, one on your network, or one you reach over HTTPS. This guide covers installing it, connecting a server, and how to use each feature. For how it works inside, see [ARCHITECTURE.md](ARCHITECTURE.md).
+AutomCode is a coding agent for VS Code that runs against an LLM server you control: one on your PC, one on your network, or one you reach over HTTPS. This guide covers installing it, connecting a server, and how to use each feature. For how it works inside, see [ARCHITECTURE.md](ARCHITECTURE.md), and for working on AutomCode itself [DEVELOPMENT.md](DEVELOPMENT.md).
 
 ## Contents
 1. [What you need](#1-what-you-need)
@@ -85,6 +85,7 @@ Run **AutomCode: Add LLM Server** and paste the URL from the server's docs. It c
 - **Hide models, remove servers:** run **AutomCode: Manage LLMs**. A hidden model is in no list and is never chosen by itself, but one that your settings name still works. The same command shows it again, and removes a server from `automcode.servers`. If a mode uses what you take away, AutomCode names the mode and asks for a replacement first. It never deletes a model on the server.
 - Both commands are also at the end of the list that opens when you click the header.
 - **Where a choice goes:** picking a model writes your user settings. If the workspace sets its own `automcode.model`, the choice goes there, because that value counts.
+- **Context size:** the context is what the model can read at once, the conversation and your code. AutomCode asks Ollama for 32,768 tokens. With more, the model sees more of your code but needs more memory, for example with `"automcode.contextWindow": 65536`. Other servers set the size when they load the model: AutomCode uses the one that vLLM, LM Studio or llama.cpp reports, and this setting where a server doesn't say.
 - **Per server:** an entry can set its own `contextWindow` and `temperature`, for a model that needs them. Summaries use that temperature too.
 
 ### Models without tool calls
@@ -166,6 +167,8 @@ Put an `AUTOMCODE.md` in the project root or in a pinned folder to tell the mode
 2. When an older note doesn't fit any more, a card shows it with the reason: **Says the opposite**, **Out of date** or **Says the same**.
 3. **Replace** puts the new note in its place. **Keep both** adds the new note and leaves the older one. **Cancel** saves nothing. When the card shows several older notes, untick the ones that should stay.
 
+When no older note is in the way, the new one is saved without a card. **Undo** takes it back in both cases.
+
 - **Which file:** the one the model reads, so `AUTOMCODE.md` in a pinned folder comes before the one in the project root. If there is none, AutomCode creates it in the project root. New notes stand below the heading "Remembered".
 - **Several folders open:** the project is the one you pinned first, or the first open folder. The row names it: "Remember in web: …".
 - **Several notes:** write them as a list, one line each with a `-` in front. Each note gets a row of its own, with **Open diff** and **Undo**.
@@ -191,7 +194,7 @@ homelab\
    └─ log.md       what was added or changed, and when
 ```
 
-The pages are ordinary Markdown files. Write them in VS Code, Obsidian or any other editor; a change counts from your next message on.
+The pages are ordinary Markdown files. Write them in VS Code, Obsidian or any other editor; a change counts from your next message on. AutomCode understands links such as `[[Backup]]`, tags and properties. Put notes that you already have into `wiki`.
 
 **The folder can be on a NAS or another server in your network,** such as `\\nas\notes\homelab`:
 - **AutomCode asks once for each server.** On Windows, VS Code blocks the files on a server until you allow it, because Windows signs in there with your account. So allow only a server you trust. Your yes goes into the VS Code setting `security.allowedUNCHosts`, which counts for all extensions.
@@ -200,7 +203,7 @@ The pages are ordinary Markdown files. Write them in VS Code, Obsidian or any ot
 - **A drive letter** for the share, such as `N:\homelab`, works without the question.
 
 **What happens in a chat:**
-1. The built-in **Main Brain** tells the model which brains there are and what they are about: the description in `BRAIN.md`, and as topics the headings of `wiki/index.md` that have a page below them.
+1. The built-in **Main Brain** tells the model which brains there are and what they are about: the description in `BRAIN.md`, and as topics the headings of `wiki/index.md` that have a page below them. AutomCode makes it anew for every message, so you never have to update it.
 2. For each message, AutomCode looks for pages that share words with it, on this PC and without asking a model. It puts a line for each in front of your message, eight at most. The chat says so, for example "2 pages of your brains share words with this message.", and **Show the pages** lists them with these words.
 3. The model reads the pages it needs, without a card. Each one is a step in the chat, as for any other file.
 
@@ -300,13 +303,32 @@ The model can read a skill's other files (for example `references/api.md`) with 
 ### Manual and Auto
 Every new chat starts in **Manual**: each edit, delete, command and script waits for you in a card.
 
-**Auto**, the **Ⓐ** button next to Send, lets AutomCode apply edits inside the focus and run safe commands by itself, such as `git status` (see `automcode.auto.safeCommands`). Build and test commands such as `npm test` ask in Auto too, because they run the project's own code; add one to `automcode.auto.safeCommands` to let Auto run it. In Diag, Auto also runs scripts that only read (see [Diag](#diag-find-problems)). These always ask, even in Auto:
+**Auto**, the **Ⓐ** button next to Send, lets AutomCode apply edits inside the focus and run safe commands by itself, such as `git status` (see `automcode.auto.safeCommands`). Build and test commands such as `npm test` ask in Auto too, because they run the project's own code; you can [let Auto run them](#let-auto-run-more-or-less). In Diag, Auto also runs scripts that only read (see [Diag](#diag-find-problems)). These always ask, even in Auto:
 - `git push`, `git reset`, installs, deletes, network and system commands (`automcode.auto.deniedCommands`)
 - commands that chain, redirect or use wildcards
 - changes outside the focus, and every command in a folder outside the workspace
+- connecting to another computer, and every script for it
 - commands in or around a second brain with [notes that must not leave your network](#second-brains), when the model is outside it
 - more than one older note that `/remember` would replace
 - files that may hold secrets, and AutomCode's own folder with its instructions
+
+#### Let Auto run more, or less
+Your list of commands replaces the built-in one, so keep its entries and add yours, here `npm test`:
+
+```jsonc
+"automcode.auto.safeCommands": [
+  "git status", "git diff", "git log", "git show", "git branch --list", "git rev-parse",
+  "dir", "ls", "Get-ChildItem", "Get-Content", "type", "Select-String",
+  "node --version", "npm --version", "python --version",
+  "npm test"
+]
+```
+
+Commands in `automcode.auto.deniedCommands`, such as `git push` and `npm install`, always ask. To let Auto change files but ask before every command and script, set its scope:
+
+```jsonc
+"automcode.auto.scope": "edits"
+```
 
 ### Changes and Undo
 An edit shows a diff card with **Apply**, **Open diff** and **Reject**. **Open diff** shows it in VS Code's diff editor; saving there never applies anything. Each applied change can be undone step by step with **Undo** on the card, `/undo` or **AutomCode: Undo Last Change**. Undo covers AutomCode's file changes, not what a command did. If a file changes on disk while its card is open, AutomCode doesn't write over it: the model reads the file again.
@@ -320,7 +342,7 @@ Commands run in PowerShell on Windows (`automcode.exec.shell`) and `/bin/sh` els
 Paste a link to a web page, a Markdown or text file, or an API description (an OpenAPI or Swagger JSON file). AutomCode asks once for each new host, reads the link with one GET request, and the model then answers from it. It never calls an API itself. PDFs, images and YAML files aren't read, and pages built with JavaScript show little.
 
 ## 6. Records: transcripts, handoff and context
-- **Transcripts.** Each chat is written to a Markdown file as it goes: the conversation, every tool step, your decisions, a table of the changes and the errors. They go to the project's folder in [AutomCode's own](#where-automcode-keeps-its-files), or to `automcode.transcripts.folder`. The transcript button in the header opens the current one.
+- **Transcripts.** Each chat is written to a Markdown file as it goes: the conversation, every tool step, your decisions, a table of the changes and the errors. They go to the project's folder in [AutomCode's own](#where-automcode-keeps-its-files), or to a folder you name, for example in your notes: `"automcode.transcripts.folder": "~/Documents/AutomCode"`. The chats for the [chat history](#new-chat-and-chat-history) stay in AutomCode's folder. The transcript button in the header opens the current one.
 - **Handoff.** The Handoff button or `/handoff` writes a document for the next session: goal, plan, what was done, decisions, open points and next steps. **Use as Context** in its title bar starts a new chat with it pinned.
 - **Context line.** The thin line above the composer shows how full the model's context is. From 70 % a **Compact** link appears; from 85 % AutomCode compacts by itself. Compacting replaces older turns with a summary for the model; the chat and the transcript keep everything. A single long request can't be summarised, so there the older tool results shrink to one line each, and the latest two stay whole.
 
@@ -420,6 +442,13 @@ The message goes away after a few seconds. The button at the top right of the fi
 The **AutomCode** output channel is something else: it helps you with your own setup, and it names your server, your models and your files. Read it before you show it to anyone.
 
 ## 9. Settings
+Each setting is an entry in your user settings. Press **Ctrl+Shift+P** (**Cmd+Shift+P** on macOS), run **Preferences: Open User Settings (JSON)**, and paste the entry between the outer `{ }`, with a comma between entries. These two, for example, give the chat the colours of your VS Code theme, and the replies a serif font:
+
+```jsonc
+"automcode.appearance.theme": "vscode",
+"automcode.appearance.font": "serif"
+```
+
 All settings start with `automcode.`. The most used:
 
 | Setting | Default | What it does |

@@ -126,7 +126,8 @@ AutomCode/
 ├─ examples/skills/           the default skills, one folder each; the only part of examples/ in the .vsix
 ├─ media/                     automcode.svg (Activity Bar and Secondary Side Bar), icon.png (the extension icon,
 │                             256 px, white on #524932 like the Marketplace header; vsce rejects SVG icons),
-│                             screenshot.png and second-brains.png (the README's pictures; not in the .vsix)
+│                             screenshot.png, next-step.png and second-brains.png (the README's pictures; not in
+│                             the .vsix)
 └─ .vscode/                   launch.json (F5), tasks.json (watch)
 ```
 
@@ -1307,7 +1308,7 @@ Drop overlay over the chat
   - The tests run against it, and so does the F5 window with "Run AutomCode (mock server)".
 - **Contrast:** `scripts/contrast.mjs` checks every token pair against the targets in section 19.1.
 - **Network scan:** `scripts/check-network.mjs` fails if any file in `src/` or `webview/` other than `net/guard.ts` opens a connection, or any other than `exec/run.ts` starts a process.
-- **Documents:** `manifest.test.ts` compares the design tokens in section 19.1 with `tokens.css`. `home.test.ts` checks the layout of section 16, how the default files are written, renewed, kept and restored, and that a mode's file holds word for word what is sent. `docs.test.ts` loads every default skill, checks that they get into the `.vsix`, compares the one the README shows with its file, and checks that every setting, command, snippet and link in the README and the guide exists and works, and that both, the changelog and the lock file name the version of `package.json`.
+- **Documents:** `manifest.test.ts` compares the design tokens in section 19.1 with `tokens.css`. `home.test.ts` checks the layout of section 16, how the default files are written, renewed, kept and restored, and that a mode's file holds word for word what is sent. `docs.test.ts` loads every default skill, checks that they get into the `.vsix`, compares the one the README shows with its file, and checks that every setting, command, snippet and link in the README, the guide and [DEVELOPMENT.md](DEVELOPMENT.md) exists and works, that the README's pictures stay out of the `.vsix`, and that the README, the guide, the changelog and the lock file name the version of `package.json`.
 - **F5:** `.vscode/launch.json` has three configurations, and all of them disable other extensions in the test window:
   - "Run AutomCode (mock server)" starts the esbuild watch and the mock LLM first.
   - "Run AutomCode (two mock servers)" also starts a second mock on port 1234 (OpenAI style, models `big-coder:30b` and `mock-planner:14b`), so discovery finds two servers.

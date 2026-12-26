@@ -12,11 +12,13 @@ examples/**
 # the README's pictures: VS Code loads them from GitHub
 media/screenshot.png
 media/second-brains.png
+media/next-step.png
 **/*.map
 **/*.ts
 tsconfig.json
 esbuild.mjs
 RESEARCH.md
+DEVELOPMENT.md
 ARCHITECTURE.md
 .gitattributes
 .gitignore
