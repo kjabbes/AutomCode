@@ -1734,7 +1734,7 @@ Asked for by the user: a log that doesn't follow what the user does, but AutomCo
 - **One time for the whole cache.** Also asked for by the user: the folder with the log must not grow too big, with a setting for days, weeks or months. The scripts of Diag had a fixed 7 days until then, and the copies for Undo 14. Now `cache.keep` counts for all three. One setting is easier to explain than three, and the cleanup at the start was there already.
 - **The user hands it on.** The command opens the file first. It then copies the text in the editor, so what the user deleted there stays out. The issue on GitHub opens empty: a link can't hold the whole log.
 
-### The next step (after 0.10.0)
+### The next step (0.11.0)
 Asked for by the user: the chat should suggest the next step to carry out. What other tools do is in [RESEARCH.md](RESEARCH.md), section 13, and how it works here in section 9.
 - **In the reply, not in a second request.** Claude Code and Codex ask the model once more for it. That costs time and tokens after each reply, and it keeps a slow model on a PC busy while the user already writes the next message. Both ways were measured with a prototype and a large model on a server, in eight made-up situations with five runs each. Runs that ended without an answer don't count:
 
@@ -1751,7 +1751,7 @@ Asked for by the user: the chat should suggest the next step to carry out. What 
 - **The conversation keeps the line.** The worry was that the model would then repeat it. Over several turns, the step was right 15 of 15 times with the line kept and 14 of 15 without it, and there was rightly none 18 of 18 and 17 of 18 times. Only in Plan did two of three replies copy the line, so it leaves the reply in every mode.
 - **`/build` only where Build has its tools.** In Diag without a folder, the first version suggested a change that nobody could have carried out there.
 
-### Second brains in the network (after 0.10.0)
+### Second brains in the network (0.11.0)
 A user picked a folder on a network share, and adding the brain ended with "UNC host '…' access is not allowed". The output channel said nothing about it. Section 14.3 describes how it works now.
 - **The tests couldn't see it,** because plain Node.js blocks no servers. Now they block them too.
 - **A question instead of instructions.** Tried in VS Code 1.151.1 with a small extension: the setting can be written without a question by VS Code, and does nothing until a restart. A server that is added to the list of the process counts at once, also for `workspace.fs`, but not in an editor.
@@ -1791,7 +1791,7 @@ A user picked a folder on a network share, and adding the brain ended with "UNC 
 - **Saved chats add up.** They stay until the user deletes them, in the list or in the folder. Most are well under 1 MB.
 - **A mode's file can make a mode worse.** A user who drops the rules about tools gets a model that uses them badly, and a changed file doesn't get the improvements of an update. Deleting it brings the current original back.
 - **The problem log doesn't see everything.** Some parts handle an error on their own, such as a search that skips a file it can't read, and that isn't noted. If AutomCode doesn't start at all, only VS Code says so. Two windows that write at the same moment can lose an entry. And without the text of an error, an entry shows where something broke, but not always why.
-- **Marketplace:** AutomCode is on the VS Code Marketplace: 0.6.0, 0.7.0 (the state of f0f147b), 0.8.0 (319b944), 0.8.1 (ec7f697), 0.9.0 (171eb08), 0.9.1 (357db9c) and 0.10.0. It takes a number only once. So what comes after a release goes under "Unreleased" in the changelog, and the next release needs a new number in `package.json`. The Marketplace shows the README of the package, so the README has to be right before the package is built, also what its Status says about features that aren't published yet. Open VSX is still open.
+- **Marketplace:** AutomCode is on the VS Code Marketplace: 0.6.0, 0.7.0 (the state of f0f147b), 0.8.0 (319b944), 0.8.1 (ec7f697), 0.9.0 (171eb08), 0.9.1 (357db9c), 0.10.0 (47a624b) and 0.11.0. It takes a number only once. So what comes after a release goes under "Unreleased" in the changelog, and the next release needs a new number in `package.json`. The Marketplace shows the README of the package, so the README has to be right before the package is built, also what its Status says about features that aren't published yet. Open VSX is still open.
 - **Pages and descriptions can try to steer the model.** Their text is labelled as data in the system prompt and in tool results, but a model can still be influenced by text it reads. Read pages and descriptions from sources you trust, and keep Auto off for that chat if you don't.
 - **Hosts are classified by name.** The guard looks at the host name, not at the address it resolves to, so a public-looking name that resolves to a LAN address counts as public. This applies to every connection AutomCode makes, and it was true before links were added.
 - **Pages are read as text, not as a browser.** Scripts never run, so a page built with JavaScript shows little. Masking catches the patterns in section 15 in what the model receives, not every secret on a page.
