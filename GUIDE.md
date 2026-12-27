@@ -144,11 +144,11 @@ What a file holds counts, not its name. When the model won't get what is in a fi
 - **A file that you attach belongs to the project,** so every chat there can use it. AutomCode keeps a copy in [its own folder](#where-automcode-keeps-its-files). A file that is already in the project or in a second brain stays where it is, without a copy.
 - **A picture that you paste belongs to its chat.** When you delete the chat, it goes too.
 - **What you wrote with a file** helps the model to find it, so a later chat gets the start of that message too. A server outside your network doesn't: from other chats it only learns the name, the type and the date of each file.
-- **The [Focus](#focus) view lists them** under **Attached files**. A click opens one. With the buttons next to it you attach it again, or move AutomCode's copy to the recycle bin. Your own file stays.
+- **The [Focus](#focus) view lists them** under **Attached files**. A click opens one. With the buttons next to it you attach it again, or move AutomCode's copy to the recycle bin. The start of your message, which AutomCode kept with it, is deleted then. Your own file stays.
 - **Pictures in your project** need no attaching: name one, and the model opens it like any other file.
 
 **About pictures:**
-- **Not every model sees them.** With Ollama, LM Studio and llama.cpp, AutomCode knows it before you send. Any other server just gets the picture. If it refuses, AutomCode asks again without the picture and says so.
+- **Not every model sees them.** With Ollama, LM Studio and llama.cpp, AutomCode knows it before you send. Any other server just gets the picture. If it refuses, AutomCode asks again without the picture and says so. After two refused pictures, a model that has never taken one gets only their names. **AutomCode: Find LLM Server** lets it try again.
 - **Check what matters.** A model can misread a number or small text, and it doesn't tell you when it isn't sure.
 - **Show only the part you need.** AutomCode makes large pictures smaller, to at most 2,000 pixels on the longer side. Small text can get unreadable that way, above all in a very long screenshot or when the model's context is small. A note says so before you send.
 - **AutomCode can't mask a password in a picture.** So a card asks before the first one goes to a server outside your network, once for each server and chat.
@@ -160,7 +160,7 @@ AutomCode turns PDF, Word, Excel and PowerPoint files into text, on your PC and 
 |---|---|
 | PDF | The number of each page, the values in a form, and comments. |
 | Word | Headings, the numbers of clauses and lists, tables, footnotes and comments. Text that was deleted with **Track Changes** is left out. |
-| Excel | The name of each sheet, the letter of each column and the number of each row. Numbers look as in the sheet: an amount in thousands stays one (`1235 TCHF`), and an article number keeps its zeros (`00123`). Dates always look like `2027-02-01`. |
+| Excel | The name of each sheet, the letter of each column and the number of each row. Numbers look as in the sheet: an amount in thousands stays one (`1235 TCHF`), and an article number keeps its zeros (`00123`). Dates always look like `2027-02-01`. Hidden sheets, rows and columns are there too, marked as hidden. |
 | PowerPoint | The number of each slide, its title, and the notes for the speaker. |
 
 - **What can't be read:** a file with a password, the formats of old Office versions (`.doc`, `.xls`, `.ppt`), `.xlsb` and OpenDocument (`.odt`, `.ods`). Save it as `.docx`, `.xlsx`, `.pptx` or PDF, without a password.
@@ -363,7 +363,7 @@ The model can read a skill's other files (for example `references/api.md`) with 
 ### Manual and Auto
 Every new chat starts in **Manual**: each edit, delete, command and script waits for you in a card.
 
-**Auto**, the **Ⓐ** button next to Send, lets AutomCode apply edits inside the focus and run safe commands by itself, such as `git status` (see `automcode.auto.safeCommands`). Build and test commands such as `npm test` ask in Auto too, because they run the project's own code; you can [let Auto run them](#let-auto-run-more-or-less). If a card is open when you switch Auto on, and Auto needs none for that step, the step runs right away. In Diag, Auto also runs scripts that only read (see [Diag](#diag-find-problems)). These always ask, even in Auto:
+**Auto**, the **Ⓐ** button next to Send, lets AutomCode apply edits inside the focus and run safe commands by itself, such as `git status` (see `automcode.auto.safeCommands`). Build and test commands such as `npm test` ask in Auto too, because they run the project's own code; you can [let Auto run them](#let-auto-run-more-or-less). If a card is open when you switch Auto on, and Auto needs none for that step, the step runs right away. If you have made the focus smaller in the meantime, the card waits for you. In Diag, Auto also runs scripts that only read (see [Diag](#diag-find-problems)). These always ask, even in Auto:
 - `git push`, `git reset`, installs, deletes, network and system commands (`automcode.auto.deniedCommands`)
 - commands that chain, redirect or use wildcards
 - changes outside the focus, and every command in a folder outside the workspace
@@ -395,6 +395,8 @@ An edit shows a diff card with **Apply**, **Open diff** and **Reject**. **Open d
 
 ### Commands
 Commands run in PowerShell on Windows (`automcode.exec.shell`) and `/bin/sh` elsewhere. They start in the project's root folder, even if you pinned only a part of the project. With several projects in the focus, that is the one you pinned first, or the first open folder, unless the model names another. The card and the row say which.
+
+The card also says in one sentence what the command is for. After your answer, a click on the row shows that again, with the output, and with the whole command if the row had to cut it.
 
 **Stop** ends a command and the processes it started. A command that asks for input gets none, so it needs its answers as arguments.
 
@@ -461,6 +463,8 @@ The **AutomCode** output channel (**View › Output**, then AutomCode) logs each
 | "The model listed values without end, so AutomCode ended the reply." | Nothing to do. Small models sometimes write a filter such as `1001,1002,1003,…`, or the same few filters again and again, and can't stop. AutomCode ends such a script early and tells the model to leave the filter out. |
 | "*model* can't see pictures: it gets only the name of …" | Choose a model that sees pictures; its description then often says "vision". `llama-server` also needs the model's second file, the `mmproj`. |
 | "The server refused the request with the picture, so AutomCode asks again without it." | Click **Show the server's answer**. Often the model can't see pictures. If the answer is 413 or says "too large", a proxy in front of the server allows only small requests. |
+| "The server refused the request with … pictures, so AutomCode asks again with the last one only." | Some servers take only one picture in a request. Attach the pictures one by one, or raise the limit in the server's settings. |
+| "The server refused two different pictures, so from now on *model* gets only the names of pictures." | Choose a model that sees pictures. If you have changed something on the server, run **AutomCode: Find LLM Server**, and the next picture goes there again. |
 | "The model gets … much smaller …: small text in it may be unreadable." | Show only the part that matters, and a long page in several pictures. If the note says that the context is small, a larger one in your server's settings helps too. |
 | "AutomCode can't read what is in …" | It can't open this type of file. Save it as PDF, copy the text into the chat, or attach a screenshot of the page. In Build and Diag you can also ask for a script that reads the file. |
 | "Pages … have pictures instead of text, as in a scan …" | If your model sees pictures, nothing: it [reads them first](#scans). If the note says that it can't, choose a model that can for this one message. Or let a program with text recognition (OCR) make a PDF with text of it. |

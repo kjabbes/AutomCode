@@ -23,7 +23,8 @@
 // one directive per line, in order:
 //   read <path>      read_file                      edit <path>     read_file, then replace_in_file
 //   create <path>    write_file (a new file)        delete <path>   delete_file
-//   run <command>    run_command                    list [path]     list_files
+//   run <command>    run_command; also as JSON: run {"purpose": "…", "command": "…"}
+//   list [path]      list_files
 //   runin <folder> <command>   run_command in one of the folders
 //   search <text>    search_code                    ask             ask_user with two options
 //   regex <pattern>  search_code with regex true    searchfile <path> <text>   search_code in one path
@@ -394,7 +395,7 @@ function agentStep(view, mode, available) {
         plan.push(() => call('delete_file', { path: a.arg }));
         break;
       case 'run':
-        plan.push(() => call('run_command', { purpose: 'Shows how the mock runs a command', command: a.arg || 'node --version' }));
+        plan.push(() => call('run_command', a.arg.startsWith('{') ? JSON.parse(a.arg) : { purpose: 'Shows how the mock runs a command', command: a.arg || 'node --version' }));
         break;
       case 'runin': {
         const [folder, ...words] = a.arg.split(' ');

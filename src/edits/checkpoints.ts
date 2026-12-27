@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdir, readdir, readFile, rm, stat, unlink, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, stat, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { makeFolder } from '../home';
+import { deleteOld, makeFolder } from '../home';
 
 /**
  * Pre-images of every change AutomCode applies, so each step can be undone
@@ -96,6 +96,6 @@ export async function pruneCheckpoints(root: string, oldest: number): Promise<vo
   );
   sessions.sort((a, b) => b.time - a.time);
   await Promise.all(
-    sessions.filter((s, i) => i >= KEEP_SESSIONS || s.time < oldest).map((s) => rm(s.p, { recursive: true, force: true })),
+    sessions.filter((s, i) => i >= KEEP_SESSIONS || s.time < oldest).map((s) => deleteOld(s.p)),
   );
 }

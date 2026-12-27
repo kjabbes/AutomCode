@@ -1,16 +1,17 @@
 import { randomUUID } from 'node:crypto';
-import { chmod, lstat, readdir, rm, writeFile } from 'node:fs/promises';
+import type { Stats } from 'node:fs';
+import { chmod, lstat, readdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { canonical, IS_WINDOWS, isInside } from '../context/paths';
-import { makeFolder } from '../home';
+import { deleteOld, makeFolder } from '../home';
 import { slugify } from '../transcript/slug';
 
 export const CHAT_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 
 /** A real folder, not a link to one, and the user's own: Diag reads in here without asking. */
-async function isOwnFolder(dir: string): Promise<boolean> {
+async function ownFolder(dir: string): Promise<Stats | undefined> {
   const st = await lstat(dir).catch(() => undefined);
-  return st !== undefined && st.isDirectory() && (IS_WINDOWS || st.uid === process.getuid?.());
+  return st?.isDirectory() && (IS_WINDOWS || st.uid === process.getuid?.()) ? st : undefined;
 }
 
 export interface SavedScript {
@@ -37,7 +38,7 @@ export class ChatFolder {
   async create(): Promise<void> {
     for (const dir of [path.dirname(this.dir), this.dir]) {
       await makeFolder(dir);
-      if (!(await isOwnFolder(dir))) throw new Error(`${dir} is a link or belongs to someone else, so AutomCode doesn't use it.`);
+      if (!(await ownFolder(dir))) throw new Error(`${dir} is a link or belongs to someone else, so AutomCode doesn't use it.`);
       if (!IS_WINDOWS) await chmod(dir, 0o700);
     }
   }
@@ -77,11 +78,12 @@ export class ChatFolder {
 
 /** Deletes the folders of chats in `scripts` that are older than `oldest`. A link is never followed, and anything else in there stays. */
 export async function pruneChatFolders(scripts: string, oldest: number): Promise<void> {
-  if (!(await isOwnFolder(scripts))) return;
+  if (!(await ownFolder(scripts))) return;
   const chats = (await readdir(scripts)).filter((name) => CHAT_ID.test(name)).map((name) => path.join(scripts, name));
   await Promise.all(
     chats.map(async (dir) => {
-      if ((await isOwnFolder(dir)) && (await lstat(dir)).mtimeMs < oldest) await rm(dir, { recursive: true, force: true });
+      const own = await ownFolder(dir);
+      if (own && own.mtimeMs < oldest) await deleteOld(dir);
     }),
   );
 }

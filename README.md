@@ -11,7 +11,7 @@ AutomCode is a coding agent for VS Code that works with your own LLM server: on 
 **Status:** the current version is 0.11.0, published on the [VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=visualgate.automcode).
 - **New in this version:** a reply can [suggest the next step](#the-next-step), and a [second brain](#second-brains) can be on a NAS or another server in your network. The [changelog](CHANGELOG.md) lists every change.
 - **Coming with the next version:** [screenshots, PDFs, Office documents and other files](GUIDE.md#attach-files) that go with your message.
-- **More than 900 tests** cover the features below, against a test server and mostly on Windows.
+- **More than 1,000 tests** cover the features below, against a test server and mostly on Windows.
 - **Three real models have been tried** so far, all over the OpenAI-compatible API, among them `google/gemma-4-e4b` in LM Studio. Second brains, the next step and attached files have been tried with one of the three, and a second brain in the network only with a share on a Windows PC. Ollama's and Anthropic's own APIs have only been tried with the test server.
 
 **On this page:** [What it does](#what-it-does) · [Get started](#get-started) · [Modes and commands](#modes-and-commands) · [Skills](#skills) · [Second brains](#second-brains) · [Settings](#settings) · [Files](#files) · [Privacy](#privacy) · [Report a problem](#report-a-problem) · [Documents](#documents)

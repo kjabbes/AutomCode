@@ -182,8 +182,11 @@ export function titleText(text: string): string {
   return t.length > 80 ? `${t.slice(0, 77)}…` : t;
 }
 
+/** Whether a row's title says all of it. */
+const inTitle = (text: string): boolean => titleText(text) === maskSecrets(text).text;
+
 /** The row title for a call: "Read src/app.ts", "Run npm test". */
-export function toolTitle(call: ValidCall, place: Place): { title: string; path?: string } {
+export function toolTitle(call: ValidCall, place: Place): Pick<ToolItem, 'title' | 'path' | 'purpose'> {
   const on = (verb: string, raw: string, creating = false): { title: string; path?: string } => {
     const meant = place.resolve(raw, creating);
     return 'abs' in meant ? { title: `${verb} ${place.label(meant.abs)}`, path: meant.abs } : { title: `${verb} ${raw}` };
@@ -209,14 +212,15 @@ export function toolTitle(call: ValidCall, place: Place): { title: string; path?
     case 'read_link':
       return { title: `Read ${linkAddressTitle(call.args.url)}` };
     case 'run_command': {
-      const { command, folder = '' } = call.args;
+      const { purpose, command, folder = '' } = call.args;
       const cwd = isEverything(folder) ? { abs: place.main } : place.resolve(folder);
       const where = 'abs' in cwd ? place.label(cwd.abs) : folder;
-      return { title: `Run ${titleText(command)}${where === '.' ? '' : ` in ${where}`}` };
+      return { title: `Run ${titleText(command)}${where === '.' ? '' : ` in ${where}`}`, purpose: purpose && maskSecrets(purpose).text };
     }
     case 'run_diag_script': {
-      const at = computerIn(call.args.computer);
-      return { title: `Script${'name' in at && at.name ? ` on ${at.name}` : ''}: ${titleText(call.args.purpose)}` };
+      const { purpose, computer } = call.args;
+      const at = computerIn(computer);
+      return { title: `Script${'name' in at && at.name ? ` on ${at.name}` : ''}: ${titleText(purpose)}`, purpose: inTitle(purpose) ? undefined : maskSecrets(purpose).text };
     }
     case 'check_system': {
       const at = computerIn(call.args.computer);
@@ -860,14 +864,17 @@ async function runCommandTool(args: ToolArgs['run_command'], env: ToolEnv): Prom
   if (guarded.length > 0) verdict = { safe: false, reason: `${verdict.safe ? 'Needs your OK: it' : `${verdict.reason} It`} can print notes that stay in your network, and the model runs outside it.` };
   const mayInAuto = (): boolean => env.autoScope === 'editsAndSafeCommands' && verdict.safe;
   env.trace?.('May this command run without a card?', () => `${env.auto && mayInAuto() ? 'Yes' : 'No'}. Auto is ${env.auto ? 'on' : 'off'}, automcode.auto.scope is ${env.autoScope}. ${verdict.reason}`);
+  const command = maskSecrets(args.command).text;
+  // the title cuts a long command, and with the answer the card is gone: then the opened row shows all of it
+  const inRow = (text: string): string => (inTitle(args.command) ? text : withOutput(command, text));
   if (!env.auto || !mayInAuto()) {
     // the card shows the command with secrets masked; the user approves the command that runs
     const purpose = args.purpose && maskSecrets(args.purpose).text;
-    const d = await env.ask({ type: 'command', purpose, command: maskSecrets(args.command).text, cwd: folder, reason: verdict.reason }, () => (mayInAuto() ? 'run' : undefined));
+    const d = await env.ask({ type: 'command', purpose, command, cwd: folder, reason: verdict.reason }, () => (mayInAuto() ? 'run' : undefined));
     if (d.choice === 'stop') return stopped();
-    if (d.choice !== 'run') return { content: "The user didn't run this command.", state: 'rejected', meta: 'not run', endTurn: true };
+    if (d.choice !== 'run') return { content: "The user didn't run this command.", state: 'rejected', meta: 'not run', details: inTitle(args.command) ? undefined : command, endTurn: true };
   }
-  const live = liveOutput(env, (text) => text);
+  const live = liveOutput(env, inRow);
   env.update({ meta: 'running…' });
   const res = await runCommand(args.command, {
     cwd,
@@ -884,7 +891,7 @@ async function runCommandTool(args: ToolArgs['run_command'], env: ToolEnv): Prom
   const masked = maskSecrets(squeezeWideTables(res.output.trimEnd()));
   const room = charsThatFit(masked.text, env.resultChars, true);
   const output = masked.text.slice(masked.text.length - room) || '(no output)';
-  const details = masked.text.slice(-DETAIL_CHARS) || '(no output)';
+  const details = inRow(masked.text.slice(-DETAIL_CHARS) || '(no output)');
   const note = res.truncated || masked.text.length > room ? ' (only the end of the output is shown)' : '';
   if (res.stopped) return { content: `Stopped by the user. Output so far:\n${output}`, state: 'stopped', meta: 'stopped', details, masked: masked.count };
   if (res.timedOut) {

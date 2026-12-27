@@ -1,10 +1,10 @@
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { appendFile, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { appendFile, readdir, readFile, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { makeFolder } from './home';
+import { deleteOld, makeFolder } from './home';
 import type { ChatRequest, StreamEvent } from './providers/types';
 import { maskSecrets } from './secrets/filter';
 import { slugify } from './transcript/slug';
@@ -262,7 +262,12 @@ export class Diagnostics {
 
   /** Deletes the files that nothing was added to since `oldest`. */
   async prune(oldest: number): Promise<void> {
-    for (const file of await this.files()) if ((await stat(file)).mtimeMs < oldest) await rm(file, { force: true });
+    await Promise.all(
+      (await this.files()).map(async (file) => {
+        const last = await stat(file).catch(() => undefined); // another window may have deleted it by now
+        if (last && last.mtimeMs < oldest) await deleteOld(file);
+      }),
+    );
   }
 
   /** Resolves once everything noted is in the files. */

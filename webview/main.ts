@@ -48,12 +48,23 @@ async function attach(files: File[], pasted: boolean): Promise<void> {
 
 const scroller = h('div', { class: 'scroll' });
 let stickToBottom = true;
+/** the height that `stickToBottom` goes by */
+let room = 0;
+const atEnd = (): boolean => scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 48;
 scroller.addEventListener('scroll', () => {
-  stickToBottom = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 48;
+  // with less room the end moves away too, although nobody has scrolled
+  if (scroller.clientHeight === room) stickToBottom = atEnd();
 });
+/** The end of the chat stays in view, unless the user has scrolled up. The start page stays at its top. */
 const keepBottom = (): void => {
-  if (stickToBottom) scroller.scrollTop = scroller.scrollHeight;
+  if (stickToBottom && !thread.isEmpty) scroller.scrollTop = scroller.scrollHeight;
 };
+// files, pins and a long text make the message field taller, and it takes that from the chat
+new ResizeObserver(() => {
+  room = scroller.clientHeight;
+  stickToBottom ||= atEnd();
+  keepBottom();
+}).observe(scroller);
 
 const header = createHeader({
   onStatus: () => post(status.state === 'offline' ? { type: 'findServer' } : { type: 'selectModel' }),

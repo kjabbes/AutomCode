@@ -165,6 +165,7 @@ export class SessionRecord {
       if (this.auto.has(t.id)) parts.push('ran in Auto');
     }
     if (t.masked) parts.push(`${t.masked} secret${t.masked === 1 ? '' : 's'} masked`);
+    if (t.purpose) parts.push(plain(t.purpose));
     return parts.join(' · ');
   }
 }

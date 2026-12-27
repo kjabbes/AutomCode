@@ -78,6 +78,18 @@ const minute = (ms: number): string => new Date(ms).toISOString().slice(0, 16).r
 const TIME = /^\d{4}-\d\d-\d\d \d\d:\d\d UTC · /;
 const EACH_ENTRY = /^(?=\d{4}-\d\d-\d\d \d\d:\d\d UTC · )/m;
 
+async function entriesIn(file: string): Promise<string[]> {
+  const text = await readFile(file, 'utf8').catch((x: NodeJS.ErrnoException) => {
+    if (x.code === 'ENOENT') return '';
+    throw x; // rather lose a new problem than all the older ones
+  });
+  return text
+    .replaceAll('\r\n', '\n')
+    .split(EACH_ENTRY)
+    .map((entry) => entry.trim())
+    .filter((entry) => TIME.test(entry));
+}
+
 /** A field of an error, when it has the form that code gives it. */
 const word = (v: unknown, form: RegExp): string => (typeof v === 'string' ? (form.exec(v)?.[0] ?? '') : '');
 
@@ -164,25 +176,35 @@ export class ProblemLog {
     this.change((entries) => entries.filter((entry) => entry >= minute(oldest)));
   }
 
+  /** Takes in what another log has and this one doesn't, and deletes the other. */
+  takeIn(other: string): void {
+    this.next(async () => {
+      const theirs = await entriesIn(other);
+      if (theirs.length > 0) {
+        await this.rewrite((own) => {
+          const last = new Map([...theirs, ...own].sort().map((entry) => [entry.replace(TIME, ''), entry]));
+          return [...last.values()].sort();
+        });
+      }
+      await rm(other, { force: true });
+    });
+  }
+
   /** Resolves once everything noted is in the file. */
   flush(): Promise<void> {
     return this.writing;
   }
 
   private change(edit: (entries: string[]) => string[]): void {
-    this.writing = this.writing.then(() => this.rewrite(edit)).catch((x: unknown) => this.log(`Couldn't write ${this.file}: ${String(x)}`));
+    this.next(() => this.rewrite(edit));
+  }
+
+  private next(step: () => Promise<void>): void {
+    this.writing = this.writing.then(step).catch((x: unknown) => this.log(`Couldn't write ${this.file}: ${String(x)}`));
   }
 
   private async rewrite(edit: (entries: string[]) => string[]): Promise<void> {
-    const old = await readFile(this.file, 'utf8').catch((x: NodeJS.ErrnoException) => {
-      if (x.code === 'ENOENT') return '';
-      throw x; // rather lose this problem than all the older ones
-    });
-    const entries = old
-      .replaceAll('\r\n', '\n')
-      .split(EACH_ENTRY)
-      .map((entry) => entry.trim())
-      .filter((entry) => TIME.test(entry));
+    const entries = await entriesIn(this.file);
     const left = edit(entries).slice(-MAX_ENTRIES);
     if (left.join() === entries.join()) return;
     if (left.length === 0) return rm(this.file, { force: true });

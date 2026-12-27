@@ -57,6 +57,7 @@ interface ToolParts {
   title: HTMLElement;
   meta: HTMLElement;
   actions: HTMLElement;
+  purpose: HTMLElement;
   details: HTMLElement;
   card: HTMLElement;
   /** what the card shows now, so updates don't rebuild it (and lose typed text) */
@@ -222,10 +223,11 @@ export class Thread {
       if (node) this.render(node);
     });
     const actions = h('span', { class: 'tool-actions' });
+    const purpose = h('p', { class: 'tool-purpose' });
     const details = h('pre', { class: 'tool-details' });
     const card = h('div', { class: 'approval-slot' });
-    const el = h('div', { class: 'tool' }, h('div', { class: 'tool-head' }, toggle, actions), details, card);
-    return { item, el, tool: { toggle, chev, ico, title, meta, actions, details, card, cardKey: '', actionsKey: '' } };
+    const el = h('div', { class: 'tool' }, h('div', { class: 'tool-head' }, toggle, actions), purpose, details, card);
+    return { item, el, tool: { toggle, chev, ico, title, meta, actions, purpose, details, card, cardKey: '', actionsKey: '' } };
   }
 
   // ---------- rendering ----------
@@ -316,8 +318,10 @@ export class Thread {
     const p = node.tool as ToolParts;
     node.el.className = `tool ${t.state}${t.enough ? ' two-lines' : ''}`;
     p.ico.replaceChildren(icon(TOOL_ICONS[t.tool] ?? 'alert'));
+    // the card says it as long as it is open
+    const purpose = t.state === 'waiting' ? undefined : t.purpose;
     p.title.textContent = t.title;
-    p.title.title = t.path ?? t.title;
+    p.title.title = [purpose, t.path ?? t.title].filter(Boolean).join('\n');
 
     const stateWord = STATE_WORDS[t.state];
     const words = [t.meta, stateWord !== t.meta ? stateWord : undefined].filter((w): w is string => Boolean(w));
@@ -326,15 +330,17 @@ export class Thread {
     // The meta is the first thing cut in a narrow sidebar; the tooltip keeps it readable.
     p.meta.title = [...words, t.masked ? `${plural(t.masked, 'secret')} masked` : ''].filter(Boolean).join(' · ');
 
-    const hasDetails = Boolean(t.details);
+    const hasDetails = Boolean(t.details || purpose);
     const open = hasDetails && this.expanded.has(t.id);
     p.toggle.disabled = !hasDetails;
     p.toggle.setAttribute('aria-expanded', String(open));
     if (!hasDetails) p.toggle.removeAttribute('aria-expanded');
     p.chev.classList.toggle('open', open);
     p.chev.classList.toggle('none', !hasDetails);
-    setHidden(p.details, !open);
-    if (open && p.details.textContent !== t.details) {
+    setHidden(p.purpose, !open || !purpose);
+    p.purpose.textContent = purpose ?? '';
+    setHidden(p.details, !open || !t.details);
+    if (open && p.details.textContent !== (t.details ?? '')) {
       const stick = p.details.scrollHeight - p.details.scrollTop - p.details.clientHeight < 24;
       p.details.textContent = t.details ?? '';
       if (stick) p.details.scrollTop = p.details.scrollHeight;

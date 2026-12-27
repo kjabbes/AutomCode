@@ -1,4 +1,3 @@
-import { access, rename } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import * as vscode from 'vscode';
@@ -7,7 +6,7 @@ import { folderLabel, samePath } from './context/paths';
 import { walk } from './context/tree';
 import { pruneChatFolders } from './diag/folder';
 import { pruneCheckpoints } from './edits/checkpoints';
-import { cacheFolder, homeFolder, logsFolder, makeFolder, problemsFile, scriptsFolder, skillsFolder } from './home';
+import { cacheFolder, homeFolder, problemsFile, scriptsFolder, skillsFolder } from './home';
 import { ApiKeyStore } from './keys';
 import { createGuardedFetch } from './net/guard';
 import { ProblemLog } from './problems';
@@ -341,11 +340,12 @@ export function activate(context: vscode.ExtensionContext): void {
     log.warn(`Couldn't clean up old ${what}: ${String(e)}`);
     problems.add('cleanup', e);
   };
+  // until 0.11.0, the problem log was one folder further up. A window that still runs that version can write it again
+  problems.takeIn(path.join(cacheFolder(home), 'problems.log'));
   const days = readCacheDays();
   if (days) {
     const oldest = Date.now() - days * 24 * 3600 * 1000;
-    // until 0.11.0, the problem log was one folder further up
-    void moveIntoLogs(home).finally(() => problems.prune(oldest));
+    problems.prune(oldest);
     void session.diagnostics.prune(oldest).catch(notCleaned('diagnostics'));
     // before 0.7.0, checkpoints were in VS Code's storage and the scripts in the temp folder: what is left there goes too
     for (const cache of [cacheFolder(home), context.globalStorageUri.fsPath]) {
@@ -361,17 +361,6 @@ export function activate(context: vscode.ExtensionContext): void {
   void session.findServer();
   void session.refreshRecords();
   void session.refreshKept();
-}
-
-async function moveIntoLogs(home: string): Promise<void> {
-  const old = path.join(cacheFolder(home), 'problems.log');
-  try {
-    await access(old);
-    await makeFolder(logsFolder(home));
-    await rename(old, problemsFile(home));
-  } catch {
-    // there is none, or it is in use: then it moves at the next start
-  }
 }
 
 /** Writes the last steps of the chat; VS Code waits for it while the window closes. */

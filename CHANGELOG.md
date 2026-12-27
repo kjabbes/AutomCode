@@ -12,6 +12,7 @@ You can show the model a screenshot now, or give it a PDF, a scan, an Office doc
 
 **PDF and Office files**
 - **The model reads the text of PDF, Word, Excel and PowerPoint files,** in your project and in second brains too. It knows on which page, slide or sheet something stands, so you can ask "What does page 47 say?", or for clause 4.2 of a contract ([what it gets](GUIDE.md#pdf-and-office-files)).
+- **Hidden sheets, rows and columns** of a workbook are marked as hidden, so the model can tell them from what you see in Excel.
 - **Long documents work too.** The model gets the start, searches the rest and reads on where it finds something.
 - **AutomCode reads them on your PC,** without asking a model. The part that opens them has no network functions.
 - **A file with a password can't be opened.** AutomCode says so before you send.
@@ -24,8 +25,8 @@ You can show the model a screenshot now, or give it a PDF, a scan, an Office doc
 - **You can correct the text.** It is in a file that opens with a click.
 
 **Auto and cards**
-- **Switching Auto on also answers the card that is open,** if Auto needs no card for that step. Before, the card kept waiting, so Auto seemed not to work. Everything that asks in Auto still waits for you, such as `git push` or a script that changes something.
-- **The card of a command says what it is for,** in one plain sentence above the command. The cards of Diag's scripts show theirs more clearly.
+- **Switching Auto on also answers the card that is open,** if Auto needs no card for that step. Before, the card kept waiting, so Auto seemed not to work. Everything that asks in Auto still waits for you, such as `git push` or a script that changes something. The card waits too if you made the focus smaller while it was open.
+- **The card of a command says what it is for,** in one plain sentence above the command. The cards of Diag's scripts show theirs more clearly. After your answer, a click on the row shows it again, and all of a long command. Before, the row had only its first 80 characters.
 - **Diag asks less often in Auto.** Programs that only show something run without a card now, such as `ipconfig /all`, `whoami`, `netstat -ano`, `docker ps` and `nvidia-smi`, and so do more commands that only read, such as `Get-Command`, `Get-NetFirewallProfile` and `Get-Disk`. Before, each script with one of them asked. As a single command, Diag refused them ([what runs by itself](GUIDE.md#diag-find-problems)).
 
 **Diagnostic mode**
@@ -43,6 +44,8 @@ You can show the model a screenshot now, or give it a PDF, a scan, an Office doc
 - The trash can in the chat history also deletes the pictures that you pasted into the chat, and its file from the diagnostic mode.
 - Some models, such as Mistral's, can refuse a message that comes right behind the result of a tool, as after **Stop** or a rejected change. AutomCode puts a short "OK." in between now.
 - The context line counts tables and numbers in your messages more exactly.
+- The end of a chat stays in view when the text field gets taller, with pins, files or a long text. Before, the last lines slid out of view.
+- Two windows of VS Code that start together no longer get in each other's way when AutomCode deletes old files. Before, one of them could give up and note a problem.
 
 ## 0.11.0
 A reply can suggest the next step now, and one key puts it into the text field. And a second brain can be on your NAS.

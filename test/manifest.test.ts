@@ -253,6 +253,14 @@ test("the chat view's stylesheets write each style once", () => {
   assert.match(readFileSync('webview/components/thread.ts', 'utf8'), /class: 'md notice-md'/);
 });
 
+test('a row opens with what its command is for, and not while the card says the same', () => {
+  const thread = readFileSync('webview/components/thread.ts', 'utf8');
+  assert.match(thread, /const purpose = t\.state === 'waiting' \? undefined : t\.purpose;/);
+  assert.match(thread, /const hasDetails = Boolean\(t\.details \|\| purpose\);/);
+  assert.match(thread, /toggle, actions\), purpose, details, card\)/, 'it stands above the output');
+  assert.ok(cssRules(COMPONENTS_CSS).some((r) => r.selector === '.tool-purpose'));
+});
+
 test('Retry shows only on the last item of the thread', () => {
   // the stylesheet hides it on every other item and skips the announcer, the thread's last child
   const rule = cssRules(COMPONENTS_CSS).find((r) => r.selector === '.thread > :not(:nth-last-child(2)) .retry');
@@ -264,6 +272,13 @@ test('Retry shows only on the last item of the thread', () => {
     'this.el.append(this.announcer)',
     'this.el.insertBefore(node.el, this.announcer)',
   ]);
+});
+
+test('the end of the chat stays in view when the message field gets taller, and with it what a notice says about the files', () => {
+  const page = readFileSync('webview/main.ts', 'utf8');
+  assert.match(page, /new ResizeObserver\(\(\) => \{\s*room = scroller\.clientHeight;\s*stickToBottom \|\|= atEnd\(\);\s*keepBottom\(\);\s*\}\)\.observe\(scroller\);/);
+  assert.match(page, /if \(scroller\.clientHeight === room\) stickToBottom = atEnd\(\);/, 'less room is no scrolling');
+  assert.match(page, /if \(stickToBottom && !thread\.isEmpty\)/, 'the start page stays at its top');
 });
 
 test('Esc stops a reply with one message, and in the slash menu it only closes the menu', () => {

@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { mkdir } from 'node:fs/promises';
+import { mkdir, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -47,3 +47,6 @@ export function projectFolder(home: string, project: string | undefined): string
 export async function makeFolder(dir: string): Promise<void> {
   await mkdir(dir, { recursive: true, mode: 0o700 });
 }
+
+/** Deletes something old in there. A second window can be deleting it at the same moment, and Windows refuses that until it is gone. */
+export const deleteOld = (file: string): Promise<void> => rm(file, { recursive: true, force: true, maxRetries: 3 });

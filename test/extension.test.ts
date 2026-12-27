@@ -784,16 +784,18 @@ test('after a restart of VS Code, "Report a Problem" has the earlier chats too, 
   assert.deepEqual(offered.slice(2), [earliest]);
 });
 
-test('the problem log of an older version moves into the folder of the logs', async () => {
+test('the problem log of an older version moves into the folder of the logs, next to what is there', async () => {
   const old = (): string => path.join(cacheFolder(homeFolder()), 'problems.log');
-  const entry = `${new Date().toISOString().slice(0, 16).replace('T', ' ')} UTC · undo · old\nError\n`;
+  const entry = (text: string): string => `${new Date().toISOString().slice(0, 16).replace('T', ' ')} UTC · undo · ${text}\nError\n`;
   await start(await folder({}), true, async () => {
-    await mkdir(cacheFolder(homeFolder()), { recursive: true });
-    await writeFile(old(), entry);
+    await mkdir(path.dirname(problemsFile(homeFolder())), { recursive: true });
+    await writeFile(old(), entry('old'));
+    await writeFile(problemsFile(homeFolder()), entry('new'));
   });
-  await until(() => existsSync(problemsFile(homeFolder())));
-  assert.ok(!existsSync(old()));
-  assert.match(await readFile(problemsFile(homeFolder()), 'utf8'), /undo · old/);
+  await until(() => !existsSync(old()));
+  const log = await readFile(problemsFile(homeFolder()), 'utf8');
+  assert.match(log, /undo · old/);
+  assert.match(log, /undo · new/);
 });
 
 test('"Report a Problem" opens the log first; then it copies what the user left of it and opens a new issue, or shows the file', async () => {

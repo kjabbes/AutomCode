@@ -196,6 +196,8 @@ interface Waiting extends Attachment {
   from: Buffer | string;
   /** a picture that was pasted stays with its chat, every other file with the project */
   pasted: boolean;
+  /** a picture from the clipboard, which has no name of its own */
+  unnamed?: boolean;
   /** AutomCode can't read what is in it */
   unread: boolean;
   /** of a document: why it can't be read, or what is missing in its text, as sentences */
@@ -340,8 +342,10 @@ export class ChatSession {
   /** rows whose Undo is running */
   private readonly undoing = new Set<string>();
   private readonly toolSupport = new Map<string, boolean>();
-  /** which models see pictures, from what Ollama says and from what other servers refused */
+  /** which models see pictures, from what Ollama says and from what other servers took or refused */
   private readonly sight = new Map<string, boolean>();
+  /** by model: the pictures that its server refused, each alone in its request, with the status. The answers didn't say why */
+  private readonly refusedPictures = new Map<string, Map<string, number>>();
   private scans = newScanTurn();
   /** the server and model of the latest turn */
   private turnRoute?: Route;
@@ -551,6 +555,7 @@ export class ChatSession {
     };
     drop(this.toolSupport);
     drop(this.sight);
+    drop(this.refusedPictures);
     drop(this.noSystemRole);
     drop(this.loaded);
     drop(this.checkedContext);
@@ -708,6 +713,25 @@ export class ChatSession {
     return this.sight.get(this.toolKey(provider, model)) ?? server.models.find((m) => m.id === model)?.vision;
   }
 
+  private wasRefused({ provider, model }: Route, picture: string): boolean {
+    return this.refusedPictures.get(this.toolKey(provider, model))?.has(picture) === true;
+  }
+
+  /**
+   * After the same request without a picture that the server had refused in words that say nothing. If that works, the picture
+   * was the reason, and it doesn't go there again by itself. With a second one, the model counts as one that sees none, unless
+   * it has seen one or its server says that it can. A picture that was too large (413) says nothing about the model.
+   */
+  private judgeRefusal(chat: Chat, route: Route, picture: string, without: ModelReply['status']): void {
+    const key = this.toolKey(route.provider, route.model);
+    const refused = this.refusedPictures.get(key);
+    if (without !== 'done') return void refused?.delete(picture);
+    if (this.sees(route) || [...(refused?.values() ?? [])].filter((status) => status !== 413).length < 2) return;
+    this.sight.set(key, false);
+    this.refreshToolsNotes();
+    this.notice(chat, `The server refused two different pictures, so from now on ${route.model} gets only the names of pictures. To try again, run "AutomCode: Find LLM Server".`);
+  }
+
   // ---------- tools on or off ----------
 
   private toolsOffReason(chat: Chat, mode: Mode): string | undefined {
@@ -860,6 +884,7 @@ export class ChatSession {
   /** What stands in place of a picture from an earlier turn, or of a text that had to give way. */
   private notShown(chat: Chat, file: MessageFile): string {
     if (file.picture && this.turnRoute && this.sees(this.turnRoute) === false) return "You can't see pictures, so you only know that it is there.";
+    if (file.picture && this.turnRoute && this.wasRefused(this.turnRoute, file.path)) return "The server doesn't take this picture, so you only know that it is there.";
     return this.toolsOffReason(chat, this.lastMode) ? "It isn't shown any more. If you need it, ask the user to attach it again." : "It isn't shown any more. To look at it, call read_file with this path.";
   }
 
@@ -1197,13 +1222,20 @@ export class ChatSession {
     if (!data) return `${name} can't be read. If it is a folder, drop it on the Focus view.`;
     if (data.length === 0) return `${name} is empty.`;
     const from = at ?? data;
-    if (this.waiting.some((w) => (typeof from === 'string' || typeof w.from === 'string' ? w.from === from : w.from.equals(from)))) return undefined; // it is there already
     const kind = kindOf(data, name);
     const picture = kind.sort === 'picture';
+    // the browser calls a picture from the clipboard image.png, whatever it shows
+    const unnamed = pasted && picture && /^image\.\w+$/i.test(name);
+    const label = unnamed ? this.nextPicture(path.extname(name)) : cleanName(name);
+    const same = (w: Waiting): boolean => {
+      if (typeof from === 'string' || typeof w.from === 'string') return w.from === from;
+      return w.from.equals(from) && (unnamed ? w.unnamed === true : w.label === label);
+    };
+    if (this.waiting.some(same)) return undefined; // it is there already
     const file: Waiting = {
       id: randomUUID(),
-      // the browser calls a picture from the clipboard image.png, whatever it shows
-      label: pasted && picture && /^image\.\w+$/i.test(name) ? this.nextPicture(path.extname(name)) : cleanName(name),
+      label,
+      ...(unnamed ? { unnamed } : {}),
       what: describeFile(data, kind),
       from,
       pasted: pasted && picture,
@@ -1296,13 +1328,16 @@ export class ChatSession {
     return (await keptFiles(place.attached)).map((f) => ({ ...f, ...(outside ? { about: undefined } : {}), ...told.get(f.path) }));
   }
 
-  /** Moves AutomCode's copy of an attached file to the recycle bin, with the text of its scanned pages. */
+  /** Moves AutomCode's copy of an attached file to the recycle bin, with the text of its scanned pages. What was noted about it goes, too. */
   async removeKept(file: string): Promise<void> {
     if (!this.kept.some((k) => k.path === file)) return;
     const data = await readFile(file).catch(() => undefined);
     const text = data && (await writtenOf(this.scansOf(this.chat), idOf(data))).file;
     await this.deps.hooks?.trash?.(file);
     if (text) await this.deps.hooks?.trash?.(text);
+    const folder = path.dirname(file);
+    // there are no notes about the chat's own pictures: next to their folder is the chat itself
+    if (folder !== this.chat.pictureFolder) await noteFiles(folder, []).catch((e: unknown) => this.check('attach', e));
     this.chat.attachedIndex = undefined;
     if (this.waiting.some((w) => w.from === file)) {
       this.waiting = this.waiting.filter((w) => w.from !== file);
@@ -1347,7 +1382,8 @@ export class ChatSession {
     const half = this.contextSizeOf(route) / 2;
     // without tools the model can't look at a picture again, so there it goes on seeing the ones of the latest three requests.
     // Not where the user said no: a new message must not ask about an old picture
-    const pictures = requests.slice(tools || !this.picturesMayGo(chat, route) ? -1 : -3).flatMap((m) => m.files ?? []).filter((f) => f.picture);
+    const earlier = requests.slice(tools || !this.picturesMayGo(chat, route) ? -1 : -3).flatMap((m) => m.files ?? []);
+    const pictures = earlier.filter((f) => f.picture && (files.includes(f) || !this.wasRefused(route, f.path)));
     if (pictures.length > 0 && this.sees(route) !== false) {
       if (!(await this.maySee(chat, route, signal))) return false;
       for (const f of pictures) {
@@ -1495,6 +1531,7 @@ export class ChatSession {
       if (signal.aborted) return false;
       if ('text' in read) {
         await writePage(this.scansOf(chat), { name: path.basename(file), id }, page, read.text);
+        this.sight.set(this.toolKey(route.provider, model), true);
         Object.assign(scans, { any: true, inRow: 0 });
         return true;
       }
@@ -1557,6 +1594,7 @@ export class ChatSession {
   private async openPicture(chat: Chat, file: string, name: string, signal: AbortSignal): Promise<ToolOutcome> {
     const route = this.turnRoute;
     if (!route || this.sees(route) === false) return { content: `${name} is a picture, and you can't see pictures.`, state: 'done', meta: 'not seen' };
+    if (this.wasRefused(route, file)) return { content: `${name} is a picture that the server doesn't take, so you can't see it.`, state: 'done', meta: 'not seen' };
     if (chat.pictures.has(file)) return { content: `You see ${name} already: it is in one of the messages above.`, state: 'done', meta: 'seen already' };
     if (!(await this.maySee(chat, route, signal))) return { content: "The user didn't allow pictures to go to this server.", state: 'rejected', meta: 'not allowed', endTurn: true };
     const size = this.contextSizeOf(route);
@@ -2214,7 +2252,8 @@ export class ChatSession {
     const history = this.historyOf(chat);
     // without native tools, earlier calls and results go as text: a tool-less request must not carry tool messages
     const messages = format === 'native' ? takeTurns(history) : toTextConversation(history);
-    const withPictures = messages.some((m) => m.role === 'user' && m.pictures);
+    /** the pictures in the request, the latest last */
+    const pictures = [...chat.pictures].flatMap(([file, p]) => (messages.some((m) => m.role === 'user' && m.pictures?.includes(p)) ? [file] : []));
     const key = this.toolKey(provider, model);
     const chars = promptChars(system, messages, tools);
     chat.lastPrompt = {
@@ -2259,7 +2298,7 @@ export class ChatSession {
           calls.push(ev.call);
         } else if (ev.type === 'usage') {
           usage = `, ${ev.input ?? '?'} tokens in, ${ev.output ?? '?'} out`;
-          if (!withPictures) this.meter.calibrate(key, chars, ev.input); // what a picture takes differs by model
+          if (pictures.length === 0) this.meter.calibrate(key, chars, ev.input); // what a picture takes differs by model
         } else if (ev.reason === 'aborted') {
           status = 'stopped';
         } else if (ev.reason === 'error') {
@@ -2296,15 +2335,30 @@ export class ChatSession {
     }
     // the model can't see, or the server didn't like the picture, which it doesn't always say: ask again without it
     const blind = isNoPicturesError(error);
-    if (status === 'error' && withPictures && (blind || (cause instanceof ProviderError && [400, 413, 415, 422].includes(cause.status ?? 0) && !contextOverflow(error)))) {
+    const code = (cause instanceof ProviderError && cause.status) || 0;
+    if (status === 'error' && pictures.length > 0 && (blind || ([400, 413, 415, 422].includes(code) && !contextOverflow(error)))) {
+      const last = pictures[pictures.length - 1];
+      // several can be too many for the server, so the last one gets a try of its own
+      const several = !blind && pictures.length > 1;
+      for (const file of chat.pictures.keys()) if (!several || file !== last) chat.pictures.delete(file);
       if (blind) this.sight.set(key, false);
-      chat.pictures.clear();
-      this.log(`Asking ${model} again without the pictures.`);
+      else if (!several) this.refusedPictures.set(key, (this.refusedPictures.get(key) ?? new Map<string, number>()).set(last, code));
+      this.log(`Asking ${model} again ${several ? 'with the last picture only' : 'without the pictures'}.`);
       this.remove(chat, item.id);
-      const why = blind ? `${model} can't see pictures on this server, so it gets only their names.` : 'The server refused the request with the picture, so AutomCode asks again without it.';
+      const why = blind
+        ? `${model} can't see pictures on this server, so it gets only their names.`
+        : several
+          ? `The server refused the request with ${pictures.length} pictures, so AutomCode asks again with the last one only.`
+          : 'The server refused the request with the picture, so AutomCode asks again without it.';
       this.noticeOnce(chat, why, { details: plain(error ?? ''), label: "Show the server's answer" });
       this.refreshToolsNotes();
-      return this.callModel(chat, mode, route, signal, mayRetry);
+      const reply = await this.callModel(chat, mode, route, signal, mayRetry);
+      if (!blind && !several) this.judgeRefusal(chat, route, last, reply.status);
+      return reply;
+    }
+    if (status === 'done' && pictures.length > 0) {
+      this.sight.set(key, true);
+      for (const file of pictures) this.refusedPictures.get(key)?.delete(file);
     }
     // the prompt didn't fit: count with the size the server names (else a quarter less), compact, ask once more
     const overflow = status === 'error' && mayRetry ? contextOverflow(error) : undefined;
@@ -2423,8 +2477,8 @@ export class ChatSession {
       this.add(chat, item);
       return { content: `Error: ${v.error}`, summary: `${call.name} · invalid call`, failed: true, endTurn: false };
     }
-    const { title, path: file } = toolTitle(v.call, this.place(chat));
-    const item: ToolItem = { kind: 'tool', id: randomUUID(), tool: v.call.name, title, state: 'running', path: file };
+    const { title, path: file, purpose } = toolTitle(v.call, this.place(chat));
+    const item: ToolItem = { kind: 'tool', id: randomUUID(), tool: v.call.name, title, ...(purpose ? { purpose } : {}), state: 'running', path: file };
     const outcome = await this.runRow(chat, item, mode, signal, async (env) =>
       again ? { content: READ_AGAIN, state: 'error', meta: 'read twice already', details: READ_AGAIN, failed: true } : executeTool(v.call, env),
     );
@@ -2516,6 +2570,10 @@ export class ChatSession {
     item.approval = approval;
     this.update(chat, item);
     const shown = Date.now();
+    const focusNow = (): string[] => [...this.place(chat).folders, ...this.place(chat).files];
+    const focus = focusNow();
+    // what was inside when the card came up can be outside by now, if the focus got smaller
+    const stillInside = (): boolean => focus.every((p) => focusNow().some((now) => isInside(p, now)));
     this.diagnostics.note(chat, `Card: ${approval.type}`, () => block('What it says', approval, 4000), 2);
     return new Promise((resolve) => {
       const finish = (d: Decision): void => {
@@ -2531,7 +2589,7 @@ export class ChatSession {
       };
       const onAbort = (): void => finish({ choice: 'stop' });
       signal.addEventListener('abort', onAbort, { once: true });
-      chat.pending.set(item.id, { kind: approval.type, finish, inAuto });
+      chat.pending.set(item.id, { kind: approval.type, finish, inAuto: () => (stillInside() ? inAuto?.() : undefined) });
     });
   }
 

@@ -18,6 +18,7 @@ import { withoutHome } from '../src/context/paths';
 import { cacheFolder, projectFolder, skillsFolder } from '../src/home';
 import { createGuardedFetch } from '../src/net/guard';
 import { allowedHostsFor } from '../src/providers/servers';
+import { MASK } from '../src/secrets/filter';
 import { plain } from '../src/skills/skills';
 import { chatsDir } from '../src/transcript/location';
 import type { AssistantItem, CardItem, Mode, NoticeItem, Pin, ServerStatus, SessionEvent, ToolItem } from '../src/ui/protocol';
@@ -547,11 +548,12 @@ test('Auto asks for a chained command', async () => {
   assert.equal(await exists(root), true);
 });
 
-/** Leaves the card open, and switches Auto on as soon as it is there. */
-const autoOnTheCard = (then?: string) => {
+/** Leaves the card open, and switches Auto on as soon as it is there. `first`: what the user does before that. */
+const autoOnTheCard = (then?: string, first?: (s: ChatSession) => unknown) => {
   let session: ChatSession | undefined;
   const decide = (): string | undefined => {
-    setTimeout(() => {
+    setTimeout(async () => {
+      if (session) await first?.(session);
       session?.setAuto(true);
       if (then) setTimeout(() => {
         const open = toolRows(session as ChatSession).find((t) => t.state === 'waiting');
@@ -589,11 +591,63 @@ test('switching Auto on leaves the cards open that Auto shows too', async () => 
   }
 });
 
+test('a focus that got smaller while the card was open leaves the card to the user, one that got larger does not', async () => {
+  const root = await project({ 'src/app.js': ORIGINAL, 'docs/a.md': 'x\n' });
+  const [src, docs] = ['src', 'docs'].map((name) => path.join(root, name));
+  const cases: [string, string[], (s: ChatSession) => unknown, 'rejected' | 'done'][] = [
+    ['edit src/app.js', [], (s) => s.addPins([docs]), 'rejected'],
+    ['edit src/app.js', [src, docs], (s) => s.removePin(src), 'rejected'],
+    ['run node --version', [], (s) => s.addPins([docs]), 'rejected'],
+    ['edit src/app.js', [src], (s) => s.addPins([docs]), 'done'],
+    ['edit src/app.js', [src], (s) => s.clearPins(), 'done'],
+  ];
+  for (const [text, pins, first, state] of cases) {
+    await writeFile(path.join(root, 'src', 'app.js'), ORIGINAL);
+    const auto = autoOnTheCard('reject', first);
+    const { session, asked } = await makeSession({ root, decide: auto.decide });
+    auto.use(session);
+    await session.addPins(pins);
+    await session.send(text, 'build');
+    const about = `${text}, ${pins.length} pins before, ${session.pinList.length} after`;
+    assert.deepEqual([session.auto, asked.length, toolRows(session).at(-1)?.state], [true, 1, state], about);
+    assert.equal(await readFile(path.join(root, 'src', 'app.js'), 'utf8'), state === 'done' ? EDITED : ORIGINAL, about);
+  }
+});
+
 test('the card of a command says what it is for', async () => {
   const { session, asked } = await makeSession({ root: await project(), decide: choose('command', 'reject') });
   await session.send('run node --version', 'build');
   const card = cardOf(asked[0]);
   assert.equal(card?.type === 'command' && card.purpose, 'Shows how the mock runs a command');
+});
+
+test('once the card is answered, the row says what the command is for, and shows all of a long one', async () => {
+  const root = await project();
+  const long = `node -e "console.log('${'x'.repeat(90)}')"`;
+  const run = (command: string, purpose?: string): string => `run ${JSON.stringify({ purpose, command })}`;
+  for (const choice of ['run', 'reject']) {
+    const { session } = await makeSession({ root, decide: choose('command', choice) });
+    const rowOf = async (text: string): Promise<ToolItem> => {
+      await session.send(text, 'build');
+      return toolRows(session).at(-1) ?? assert.fail();
+    };
+    const ran = choice === 'run';
+    const short = await rowOf(run('node --version', 'Shows *which* Node runs, with API_KEY=fedcba654321'));
+    assert.deepEqual([short.title, short.purpose], ['Run node --version', `Shows *which* Node runs, with API_KEY=${MASK}`]);
+    if (ran) assert.match(short.details ?? '', /^v\d+\.\d+/);
+    else assert.equal(short.details, undefined, 'the title says all of the command');
+    const cut = await rowOf(run(long));
+    assert.deepEqual([cut.purpose, cut.title.endsWith('…')], [undefined, true]);
+    assert.equal(cut.details, ran ? `${long}\n\n── Output ──\n${'x'.repeat(90)}` : long);
+
+    const transcript = await readFile((await session.transcriptFile()) ?? '', 'utf8');
+    assert.ok(transcript.includes(`- Run node --version · ${ran ? 'exit 0' : 'not run'} · Shows \\*which\\* Node runs, with API\\_KEY=${MASK}`), transcript);
+    // a chat that is opened again has it, too
+    session.newChat();
+    const [saved] = await session.savedChats();
+    assert.equal(await session.openChat(saved.file), undefined);
+    assert.equal(toolRows(session)[0].purpose, short.purpose);
+  }
 });
 
 // ---------- questions, focus and secrets ----------

@@ -425,6 +425,91 @@ test('a server that refuses the request for another reason gets it again without
   assert.equal(c.session.toolsNote('ask'), undefined);
 });
 
+test('a picture that the server refused does not go there again by itself, and after a second one the model gets only names', async () => {
+  const c = await chat({ url: silent.url, model: 'stringonly:7b', root: await folder({}) });
+  const requests = async (text: string): Promise<string[]> => {
+    const from = silent.stats.bodies.length;
+    await c.session.send(text, 'ask');
+    return sent(silent.stats.bodies.length - from, silent).map((m) => `${m.filter((x) => x.startsWith('user')).at(-1)?.split(':')[0]}`);
+  };
+  const REFUSED = 'The server refused the request with the picture, so AutomCode asks again without it.';
+  attach(c, 'a.png', ERROR);
+  assert.deepEqual(await requests('hello'), ['user with 1', 'user']);
+  assert.match(sent(1, silent)[0][0], /a\.png">\nPNG picture, 800×450\. The server doesn't take this picture, so you only know that it is there\.\n/);
+  // the model asks for it: no request has it
+  assert.deepEqual(await requests('read attached/a.png'), ['user', 'user']);
+  assert.equal(sent(1, silent)[0].at(-1), "tool: attached/a.png is a picture that the server doesn't take, so you can't see it.");
+  // the user attaches it again, which is another try, and says nothing new about the model
+  attach(c, 'a.png', ERROR);
+  assert.deepEqual(await requests('hello'), ['user with 1', 'user']);
+  assert.deepEqual(notices(c.session), [REFUSED, REFUSED]);
+
+  attach(c, 'b.png', pngOf(20, 20));
+  assert.equal(c.session.toolsNote('ask'), undefined);
+  assert.deepEqual(await requests('hello'), ['user with 1', 'user']);
+  assert.deepEqual(notices(c.session).slice(2), [REFUSED, 'The server refused two different pictures, so from now on stringonly:7b gets only the names of pictures. To try again, run "AutomCode: Find LLM Server".']);
+  attach(c, 'c.png', pngOf(30, 30));
+  assert.equal(c.session.toolsNote('ask'), "stringonly:7b can't see pictures: it gets only the name of c.png.");
+  assert.deepEqual(await requests('hello'), ['user']);
+  assert.equal(notices(c.session).length, 4);
+  assert.ok(replies(c.session).every((r) => r.status === 'done'));
+
+  await c.session.findServer();
+  attach(c, 'd.png', pngOf(40, 40));
+  assert.equal(c.session.toolsNote('ask'), undefined);
+  assert.deepEqual(await requests('hello'), ['user with 1', 'user']);
+  assert.equal(notices(c.session).length, 5, 'it is the first one again');
+});
+
+test('without tools, a refused picture does not go along with the next messages', async () => {
+  const c = await chat({ url: silent.url, model: 'stringonly:7b' });
+  const from = silent.stats.bodies.length;
+  attach(c, 'a.png', ERROR);
+  for (let i = 0; i < 3; i++) await c.session.send('hello', 'ask');
+  assert.deepEqual(sent(silent.stats.bodies.length - from, silent).map((m) => m[0].split(':')[0]), ['user with 1', 'user', 'user', 'user']);
+  assert.equal(notices(c.session).length, 1);
+});
+
+test('a server that takes one picture at a time gets the last one, and the model can look at the others by itself', async () => {
+  const imagesIn = (body: Record<string, unknown>): string[] => (body.messages as { images?: string[] }[]).flatMap((m) => m.images ?? []);
+  const c = await chat({ root: await folder({}), answer: (body) => (body.includes('"images"') && imagesIn(JSON.parse(body)).length > 1 ? Response.json({ error: 'At most 1 image(s) may be provided in one request.' }, { status: 400 }) : undefined) });
+  const [a, b] = [pngOf(100, 60), pngOf(100, 70)];
+  attach(c, 'a.png', a);
+  attach(c, 'b.png', b);
+  const from = mock.stats.bodies.length;
+  await c.session.send('read attached/a.png', 'ask');
+  assert.deepEqual(mock.stats.bodies.slice(from).map(imagesIn), [[b.toString('base64')], [a.toString('base64')]], 'the requests that the server took');
+  assert.deepEqual(notices(c.session), ['The server refused the request with 2 pictures, so AutomCode asks again with the last one only.']);
+  assert.deepEqual(replies(c.session).at(-1)?.status, 'done');
+});
+
+test('only pictures say that a model sees none: not too large ones, not another trouble, and never after it has seen one', async () => {
+  /** sends two pictures one after the other, and says whether a third one would go */
+  const goes = async (refuse: (body: string) => Response | undefined, before?: Buffer): Promise<boolean> => {
+    const c = await chat({ root: await folder({}), url: silent.url, model: 'vision:35b', answer: (body) => (body.includes('"image_url"') ? refuse(body) : undefined) });
+    for (const [i, data] of [...(before ? [before] : []), pngOf(20, 20), pngOf(30, 30)].entries()) {
+      attach(c, `${i}.png`, data);
+      await c.session.send('hello', 'ask');
+    }
+    attach(c, 'next.png', ERROR);
+    return c.session.toolsNote('ask') === undefined;
+  };
+  const no = (status: number) => (): Response => Response.json({ error: { message: 'Unprocessable' } }, { status });
+  const seen = pngOf(500, 500);
+  const [refused, tooLarge, seesOne] = await Promise.all([goes(no(422)), goes(no(413)), goes((body) => (body.includes(seen.toString('base64')) ? undefined : no(422)()), seen)]);
+  assert.deepEqual({ refused, tooLarge, seesOne }, { refused: false, tooLarge: true, seesOne: true });
+
+  // refused without the picture too, so it was something else: the picture goes along again
+  let broken = true;
+  const c = await chat({ url: silent.url, model: 'vision:35b', answer: () => (broken ? no(400)() : undefined) });
+  attach(c, 'a.png', ERROR);
+  await c.session.send('hello', 'ask');
+  assert.equal(replies(c.session)[0].status, 'error');
+  broken = false;
+  await c.session.send('and now?', 'ask');
+  assert.match(sent(1, silent)[0][0], /^user with 1: /);
+});
+
 test('a proxy that lets no large request through gets it without the picture; another trouble costs no picture', async () => {
   const answered = async (status: number) => {
     const c = await chat({ root: await folder({}), answer: (body) => (body.includes('"images":["') ? new Response('<h1>No</h1>', { status }) : undefined) });
@@ -795,6 +880,16 @@ test('a scan is written down page by page before the answer, once for all chats,
   assert.doesNotMatch(md, /RENT IS 1250/);
 });
 
+test('two scans with the same content in one message are written down once, and the model gets both', async () => {
+  const c = await withScan();
+  attach(c, 'copy.pdf', LEASE);
+  await until(() => c.session.attachments.length === 2 && c.session.attachments.every((f) => f.what === 'PDF document, 3 pages'));
+  const from = mock.stats.bodies.length;
+  await c.session.send('hello', 'ask');
+  assert.deepEqual(split(mock.stats.bodies.slice(from)), { pages: 6, others: 1 });
+  assert.match(sent()[0][0], /lease\.pdf">[^]*THE RENT IS 1250 FRANCS[^]*copy\.pdf">[^]*THE RENT IS 1250 FRANCS/);
+});
+
 test('Answer now goes on with the pages that are read, and the others are read when somebody needs them', async () => {
   let c: Chat | undefined;
   let written = 0;
@@ -1122,7 +1217,7 @@ test('what cannot be attached says why, and one file goes only once', async () =
   assert.deepEqual(waiting(c), []);
 
   attach(c, 'a.txt', 'one');
-  attach(c, 'again.txt', 'one');
+  attach(c, 'a.txt', 'one');
   c.session.attachData(Array.from({ length: 12 }, (_, i) => file(`${i}.txt`, `text ${i}`)), false);
   assert.equal(c.session.attachments.length, 10);
   const last = c.session.items.filter((i): i is NoticeItem => i.kind === 'notice').at(-1);
@@ -1131,6 +1226,22 @@ test('what cannot be attached says why, and one file goes only once', async () =
   // and each can be taken out again
   c.session.detach(c.session.attachments[0].id);
   assert.deepEqual(waiting(c), ['0.txt', '1.txt', '2.txt', '3.txt', '4.txt', '5.txt', '6.txt', '7.txt', '8.txt']);
+});
+
+test('two files with the same content are two files, and what is there already is not added again', async () => {
+  const root = await folder({});
+  const c = await chat({ root });
+  attach(c, 'web.json', '{}\n');
+  attach(c, 'blog.json', '{}\n');
+  attach(c, 'web.json', '{}\n');
+  // a picture from the clipboard has no name of its own, so its content says whether it is the same
+  paste(c);
+  attach(c, 'error.png', ERROR);
+  paste(c);
+  assert.deepEqual(waiting(c), ['web.json', 'blog.json', 'picture-1.png', 'error.png']);
+  await c.session.send('hello', 'ask');
+  assert.match(sent()[0][0], /^user with 2: [^]*<attached path="attached\/web\.json">\n\{\}\n\n<\/attached>\n<attached path="attached\/blog\.json">\n\{\}\n/);
+  assert.deepEqual(await names(attachedFolder(c.home, root)), ['blog.json', 'error.png', 'web.json']);
 });
 
 test('a file of the project stays where it is; AutomCode keeps a copy of any other', async () => {
@@ -1260,8 +1371,12 @@ test('a removed file is gone from the list and from the next chat', async () => 
   assert.ok(changes >= 3);
   const file = c.session.keptFiles.find((f) => f.name === 'a.txt')?.path ?? '';
   await c.session.attachFiles([file]);
+  const notes = async (): Promise<string> => readFile(`${path.dirname(file)}.json`, 'utf8');
+  assert.match(await notes(), /"a\.txt"/);
   await c.session.removeKept(file);
   assert.deepEqual([c.trashed, c.session.attachments, c.session.keptFiles.map((f) => f.name)], [[file], [], ['b.txt']]);
+  assert.doesNotMatch(await notes(), /a\.txt/, 'with the file goes what was noted about it');
+  assert.match(await notes(), /"b\.txt"/);
   // never anything else than such a copy
   await c.session.removeKept(path.join(c.workspace.roots[0], 'package.json'));
   assert.equal(c.trashed.length, 1);

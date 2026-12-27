@@ -204,6 +204,14 @@ test('a step that fails to be written is only logged, and old files go', async (
   for (const name of ['chat-old.md', 'problems.log']) await utimes(path.join(folder, name), new Date(0), new Date(0));
   await d.prune(Date.now() - 60_000);
   assert.deepEqual((await readdir(folder)).sort(), ['chat-new.md', 'problems.log']);
+
+  // two windows that start at the same time clean up the same files
+  for (let round = 0; round < 5; round++) {
+    const old = Array.from({ length: 25 }, (_, i) => path.join(folder, `chat-${round}-${i}.md`));
+    for (const file of old) await writeFile(file, 'x').then(() => utimes(file, new Date(0), new Date(0)));
+    await Promise.all([d, d].map((window) => window.prune(Date.now() - 60_000)));
+    assert.deepEqual((await readdir(folder)).sort(), ['chat-new.md', 'problems.log']);
+  }
 });
 
 test('the files that the header points to exist', () => {

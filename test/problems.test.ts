@@ -263,6 +263,45 @@ test('a problem that did not happen again for a while goes, and with the last on
   assert.equal((await entries()).length, 1);
 });
 
+test('the log of a version before is taken in: each problem once with its last time, in their order', async (t) => {
+  const { window, file, read, entries, later } = await open(t);
+  const log = window();
+  const other = path.join(path.dirname(path.dirname(file)), 'problems.log');
+  const take = async (): Promise<string[]> => {
+    log.takeIn(other);
+    await log.flush();
+    return (await entries()).map((e) => `${e.slice(11, 16)} ${/js:\d+/.exec(e)?.[0]}`);
+  };
+  log.add('undo', defect(1));
+  log.add('undo', defect(2));
+  await log.flush();
+  const mine = await read();
+  await take();
+  assert.equal(await read(), mine, 'there is no other log');
+
+  // a window that still runs that version writes it again
+  later(60);
+  const before = new ProblemLog(other, ABOUT, FOLDER, () => undefined);
+  before.add('undo', defect(1));
+  before.add('undo', defect(3));
+  await before.flush();
+  later(120);
+  log.add('undo', defect(4));
+  await log.flush();
+  assert.deepEqual(await take(), ['08:19 js:2', '09:19 js:1', '09:19 js:3', '10:19 js:4']);
+  await assert.rejects(readFile(other), /ENOENT/);
+  assert.match(await read(), /^AutomCode's own problems/);
+
+  // it stays when the log can't be written
+  before.add('undo', defect(5));
+  await before.flush();
+  await rm(file);
+  await mkdir(file);
+  log.takeIn(other);
+  await log.flush();
+  assert.match(await readFile(other, 'utf8'), /js:5/);
+});
+
 test('the user can shorten the file, write into it or delete it', async (t) => {
   const { window, file, read, entries } = await open(t);
   const log = window();

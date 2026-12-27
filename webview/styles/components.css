@@ -1012,6 +1012,13 @@
   --icon-size: 13px;
 }
 
+/* what a command is for, above its output */
+.tool-purpose {
+  margin: 2px 0 var(--space-1) 28px;
+  overflow-wrap: anywhere;
+  color: var(--text);
+}
+
 .tool-details {
   max-height: 240px;
   margin: 2px 0 var(--space-1) 28px;

@@ -308,15 +308,23 @@ function unwrapped(script: string): string {
   return double?.replace(/[\\`"]"/g, '"').replace(/`\$/g, '$') ?? single?.replace(/''/g, "'") ?? script;
 }
 
-/** What a script without a purpose says about itself: its first comment, except for #Requires, #region and #! */
-export function purposeOf(script: string): string {
-  return /^[ \t]*#+[ \t]+(\S.*)$/m.exec(script)?.[1] ?? 'Check this PC';
+const MAX_PURPOSE = 200;
+
+/** On one line, and cut like that, a purpose leaves the command below it and the buttons of its card in view. */
+function shortPurpose(text: string): string {
+  const line = text.replace(/\s+/g, ' ').trim();
+  return line.length > MAX_PURPOSE ? `${line.slice(0, MAX_PURPOSE - 1).trimEnd()}…` : line;
 }
 
-/** What a call is for, under any of the usual names, on one line. */
+/** What a script without a purpose says about itself: its first comment, except for #Requires, #region and #! */
+export function purposeOf(script: string): string {
+  return shortPurpose(/^[ \t]*#+[ \t]+(\S.*)$/m.exec(script)?.[1] ?? 'Check this PC');
+}
+
+/** What a call is for, under any of the usual names. */
 function givenPurpose(a: Record<string, unknown>): string | undefined {
   const given = [a.purpose, a.description, a.reason, a.title].map(asString).find((p) => p?.trim());
-  return given?.replace(/\s+/g, ' ').trim();
+  return given && shortPurpose(given);
 }
 
 function required(value: string | undefined, name: string, tool: string): string | undefined {

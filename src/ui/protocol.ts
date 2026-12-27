@@ -175,6 +175,8 @@ export interface ToolItem {
   tool: RowTool;
   /** "Read src/app.ts" */
   title: string;
+  /** of a command or a script: what it is for, in the model's words, if the title doesn't say all of it */
+  purpose?: string;
   /** "142 lines", "+12 −4", "exit 0" */
   meta?: string;
   state: ToolState;

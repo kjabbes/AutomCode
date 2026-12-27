@@ -183,9 +183,14 @@ export function aboutOf(message: string): string {
   return line.length > 120 ? `${line.slice(0, 119)}…` : line;
 }
 
-/** Remembers when these files were attached, and with which words. */
+/** Remembers when these files were attached, and with which words. Of the files that are gone, nothing stays. */
 export async function noteFiles(dir: string, files: readonly { path: string; what: string }[], message = ''): Promise<void> {
   const notes = await readNotes(dir);
+  // after the notes, so that a file which another window adds meanwhile isn't taken for a gone one
+  const there = await readdir(dir).catch(() => undefined);
+  const gone = there ? Object.keys(notes).filter((name) => !there.includes(name)) : [];
+  if (files.length + gone.length === 0) return;
+  for (const name of gone) delete notes[name];
   const about = aboutOf(message);
   for (const f of files) {
     const name = path.basename(f.path);

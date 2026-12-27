@@ -14,22 +14,25 @@ export function readExcel(file: OfficeFile, room: Room): DocumentText {
   const links = file.links(file.main);
   const strings = sharedStrings(file.text(links.find((l) => l.type === 'sharedStrings')?.path ?? ''));
   const formats = cellFormats(file.part('styles'));
-  const from1904 = ['1', 'true'].includes(attr(child(book, 'workbookPr'), 'date1904') ?? '');
+  const from1904 = isOn(attr(child(book, 'workbookPr'), 'date1904'));
   const lines: string[] = [];
   const cut: string[] = [];
   for (const sheet of sheets) {
     const name = attr(sheet, 'name') ?? '';
     const link = links.find((l) => l.id === attr(sheet, 'r:id'));
     const xml = link?.type === 'worksheet' ? file.text(link.path) : undefined;
-    const { rows, whole } = xml === undefined || room.full ? { rows: [], whole: !room.full } : cellsOf(xml, (c) => valueOf(c, strings, formats, from1904));
-    const about = [attr(sheet, 'state') ? 'hidden' : '', rows.length > 0 ? '' : room.full ? 'not read' : link?.type === 'chartsheet' ? 'only a chart' : 'empty'].filter(Boolean);
+    const { rows, whole, isHidden } = xml === undefined || room.full ? { rows: [], whole: !room.full, isHidden: () => false } : cellsOf(xml, (c) => valueOf(c, strings, formats, from1904));
+    // a file can also say that a sheet is visible
+    const about = [(attr(sheet, 'state') ?? 'visible') !== 'visible' ? 'hidden' : '', rows.length > 0 ? '' : room.full ? 'not read' : link?.type === 'chartsheet' ? 'only a chart' : 'empty'].filter(Boolean);
     room.add(lines, ...(lines.length > 0 ? [''] : []), `[Sheet "${name}"${about.map((a) => `, ${a}`).join('')}]`);
     const columns = [...new Set(rows.flatMap((r) => [...r.cells.keys()]))].sort((a, b) => a - b);
-    if (rows.length > 0) room.add(lines, ` | ${columns.map(letters).join(' | ')}`);
+    // the user doesn't see these in the sheet, and a line can stand alone, as what a search finds
+    const mark = (hidden: boolean): string => (hidden ? ' (hidden)' : '');
+    if (rows.length > 0) room.add(lines, ` | ${columns.map((c) => letters(c) + mark(isHidden(c))).join(' | ')}`);
     let shown = 0;
-    for (const { row, cells } of rows) {
+    for (const { row, hidden, cells } of rows) {
       if (room.full) break;
-      room.add(lines, `${row} | ${columns.map((c) => cells.get(c) ?? '').join(' | ')}`.replace(/[\s|]+$/, ''));
+      room.add(lines, `${row}${mark(hidden)} | ${columns.map((c) => cells.get(c) ?? '').join(' | ')}`.replace(/[\s|]+$/, ''));
       shown++;
     }
     if (!whole || shown < rows.length) cut.push(name);
@@ -48,14 +51,19 @@ interface Cell {
 
 interface SheetRow {
   row: number;
+  /** by hand, by a filter or in a closed group */
+  hidden: boolean;
   cells: Map<number, string>;
 }
 
-/** The rows that have something in them. Sheets are read piece by piece, because they can be larger than all else in a document. */
-function cellsOf(xml: string, show: (cell: Cell) => string): { rows: SheetRow[]; whole: boolean } {
+const isOn = (value: string | undefined): boolean => value === '1' || value === 'true';
+
+/** The rows that have something in them, and which columns are hidden. Sheets are read piece by piece, because they can be larger than all else in a document. */
+function cellsOf(xml: string, show: (cell: Cell) => string): { rows: SheetRow[]; whole: boolean; isHidden(column: number): boolean } {
   const rows: SheetRow[] = [];
+  const hidden: [first: number, last: number][] = [];
   const merged: string[] = [];
-  let row: SheetRow = { row: 0, cells: new Map() };
+  let row: SheetRow = { row: 0, hidden: false, cells: new Map() };
   let column = 0;
   let cell: Cell | undefined;
   let into: 'value' | 'formula' | undefined;
@@ -64,7 +72,7 @@ function cellsOf(xml: string, show: (cell: Cell) => string): { rows: SheetRow[];
   walkXml(xml, {
     open: (name, attrs) => {
       if (name === 'row') {
-        row = { row: Number(attr({ attrs }, 'r') ?? row.row + 1), cells: new Map() };
+        row = { row: Number(attr({ attrs }, 'r') ?? row.row + 1), hidden: isOn(attr({ attrs }, 'hidden')), cells: new Map() };
         column = 0;
       } else if (name === 'c') {
         column = numberOf(attr({ attrs }, 'r')) ?? column + 1;
@@ -73,6 +81,7 @@ function cellsOf(xml: string, show: (cell: Cell) => string): { rows: SheetRow[];
       else if (name === 'f') into = 'formula';
       else if (name === 'rPh') phonetic = true;
       else if (name === 'mergeCell') merged.push(attr({ attrs }, 'ref') ?? '');
+      else if (name === 'col' && isOn(attr({ attrs }, 'hidden'))) hidden.push([Number(attr({ attrs }, 'min')), Number(attr({ attrs }, 'max'))]);
     },
     text: (text) => {
       if (cell && into && !phonetic) cell[into] += text;
@@ -91,7 +100,7 @@ function cellsOf(xml: string, show: (cell: Cell) => string): { rows: SheetRow[];
     },
   });
   spread(rows, merged);
-  return { rows, whole: left > 0 };
+  return { rows, whole: left > 0, isHidden: (column) => hidden.some(([first, last]) => column >= first && column <= last) };
 }
 
 /** A heading over several columns or rows stands above each of them, so that every value has its headings. */

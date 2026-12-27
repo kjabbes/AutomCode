@@ -129,6 +129,20 @@ test('a command says what it is for, under any of the usual names, and runs with
   assert.deepEqual(without.ok && without.call.args, { command: 'npm test' });
 });
 
+test('a purpose as long as a page is cut, so that the command and the buttons of its card stay in view', () => {
+  const page = 'Runs the tests. '.repeat(100);
+  const purposeIn = (name: string, args: object): string => {
+    const v = validateCall(name, args, toolsFor('diag'));
+    return v.ok && 'purpose' in v.call.args ? String(v.call.args.purpose) : assert.fail();
+  };
+  const purposes = [purposeIn('run_command', { purpose: page, command: 'npm test' }), purposeIn('run_diag_script', { purpose: page, script: 'Get-Date' }), purposeIn('run_diag_script', { script: `# ${page}\nGet-Date` })];
+  for (const p of purposes) {
+    assert.ok(p.length > 180 && p.length <= 200, String(p.length));
+    assert.match(p, /^Runs the tests\. Runs .*[^ ]…$/);
+  }
+  assert.equal(purposeIn('run_command', { purpose: 'x'.repeat(200), command: 'npm test' }), 'x'.repeat(200));
+});
+
 test('invalid calls get an error the model can act on', () => {
   const missing = validateCall('read_file', {}, toolsFor('ask'));
   assert.equal(!missing.ok && missing.error, 'read_file needs "path".');

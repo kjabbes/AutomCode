@@ -25,6 +25,14 @@ test('with no folder open, Diag examines this PC: card, run, answer from the out
   }
 });
 
+test('the row of a script says all that it is for only if the title had to cut it', WINDOWS, async () => {
+  const whole = 'Finds the services that start with Windows but do not run at the moment, with the account that each of them uses';
+  const { session, cards } = await chat({ decide: RUN });
+  await session.send(`${script('Write-Output 1', whole)}\n${script('Write-Output 2', 'Counts them')}`, 'diag');
+  assert.deepEqual(cards.map((c) => c.type === 'script' && c.purpose), [whole, 'Counts them']);
+  assert.deepEqual(rows(session).map((r) => [r.title, r.purpose]), [[`Script: ${whole.slice(0, 77)}…`, whole], ['Script: Counts them', undefined]]);
+});
+
 test('a script in a code block is offered like a call, and leaves the bubble', WINDOWS, async () => {
   const { session, cards } = await chat({ decide: RUN });
   await session.send(block('Write-Output "from the block"'), 'diag');

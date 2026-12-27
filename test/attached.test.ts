@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
@@ -242,6 +242,32 @@ test('what was attached is remembered with its words, the latest first, and a da
   assert.deepEqual((await keptFiles([dir])).map((f) => [f.name, f.what]).sort(), [['by-hand.txt', ''], ['first.txt', 'text file, 1 line']]);
   await writeFile(`${dir}.json`, '{"version":1,"fi');
   assert.deepEqual((await keptFiles([dir])).map((f) => f.what), ['', '']);
+});
+
+test('of a file that is gone nothing stays in the list, and without a list none is written', async () => {
+  const dir = attachedFolder(await tempDir(), undefined);
+  const list = async (): Promise<string[]> => Object.keys((JSON.parse(await readFile(`${dir}.json`, 'utf8')) as { files: object }).files);
+  const add = async (name: string): Promise<string> => {
+    const file = await keepFile(dir, name, Buffer.from(name));
+    await noteFiles(dir, [{ path: file, what: 'text file, 1 line' }], `About ${name}`);
+    return file;
+  };
+  const files = [await add('a.txt'), await add('b.txt'), await add('c.txt')];
+  await rm(files[0]);
+  await noteFiles(dir, []);
+  assert.deepEqual(await list(), ['b.txt', 'c.txt']);
+  assert.doesNotMatch(await readFile(`${dir}.json`, 'utf8'), /a\.txt/);
+  await rm(files[1]);
+  await add('d.txt');
+  assert.deepEqual(await list(), ['c.txt', 'd.txt']);
+
+  // a folder that can't be read says nothing about its files
+  await rename(dir, `${dir}-away`);
+  await noteFiles(dir, []);
+  assert.deepEqual(await list(), ['c.txt', 'd.txt']);
+  await rm(`${dir}.json`);
+  await noteFiles(`${dir}-away`, []);
+  assert.ok(!(await readdir(path.dirname(dir))).some((name) => name.endsWith('.json')));
 });
 
 test('the index names each file with what it is and the words it came with, as far as there is room', () => {

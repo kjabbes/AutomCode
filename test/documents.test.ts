@@ -388,7 +388,7 @@ test('the cells of an Excel workbook, with the letters of the columns and the nu
   const book = excelOf({
     strings: ['Position', 'Betrag', '<r><t>Miete </t></r><r><t>Lager</t></r><rPh><t>nicht das</t></rPh>', 'zwei\nZeilen', 'weit weg'],
     formats: ['#,##0.00 [$CHF-807]', 'dd.mm.yyyy', '0.0%', 9, 14],
-    hidden: ['Geheim'],
+    states: { Geheim: 'hidden' },
     sheets: {
       'Kosten 2026': [
         `<row r="1">${cell('A1', 0, 't="s"')}${cell('B1', 1, 't="s"')}</row>`,
@@ -411,6 +411,18 @@ test('the cells of an Excel workbook, with the letters of the columns and the nu
   assert.equal(doc.missing, undefined);
   // some workbooks, mostly from old Macs, count from 1904
   assert.equal((await textOf(excelOf({ sheets: { S: `<row r="1">${cell('A1', 44957, 's="1"')}</row>` }, formats: [14], from1904: true }))).text, '[Sheet "S"]\n | A\n1 | 2027-02-01');
+});
+
+test('rows, columns and sheets that the user does not see are marked as hidden', async () => {
+  const row = (r: number, more = ''): string => `<row r="${r}" ${more}>${['A', 'B', 'C', 'E'].map((c) => `<c r="${c}${r}"><v>${r}</v></c>`).join('')}</row>`;
+  const rows = [row(1), row(2, 'hidden="1"'), row(3, 'hidden="true" outlineLevel="1"'), row(4, 'hidden="false"'), row(5, 'hidden="0"'), '<row r="6" hidden="1"/>'].join('');
+  const cols = '<cols><col min="1" max="1" width="9" hidden="false"/><col min="2" max="3" width="0" hidden="1" customWidth="1"/><col min="4" max="4" hidden="true"/><col min="6" max="16384" hidden="1"/></cols>';
+  const sheets = { Kosten: `${cols}<sheetData>${rows}</sheetData>`, Offen: row(1), Zu: row(1), 'Ganz zu': row(1) };
+  const { text } = await textOf(excelOf({ sheets, states: { Offen: 'visible', Zu: 'hidden', 'Ganz zu': 'veryHidden' } }));
+  assert.deepEqual(text.split('\n'), [
+    '[Sheet "Kosten"]', ' | A | B (hidden) | C (hidden) | E', '1 | 1 | 1 | 1 | 1', '2 (hidden) | 2 | 2 | 2 | 2', '3 (hidden) | 3 | 3 | 3 | 3', '4 | 4 | 4 | 4 | 4', '5 | 5 | 5 | 5 | 5',
+    ...['Offen"', 'Zu", hidden', 'Ganz zu", hidden'].flatMap((name) => ['', `[Sheet "${name}]`, ' | A | B | C | E', '1 | 1 | 1 | 1 | 1']),
+  ]);
 });
 
 test('a heading over several columns stands above each of them, a title over the whole sheet once', async () => {

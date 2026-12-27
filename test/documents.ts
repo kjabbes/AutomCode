@@ -193,19 +193,20 @@ interface Workbook {
   strings?: readonly string[];
   /** the cell formats, by their code or by the number of one that every Excel has: a cell with s="1" has the first one */
   formats?: readonly (string | number)[];
-  hidden?: readonly string[];
+  /** by the name of a sheet: hidden, veryHidden or visible. Excel itself says nothing about a visible one, but a file can */
+  states?: Readonly<Record<string, string>>;
   from1904?: boolean;
 }
 
-export function excelOf({ sheets, strings = [], formats = [], hidden = [], from1904 = false }: Workbook): Buffer {
+export function excelOf({ sheets, strings = [], formats = [], states = {}, from1904 = false }: Workbook): Buffer {
   const names = Object.keys(sheets);
   return zipOf({
     '_rels/.rels': links({ rId1: 'officeDocument xl/workbook.xml' }),
-    'xl/workbook.xml': `${XML}<workbook><workbookPr${from1904 ? ' date1904="1"' : ''}/><sheets>${names.map((n, i) => `<sheet name="${n}" sheetId="${i + 7}"${hidden.includes(n) ? ' state="hidden"' : ''} r:id="rId${i + 1}"/>`).join('')}</sheets></workbook>`,
+    'xl/workbook.xml': `${XML}<workbook><workbookPr${from1904 ? ' date1904="1"' : ''}/><sheets>${names.map((n, i) => `<sheet name="${n}" sheetId="${i + 7}"${states[n] ? ` state="${states[n]}"` : ''} r:id="rId${i + 1}"/>`).join('')}</sheets></workbook>`,
     'xl/_rels/workbook.xml.rels': links({ ...Object.fromEntries(names.map((n, i) => [`rId${i + 1}`, `${sheets[n] === 'chart' ? 'chartsheet' : 'worksheet'} worksheets/sheet${i + 1}.xml`])), s: 'styles styles.xml', t: 'sharedStrings sharedStrings.xml' }),
     'xl/styles.xml': `${XML}<styleSheet><numFmts>${formats.map((f, i) => (typeof f === 'string' ? `<numFmt numFmtId="${164 + i}" formatCode="${f.replaceAll('"', '&quot;')}"/>` : '')).join('')}</numFmts><cellXfs><xf numFmtId="0"/>${formats.map((f, i) => `<xf numFmtId="${typeof f === 'string' ? 164 + i : f}"/>`).join('')}</cellXfs></styleSheet>`,
     'xl/sharedStrings.xml': `${XML}<sst>${strings.map((s) => `<si>${s.startsWith('<') ? s : `<t>${s}</t>`}</si>`).join('')}</sst>`,
-    ...Object.fromEntries(names.map((n, i) => [`xl/worksheets/sheet${i + 1}.xml`, `${XML}<worksheet>${sheets[n].startsWith('<sheetData>') ? sheets[n] : `<sheetData>${sheets[n]}</sheetData>`}</worksheet>`])),
+    ...Object.fromEntries(names.map((n, i) => [`xl/worksheets/sheet${i + 1}.xml`, `${XML}<worksheet>${/^<(?:cols|sheetData)>/.test(sheets[n]) ? sheets[n] : `<sheetData>${sheets[n]}</sheetData>`}</worksheet>`])),
   });
 }
 
