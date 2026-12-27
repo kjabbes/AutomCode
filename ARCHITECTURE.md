@@ -96,12 +96,12 @@ AutomCode/
 │  │                          (the padding, errors and gaps in what PowerShell prints)
 │  ├─ context/                place.ts (where a chat works, and what a path means there), paths.ts (path checks, `~`
 │  │                          in folder settings), tree.ts (ignore-aware walker), tokens.ts (estimate and
-│  │                          calibration), compact.ts (what is summarised, and how), notes.ts (the notes in
-│  │                          AUTOMCODE.md: which ones a new note corrects, and the changed file), share.ts (folders
-│  │                          on a network server that is blocked or doesn't answer) (section 14.3), kinds.ts (what a
-│  │                          file is, by what it holds) and attached.ts (the files of a message, and where they stay)
-│  │                          (section 14.4), scans.ts (what a model writes down of a scanned page: the checks, and where
-│  │                          it stays) (section 14.6)
+│  │                          calibration), compact.ts (what is summarised, and how, and what gives way in the turns
+│  │                          that stay), notes.ts (the notes in AUTOMCODE.md: which ones a new note corrects, and the
+│  │                          changed file), share.ts (folders on a network server that is blocked or doesn't answer)
+│  │                          (section 14.3), kinds.ts (what a file is, by what it holds) and attached.ts (the files of
+│  │                          a message, and where they stay) (section 14.4), scans.ts (what a model writes down of a
+│  │                          scanned page: the checks, and where it stays) (section 14.6)
 │  ├─ documents/              the text of PDF and Office files (section 14.5): reader.ts (starts the thread, and keeps
 │  │                          what was read), worker.ts (the thread), read.ts (one document), pdf.ts, layout.ts (the
 │  │                          lines and columns of a PDF page), word.ts, excel.ts, powerpoint.ts, office.ts (parts and
@@ -587,12 +587,12 @@ Nothing is written before the last step. The key is stored right before the entr
   - **Tooltip:** the tokens used and the context size, whether that is an estimate or the server's count, "AUTOMCODE.md is loaded.", what the server reported about the loaded model (a smaller context than requested, or a model that doesn't fit into GPU memory), and that AutomCode compacts by itself from 85 %.
   - The progress bar has `aria-valuenow` and an `aria-valuetext` such as "Context 74 % full: 6.1k of 8.2k tokens".
 - **Compaction** (`context/compact.ts`; `/compact`, the Compact link, or "AutomCode: Compact Context"):
-  - **What stays:** the latest 2 requests you typed and everything after them. Nudges and notes AutomCode adds in a turn don't count as requests.
-  - **What goes:** everything before them is summarised by the LLM in one request without tools (at most 300 words, bullet points). The summary replaces those turns in what the model sees, as a user message that starts `[Earlier conversation, summarised by AutomCode to save space]` and ends with `[Still pinned: …]`.
-  - **The summary's input** is masked before anything is cut. Requests are cut at 6,000 characters, replies at 4,000 and tool results at 1,500. When it is still too long for the model, the oldest turns go first, then the start of the one long message left; an earlier summary always stays.
+  - **What stays:** the latest 2 requests you typed and everything after them, as long as they fit into the context together. When they don't, whatever else gives way (tool results, attached texts, pins), only the latest one stays (`turnsToKeep`). So the message after one that was too long is answered, while Retry on the long one still sends all of it. No such summary is made for a message that is too long by itself, because it wouldn't help. Nudges and notes AutomCode adds in a turn don't count as requests.
+  - **What goes:** everything before them is summarised by the LLM in one request without tools (at most 300 words, bullet points). The summary replaces those turns in what the model sees, as a user message that starts `[Earlier conversation, summarised by AutomCode to save space]` and ends with `[Still pinned: …]`. What the latest message needs of those turns goes along again: the text of its skill, the pages of the brains and the names of the attached files.
+  - **The summary's input** is masked before anything is cut. Requests are cut at 6,000 characters, replies at 4,000 and tool results at 1,500, counted by the room they take, so a log full of numbers fits too. A long request keeps its start and its end, because the question can be at either. The last line of the request says once more what to do (`SUMMARY_END`). Without it, a model can answer the question right before it instead of writing the summary, as after a message that got no answer. When it is still too long for the model, the oldest turns go first, then the start of the one long message left; an earlier summary always stays.
   - **Which model:** `automcode.models.summary`, else the model of the latest request's mode, so a GPU server doesn't have to load another model. The request asks for the same context as the chat, so Ollama doesn't reload the model either.
-  - **Automatically:** before every request to the model, also between tool calls in a turn, when it would fill 85 % of the context.
-  - **One long turn** can't be summarised, so its tool results give way: the older ones become their one line, and the latest two are cut from the end, only as far as needed. In Diag any output of the turn can hold the answer. There the results of earlier questions become one line first, and then the longest output of the turn is cut, bit by bit. The text of an attached file gives way like a result: from an earlier message it becomes one line, and in the latest one it is cut like the latest two results.
+  - **Automatically:** before every request to the model, also between tool calls in a turn, when it would fill 85 % of the context. If the summary finds no room next to the latest two requests, a second one follows that covers the older of them too.
+  - **One long turn** can't be summarised, so its tool results give way: the older ones become their one line, and the latest two are cut from the end, only as far as needed. In Diag any output of the turn can hold the answer. There the results of earlier questions become one line first, and then the longest output of the turn is cut, bit by bit. The text of an attached file gives way like a result: from an earlier message it becomes one line, and in the latest one it is cut like the latest two results. What the model writes into files stays whole, so a turn that writes more than fits ends with the server's error. The next message is answered.
   - **Nothing older:** "Nothing to compact yet" and no request. A summary alone is never summarised again.
   - **The thread and the transcript keep everything.** A notice marks the point ("Compacted the context: … (≈6.1k → ≈1.9k tokens)") and holds the summary behind "Show the summary". If the summary fails, a notice says why and the context stays as it was.
 - **Project memory:** `AUTOMCODE.md` is loaded into the system prompt, the first 200 lines only, masked. With several projects, only the first one counts. There, a file in a pinned folder comes before the one at the root. The context line's tooltip says when it is loaded.
@@ -1379,7 +1379,7 @@ Drop overlay over the chat
   - The next step (`agent.test.ts`): the rule in each mode, the line in every form that models give it, what counts as none, what stays in the reply, and what shows while it streams. `manifest.test.ts` checks that nothing but Enter and Send sends it.
   - Context: the walker with ignore rules, tree rendering and history trimming.
     - The token estimate (Phase 4): characters per message and per request, calibration from the server's counts, and the percentage of the context.
-    - Compaction (Phase 4): where the cut falls (the last two requests stay, nudges don't count as requests), the summary's input (clipped, masked, an earlier summary kept), and the message that replaces the older turns.
+    - Compaction (Phase 4): where the cut falls (the last two requests stay, or only the last one; nudges don't count as requests), the summary's input (clipped by the room it takes, masked, both ends of a long request and an earlier summary kept), the message that replaces the older turns, and what gives way in the others.
     - The notes in `AUTOMCODE.md` (`notes.test.ts`): what is a note, the question to the model and what its answer flags, where a new note goes, that every other line stays, and which paths aren't there.
     - The second brains (`brains.test.ts`): pages, tags and links in every form people write them; that only changed files are read again; what the search finds and leaves out; what a server inside and one outside the network gets, also of a brain that is off or broken; and that a new brain changes no file that is there.
     - Attached files (`attached.test.ts`): what a file is by its content, texts in the encodings that programs write, names that every system can have and that hide nothing, that a file can't end its own block, the start of a long text, when a picture has to be made smaller and when it gets too small, and the list for the model, also with a damaged note, and without the files that are gone.
@@ -1432,7 +1432,7 @@ Drop overlay over the chat
   - The places: the project of the first pin comes before the first one, the folder setting moves the files, and a folder that can't be written to falls back.
   - A chat with an edit, Undo, a skill and a handoff leaves nothing in the project, trusted or not.
   - Changes with their decisions and checkpoints in the transcript's table.
-  - `/compact`, `/compact` with nothing older to summarise, automatic compaction at 85 %, and the summary model from `automcode.models.summary` on a second server.
+  - `/compact`, `/compact` with nothing older to summarise, automatic compaction at 85 %, the message after one that was too long, and the summary model from `automcode.models.summary` on a second server.
   - The context line: counted from what the server reports, in Ollama and OpenAI style, with the server's context size unless the entry sets one, and gone in a new chat.
   - The handoff: with the model's paragraph, with the placeholder once the server is gone, and refused for an empty chat.
   - Use as Context: a new chat with only the file pinned, and the focus as it was.
@@ -1655,7 +1655,7 @@ Drop overlay over the chat
 - **Rewritten, not appended.** The plan was an append-only file. The writer now renders the whole transcript again from the chat and replaces the file through a temporary file. A card decided later, a stopped reply or an Undo then shows up where it belongs, and the file is never half written.
 - **Masked as a whole.** The filter runs over the finished document, so no part of a transcript can skip it.
 - **One LLM call per handoff,** for the "Architecture and approach" paragraph. The rest comes from the record, so the handoff still opens when the model doesn't answer.
-- **The last two requests stay whole** in a compaction, so the model keeps the current task word for word. Only what the model sees changes; the chat and the transcript keep everything, and the notice holds the summary.
+- **The last two requests stay whole** in a compaction, so the model keeps the current task word for word. Only what the model sees changes; the chat and the transcript keep everything, and the notice holds the summary. (After 0.11.0 only the last one stays when the two don't fit into the context together.)
 - **Automatic compaction is checked before every model call,** also inside a Build loop, so a long run doesn't fill the context unnoticed.
 - **Token counts only while the server takes the question.** OpenAI-style servers count tokens in a stream only when asked with `stream_options`. A server that refuses the field gets the request again without it, once, and the count stays an estimate for that server.
 - **No files in untrusted workspaces.** Their transcripts go to VS Code's storage, like those of a window without a folder.

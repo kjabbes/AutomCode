@@ -22,7 +22,7 @@
 // When the request offers tools, lines that start with a directive make the mock act like an agent,
 // one directive per line, in order:
 //   read <path>      read_file                      edit <path>     read_file, then replace_in_file
-//   create <path>    write_file (a new file)        delete <path>   delete_file
+//   create <path> [lines]   write_file (a new file)   delete <path>   delete_file
 //   run <command>    run_command; also as JSON: run {"purpose": "…", "command": "…"}
 //   list [path]      list_files
 //   runin <folder> <command>   run_command in one of the folders
@@ -260,7 +260,7 @@ const PICTURE_TOKENS = 300;
 function promptTokens(system, messages, tools, ratio) {
   const text = (v) => (typeof v === 'string' ? v : withoutPictures(v));
   let chars = text(system).length + (Array.isArray(tools) && tools.length ? JSON.stringify(tools).length : 0);
-  for (const m of messages ?? []) chars += text(m.content).length + 12 + picturesOf(m).length * PICTURE_TOKENS * 4;
+  for (const m of messages ?? []) chars += text(m.content).length + text(m.tool_calls).length + 12 + picturesOf(m).length * PICTURE_TOKENS * 4;
   return Math.max(1, Math.ceil((chars / 4) * ratio));
 }
 
@@ -386,9 +386,9 @@ function agentStep(view, mode, available) {
         break;
       }
       case 'create': {
-        const path = a.arg || 'notes/new-file.md';
+        const [, path = 'notes/new-file.md', lines = '1'] = /^(.+?)(?: (\d+))?$/.exec(a.arg) ?? [];
         const content = /\.(m?js|cjs|tsx?|jsx)$/i.test(path) ? 'export const created = true;\n' : 'Created by the AutomCode mock.\n';
-        plan.push(() => call('write_file', { path, content }));
+        plan.push(() => call('write_file', { path, content: content.repeat(Number(lines)) }));
         break;
       }
       case 'delete':
@@ -548,14 +548,14 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 /**
  * @param {{ port?: number, host?: string, tokenDelayMs?: number, slowDelayMs?: number, quiet?: boolean,
  *   models?: string[], apis?: ('ollama' | 'openai' | 'anthropic')[], prefixes?: string[], apiKey?: string, listModels?: boolean,
- *   tokenRatio?: number, contextLength?: number, contextFrom?: 'vllm' | 'llamacpp' | 'lmstudio' | 'error', strictFields?: boolean }} [options]
+ *   tokenRatio?: number, contextLength?: number, contextFrom?: 'vllm' | 'llamacpp' | 'lmstudio' | 'error' | 'unnamed', strictFields?: boolean }} [options]
  *   models: names to offer instead of MOCK_MODELS; apis: which APIs to serve; prefixes: paths of the
  *   OpenAI and Anthropic routes (default /v1); apiKey: required on every request; listModels: false
  *   answers 404 on the model list; tokenRatio: scales the prompt token counts; contextLength: the
  *   context the server reports, where contextFrom says: as max_model_len in the OpenAI model list
  *   (vllm, the default), as n_ctx in /props (llamacpp), or in /api/v1/models for a model that a
  *   request has loaded, which then refuses a longer request with HTTP 400 (lmstudio), or only in that
- *   refusal, worded as vLLM words it (error); strictFields:
+ *   refusal, worded as vLLM words it (error), or nowhere, not even in the refusal (unnamed); strictFields:
  *   refuses stream_options and reasoning_effort with HTTP 400, as strict servers do.
  */
 export async function startMockServer({
@@ -680,10 +680,11 @@ export async function startMockServer({
     }
     usedModels.add(body.model);
     const asked = Math.ceil(withoutPictures(body).length / 4) + pictures.length * PICTURE_TOKENS;
-    if ((contextFrom === 'lmstudio' || contextFrom === 'error') && contextLength && asked > contextLength) {
+    if (['lmstudio', 'error', 'unnamed'].includes(contextFrom) && contextLength && asked > contextLength) {
       // LM Studio has loaded the model now, and refuses a request longer than its context
       const why = contextFrom === 'lmstudio'
         ? `mock: the model is loaded with a context length of only ${contextLength} tokens, which is not enough`
+        : contextFrom === 'unnamed' ? 'the request exceeds the available context size, try increasing it'
         : `This model's maximum context length is ${contextLength} tokens. However, you requested ${asked} tokens.`;
       sendJson(res, 400, errorBody(style, why));
       return undefined;

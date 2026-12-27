@@ -45,6 +45,9 @@ You can show the model a screenshot now, or give it a PDF, a scan, an Office doc
 - Some models, such as Mistral's, can refuse a message that comes right behind the result of a tool, as after **Stop** or a rejected change. AutomCode puts a short "OK." in between now.
 - The context line counts tables and numbers in your messages more exactly.
 - A long message no longer fails because pinned files, `AUTOMCODE.md` and second brains take up the room: the model gets less of them then. Before, the server refused such a message, and each click on **Retry** made AutomCode count with a smaller context for the rest of the chat.
+- After a message that was too long for the model, the next one is answered. Before, it failed too, even a short one, because the long one went along with it. Now the long one becomes a summary, like older turns. The same goes for a turn in which the model wrote more into files than fits.
+- Compacting also works in a chat full of logs and tables. Before, the text for the summary could be too long itself, and the chat said "Couldn't compact the context".
+- Right after compacting, the model still gets the skill that your message calls, and the names of the files that you attached before.
 - The context line shows the right size as soon as a server has refused a message as too long. Before, it showed the old one until the next reply.
 - The end of a chat stays in view when the text field gets taller, with pins, files or a long text. Before, the last lines slid out of view.
 - Two windows of VS Code that start together no longer get in each other's way when AutomCode deletes old files. Before, one of them could give up and note a problem.

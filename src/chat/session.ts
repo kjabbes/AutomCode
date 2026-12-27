@@ -13,7 +13,7 @@ import { BrainGate, FOUND } from '../brains/gate';
 import { linksIn, MAX_LINKS_PER_MESSAGE } from '../link/read';
 import { pagePromptText } from '../page/page';
 import { aboutOf, ATTACHED, attachedFolder, attachedIndex, cleanName, describeFile, documentNote, fileBlock, keepFile, keptFiles, KeptFile, limitsFor, MessageFile, noteFiles, pictureOf, readyPicture, startOf, THUMB, tooSmallToRead } from '../context/attached';
-import { compactionCut, SUMMARY_SYSTEM, summaryInput, summaryMessage } from '../context/compact';
+import { compactionCut, giveWay, KEEP_TURNS, shortResult, SUMMARY_END, SUMMARY_SYSTEM, summaryInput, summaryMessage } from '../context/compact';
 import { COMPARE_SYSTEM, comparison, flaggedIn, FlaggedNote, missingPaths, Note, NOTES_FILE, NOTES_LINES, notesFrom, notesIn } from '../context/notes';
 import { type Kind, kindOf, pictureSize } from '../context/kinds';
 import { expandFolder, Focus, folderLabel, isInside, pinLabel, samePath, withoutHome } from '../context/paths';
@@ -461,8 +461,7 @@ export class ChatSession {
    * one line, the latest request has the mode's commands in front of it, attached files stand in front
    * of their message, neighbouring user messages merge, and it always starts with a user message.
    */
-  private historyOf(chat: Chat): ChatMessage[] {
-    const conv = chat.conversation;
+  private historyOf(chat: Chat, conv = chat.conversation): ChatMessage[] {
     let requests = 0;
     let latest = -1;
     let cut = 0;
@@ -1832,7 +1831,8 @@ export class ChatSession {
     if (format !== 'none') chat.worked.push(...place.projects.filter((p) => !chat.worked.some((w) => samePath(w, p))));
     let system = await this.buildSystemPrompt(chat, mode, format, route, place);
     const tools = format === 'native' ? specsFor(names, place.prefixes) : undefined;
-    if (mayRetry) await this.compactIfFull(chat, mode, route, system, tools, signal);
+    // with a summary in place of older turns, the pins have their room again, and the files of those turns are listed
+    if (mayRetry && (await this.compactIfFull(chat, mode, route, system, tools, signal))) system = await this.buildSystemPrompt(chat, mode, format, route, place);
     if (signal.aborted) return { status: 'stopped', text: '', calls: [] };
     const key = this.models.keyOf(route);
     const size = this.models.contextSizeOf(route);
@@ -2237,8 +2237,8 @@ export class ChatSession {
   }
 
   /** The tokens of a request with this chat, as AutomCode counts them. `fixed`: the characters of the system prompt and the tools. */
-  private countOf(chat: Chat, key: string, fixed: number): number {
-    return this.meter.tokens(key, fixed + promptChars('', this.historyOf(chat)));
+  private countOf(chat: Chat, key: string, fixed: number, conv?: ConvMessage[]): number {
+    return this.meter.tokens(key, fixed + promptChars('', this.historyOf(chat, conv)));
   }
 
   private emitContext(chat: Chat): void {
@@ -2301,71 +2301,63 @@ export class ChatSession {
     if (this.controller) return;
     await this.busyWith(async (chat, signal) => {
       if ((await this.compactNow(chat, signal)) === 'nothing') {
-        this.notice(chat, 'Nothing to compact yet: the latest two requests always stay as they are, and there is nothing before them.');
+        this.notice(chat, 'Nothing to compact yet: the latest two requests stay as they are, and there is nothing before them.');
       }
     });
   }
 
   /**
    * Before a request: past 85 % of the context, or after the server refused the prompt as too long,
-   * the older turns are summarised first. One long turn can't be summarised, so then its older tool
-   * results shrink to their one line, oldest first, and the latest two only as far as the answer needs
-   * room. In Diag every output of the turn may hold the answer, so there the longest gives way first.
-   * The text of an attached file gives way like a result, and in the latest message like one of the latest two.
+   * the older turns are summarised first, and then the results in the others give way. True when there is a new summary.
    */
-  private async compactIfFull(chat: Chat, mode: Mode, route: Route, system: string, tools: unknown[] | undefined, signal: AbortSignal, refused = false): Promise<void> {
+  private async compactIfFull(chat: Chat, mode: Mode, route: Route, system: string, tools: unknown[] | undefined, signal: AbortSignal, refused = false): Promise<boolean> {
     const size = this.models.contextSizeOf(route);
     const key = this.models.keyOf(route);
-    const fixed = system.length + (tools ? JSON.stringify(tools).length : 0);
-    const used = (): number => this.countOf(chat, key, fixed);
-    let over = refused || used() >= size * AUTO_COMPACT;
-    if (!over) return;
-    if (compactionCut(chat.conversation) > 0) {
-      await this.compactNow(chat, signal, refused ? 100 : Math.round((used() / size) * 100));
-      if (signal.aborted) return; // the chat says that the context is as it was
-      over = used() >= size * AUTO_COMPACT;
+    const toolsChars = tools ? JSON.stringify(tools).length : 0;
+    const used = (): number => this.countOf(chat, key, system.length + toolsChars);
+    const full = (): boolean => used() >= size * AUTO_COMPACT;
+    if (!refused && !full()) return false;
+    const percent = (): number => (refused ? 100 : Math.round((used() / size) * 100));
+    let compacted = false;
+    // once more when there is no room for the summary next to the latest two requests
+    while ((await this.compactNow(chat, signal, percent(), await this.turnsToKeep(chat, mode, route, toolsChars))) === 'done') {
+      compacted = true;
+      // the latest message can need what was in one that is gone now
+      this.lookUp(chat);
+      await this.activateSkill(chat, route, signal);
+      if (!full()) return true;
     }
-    const parts = chat.conversation.flatMap(partsOf);
-    const results = parts.filter((p) => !p.file);
-    const shrunk = new Set<Part>();
-    const change = (p: Part, text?: string): void => {
-      p.text = text ?? '';
-      p.save(text);
-      shrunk.add(p);
-      over = used() >= size * AUTO_COMPACT;
-    };
-    const toOneLine = (list: Part[]): void => {
-      for (const p of list) if (over) change(p);
-    };
-    const bitByBit = (list: Part[]): void => {
-      while (over) {
-        const [longest] = [...list].sort((a, b) => weight(b.text) - weight(a.text));
-        if (!longest || longest.text.length < 1000) return;
-        change(longest, withoutItsEnd(longest.text));
-      }
-    };
-    const start = chat.conversation.map((m) => Boolean(m.request)).lastIndexOf(true);
-    if (mode === 'diag') {
-      const here = parts.filter((p) => p.at >= start);
-      toOneLine(parts.filter((p) => p.at < start));
-      bitByBit(here);
-      toOneLine(here.filter((p) => !p.file).slice(0, -2));
-    } else {
-      const latest = parts.filter((p) => (p.file ? p.at === start : results.indexOf(p) >= results.length - 2));
-      toOneLine(parts.filter((p) => !latest.includes(p)));
-      bitByBit(latest);
+    if (signal.aborted) return compacted; // the chat says that the context is as it was
+    const shortened = giveWay(chat.conversation, mode === 'diag', full);
+    if (shortened > 0) {
+      this.log(`Shortened ${shortened} tool ${shortened === 1 ? 'result' : 'results'} to fit the context.`);
+      this.emitContext(chat);
     }
-    if (shrunk.size === 0) return;
-    this.log(`Shortened ${shrunk.size} tool ${shrunk.size === 1 ? 'result' : 'results'} to fit the context.`);
-    this.emitContext(chat);
+    return compacted;
   }
 
   /**
-   * Replaces the turns before the latest two requests with a summary, in what the model sees.
+   * How many of the latest requests stay whole in a compaction: two, or only the latest when both don't fit in together,
+   * whatever else gives way. That is so after a message that was too long by itself.
+   */
+  private async turnsToKeep(chat: Chat, mode: Mode, route: Route, toolsChars: number): Promise<number> {
+    const whole = this.turnCache;
+    const least = await this.buildSystemPrompt(chat, mode, this.toolFormat(chat, mode, route), route, this.place(chat), 100);
+    this.turnCache = whole;
+    const fit = (keep: number): boolean => {
+      const rest = structuredClone(chat.conversation.slice(compactionCut(chat.conversation, keep)));
+      giveWay(rest, mode === 'diag', () => true);
+      return this.countOf(chat, this.models.keyOf(route), least.length + toolsChars, rest) < this.models.contextSizeOf(route);
+    };
+    return fit(KEEP_TURNS) || !fit(1) ? KEEP_TURNS : 1;
+  }
+
+  /**
+   * Replaces the turns before the latest two requests, or before the latest one, with a summary, in what the model sees.
    * The thread and the transcript keep everything; a notice marks the point and holds the summary.
    */
-  private async compactNow(chat: Chat, signal: AbortSignal, autoAt?: number): Promise<'done' | 'nothing' | 'failed'> {
-    const cut = compactionCut(chat.conversation);
+  private async compactNow(chat: Chat, signal: AbortSignal, autoAt?: number, keep = KEEP_TURNS): Promise<'done' | 'nothing' | 'failed'> {
+    const cut = compactionCut(chat.conversation, keep);
     if (cut === 0) return 'nothing';
     const route = this.summaryRoute(chat);
     if (!route) {
@@ -2378,7 +2370,7 @@ export class ChatSession {
     const budget = Math.max(4000, Math.floor(this.models.contextSizeOf(route) * 4 * 0.6));
     let summary: string;
     try {
-      summary = maskSecrets(await this.complete(route, SUMMARY_SYSTEM, `The conversation so far:\n\n${summaryInput(older, budget)}`, signal)).text;
+      summary = maskSecrets(await this.complete(route, SUMMARY_SYSTEM, `The conversation so far:\n\n${summaryInput(older, budget)}\n\n${SUMMARY_END}`, signal)).text;
     } catch (e) {
       if (signal.aborted) {
         this.notice(chat, 'Stopped the compaction. The context is as it was.');
@@ -2393,11 +2385,12 @@ export class ChatSession {
     }
     chat.conversation.splice(0, cut, summaryMessage(summary, this.pinsOf(chat).map((p) => p.label)));
     chat.attachedIndex = undefined; // it names the files of the messages that are gone now
+    this.turnCache = undefined; // the pins may have become shorter for them
     const after = this.contextInfo(chat)?.used;
     const sizes = before && after ? ` (≈${tokensLabel(before)} → ≈${tokensLabel(after)} tokens)` : '';
     const lead = autoAt ? `The context was ${autoAt} % full, so AutomCode compacted it` : 'Compacted the context';
     this.log(`Compacted ${older.length} messages with ${route.model}${sizes}.`);
-    this.notice(chat, `${lead}: everything before the latest two requests is now a summary${sizes}. The chat and the transcript keep it all.`, { details: summary, label: 'Show the summary' });
+    this.notice(chat, `${lead}: everything before the latest ${keep === 1 ? 'request' : 'two requests'} is now a summary${sizes}. The chat and the transcript keep it all.`, { details: summary, label: 'Show the summary' });
     this.emitContext(chat);
     return 'done';
   }
@@ -2694,23 +2687,6 @@ const runsScripts = (mode: Mode): boolean => toolsFor(mode).includes('run_comman
 /** Compaction starts once a request would fill this much of the context. */
 const AUTO_COMPACT = 0.85;
 
-/** What can give way in a full context: the result of a tool, or the text of an attached file. */
-interface Part {
-  /** where its message is in the conversation */
-  at: number;
-  file: boolean;
-  text: string;
-  /** without a text, one line stays that says what it was */
-  save(text: string | undefined): void;
-}
-
-function partsOf(m: ConvMessage, at: number): Part[] {
-  if (m.role !== 'tool') return (m.files ?? []).flatMap((f) => (f.text && f.text.length >= 1000 ? [{ at, file: true, text: f.text, save: (text) => (f.text = text) }] : []));
-  const { summary, content } = m;
-  if (!summary || content === shortResult(summary)) return [];
-  return [{ at, file: false, text: content, save: (text) => (m.content = text ?? shortResult(summary)) }];
-}
-
 /**
  * For the third identical read of a turn. With a small context, two parts of a long output push each other
  * out, and the model would read them in turns until the limit of the turn.
@@ -2732,15 +2708,6 @@ function cutOffAnswer(call: ToolCall, commands: string): string {
   const like = commandsLike(args, commands);
   return like ? `${why}, and take the command that fits as it is:\n${like}` : `${why}. Never list values from memory: use a range, or filter by level, name, state or time.`;
 }
-
-/** What the model sees of a tool result that had to give way. */
-const shortResult = (summary: string): string => `[${summary} · output removed to save space]`;
-const END_REMOVED = '\n[The rest of this output was removed to leave room for the answer.]';
-/** The first four fifths of a tool result. */
-const withoutItsEnd = (content: string): string => {
-  const text = content.replace(END_REMOVED, '');
-  return text.slice(0, Math.floor(text.length * 0.8)) + END_REMOVED;
-};
 
 /** Comparing a new note with the older ones may take this long (ms), loading the model included. Then the note is saved without it. */
 const COMPARE_MS = 90_000;

@@ -2286,6 +2286,126 @@ test('a server that names no size: AutomCode counts with no more than the refuse
   assert.match(pinned[1], /^P{1000,7000}$/);
 });
 
+const COMPACTED = /^The context was \d+ % full, so AutomCode compacted it: everything before the latest (request|two requests) is now a summary \(/;
+/** What each automatic compaction left whole: the latest request, or the latest two. */
+const kept = (s: ChatSession): (string | undefined)[] => notices(s).flatMap((n) => COMPACTED.exec(n.text)?.[1] ?? []);
+const isSummary = (body: Record<string, unknown>): boolean => /^You summarise/.test((body.messages as { content: string }[])[0].content);
+
+test('the message after one that was too long is answered at once, with the pins, and Retry still sends all of the long one', async () => {
+  // a server that doesn't name its size can have to refuse once more, until AutomCode counts with less
+  for (const [contextFrom, retry, order, left] of [
+    ['error', true, [true, false], ['request']],
+    ['unnamed', true, [true, false], ['request']],
+    ['unnamed', false, [true, false, true, false], ['two requests', 'request']],
+  ] as const) {
+    const gw = await startMockServer({ port: 0, quiet: true, tokenDelayMs: 0, apis: ['openai'], contextLength: 3500, contextFrom });
+    try {
+      const { session, parts } = await withContext(gw.url, gw.stats.bodies);
+      await session.send('hello', 'ask');
+      await session.send(`START ${'z'.repeat(13_000)} what is wrong here?`, 'ask');
+      if (retry) await session.retry('ask');
+      assert.equal(replies(session).at(-1)?.status, 'error');
+      assert.match(bodyText(gw.stats.bodies.at(-1) ?? {}), /START z{13000} what is wrong here\?$/);
+      assert.equal(gw.stats.bodies.filter(isSummary).length, 0, 'a summary would not help it');
+
+      gw.stats.bodies.length = 0;
+      await session.send('hello again', 'ask');
+      assert.deepEqual([replies(session).at(-1)?.status, kept(session)], ['done', left]);
+      assert.deepEqual(gw.stats.bodies.map(isSummary), order);
+      const [summary, answer] = gw.stats.bodies.slice(-2).map(bodyText);
+      assert.match(summary, /\n\nUser: START z+\n\[…\]\nz+ what is wrong here\?\n\nThe conversation ends here\. Summarise all of it now\. [^\n]+$/, 'the question can be at either end, and is not the last word');
+      assert.match(answer, /\n\[Earlier conversation, summarised by AutomCode to save space\]\n[\s\S]*\n\nhello again$/);
+      assert.doesNotMatch(answer, /zzz/);
+      // the pins had not to give way: the next message goes with the same
+      gw.stats.bodies.splice(0, order.length - 1);
+      const now = parts();
+      await session.send('and again', 'ask');
+      assert.deepEqual(parts(), now);
+      assert.ok(now[0][0] > 3000, now.join());
+      assert.equal(session.items.filter((i) => i.kind === 'user').length, 4, 'the chat keeps all of it');
+    } finally {
+      await gw.close();
+    }
+  }
+});
+
+test('the latest two messages stay whole while they fit in together, if need be without the pins, and else only the latest', async () => {
+  const gw = await startMockServer({ port: 0, quiet: true, tokenDelayMs: 0 });
+  try {
+    // how full all messages make the context without the pins, and whether there is a short one before the two
+    for (const [full, older, left, pins] of [
+      [0.97, false, [], false],
+      [1.03, false, ['request'], true],
+      [0.97, true, ['two requests'], false],
+      [1.03, true, ['two requests', 'request'], true], // the summary of the short one has no room next to the two
+      [1.1, true, ['request'], true],
+    ] as const) {
+      const root = await project({ 'plan.txt': 'P'.repeat(4000) });
+      const { session, settings } = await makeSession({ root, settings: { serverUrl: gw.url, contextWindow: 100_000 } });
+      if (older) await session.send('hello', 'ask');
+      await session.send(`first ${'a'.repeat(5000)}`, 'ask');
+      settings.contextWindow = Math.round(((session.context?.used ?? 0) + 1255) / full);
+      await session.addPins([path.join(root, 'plan.txt')]);
+      gw.stats.bodies.length = 0;
+      await session.send(`second ${'b'.repeat(5000)}`, 'ask');
+      const name = `${full}, ${older ? 'three' : 'two'} messages`;
+      assert.deepEqual(kept(session), left, name);
+      const sent = gw.stats.bodies.map(bodyText);
+      assert.equal(sent.length, 1 + left.length, name);
+      assert.deepEqual([/first a{5000}/, /second b{5000}$/, /P{3500}/].map((whole) => whole.test(sent.at(-1) ?? '')), [left.at(-1) !== 'request', true, pins], name);
+    }
+  } finally {
+    await gw.close();
+  }
+});
+
+test('a turn that wrote more than fits in becomes a summary for the next message, and for the next step of a later turn', async () => {
+  for (const [contextLength, first, second, bodies] of [
+    // the first turn runs out of room itself
+    [4200, 'create a.md 100\ncreate b.md 100\ncreate c.md 100\ncreate d.md 100', 'hello', 0],
+    // it is the second one that does, in its third step
+    [4800, 'create a.md 100\ncreate b.md 100', 'create c.md 100\ncreate d.md 100', 3],
+  ] as const) {
+    const gw = await startMockServer({ port: 0, quiet: true, tokenDelayMs: 0, apis: ['openai'], contextLength, contextFrom: 'error' });
+    try {
+      const root = await project();
+      const { session } = await makeSession({ root, settings: { servers: [{ url: gw.url }] } });
+      session.setAuto(true);
+      await session.send(first, 'build');
+      assert.equal(replies(session).at(-1)?.status, bodies ? 'done' : 'error');
+      gw.stats.bodies.length = 0;
+      await session.send(second, 'build');
+      assert.deepEqual([replies(session).at(-1)?.status, kept(session)], ['done', ['request']]);
+      assert.equal(gw.stats.bodies.findIndex(isSummary), bodies);
+      const last = JSON.stringify(gw.stats.bodies.at(-1)?.messages.slice(1));
+      assert.ok(!last.includes('a.md') && last.includes(JSON.stringify(second).slice(1, -1)), last.slice(0, 300));
+      if (bodies) assert.ok(await exists(path.join(root, 'd.md')), 'the turn went on');
+    } finally {
+      await gw.close();
+    }
+  }
+});
+
+test('what the latest message needs of one that became a summary goes along again: the skill, the pages of the brains and the names of its files', async () => {
+  // the second one leaves the context nearly full, also with the summary
+  for (const more of ['', ` ${'y'.repeat(5750)}`]) {
+    const gw = await startMockServer({ port: 0, quiet: true, tokenDelayMs: 0, apis: ['openai'], contextLength: 3500, contextFrom: 'error' });
+    try {
+      const { session } = await makeSession({ root: await project(), settings: { servers: [{ url: gw.url }], brains: [await homelab()] }, defaultSkills: await project({ 'git-review/SKILL.md': GIT_SKILL }) });
+      await session.attachFiles([path.join(await project({ 'disk.txt': 'Disk full\n' }), 'disk.txt')]);
+      await session.send(`/git-review ${ATTIC} ${'z'.repeat(13_000)}`, 'ask');
+      assert.equal(replies(session).at(-1)?.status, 'error');
+      await session.send(`/git-review ${ATTIC}${more}`, 'ask');
+      assert.deepEqual([replies(session).at(-1)?.status, kept(session), (session.context?.used ?? 0) > 3500 * 0.85], ['done', ['request'], more !== '']);
+      const [system, user] = (gw.stats.bodies.at(-1)?.messages as { content: string }[]).map((m) => m.content);
+      assert.match(system, /\n- attached\/disk\.txt \(text file, 1 line, /);
+      assert.match(user, /^\[Earlier conversation, [^<]*\n\n<active_skill name="git-review"[^<]*<\/active_skill>\n\n\[Pages of the user's brains [^\]]*Backups\.md [^\]]*\]\n\n\/git-review Which attic has the disk for the backups\?(?: y{5750})?$/);
+    } finally {
+      await gw.close();
+    }
+  }
+});
+
 test("a handoff is written next to the transcript, with the model's paragraph", async () => {
   const root = await project();
   const opened: [string, string][] = [];
