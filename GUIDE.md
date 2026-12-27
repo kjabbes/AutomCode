@@ -523,12 +523,12 @@ The problem log only knows what broke. When nothing broke, but an answer was wro
 3. Run **AutomCode: Report a Problem** and choose **This chat, step by step**. If you have opened a new chat or restarted VS Code since, pick the chat from the list below it. AutomCode opens the file. Read it before you hand it on.
 4. Click **Copy Path**, and give the path to a chat that works on AutomCode's code. Say what you expected and what happened instead.
 
-Each chat has one file. For every step it has the time and the place in AutomCode's code:
+Each chat has one file. For every step it has the time and the functions in AutomCode's code that led to it, the nearest first:
 
 ```text
 ## 08:56:16.231 May this command run without a card?
 
-Code: src/tools/execute.ts · runCommandTool
+Code: src/tools/execute.ts · runCommandTool ← src/chat/session.ts · ChatSession.runRow ← src/chat/session.ts · ChatSession.runTool
 
 No. Auto is on, automcode.auto.scope is editsAndSafeCommands. Needs your OK: "git push" always asks.
 ```

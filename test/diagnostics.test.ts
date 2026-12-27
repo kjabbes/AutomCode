@@ -33,9 +33,10 @@ test('a turn is there from the message to the end: the model and why, the reques
   const at = (start: string): number => names.findIndex((n) => n.startsWith(start));
   const order = ['New turn in Build', 'Model: ', 'Request 1 to ', 'Reply 1', 'Tool read_file', 'Tool read_file: done', 'Request 2 to ', 'Reply 2', 'The turn ended after '].map(at);
   assert.ok(order.every((n, i) => n >= 0 && (i === 0 || n > order[i - 1])), names.join('\n'));
-  // the function is named, and the file exists
-  for (const [what, code] of all) assert.ok(existsSync(code.split(' · ')[0]) && /^src\/\S+ · \S+/.test(code), `${what}: ${code}`);
-  assert.match(all[at('Request 1')][1], /^src\/chat\/session\.ts · .*callModel$/);
+  // each place is a function, and its file exists
+  for (const [what, code] of all) for (const place of code.split(' ← ')) assert.ok(/^(?:src|test)\/\S+ · \S+/.test(place) && existsSync(place.split(' · ')[0]), `${what}: ${code}`);
+  assert.match(all[at('Request 1')][1], /^src\/chat\/session\.ts · ChatSession\.callModel ← src\/agent\/loop\.ts · runTurn ← /);
+  assert.match(all[at('New turn')][1], / ← src\/chat\/session\.ts · ChatSession\.turn$/, 'a step that a helper writes names who called the helper');
   assert.match(all[at('Request 1')][2], /System prompt:\n```+text\nYou are AutomCode[\s\S]*Message 1, user:\n```text\n[\s\S]*read a\.txt/);
   assert.match(all[at('Request 2')][2], /System prompt: the same as in request 1\n\nTools: the same as in request 1\n\n1 of 3 messages were sent before\./);
   assert.match(all[at('Reply 1')][2], /Tool calls as the model sent them:[\s\S]*"name": "read_file"/);
@@ -51,9 +52,9 @@ test('it says why a command needed a card, how the card was answered, and which 
   await session.send('run git push origin main', 'build');
   const all = steps(await read(session));
   const why = all.find(([what]) => what.startsWith('May this command run'));
-  assert.equal(why?.[1], 'src/tools/execute.ts · runCommandTool');
+  assert.match(why?.[1] ?? '', /^src\/tools\/execute\.ts · runCommandTool ← /);
   assert.match(why?.[2] ?? '', /No\. Auto is on, automcode\.auto\.scope is editsAndSafeCommands\. Needs your OK: "git push" always asks\./);
-  assert.equal(all.find(([what]) => what === 'Card: command')?.[1], 'src/tools/execute.ts · runCommandTool');
+  assert.match(all.find(([what]) => what === 'Card: command')?.[1] ?? '', / ← src\/tools\/execute\.ts · runCommandTool ← /);
   assert.ok(all.some(([what]) => /^Card: answered with "reject" after \d+ ms$/.test(what)));
 });
 
@@ -61,7 +62,7 @@ test('of a script it has the whole verdict', WINDOWS, async () => {
   const { session } = await chat({ settings: { diagnostics: true }, auto: true, decide: () => 'reject' });
   await session.send(script('Stop-Service Spooler -WhatIf'), 'diag');
   const why = steps(await read(session)).find(([what]) => what.startsWith('May this script run'));
-  assert.equal(why?.[1], 'src/tools/execute.ts · runDiagScriptTool');
+  assert.match(why?.[1] ?? '', /^src\/tools\/execute\.ts · runDiagScriptTool ← /);
   assert.match(why?.[2] ?? '', /^No\. Auto is on[\s\S]*"verdict":"changing","changing":\["Stop-Service"\]/m);
 });
 

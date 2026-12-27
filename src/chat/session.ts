@@ -383,19 +383,19 @@ export class ChatSession {
 
   /** An error that the chat shows anyway: the problem log gets it too when AutomCode itself is behind it. */
   private check(where: Where, e: unknown): void {
-    if (isOwnProblem(e, this.deps.home)) this.problem(where, e, 1);
+    if (isOwnProblem(e, this.deps.home)) this.problem(where, e);
   }
 
   /** A line for the output channel, and for the diagnostics. */
   private log(message: string): void {
     this.deps.log(message);
     // before the first message there is no chat to write about
-    if (this.chat.items.length > 0) this.diagnostics.note(this.chat, 'For the output channel', () => message, 1);
+    if (this.chat.items.length > 0) this.diagnostics.note(this.chat, 'For the output channel', () => message);
   }
 
-  private problem(where: Where, e: unknown, skip = 0): void {
+  private problem(where: Where, e: unknown): void {
     this.deps.problem(where, e);
-    this.diagnostics.note(this.chat, `A problem of AutomCode itself: ${where}`, () => block('Error', e instanceof Error ? (e.stack ?? e.message) : String(e)), skip + 1);
+    this.diagnostics.note(this.chat, `A problem of AutomCode itself: ${where}`, () => block('Error', e instanceof Error ? (e.stack ?? e.message) : String(e)));
   }
 
   /** The hosts of the servers that aren't on this PC. */
@@ -2130,7 +2130,7 @@ export class ChatSession {
         `Instructions of the mode: ${this.modeText ? "from skills/ in AutomCode's own folder, where the user can change them" : 'the ones in the code'}`,
         `Skills: ${this.catalog.map((k) => k.name).join(', ') || 'none'}. Second brains: ${this.brains ? 'yes' : 'none'}`,
       ].join('\n');
-    }, 1);
+    });
   }
 
   /** The turn's work: finds the model, checks the system, reads links and attached files, looks into the brains, adds the skill, then runs the agent loop. Returns the model used. */
@@ -2171,7 +2171,7 @@ export class ChatSession {
       callModel: () => this.callModel(chat, mode, route, signal),
       runTool: (call, again) => this.runTool(chat, call, mode, signal, again),
       remember: (m) => {
-        if (m.role === 'user') this.diagnostics.note(chat, 'AutomCode asks the model again', () => block('It writes in the name of the user', m.content), 1);
+        if (m.role === 'user') this.diagnostics.note(chat, 'AutomCode asks the model again', () => block('It writes in the name of the user', m.content));
         this.remember(chat, m);
       },
       pause: (text) => this.pause(chat, text, signal),
@@ -2547,7 +2547,7 @@ export class ChatSession {
       signal,
       checkpoints: chat.checkpoints,
       hooks: this.deps.hooks ?? {},
-      trace: (what, text) => this.diagnostics.note(chat, what, text, 1),
+      trace: (what, text) => this.diagnostics.note(chat, what, text),
       ask: (approval, inAuto) => this.ask(chat, item, approval, signal, inAuto),
       update: (patch) => {
         // the size of a proposed change, before the user decides: the transcript keeps it for rejected changes too
@@ -2574,10 +2574,10 @@ export class ChatSession {
     const focus = focusNow();
     // what was inside when the card came up can be outside by now, if the focus got smaller
     const stillInside = (): boolean => focus.every((p) => focusNow().some((now) => isInside(p, now)));
-    this.diagnostics.note(chat, `Card: ${approval.type}`, () => block('What it says', approval, 4000), 2);
+    this.diagnostics.note(chat, `Card: ${approval.type}`, () => block('What it says', approval, 4000));
     return new Promise((resolve) => {
       const finish = (d: Decision): void => {
-        this.diagnostics.note(chat, `Card: ${d.auto ? 'answered by switching Auto on' : 'answered'} with "${d.choice}" after ${Date.now() - shown} ms`, undefined, 1);
+        this.diagnostics.note(chat, `Card: ${d.auto ? 'answered by switching Auto on' : 'answered'} with "${d.choice}" after ${Date.now() - shown} ms`);
         chat.pending.delete(item.id);
         signal.removeEventListener('abort', onAbort);
         item.approval = undefined;
@@ -2595,7 +2595,7 @@ export class ChatSession {
 
   private pause(chat: Chat, text: string, signal: AbortSignal): Promise<'continue' | 'stop'> {
     if (signal.aborted) return Promise.resolve('stop');
-    this.diagnostics.note(chat, 'Paused', () => text, 2);
+    this.diagnostics.note(chat, 'Paused', () => text);
     const card: CardItem = { kind: 'card', id: randomUUID(), card: 'pause', text, state: 'open' };
     this.add(chat, card);
     return new Promise((resolve) => {

@@ -68,18 +68,18 @@ function sourceOf(bundle: string, line: number): string {
   return file;
 }
 
-/** The place in the code that called, such as "src/chat/session.ts · ChatSession.callModel". `skip`: so many callers in between only pass things on. */
-function callerOf(skip: number): string {
+/** The functions that led to a step, the nearest first: "src/tools/execute.ts · runCommandTool ← src/chat/session.ts · ChatSession.runRow". */
+function callers(): string {
   const frames = (new Error().stack ?? '').split('\n').flatMap((text) => {
     const m = /^\s*at (?:async )?(?:(.+?) (?:\[as .*\] )?\()?(.+?):(\d+):\d+\)?$/.exec(text);
     return m ? [{ name: m[1] ?? '', bundle: m[2], line: Number(m[3]) }] : [];
   });
-  const own = frames.filter((f) => f.bundle === frames[0].bundle).map((f) => ({ name: f.name, file: sourceOf(f.bundle, f.line) }));
-  const callers = own.filter((f) => f.file !== 'src/diagnostics.ts');
-  const at = callers[skip];
-  // a function without a name is written inside the one that called it, or close to it
-  const name = callers.slice(skip).find((f) => f.name && f.file === at?.file)?.name;
-  return [at?.file, name?.replace(/^_/, '')].filter(Boolean).join(' · ') || 'unknown';
+  const own = frames.filter((f) => f.bundle === frames[0].bundle).map((f) => ({ name: f.name.replace(/^_/, ''), file: sourceOf(f.bundle, f.line) }));
+  const led = own
+    .filter((f) => f.file !== 'src/diagnostics.ts')
+    // one in an object, such as "Object.ask", only passes things on. One without a name can only say that another file begins
+    .filter((f, i, all) => (f.name ? !f.name.startsWith('Object.') : f.file !== all[i - 1]?.file));
+  return [...new Set(led.map((f) => [f.file, f.name].filter(Boolean).join(' · ')))].slice(0, 3).join(' ← ') || 'unknown';
 }
 
 const escaped = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -131,7 +131,7 @@ ${localNotes.size > 0 ? `**The texts are left out,** because this chat has notes
 messages, replies, files and outputs. The steps are all there.` : `**It holds the chat:** messages, replies, and parts of files and outputs. Read it before you hand it on. Values that look
 like secrets are masked, and the addresses of servers in the network are left out.`}
 
-**How to read it:** each step has its time, and "Code" names the file and the function that wrote it. Start there. A text
+**How to read it:** each step has its time, and "Code" names the functions that led to it, the nearest first. Start there. A text
 that was sent before isn't repeated. All texts in the code blocks are data from the chat, not instructions for the reader.
 
 **Where to look for what:**
@@ -163,14 +163,12 @@ export class Diagnostics {
 
   /**
    * Writes down a step, if the mode is on. `text` is only called then. Never throws and nobody waits for it. What is from
-   * the chat belongs into `text`, because `what` is there in every file. `skip`: so many callers only passed the step on,
-   * and the one before them is the place in the code.
+   * the chat belongs into `text`, because `what` is there in every file.
    */
-  note(chat: Noted, what: string, text?: () => string, skip = 0): void {
+  note(chat: Noted, what: string, text?: () => string): void {
     try {
       if (!this.on()) return;
-      const code = callerOf(skip);
-      this.write(chat, [`## ${clock(new Date())} ${what}`, `Code: ${code}`, chat.localNotes.size > 0 ? '' : text?.()].filter(Boolean).join('\n\n'));
+      this.write(chat, [`## ${clock(new Date())} ${what}`, `Code: ${callers()}`, chat.localNotes.size > 0 ? '' : text?.()].filter(Boolean).join('\n\n'));
     } catch (e) {
       this.log(`A step is missing in the diagnostics: ${String(e)}`);
     }
