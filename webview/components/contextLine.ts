@@ -11,8 +11,8 @@ const COMPACT_AT = 70;
 const WARN_AT = 90;
 
 /**
- * The thin line above the composer: how full the model's context is. Hidden until the chat has a
- * reply; the tooltip says how the number was found and what the server reported about the model.
+ * The thin line above the composer: how full the model's context is. Hidden until the chat has a reply
+ * or a refusal as too long; the tooltip says how the number was found and what the server reported about the model.
  */
 export function createContextLine(actions: ContextLineActions) {
   const fill = h('span', { class: 'ctx-fill' });

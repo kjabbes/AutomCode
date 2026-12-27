@@ -29,7 +29,7 @@ import { type DocumentFormat, pagesNamed, type Reading } from '../documents/text
 import { toLf } from '../edits/text';
 import { isOwnProblem, type Where } from '../problems';
 import { allowedHostsFor } from '../providers/servers';
-import { ChatMessage, type ChatRequest, endlessList, isNoPicturesError, joinUser, Picture, takeTurns, ToolCall } from '../providers/types';
+import { ChatMessage, type ChatRequest, contextOverflow, endlessList, isNoPicturesError, joinUser, Picture, takeTurns, ToolCall } from '../providers/types';
 import { isSensitiveFile, maskSecrets, maskSecretsKeepingLines } from '../secrets/filter';
 import { block, Diagnostics } from '../diagnostics';
 import { logsFolder, makeFolder, skillsFolder } from '../home';
@@ -263,8 +263,8 @@ export class ChatSession {
   /** the server and model of the latest turn */
   private turnRoute?: Route;
   private callSeq = 0;
-  /** `key` names the place it was made for */
-  private turnCache?: { key: string; focus?: string; memory?: string };
+  /** the pins and AUTOMCODE.md, within `room` characters. `key` names the place it was made for */
+  private turnCache?: { key: string; room: number; focus?: string; memory?: string };
   /** what the chat was last busy with, and what is still written of the chats that were closed */
   private running?: Promise<unknown>;
   private closing: Promise<unknown> = Promise.resolve();
@@ -1234,9 +1234,9 @@ export class ChatSession {
     if (chat.attachedIndex?.key !== key) {
       const here = new Set(chat.conversation.flatMap((m) => (m.files ?? []).map((f) => f.path)));
       const files = (await this.keptBy(chat, place, outside)).filter((f) => !here.has(f.path));
-      chat.attachedIndex = { key, text: attachedIndex(files.map((f) => ({ ...f, name: place.show(f.path) })), maxChars) };
+      chat.attachedIndex = { key, files: files.map((f) => ({ ...f, name: place.show(f.path) })) };
     }
-    return chat.attachedIndex.text;
+    return attachedIndex(chat.attachedIndex.files, maxChars);
   }
 
   /** "Use as Context" on a transcript or handoff. */
@@ -1271,10 +1271,9 @@ export class ChatSession {
   private async focusSummary(chat: Chat, place: Place, maxChars: number): Promise<string | undefined> {
     let left = maxChars;
     const cut = (text: string): string[] => {
-      if (left <= 0) return [];
-      const t = text.length > left ? `${text.slice(0, left)}\n[… cut to save space]` : text;
-      left -= t.length;
-      return [t];
+      const t = within(text, left);
+      left -= t?.length ?? 0;
+      return t === undefined ? [] : [t];
     };
     const files: string[] = [];
     for (const file of place.files) files.push(...cut(await pinnedFile(file, place.show(file), this.brains)));
@@ -1297,8 +1296,7 @@ export class ChatSession {
   private async projectMemory(place: Place, maxChars: number): Promise<string | undefined> {
     const text = maxChars > 0 ? (await this.readNotes(place))?.text : undefined;
     if (text === undefined) return undefined;
-    const masked = maskSecrets(text.split('\n').slice(0, NOTES_LINES).join('\n')).text;
-    return masked.length > maxChars ? `${masked.slice(0, maxChars)}\n[… cut to save space]` : masked;
+    return within(maskSecrets(text.split('\n').slice(0, NOTES_LINES).join('\n')).text, maxChars);
   }
 
   /** Where AUTOMCODE.md can be: the pinned folders of the first project, then its root. No other project's notes count. */
@@ -1578,8 +1576,9 @@ export class ChatSession {
     return Math.min(64_000, contextSize);
   }
 
-  private async buildSystemPrompt(chat: Chat, mode: Mode, format: ToolFormat, route: Route, place: Place): Promise<string> {
-    let room = this.contextRoom(this.models.contextSizeOf(route));
+  /** `size`: the context that the pins, AUTOMCODE.md, the brains and the like get their shares of. */
+  private async buildSystemPrompt(chat: Chat, mode: Mode, format: ToolFormat, route: Route, place: Place, size = this.models.contextSizeOf(route)): Promise<string> {
+    let room = this.contextRoom(size);
     const { shell, suggestNextStep } = this.deps.settings();
     // after a plan, its card is the next step, and without tools nothing can be carried out
     const suggestNext = suggestNextStep && mode !== 'plan' && format !== 'none' ? { changes: !this.toolsOffReason(chat, 'build') } : undefined;
@@ -1590,7 +1589,7 @@ export class ChatSession {
     ctx.host = chat.hostText.text;
     ctx.skillPlaces = this.skillPlaces;
     // a tenth of the context for the catalog, and as much for the brains
-    const tenth = Math.floor(this.models.contextSizeOf(route) * 0.4);
+    const tenth = Math.floor(size * 0.4);
     ctx.skills = catalogText(this.catalog, tenth, format !== 'none');
     ctx.brains = this.brains?.main(tenth);
     if (format !== 'none') ctx.attached = await this.attachedBefore(chat, place, route, tenth);
@@ -1598,7 +1597,13 @@ export class ChatSession {
       ctx.toolsOff = this.noteFor(chat, mode, route);
     } else {
       const key = [place.named, ...place.folders].join('\n');
-      if (this.turnCache?.key !== key) this.turnCache = { key, ...(await this.projectContext(chat, place, room)) };
+      if (this.turnCache?.key !== key) {
+        this.turnCache = { key, room, ...(await this.projectContext(chat, place, room)) };
+      } else if (room < this.turnCache.room) {
+        // they are read once per turn: with less room than before, the same text gets shorter
+        const focus = within(this.turnCache.focus, room);
+        this.turnCache = { key, room, focus, memory: within(this.turnCache.memory, room - (focus?.length ?? 0)) };
+      }
       ctx.focus = this.turnCache.focus;
       ctx.memory = this.turnCache.memory;
       room -= (ctx.focus?.length ?? 0) + (ctx.memory?.length ?? 0);
@@ -1825,22 +1830,30 @@ export class ChatSession {
     if (chat.opened.length > 0) this.remember(chat, { role: 'user', content: OPENED, files: chat.opened.splice(0) });
     const place = this.place(chat);
     if (format !== 'none') chat.worked.push(...place.projects.filter((p) => !chat.worked.some((w) => samePath(w, p))));
-    const system = await this.buildSystemPrompt(chat, mode, format, route, place);
+    let system = await this.buildSystemPrompt(chat, mode, format, route, place);
     const tools = format === 'native' ? specsFor(names, place.prefixes) : undefined;
     if (mayRetry) await this.compactIfFull(chat, mode, route, system, tools, signal);
     if (signal.aborted) return { status: 'stopped', text: '', calls: [] };
+    const key = this.models.keyOf(route);
+    const size = this.models.contextSizeOf(route);
+    const toolsChars = tools ? JSON.stringify(tools).length : 0;
+    const used = (): number => this.countOf(chat, key, system.length + toolsChars);
+    // a long message can leave no room for the pins, AUTOMCODE.md and the like: they get less then, until the answer has room too
+    if (used() >= size) {
+      for (let less = size / 2; less > 100 && used() >= size * AUTO_COMPACT; less /= 2) system = await this.buildSystemPrompt(chat, mode, format, route, place, Math.floor(less));
+      this.log(`Shortened the pins, ${NOTES_FILE} and the like to fit the context.`);
+    }
     const history = this.historyOf(chat);
     // without native tools, earlier calls and results go as text: a tool-less request must not carry tool messages
     const messages = format === 'native' ? takeTurns(history) : toTextConversation(history);
     /** the pictures in the request, the latest last */
     const pictures = [...chat.pictures].flatMap(([file, p]) => (messages.some((m) => m.role === 'user' && m.pictures?.includes(p)) ? [file] : []));
-    const key = this.models.keyOf(route);
     const chars = promptChars(system, messages, tools);
     chat.lastPrompt = {
       key,
       systemChars: system.length,
-      toolsChars: tools ? JSON.stringify(tools).length : 0,
-      size: this.models.contextSizeOf(route),
+      toolsChars,
+      size,
       requested: this.models.contextWindowOf(route),
       memory: Boolean(this.turnCache?.memory),
     };
@@ -1899,7 +1912,7 @@ export class ChatSession {
     this.log(`Reply ${status} after ${Date.now() - started} ms${usage}${calls.length ? `, ${calls.length} tool call(s)` : ''}${error ? `: ${error}` : ''}`);
 
     // a refusal can say something about the model: then the request goes there once more, in another form
-    const again = status === 'error' ? this.models.learnFrom(route, { error, cause, tools: format === 'native', pictures, mayShorten: mayRetry }) : undefined;
+    const again = status === 'error' ? this.models.learnFrom(route, { error, cause, tools: format === 'native', pictures, counted: mayRetry ? used() : undefined }) : undefined;
     if (again) {
       this.log(again.why);
       this.remove(chat, item.id);
@@ -1908,10 +1921,7 @@ export class ChatSession {
         this.noticeOnce(chat, again.say, { details: plain(error ?? ''), label: "Show the server's answer" });
       }
       this.refreshToolsNotes();
-      if (again.shorten) {
-        this.turnCache = undefined; // the pins and AUTOMCODE.md get the smaller budget too
-        await this.compactIfFull(chat, mode, route, await this.buildSystemPrompt(chat, mode, format, route, place), tools, signal, true);
-      }
+      if (again.shorten) await this.compactIfFull(chat, mode, route, await this.buildSystemPrompt(chat, mode, format, route, place), tools, signal, true);
       const reply = await this.callModel(chat, mode, route, signal, mayRetry && !again.shorten);
       if (again.suspect && this.models.judgeRefusal(route, again.suspect, reply.status === 'done')) {
         this.refreshToolsNotes();
@@ -1919,7 +1929,11 @@ export class ChatSession {
       }
       return reply;
     }
-    if (status === 'error') this.check(`reply · ${provider.endpoint.flavor} · ${mode}`, cause);
+    if (status === 'error') {
+      this.check(`reply · ${provider.endpoint.flavor} · ${mode}`, cause);
+      // the context line follows each message of the chat, and a refused prompt gets none
+      if (contextOverflow(error)) this.emitContext(chat);
+    }
     if (status === 'done' && pictures.length > 0) this.models.saw(route, pictures);
 
     let clean = visibleText(raw).text.trim();
@@ -2213,13 +2227,18 @@ export class ChatSession {
     const p = chat.lastPrompt;
     if (!p || chat.conversation.length === 0) return undefined;
     return {
-      used: this.meter.tokens(p.key, p.systemChars + p.toolsChars + promptChars('', this.historyOf(chat))),
+      used: this.countOf(chat, p.key, p.systemChars + p.toolsChars),
       size: p.size,
       estimated: !this.meter.calibrated(p.key),
       memory: p.memory,
       notes: this.models.loadNotes(p.key, p.requested),
       canCompact: compactionCut(chat.conversation) > 0,
     };
+  }
+
+  /** The tokens of a request with this chat, as AutomCode counts them. `fixed`: the characters of the system prompt and the tools. */
+  private countOf(chat: Chat, key: string, fixed: number): number {
+    return this.meter.tokens(key, fixed + promptChars('', this.historyOf(chat)));
   }
 
   private emitContext(chat: Chat): void {
@@ -2298,7 +2317,7 @@ export class ChatSession {
     const size = this.models.contextSizeOf(route);
     const key = this.models.keyOf(route);
     const fixed = system.length + (tools ? JSON.stringify(tools).length : 0);
-    const used = (): number => this.meter.tokens(key, fixed + promptChars('', this.historyOf(chat)));
+    const used = (): number => this.countOf(chat, key, fixed);
     let over = refused || used() >= size * AUTO_COMPACT;
     if (!over) return;
     if (compactionCut(chat.conversation) > 0) {
@@ -2633,6 +2652,12 @@ export class ChatSession {
 
 /** How much of a pinned folder goes into the system prompt. */
 const PINNED_TREE = { maxDepth: 4, maxEntries: 400 };
+
+/** The start of a text, as far as `maxChars` go. */
+const within = (text: string | undefined, maxChars: number): string | undefined => {
+  if (text === undefined || maxChars <= 0) return undefined;
+  return text.length > maxChars ? `${text.slice(0, maxChars)}\n[… cut to save space]` : text;
+};
 
 /** A pinned file for the system prompt: its first 400 lines, or why they aren't there. */
 async function pinnedFile(file: string, rel: string, brains?: BrainGate): Promise<string> {

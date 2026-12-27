@@ -12,6 +12,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { MOCK_APPROACH, MOCK_SUMMARY, startMockServer } from '../scripts/mock-llm.mjs';
 import { defaultModeText, modeFile, withCommands } from '../src/agent/prompts';
 import { ChatSession, SessionHooks, SessionSettings, WorkspaceInfo } from '../src/chat/session';
+import { attachedFolder } from '../src/context/attached';
 import { SUMMARY_MARK } from '../src/context/compact';
 import { DEFAULT_DENIED_COMMANDS, DEFAULT_SAFE_COMMANDS } from '../src/exec/policy';
 import { withoutHome } from '../src/context/paths';
@@ -2160,6 +2161,129 @@ test('a server that refuses a too long prompt teaches its context size: compacte
   } finally {
     await gw.close();
   }
+});
+
+test('a prompt that can\'t get shorter: the size that the server names stays, also after Retry, and the context line shows it', async () => {
+  const gw = await startMockServer({ port: 0, quiet: true, tokenDelayMs: 0, apis: ['openai'], contextLength: 3500, contextFrom: 'error' });
+  try {
+    // the first message fits as far as AutomCode knows, the second is longer than that too
+    for (const length of [16_000, 40_000]) {
+      const { session, events } = await makeSession({ root: await project(), settings: { servers: [{ url: gw.url }] } });
+      /** what the page shows: the size, whether the prompt is longer, and what the server said */
+      const line = () => {
+        const context = events.flatMap((e) => (e.type === 'context' ? [e.context] : [])).at(-1);
+        return [context?.size, (context?.used ?? 0) > (context?.size ?? 0), context?.notes];
+      };
+      gw.stats.bodies.length = 0;
+      await session.send('hello', 'ask');
+      assert.deepEqual(line(), [8192, false, []]);
+      // two requests in all, so there is nothing older to summarise
+      await session.send(`hello ${'a'.repeat(length)}`, 'ask');
+      const after = [3500, true, ['mock-coder:7b refused a prompt as too long for its context, so AutomCode counts with 3,500 tokens.']];
+      assert.deepEqual([replies(session).at(-1)?.status, gw.stats.bodies.length], ['error', 3], 'asked again with the size that the server named');
+      assert.deepEqual(line(), after);
+      for (const requests of [4, 5, 6]) {
+        await session.retry('ask');
+        assert.match(replies(session).at(-1)?.error ?? '', /maximum context length is 3500 tokens/);
+        assert.deepEqual([gw.stats.bodies.length, ...line()], [requests, ...after]);
+      }
+    }
+  } finally {
+    await gw.close();
+  }
+});
+
+/** A session with a pinned file, notes, a brain and files attached before, and how much of each was in the system prompts since the last call. */
+async function withContext(serverUrl: string, bodies: Record<string, unknown>[]) {
+  const root = await project({ 'plan.txt': 'P'.repeat(4000), 'AUTOMCODE.md': 'N'.repeat(1000) });
+  const brain = await project({ 'BRAIN.md': `---\nname: garden\ndescription: ${'B'.repeat(560)}\n---\n`, 'wiki/index.md': '# Index\n' }, 'garden');
+  const { session, home } = await makeSession({ root, settings: { serverUrl, brains: [brain] } });
+  const before = attachedFolder(home, root);
+  await mkdir(before, { recursive: true });
+  for (let i = 0; i < 10; i++) await writeFile(path.join(before, `${'a'.repeat(60)}-${i}.txt`), '1\n');
+  await session.addPins([path.join(root, 'plan.txt')]);
+  const parts = (): number[][] => bodies.splice(0).map((b) => {
+    const system = (b.messages as { content: string }[])[0].content;
+    assert.ok(/\n- brains\/garden: B/.test(system) && /\nThe user pinned:\n\nplan\.txt/.test(system), 'the model still sees that they exist');
+    return [...[/P{50,}/, /N{50,}/, /B{50,}/].map((run) => run.exec(system)?.[0].length ?? 0), system.match(/^- attached\//gm)?.length ?? 0];
+  });
+  return { session, parts };
+}
+const WHOLE = [4000, 1000, 560, 10];
+const muchLess = (parts: number[]): void => assert.ok(parts.every((n, i) => n < WHOLE[i] / 3), parts.join());
+
+test('pins, AUTOMCODE.md, brains and earlier files stay whole while the prompt fits, and get less when a long message leaves them no room', async () => {
+  const gw = await startMockServer({ port: 0, quiet: true, tokenDelayMs: 0 });
+  try {
+    for (const [full, whole] of [[0.95, true], [1.05, false]] as const) {
+      const { session, parts } = await withContext(gw.url, gw.stats.bodies);
+      await session.send('hello', 'ask');
+      assert.deepEqual(parts(), [WHOLE]);
+      const { size, used } = session.context ?? { size: 0, used: 0 };
+      await session.send('a'.repeat(Math.round((size * full - used) * 4)), 'ask');
+      const [now, ...more] = parts();
+      assert.deepEqual([more, replies(session).at(-1)?.status, session.context?.size], [[], 'done', 8192]);
+      assert.equal(session.context?.memory, whole, 'the tooltip says whether AUTOMCODE.md went along');
+      if (whole) assert.deepEqual(now, WHOLE);
+      else muchLess(now);
+    }
+  } finally {
+    await gw.close();
+  }
+});
+
+test('a refused prompt that only fits without the pins is answered at the second try, and the size stays', async () => {
+  const gw = await startMockServer({ port: 0, quiet: true, tokenDelayMs: 0, apis: ['openai'], contextLength: 3500, contextFrom: 'error' });
+  try {
+    const { session, parts } = await withContext(gw.url, gw.stats.bodies);
+    await session.send('hello', 'ask');
+    assert.deepEqual(parts(), [WHOLE]);
+    await session.send(`hello ${'a'.repeat(5000)}`, 'ask');
+    const [refused, answered, ...more] = parts();
+    assert.deepEqual([refused, more], [WHOLE, []]);
+    muchLess(answered);
+    assert.deepEqual([replies(session).at(-1)?.status, session.context?.size], ['done', 3500]);
+    // the size is known now, so nothing is refused any more: the first turn is summarised, and the answer comes
+    await session.send(`hello ${'b'.repeat(1500)}`, 'ask');
+    assert.deepEqual([gw.stats.bodies.length, gw.stats.special.summary, replies(session).at(-1)?.status, session.context?.size], [2, 1, 'done', 3500]);
+  } finally {
+    await gw.close();
+  }
+});
+
+test('a server that names no size: AutomCode counts with no more than the refused prompt had, also after Retry', async (t) => {
+  const root = await project({ 'plan.txt': 'P'.repeat(8000) });
+  const requests: string[] = [];
+  const server = createHttpServer(async (req, res) => {
+    if (req.url === '/v1/models') return void res.end(JSON.stringify({ data: [{ id: 'my-model' }] }));
+    let body = '';
+    for await (const part of req) body += part;
+    if (req.url === '/v1/chat/completions') requests.push(body);
+    if (/P{50,}/.test(body)) await writeFile(path.join(root, 'plan.txt'), 'Q'.repeat(8000));
+    res.writeHead(400, { 'content-type': 'text/plain' });
+    res.end('the request exceeds the available context size, try increasing it');
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => server.close());
+  const { port } = server.address() as { port: number };
+  const { session } = await makeSession({ root, settings: { serverUrl: `http://127.0.0.1:${port}/v1`, apiStyle: 'openai' } });
+  await session.send(`hello ${'a'.repeat(8000)}`, 'ask');
+  const { size, used } = session.context ?? { size: 0, used: 0 };
+  assert.ok(used > 2000 && used < 6000, String(used));
+  assert.deepEqual([requests.length, size], [2, used]);
+  for (const n of [3, 4]) {
+    await session.retry('ask');
+    assert.deepEqual([requests.length, session.context?.size], [n, used]);
+  }
+  // a message goes there once more, not again and again, although the pinned file could get even less;
+  // and the file is read once per turn, although it has changed meanwhile
+  session.newChat();
+  await session.addPins([path.join(root, 'plan.txt')]);
+  requests.length = 0;
+  await session.send(`hello ${'a'.repeat(8000)}`, 'ask');
+  const pinned = requests.map((body) => /[PQ]{50,}/.exec(body)?.[0] ?? '');
+  assert.deepEqual([pinned.length, pinned[0]], [2, 'P'.repeat(8000)]);
+  assert.match(pinned[1], /^P{1000,7000}$/);
 });
 
 test("a handoff is written next to the transcript, with the model's paragraph", async () => {

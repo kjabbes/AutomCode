@@ -95,8 +95,8 @@ interface Refused {
   tools?: boolean;
   /** the pictures in it, the latest last */
   pictures?: readonly string[];
-  /** its prompt can still get shorter: it wasn't shortened for this reason already */
-  mayShorten?: boolean;
+  /** how many tokens AutomCode counted for its prompt, unless that was shortened for this reason already */
+  counted?: number;
 }
 
 /** How a refused request goes to the server once more, and why. */
@@ -499,7 +499,7 @@ export class Models {
    * What a refused request says about the model: it is remembered, and the request goes there once more in another form.
    * Undefined when it says nothing of the kind.
    */
-  learnFrom(route: Route, { error, cause, tools, pictures = [], mayShorten }: Refused): Again | undefined {
+  learnFrom(route: Route, { error, cause, tools, pictures = [], counted }: Refused): Again | undefined {
     const { model } = route;
     const known = this.learnedOf(route);
     if (tools && isNoToolsError(error)) {
@@ -524,10 +524,12 @@ export class Models {
       known.refused.set(last, code);
       return { why: `Asking ${model} again without the pictures.`, say: 'The server refused the request with the picture, so AutomCode asks again without it.', suspect: last };
     }
-    // count with the size the server names, else with a quarter less
-    if (tooLong && mayShorten) {
-      const size = this.contextSizeOf(route);
-      const limit = tooLong.limit && tooLong.limit < size ? tooLong.limit : Math.floor(size * 0.75);
+    // Count with the size the server names, else with a quarter less, and no more than the refused prompt had. A prompt that
+    // AutomCode counted as too long itself is as short as it gets: without a new size, its refusal says nothing, however often the user tries.
+    const size = this.contextSizeOf(route);
+    const named = tooLong?.limit && tooLong.limit < size ? tooLong.limit : undefined;
+    if (tooLong && counted !== undefined && (named || counted < size)) {
+      const limit = named ?? Math.min(counted, Math.floor(size * 0.75));
       const why = `${model} refused a prompt as too long for its context, so AutomCode counts with ${limit.toLocaleString('en-US')} tokens.`;
       known.load = { requested: this.contextWindowOf(route), contextLength: limit, notes: [...(this.loadOf(route)?.notes ?? []), why] };
       return { why, shorten: true };

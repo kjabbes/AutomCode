@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { ConvMessage } from '../agent/loop';
-import type { MessageFile } from '../context/attached';
+import type { KeptFile, MessageFile } from '../context/attached';
 import { ChatFolder } from '../diag/folder';
 import type { Computer, SystemInfo } from '../diag/system';
 import { CheckpointStore } from '../edits/checkpoints';
@@ -75,7 +75,7 @@ export class Chat {
   /** the pictures it has just opened with read_file: they go into a message behind the results of that step */
   readonly opened: MessageFile[] = [];
   /** the files attached before, for the system prompt. Listed once for these folders and this kind of server, so that the prompt stays the same: a server then doesn't read the chat again */
-  attachedIndex?: { key: string; text?: string };
+  attachedIndex?: { key: string; files: KeptFile[] };
   /** message and link pairs already offered, so Retry doesn't ask again */
   readonly linkAsked = new Set<string>();
   /** route notes already shown; one that no longer applies is forgotten */
