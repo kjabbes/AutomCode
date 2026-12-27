@@ -394,7 +394,7 @@ function agentStep(view, mode, available) {
         plan.push(() => call('delete_file', { path: a.arg }));
         break;
       case 'run':
-        plan.push(() => call('run_command', { command: a.arg || 'node --version' }));
+        plan.push(() => call('run_command', { purpose: 'Shows how the mock runs a command', command: a.arg || 'node --version' }));
         break;
       case 'runin': {
         const [folder, ...words] = a.arg.split(' ');

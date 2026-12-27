@@ -129,7 +129,8 @@ export interface DiffLine {
 export type Approval =
   | { type: 'edit'; path: string; isNew: boolean; added: number; removed: number; diff: DiffLine[] }
   | { type: 'delete'; path: string; lines: number }
-  | { type: 'command'; command: string; cwd: string; reason: string }
+  /** `purpose`: what the command does and why, in the model's words */
+  | { type: 'command'; purpose?: string; command: string; cwd: string; reason: string }
   /** a script Diag wants to run, exactly as it would run, and what the check found in it (diag/rate.ts). Without `computer` it runs on this PC. For a command, `folder` is where it runs, and `outside` its paths outside the focus */
   | { type: 'script'; purpose: string; script: string; changing: string[]; unknown: string[]; problem?: string; computer?: string; folder?: string; outside?: string[] }
   /** another computer, before AutomCode contacts it for the first time in a chat, and the ways to reach it from here */

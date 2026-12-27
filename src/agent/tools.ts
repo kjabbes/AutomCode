@@ -2,6 +2,9 @@ import { IS_WINDOWS } from '../context/paths';
 import type { ToolSpec } from '../providers/types';
 import type { Mode, ToolName } from '../ui/protocol';
 
+/** The card shows this first, so that the user knows what a step is for without reading the code. */
+const PURPOSE = 'What it does and why, for the user: one short sentence in plain words';
+
 /** Short descriptions on purpose: small models follow short tool lists better. */
 export const TOOL_SPECS: Record<ToolName, ToolSpec> = {
   read_file: {
@@ -121,7 +124,11 @@ export const TOOL_SPECS: Record<ToolName, ToolSpec> = {
   run_command: {
     name: 'run_command',
     description: 'Run one command in the project root and get its output and exit code. Run one command per call.',
-    parameters: { type: 'object', properties: { command: { type: 'string' } }, required: ['command'] },
+    parameters: {
+      type: 'object',
+      properties: { purpose: { type: 'string', description: PURPOSE }, command: { type: 'string' } },
+      required: ['purpose', 'command'],
+    },
   },
   run_diag_script: {
     name: 'run_diag_script',
@@ -129,7 +136,7 @@ export const TOOL_SPECS: Record<ToolName, ToolSpec> = {
     parameters: {
       type: 'object',
       properties: {
-        purpose: { type: 'string', description: 'What the script finds out, in one sentence' },
+        purpose: { type: 'string', description: PURPOSE },
         script: {
           type: 'string',
           description: IS_WINDOWS ? 'The complete script. Print long values, such as event messages, with Format-List. Write paths in full' : 'The complete script',

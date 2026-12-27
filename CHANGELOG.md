@@ -1,7 +1,7 @@
 # Changelog
 
 ## Unreleased
-You can show the model a screenshot now, or give it a PDF, an Office document or any other file with your message.
+You can show the model a screenshot now, or give it a PDF, a scan, an Office document or any other file with your message. And the card of a command says what the command is for.
 
 **Screenshots and files in the chat**
 - **Any file can go with a message.** Paste a screenshot with **Ctrl+V**, drag files from your file manager onto the chat, or click the paper clip in the text field ([how it works](GUIDE.md#attach-files)).
@@ -22,6 +22,10 @@ You can show the model a screenshot now, or give it a PDF, an Office document or
 - **You don't have to wait for a long scan.** A row in the chat shows how far it is, and **Answer now** goes on with the pages that are read by then.
 - **AutomCode checks what the model writes.** The model has to show that it has seen the page, and a part of each page is read twice. If the two texts don't fit together, the page counts as not read. Single mistakes still get through, so check what matters.
 - **You can correct the text.** It is in a file that opens with a click.
+
+**Auto and cards**
+- **Switching Auto on also answers the card that is open,** if Auto needs no card for that step. Before, the card kept waiting, so Auto seemed not to work. Everything that asks in Auto still waits for you, such as `git push` or a script that changes something.
+- **The card of a command says what it is for,** in one plain sentence above the command. The cards of Diag's scripts show theirs more clearly.
 
 **Also**
 - The package contains the licenses of the libraries in it, in `dist/licenses.txt`.

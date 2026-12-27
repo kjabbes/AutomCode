@@ -1068,6 +1068,12 @@
   color: var(--text-muted);
 }
 
+.approval-purpose {
+  margin: 0 0 var(--space-2);
+  overflow-wrap: anywhere;
+  color: var(--text);
+}
+
 .approval-cmd {
   margin: 0 0 var(--space-2);
   padding: var(--space-2) var(--space-3);

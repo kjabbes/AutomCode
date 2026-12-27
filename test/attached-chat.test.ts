@@ -794,6 +794,31 @@ test('Answer now goes on with the pages that are read, and the others are read w
   assert.deepEqual([row?.title, row?.meta, row?.enough], ['Read attached/lease.pdf', '13 lines', undefined]);
 });
 
+test('switching Auto on ends no scan that is being read, and says no yes to pictures that leave the network', async () => {
+  let c: Chat | undefined;
+  let written = 0;
+  c = await withScan({
+    answer: (body) => {
+      if (body.includes('You write down scanned pages') && ++written === 3) c?.session.setAuto(true);
+      return undefined;
+    },
+  });
+  await c.session.send('hello', 'ask');
+  assert.deepEqual([scanRow(c).state, scanRow(c).meta, written], ['done', '3 pages', 6]);
+
+  let far: Chat | undefined;
+  far = await withScan({
+    url: OUTSIDE,
+    decide: () => {
+      far?.session.setAuto(true);
+      return 'stop';
+    },
+  });
+  const from = mock.stats.bodies.length;
+  await far.session.send('hello', 'ask');
+  assert.deepEqual([far.asked, mock.stats.bodies.length], [['pause'], from]);
+});
+
 test('Stop keeps the pages that are read, and Retry reads only the others', async () => {
   let c: Chat | undefined;
   let written = 0;
