@@ -1,16 +1,15 @@
 # AutomCode
 
-AutomCode is a coding agent for VS Code that works with your own LLM server: on your PC, in your network, or one you reach over HTTPS. It answers questions about your code, plans and makes changes, runs commands, and finds faults on your PC and on other computers. It can look things up in your own notes too.
+AutomCode is a coding agent for VS Code that works with your own LLM server: on your PC, in your network, or one you reach over HTTPS. It answers questions about your code, plans and makes changes, runs commands, and finds faults on your PC and on other computers. It also takes screenshots, PDFs and Office documents, and looks things up in your own notes.
 
 - **You decide.** Every change, command and script waits for your OK unless you turn on [Auto](#manual-and-auto).
 - **It stays private.** There is no telemetry and no cloud fallback. AutomCode contacts only your PC, the servers you set up and the hosts you allow ([more](#privacy)).
 - **Any chat model works.** A model without native tool calls gets the tools in text form, and a small context gets a smaller prompt.
 
-![On the left, a change waits for your OK. On the right, the menu behind "/" shows the modes, commands and skills.](media/screenshot.png)
+![On the left, a screenshot and a PDF go with a message, and the change waits for your OK. On the right, the menu behind "/" shows the modes, commands and skills.](media/screenshot.png)
 
-**Status:** the current version is 0.11.0, published on the [VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=visualgate.automcode).
-- **New in this version:** a reply can [suggest the next step](#the-next-step), and a [second brain](#second-brains) can be on a NAS or another server in your network. The [changelog](CHANGELOG.md) lists every change.
-- **Coming with the next version:** [screenshots, PDFs, Office documents and other files](GUIDE.md#attach-files) that go with your message.
+**Status:** the current version is 0.12.0, published on the [VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=visualgate.automcode).
+- **New in this version:** [screenshots, PDFs, scans, Office documents and other files](GUIDE.md#attach-files) can go with a message. The card of a command says what the command is for, and a [diagnostic mode](GUIDE.md#diagnostic-mode) helps to find out why a chat went wrong. The [changelog](CHANGELOG.md) lists every change.
 - **More than 1,000 tests** cover the features below, against a test server and mostly on Windows.
 - **Three real models have been tried** so far, all over the OpenAI-compatible API, among them `google/gemma-4-e4b` in LM Studio. Second brains, the next step and attached files have been tried with one of the three, and a second brain in the network only with a share on a Windows PC. Ollama's and Anthropic's own APIs have only been tried with the test server.
 
@@ -73,7 +72,7 @@ When something clearly follows from a reply, the empty text field shows it in gr
 The model writes the step at the end of its reply, so it takes no further request. Often there is none, such as after a plain fact or when the work is done. The guide has [the details](GUIDE.md#the-next-step), and how to switch it off.
 
 ### Manual and Auto
-Every new chat starts in **Manual**: each edit, delete, command and script waits for your OK. The **Ⓐ** button next to Send turns on **Auto** for this chat. AutomCode then applies changes inside the [focus](#the-focus) and runs safe commands such as `git status` by itself. In Diag on Windows, it also runs scripts that only read; on macOS and Linux every script asks.
+Every new chat starts in **Manual**: each edit, delete, command and script waits for your OK, and the card of a command says what the command is for. The **Ⓐ** button next to Send turns on **Auto** for this chat. AutomCode then applies changes inside the [focus](#the-focus) and runs safe commands such as `git status` by itself. In Diag on Windows, it also runs scripts that only read; on macOS and Linux every script asks.
 
 Even in Auto, it asks before:
 - commands that run your project's own code, such as `npm test`, unless you [add them to the list](GUIDE.md#let-auto-run-more-or-less)
@@ -86,7 +85,7 @@ Even in Auto, it asks before:
 - anything with files that may hold secrets
 
 ### The focus
-The focus is where AutomCode works without asking for access: every open folder, until you pin one. Drag a folder or file onto the Focus view under the chat, or use **Add to Chat** in the Explorer. Anything outside needs your OK, except reading the pages of your second brains. A pinned file gives the model its text.
+The focus is where AutomCode works without asking for access: every open folder, until you pin one. Drag a folder or file onto the Focus view under the chat, or use **Add to Chat** in the Explorer. Anything outside needs your OK, except reading the pages of your second brains. A pinned file gives the model its text. A picture, a PDF or an Office file goes with your next message instead.
 
 The guide has [more about the focus](GUIDE.md#focus), also with several projects open.
 

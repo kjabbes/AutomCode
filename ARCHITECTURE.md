@@ -462,7 +462,7 @@ Nothing is written before the last step. The key is stored right before the entr
 - **The check of a Diag script (0.7.0)** (`diag/parse.ts`, `diag/rate.ts`):
   - **How:** PowerShell's own parser turns the script into a syntax tree, which runs nothing. The script reaches it as Base64 over stdin, never as a part of the code, and module loading is off. AutomCode then judges every node of the tree. An alias counts as the command it stands for.
   - **Reading only:** every part is on a list in the code. The lists hold the system commands of `DIAG_COMMANDS` (section 11); `Get-Date`, `Get-Content`, `Get-ChildItem`, `Get-Item`, `Get-ItemProperty`, `Get-Acl`, `Get-CimInstance`, `Get-Command`, `Get-Module`, `Get-Alias`, `Get-Help`, `Get-History`, `Get-Location`, `Test-Path` and `Select-String`; commands that only shape or show output; and the methods and types that only calculate. Plain variables, conditions, loops and `try` are fine. Each name is written out, because a pattern such as `Format-*` would let `Format-Volume` through.
-  - **Programs that only show something** (`SHOWING_PROGRAMS`, after 0.11.0): `docker`, `git --version`, `hostname`, `ipconfig`, `java`, `netstat`, `node`, `npm`, `nvidia-smi`, `python`, `systeminfo`, `tasklist`, `where.exe` and `whoami`.
+  - **Programs that only show something** (`SHOWING_PROGRAMS`, since 0.12.0): `docker`, `git --version`, `hostname`, `ipconfig`, `java`, `netstat`, `node`, `npm`, `nvidia-smi`, `python`, `systeminfo`, `tasklist`, `where.exe` and `whoami`.
     - **Each has a pattern for all that may stand behind its name,** as it is written in the script. `ipconfig /release` changes something, and `netstat -a` without `-n` asks the network for names. A variable never fits, because its value isn't known.
     - **git** otherwise follows the rules for a single command, and only for paths in the folder where the script runs. The notes and the Git settings there were looked at before.
     - **The name is the one that PowerShell finds.** `where` is `Where-Object` there, and only `where.exe` is the program. A name with a folder in front, or called with `&`, asks.
@@ -1410,7 +1410,7 @@ Drop overlay over the chat
   - Providers (Phase 3b): probes of full endpoint URLs, a `/api` prefix, a server that needs a key and one without a model list, and loopback discovery with several servers.
   - Providers (Phase 4): the token counts in each API style, `include_usage` sent to OpenAI-style servers and dropped after one refusal, `max_model_len` read as the context size, and an answer without thinking, also from a server that refuses the field for it.
   - Providers (0.8.0): broken arguments go back as valid JSON, and a list without end is found with its beginning, in a script or a command but not in a file.
-  - Providers (after 0.11.0): a picture in each API style, which servers say whether a model sees, the refusals of the servers, and the short answer between the result of a tool and a user message.
+  - Providers (since 0.12.0): a picture in each API style, which servers say whether a model sees, the refusals of the servers, and the short answer between the result of a tool and a user message.
   - Hardening (Phase 5):
     - Fuzz (`fuzz.test.ts`, seeded): random streams in each API style, with odd field types, broken JSON, broken UTF-8 and chunks cut anywhere. Each ends with exactly one `done`, every event has the right types, and an error never shows a raw JavaScript message. Random arguments for `validateCall` and random text for the tool-block parser never throw, and a valid call always has arguments of the right types. 6,000 damaged Office files and a few PDFs are read as far as they go, or get a reason that AutomCode knows.
     - The regex worker (`lineMatch.test.ts`): the lines that match, a new worker after a timeout, `(a+)+$` ended at its limit while the event loop keeps running, and Stop.
@@ -1655,7 +1655,7 @@ Drop overlay over the chat
 - **Rewritten, not appended.** The plan was an append-only file. The writer now renders the whole transcript again from the chat and replaces the file through a temporary file. A card decided later, a stopped reply or an Undo then shows up where it belongs, and the file is never half written.
 - **Masked as a whole.** The filter runs over the finished document, so no part of a transcript can skip it.
 - **One LLM call per handoff,** for the "Architecture and approach" paragraph. The rest comes from the record, so the handoff still opens when the model doesn't answer.
-- **The last two requests stay whole** in a compaction, so the model keeps the current task word for word. Only what the model sees changes; the chat and the transcript keep everything, and the notice holds the summary. (After 0.11.0 only the last one stays when the two don't fit into the context together.)
+- **The last two requests stay whole** in a compaction, so the model keeps the current task word for word. Only what the model sees changes; the chat and the transcript keep everything, and the notice holds the summary. (Since 0.12.0, only the last one stays when the two don't fit into the context together.)
 - **Automatic compaction is checked before every model call,** also inside a Build loop, so a long run doesn't fill the context unnoticed.
 - **Token counts only while the server takes the question.** OpenAI-style servers count tokens in a stream only when asked with `stream_options`. A server that refuses the field gets the request again without it, once, and the count stays an estimate for that server.
 - **No files in untrusted workspaces.** Their transcripts go to VS Code's storage, like those of a window without a folder.
@@ -1775,7 +1775,7 @@ Decided by the user: one place for commands and skills, as in Claude. The `@` bu
 ### Diag on this PC (0.7.0)
 Decided by the user: the extension runs Diag's checks on this PC, a script that only reads may run by itself in Auto, and other computers stay out of reach (until [Diag looks first](#diag-looks-first-then-runs-what-fits-080)). Before, the model could only hand its script to the user, and without an open folder it had no tools. Section 11 describes the way of a script, section 12 the check.
 - **A list of what is harmless,** not of what is dangerous, so whatever nobody thought of asks. The price is a card now and then for a script that only reads: registry drives, environment variables, less common CIM classes and most programs ask.
-- **The list grew after 0.11.0.** Of 23 everyday commands that only read, 19 asked in Auto. A card that comes for everything is clicked away without reading, so the harmless ones went onto the list, each program with what may stand behind it. Five of the 23 still ask: `Env:` drives, `Get-Variable`, registry drives, a lookup in the network and `wsl`. For the commands that look things up by a name or a path, it was tried that they run no code from there.
+- **The list grew in 0.12.0.** Of 23 everyday commands that only read, 19 asked in Auto. A card that comes for everything is clicked away without reading, so the harmless ones went onto the list, each program with what may stand behind it. Five of the 23 still ask: `Env:` drives, `Get-Variable`, registry drives, a lookup in the network and `wsl`. For the commands that look things up by a name or a path, it was tried that they run no code from there.
 - **The text of a script doesn't show everything it can reach.** A process as JSON lists its environment variables, for example. So a script that nobody approved gets only the variables of Windows itself, instead of one more rule for the check.
 - **The card shows what runs,** unmasked and never shortened. The output is masked.
 - **A syntax error isn't a question for the user.** PowerShell wouldn't run the script either, so the model gets the message and writes it again.
@@ -1914,7 +1914,7 @@ Asked for by the user: a log that doesn't follow what the user does, but AutomCo
 - **One time for the whole cache.** Also asked for by the user: the folder with the log must not grow too big, with a setting for days, weeks or months. The scripts of Diag had a fixed 7 days until then, and the copies for Undo 14. Now `cache.keep` counts for all three. One setting is easier to explain than three, and the cleanup at the start was there already.
 - **The user hands it on.** The command opens the file first. It then copies the text in the editor, so what the user deleted there stays out. The issue on GitHub opens empty: a link can't hold the whole log.
 
-### The diagnostic mode (after 0.11.0)
+### The diagnostic mode (0.12.0)
 Asked for by the user: the problem log says nothing when an answer is wrong but nothing broke. A chat that improves AutomCode needs the logic, the replies and the place in the code. `src/diagnostics.ts` writes it, with `automcode.diagnostics`.
 - **One folder for all logs,** also asked for by the user: `cache/logs`. The file of a chat has the lines of the output channel and AutomCode's own problems in it too, so nobody has to put several logs together. The command is the one that was there, Report a Problem.
 - **The problem log stays a file of its own.** It goes into public issues and promises that nothing private is in it. The diagnostics hold the chat. In one file, one click would publish both.
@@ -1954,7 +1954,7 @@ A user picked a folder on a network share, and adding the brain ended with "UNC 
 - **The reasons are in the output channel too,** and a brain that couldn't be created also in the problem log, there without its path.
 - **One function opens files.** There were four, and a server that was off looked like a file that is gone.
 
-### Attached files (after 0.11.0)
+### Attached files (0.12.0)
 Asked for by the user: screenshots, PDFs and other documents in the chat, which reads them and can look them up again and again, with no limit on the type, because the model decides what it can use. What other tools do is in [RESEARCH.md](RESEARCH.md), section 14, and how it works here in section 14.4. This is the first of three steps.
 - **How small a screenshot may get** was measured with a large model on a server with a key. The screenshot was made up: a program on a 4K screen at 200 %, with a table in 14 px, small print in 11 px and an error message in German.
 
@@ -1977,7 +1977,7 @@ Asked for by the user: screenshots, PDFs and other documents in the chat, which 
 - **The hint in the empty Focus view took no drops** either, in 0.11.0 and before, although it asked for them. It is a row now (section 14).
 - **Tried in a real window** of VS Code 1.151.1, with a profile of its own and the test server: paste, dialog, drops on the chat and on the Focus view, a picture opened in an editor and again by the model, a reload of the window, an earlier chat, and a deleted file. The clipboard and the drag from the file manager were simulated there.
 
-### PDF and Office files (after 0.11.0)
+### PDF and Office files (0.12.0)
 The second of the three steps. How it works is in section 14.5.
 - **The library for PDFs:** `unpdf` 3.1.0 (PDF.js) was compared with `@hyzyla/pdfium` 3.0.1 (the PDFium of Chrome). Their texts were nearly the same. PDFium read 142 pages in 0.6 s instead of 1.2 s, but it is 5.3 MB of WebAssembly. MuPDF is under the AGPL.
 - **The library's text alone wasn't enough.** Many invoices have all labels first in the file and then all values, so nobody could tell which amount is the total. That is why `layout.ts` goes by the places on the page.
@@ -1990,7 +1990,7 @@ The second of the three steps. How it works is in section 14.5.
 - **Breaking the code on purpose** in 305 places showed what the tests don't notice. Some of that was missing tests, and some was code that wasn't needed, which is gone.
 - **Tried in a real window** of VS Code 1.151.1, as above: the number of pages, sheets and slides on the files, the note for a password, and both tools.
 
-### Scans (after 0.11.0)
+### Scans (0.12.0)
 The last of the three steps. How it works is in section 14.6, and what others have measured in [RESEARCH.md](RESEARCH.md), section 14. A large model on a server with a key got made-up pages, as a scanner makes them: a letter, an invoice, small print, a form, a receipt, a list of serial numbers, a chart and an empty page.
 - **How large a page has to be:** of 207 facts on the pages, the model wrote down 189 from pictures with 2,000 pixels on the longer side, 186 with 1,400, 178 with 1,000 and 166 with 650. In color it was 188 instead of 189.
 - **With the finished code** it got 202 of 220 facts from good scans, and 164 from poor ones. 16 of the 18 that were missing in the good ones are serial numbers, where `O` and `0` or `S` and `5` look alike. A page took 2 to 14 seconds.
@@ -2039,7 +2039,7 @@ The last of the three steps. How it works is in section 14.6, and what others ha
 - **Saved chats and attached files add up.** They stay until the user deletes them, in the list of chats, in the Focus view or in the folder. Most chats are well under 1 MB, but an attached file can have 20 MB.
 - **A mode's file can make a mode worse.** A user who drops the rules about tools gets a model that uses them badly, and a changed file doesn't get the improvements of an update. Deleting it brings the current original back.
 - **The problem log doesn't see everything.** Some parts handle an error on their own, such as a search that skips a file it can't read, and that isn't noted. If AutomCode doesn't start at all, only VS Code says so. Two windows that write at the same moment can lose an entry. And without the text of an error, an entry shows where something broke, but not always why.
-- **Marketplace:** AutomCode is on the VS Code Marketplace: 0.6.0, 0.7.0 (the state of f0f147b), 0.8.0 (319b944), 0.8.1 (ec7f697), 0.9.0 (171eb08), 0.9.1 (357db9c), 0.10.0 (47a624b) and 0.11.0. It takes a number only once. So what comes after a release goes under "Unreleased" in the changelog, and the next release needs a new number in `package.json`. The Marketplace shows the README of the package, so the README has to be right before the package is built, also what its Status says about features that aren't published yet. Open VSX is still open.
+- **Marketplace:** AutomCode is on the VS Code Marketplace: 0.6.0, 0.7.0 (the state of f0f147b), 0.8.0 (319b944), 0.8.1 (ec7f697), 0.9.0 (171eb08), 0.9.1 (357db9c), 0.10.0 (47a624b), 0.11.0 (8510cb8) and 0.12.0. It takes a number only once. So what comes after a release goes under "Unreleased" in the changelog, and the next release needs a new number in `package.json`. The Marketplace shows the README of the package, so the README has to be right before the package is built, also what its Status says about features that aren't published yet. Open VSX is still open.
 - **Pages, descriptions and attached files can try to steer the model.** Their text is labelled as data in the system prompt, in messages and in tool results, but a model can still be influenced by what it reads, also in a picture. Take them from sources you trust, and keep Auto off for that chat if you don't.
 - **Hosts are classified by name.** The guard looks at the host name, not at the address it resolves to, so a public-looking name that resolves to a LAN address counts as public. This applies to every connection AutomCode makes, and it was true before links were added.
 - **Pages are read as text, not as a browser.** Scripts never run, so a page built with JavaScript shows little. Masking catches the patterns in section 15 in what the model receives, not every secret on a page.

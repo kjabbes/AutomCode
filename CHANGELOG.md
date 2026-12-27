@@ -1,7 +1,7 @@
 # Changelog
 
-## Unreleased
-You can show the model a screenshot now, or give it a PDF, a scan, an Office document or any other file with your message. And the card of a command says what the command is for.
+## 0.12.0
+You can show the model a screenshot now, or give it a PDF, a scan, an Office document or any other file with your message. The card of a command says what the command is for. And a diagnostic mode helps to find out why a chat went wrong.
 
 **Screenshots and files in the chat**
 - **Any file can go with a message.** Paste a screenshot with **Ctrl+V**, drag files from your file manager onto the chat, or click the paper clip in the text field ([how it works](GUIDE.md#attach-files)).
