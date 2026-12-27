@@ -191,6 +191,20 @@ interface Route {
   note?: string;
 }
 
+/** How a refused request goes to the server once more, and why. */
+interface Again {
+  /** for the log */
+  why: string;
+  /** about pictures, for the chat: the request goes without them */
+  say?: string;
+  /** the one picture that goes with it after all */
+  keep?: string;
+  /** a picture that was refused alone, in words that say nothing: the next reply shows whether it was the reason */
+  suspect?: string;
+  /** the prompt has to get shorter first */
+  shorten?: true;
+}
+
 /** What a server and one of its models are known by. */
 type ModelOn = Pick<Route, 'provider' | 'model'>;
 
@@ -726,6 +740,48 @@ export class ChatSession {
 
   private wasRefused(route: Route, picture: string): boolean {
     return this.learnedOf(route).refused.has(picture);
+  }
+
+  /**
+   * What a refused request says about the model: it is remembered, and the request goes there once more in another form.
+   * Undefined when it says nothing of the kind. `pictures`: the ones in the request, the latest last. `mayShorten`: not again
+   * after a prompt that was shortened for this reason.
+   */
+  private learnFrom(route: Route, sent: { error?: string; cause?: unknown; tools?: boolean; pictures?: readonly string[]; mayShorten?: boolean }): Again | undefined {
+    const { model } = route;
+    const { error, pictures = [] } = sent;
+    const known = this.learnedOf(route);
+    if (sent.tools && isNoToolsError(error)) {
+      known.tools = false;
+      return { why: `${model} doesn't support native tools; using the text tool format.` };
+    }
+    if (isNoSystemRoleError(error) && !known.noSystemRole) {
+      known.noSystemRole = true;
+      return { why: `${model}'s chat template has no system role; its instructions go into the first user message.` };
+    }
+    if (pictures.length > 0 && isNoPicturesError(error)) {
+      known.sees = false;
+      return { why: `Asking ${model} again without the pictures.`, say: `${model} can't see pictures on this server, so it gets only their names.` };
+    }
+    const tooLong = contextOverflow(error);
+    // the server may not have liked the picture, which it doesn't always say
+    const code = (sent.cause instanceof ProviderError && sent.cause.status) || 0;
+    if (pictures.length > 0 && !tooLong && [400, 413, 415, 422].includes(code)) {
+      const last = pictures[pictures.length - 1];
+      // several can be too many for the server, so the last one gets a try of its own
+      if (pictures.length > 1) return { why: `Asking ${model} again with the last picture only.`, say: `The server refused the request with ${pictures.length} pictures, so AutomCode asks again with the last one only.`, keep: last };
+      known.refused.set(last, code);
+      return { why: `Asking ${model} again without the pictures.`, say: 'The server refused the request with the picture, so AutomCode asks again without it.', suspect: last };
+    }
+    // count with the size the server names, else with a quarter less
+    if (tooLong && sent.mayShorten) {
+      const size = this.contextSizeOf(route);
+      const limit = tooLong.limit && tooLong.limit < size ? tooLong.limit : Math.floor(size * 0.75);
+      const why = `${model} refused a prompt as too long for its context, so AutomCode counts with ${limit.toLocaleString('en-US')} tokens.`;
+      known.load = { requested: this.contextWindowOf(route), contextLength: limit, notes: [...(this.loadOf(route)?.notes ?? []), why] };
+      return { why, shorten: true };
+    }
+    return undefined;
   }
 
   /**
@@ -2331,63 +2387,30 @@ export class ChatSession {
     }
     this.log(`Reply ${status} after ${Date.now() - started} ms${usage}${calls.length ? `, ${calls.length} tool call(s)` : ''}${error ? `: ${error}` : ''}`);
 
-    // the model can't take tool definitions: remember that and ask again without them
-    if (status === 'error' && format === 'native' && isNoToolsError(error)) {
-      this.learnedOf(route).tools = false;
-      this.log(`${model} doesn't support native tools; using the text tool format.`);
+    // a refusal can say something about the model: then the request goes there once more, in another form
+    const again = status === 'error' ? this.learnFrom(route, { error, cause, tools: format === 'native', pictures, mayShorten: mayRetry }) : undefined;
+    if (again) {
+      this.log(again.why);
       this.remove(chat, item.id);
+      if (again.say) {
+        for (const file of chat.pictures.keys()) if (file !== again.keep) chat.pictures.delete(file);
+        this.noticeOnce(chat, again.say, { details: plain(error ?? ''), label: "Show the server's answer" });
+      }
       this.refreshToolsNotes();
-      return this.callModel(chat, mode, route, signal, mayRetry);
-    }
-    // a chat template without a system role: from now on the instructions go into the first user message
-    if (status === 'error' && isNoSystemRoleError(error) && !this.learnedOf(route).noSystemRole) {
-      this.learnedOf(route).noSystemRole = true;
-      this.log(`${model}'s chat template has no system role; its instructions go into the first user message.`);
-      this.remove(chat, item.id);
-      return this.callModel(chat, mode, route, signal, mayRetry);
-    }
-    // the model can't see, or the server didn't like the picture, which it doesn't always say: ask again without it
-    const blind = isNoPicturesError(error);
-    const code = (cause instanceof ProviderError && cause.status) || 0;
-    if (status === 'error' && pictures.length > 0 && (blind || ([400, 413, 415, 422].includes(code) && !contextOverflow(error)))) {
-      const last = pictures[pictures.length - 1];
-      // several can be too many for the server, so the last one gets a try of its own
-      const several = !blind && pictures.length > 1;
-      for (const file of chat.pictures.keys()) if (!several || file !== last) chat.pictures.delete(file);
-      if (blind) this.learnedOf(route).sees = false;
-      else if (!several) this.learnedOf(route).refused.set(last, code);
-      this.log(`Asking ${model} again ${several ? 'with the last picture only' : 'without the pictures'}.`);
-      this.remove(chat, item.id);
-      const why = blind
-        ? `${model} can't see pictures on this server, so it gets only their names.`
-        : several
-          ? `The server refused the request with ${pictures.length} pictures, so AutomCode asks again with the last one only.`
-          : 'The server refused the request with the picture, so AutomCode asks again without it.';
-      this.noticeOnce(chat, why, { details: plain(error ?? ''), label: "Show the server's answer" });
-      this.refreshToolsNotes();
-      const reply = await this.callModel(chat, mode, route, signal, mayRetry);
-      if (!blind && !several) this.judgeRefusal(chat, route, last, reply.status);
+      if (again.shorten) {
+        this.turnCache = undefined; // the pins and AUTOMCODE.md get the smaller budget too
+        await this.compactIfFull(chat, mode, route, await this.buildSystemPrompt(chat, mode, format, route, place), tools, signal, true);
+      }
+      const reply = await this.callModel(chat, mode, route, signal, mayRetry && !again.shorten);
+      if (again.suspect) this.judgeRefusal(chat, route, again.suspect, reply.status);
       return reply;
     }
+    if (status === 'error') this.check(`reply · ${provider.endpoint.flavor} · ${mode}`, cause);
     if (status === 'done' && pictures.length > 0) {
       const known = this.learnedOf(route);
       known.sees = true;
       for (const file of pictures) known.refused.delete(file);
     }
-    // the prompt didn't fit: count with the size the server names (else a quarter less), compact, ask once more
-    const overflow = status === 'error' && mayRetry ? contextOverflow(error) : undefined;
-    if (overflow) {
-      const size = this.contextSizeOf(route);
-      const limit = overflow.limit && overflow.limit < size ? overflow.limit : Math.floor(size * 0.75);
-      const why = `${model} refused a prompt as too long for its context, so AutomCode counts with ${limit.toLocaleString('en-US')} tokens.`;
-      this.learnedOf(route).load = { requested: this.contextWindowOf(route), contextLength: limit, notes: [...(this.loadOf(route)?.notes ?? []), why] };
-      this.log(why);
-      this.remove(chat, item.id);
-      this.turnCache = undefined; // the pins and AUTOMCODE.md get the smaller budget too
-      await this.compactIfFull(chat, mode, route, await this.buildSystemPrompt(chat, mode, format, route, place), tools, signal, true);
-      return this.callModel(chat, mode, route, signal, false);
-    }
-    if (status === 'error') this.check(`reply · ${provider.endpoint.flavor} · ${mode}`, cause);
 
     let clean = visibleText(raw).text.trim();
     // text format, or a model that wrote a tool block although it had native tools
@@ -2760,10 +2783,7 @@ export class ChatSession {
       else if (ev.type === 'done' && ev.reason === 'error') failed = ev.cause instanceof Error ? ev.cause : new Error(ev.message ?? 'The request failed.');
     }
     // a request before the first message can be the one that finds this out
-    if (isNoSystemRoleError(failed?.message) && !this.learnedOf(route).noSystemRole) {
-      this.learnedOf(route).noSystemRole = true;
-      return this.request(route, system, user, signal, more);
-    }
+    if (failed && this.learnFrom(route, { error: failed.message })) return this.request(route, system, user, signal, more);
     if (failed) throw failed;
     return visibleText(raw).text.trim();
   }
