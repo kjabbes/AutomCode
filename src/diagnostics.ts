@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { deleteOld, makeFolder } from './home';
 import type { ChatRequest, StreamEvent } from './providers/types';
 import { maskSecrets } from './secrets/filter';
+import { escapeRegExp } from './shared/text';
 import { slugify } from './transcript/slug';
 
 // The diagnostic mode (ARCHITECTURE.md, section 22): what AutomCode did in a chat, step by step and with the place in
@@ -82,8 +83,6 @@ function callers(): string {
   return [...new Set(led.map((f) => [f.file, f.name].filter(Boolean).join(' · ')))].slice(0, 3).join(' ← ') || 'unknown';
 }
 
-const escaped = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-
 /**
  * Takes the name of the user out of paths, which is the last part of their folder. That folder has many spellings: C:\Users\kim,
  * c:\\Users\\kim in JSON, /c/Users/kim in Git Bash, file:///c%3A/Users/kim, C:\Users\KIMBER~1, and c-users-kim in a file name
@@ -96,11 +95,11 @@ export function nameTaker(home: string): (text: string) => string {
   const spellings = (part: string): string => {
     const drive = /^([a-z]):$/i.exec(part)?.[1];
     if (drive) return `${drive}(?::|%3A|\\$)?`;
-    const short = `${escaped(part.replace(/[ .]/g, '').slice(0, 6))}~\\d`;
-    return `(?:${[...new Set([part, encodeURIComponent(part), slugify(part, part)])].map(escaped).join('|')}|${short})`;
+    const short = `${escapeRegExp(part.replace(/[ .]/g, '').slice(0, 6))}~\\d`;
+    return `(?:${[...new Set([part, encodeURIComponent(part), slugify(part, part)])].map(escapeRegExp).join('|')}|${short})`;
   };
   const folder = new RegExp(`/?${parts.map(spellings).join('(?:[\\\\/-]|%5C|%2F)+')}`, 'gi');
-  const account = new RegExp(`(?<![\\w.\\\\/-])([\\w.-]+\\\\{1,2})${escaped(name)}(?![\\w\\\\/-])`, 'gi');
+  const account = new RegExp(`(?<![\\w.\\\\/-])([\\w.-]+\\\\{1,2})${escapeRegExp(name)}(?![\\w\\\\/-])`, 'gi');
   return (text) => text.replace(folder, '~').replace(account, '$1[user]');
 }
 
@@ -295,7 +294,7 @@ export class Diagnostics {
   /** Without secrets, without the user's name in paths, and without the addresses of the servers. */
   private clean(text: string): string {
     let out = this.withoutName(maskSecrets(text).text);
-    for (const name of this.hidden()) if (name) out = out.replace(new RegExp(escaped(name), 'gi'), '[server]');
+    for (const name of this.hidden()) if (name) out = out.replace(new RegExp(escapeRegExp(name), 'gi'), '[server]');
     return out;
   }
 }

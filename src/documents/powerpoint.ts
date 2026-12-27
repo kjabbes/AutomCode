@@ -1,5 +1,6 @@
 import type { OfficeFile } from './office';
-import { again, count, type DocumentText, levelOf, raised, type Room, tableLines, tidy, Unreadable } from './text';
+import { plural } from '../shared/text';
+import { again, type DocumentText, levelOf, raised, type Room, tableLines, tidy, Unreadable } from './text';
 import { attr, child, childrenOf, type El, inside, isEl } from './xml';
 
 // The text of a PowerPoint presentation, slide by slide, with its tables and the notes for the speaker.
@@ -18,7 +19,7 @@ export function readPowerPoint(file: OfficeFile, room: Room): DocumentText {
     const notes = tidy(childrenOf(child(file.part('notesSlide', path), 'cSld', 'spTree'), 'sp').filter((s) => placeholder(s) === 'body').flatMap((s) => paragraphs(child(s, 'txBody'))));
     room.add(lines, `[Slide ${++read} of ${slides.length}${hidden ? ', hidden' : ''}]`, ...(text.length > 0 ? text : ['(no text on this slide)']), ...(notes.length > 0 ? ['', 'Notes:', ...notes] : []), '');
   }
-  return { text: lines.join('\n').trimEnd(), size: count(slides.length, 'slide'), ...(read < slides.length ? { missing: `Only the first ${read} slides are here: the presentation is too long.` } : {}) };
+  return { text: lines.join('\n').trimEnd(), size: plural(slides.length, 'slide'), ...(read < slides.length ? { missing: `Only the first ${read} slides are here: the presentation is too long.` } : {}) };
 }
 
 const placeholder = (shape: El): string | undefined => {

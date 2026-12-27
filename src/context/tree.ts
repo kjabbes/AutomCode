@@ -1,5 +1,5 @@
 import ignore, { Ignore } from 'ignore';
-import { readdir, readFile } from 'node:fs/promises';
+import { open, readdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { isInside } from './paths';
 
@@ -219,6 +219,17 @@ export function renderTree(result: WalkResult, rootLabel?: string): string {
   if (result.more > 0) lines.push(`${'  '.repeat(indent0)}… ${moreLabel(result)} more entries`);
   if (result.entries.length === 0) lines.push(`${'  '.repeat(indent0)}(empty)`);
   return lines.join('\n');
+}
+
+/** The first bytes of a file, so that a large one isn't read whole. */
+export async function startOfFile(file: string, bytes: number): Promise<Buffer> {
+  const handle = await open(file);
+  try {
+    const { buffer, bytesRead } = await handle.read(Buffer.alloc(bytes), 0, bytes, 0);
+    return buffer.subarray(0, bytesRead);
+  } finally {
+    await handle.close();
+  }
 }
 
 /** A file is binary when its first 8 KB contain a NUL byte. */

@@ -1,5 +1,6 @@
 import { withoutHome } from '../context/paths';
 import { readOnce, within } from '../context/share';
+import { plural } from '../shared/text';
 import { noSkillsReason, plain, scanSkills, SkillMeta, SkillScan, skippedText } from './skills';
 
 /**
@@ -73,10 +74,9 @@ const NOT_READ = {
  * in it, because the model must not pick one by itself.
  */
 export function skillPlaces(library: SkillLibrary): string {
-  const count = (n: number): string => `${n} usable ${n === 1 ? 'skill' : 'skills'}`;
   const places = library.scans.map(({ source, scan }) => {
     if (scan.folder === 'unset') return '- no second folder: the VS Code setting automcode.skills.folder is empty or not an absolute path';
-    const found = scan.folder === 'read' ? count(scan.skills.length) + (scan.problems.length > 0 ? `, ${scan.problems.length} skipped` : '') : NOT_READ[scan.folder];
+    const found = scan.folder === 'read' ? plural(scan.skills.length, 'usable skill') + (scan.problems.length > 0 ? `, ${scan.problems.length} skipped` : '') : NOT_READ[scan.folder];
     return `- ${withoutHome(source.folder)} (${source.id === 'home' ? "AutomCode's own folder, also with the modes" : 'from the VS Code setting automcode.skills.folder'}): ${found}`;
   });
   return [

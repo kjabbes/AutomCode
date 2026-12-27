@@ -4,6 +4,7 @@ import * as vscode from 'vscode';
 import { Brain, BrainHead, brainNameFrom, BrainReader, HEAD_FILE, isBrainName, readHead } from '../brains/brain';
 import { createBrain } from '../brains/connect';
 import { expandFolder, samePath } from '../context/paths';
+import { plural } from '../shared/text';
 import { canReach, showFile } from './share';
 
 /** A brain by its key in the setting; the last row, which adds one, has none. `blocked`: VS Code blocks its server. */
@@ -22,12 +23,10 @@ const write = async (brains: Record<string, unknown>): Promise<void> => void (aw
 const folderOf = (key: string): string => expandFolder(key) ?? key;
 const openHead = (dir: string): Promise<void> => showFile(path.join(dir, HEAD_FILE), `There is no ${HEAD_FILE} in ${dir}.`);
 
-const pages = (n: number): string => `${n} ${n === 1 ? 'page' : 'pages'}`;
-
 function about(brain: Brain): string {
   const unlisted = brain.pages.filter((p) => !p.listed).length;
   const local = brain.pages.filter((p) => p.local).length;
-  return [pages(brain.pages.length), unlisted > 0 && `${unlisted} not in the index`, local > 0 && `${local} ${local === 1 ? 'stays' : 'stay'} in your network`].filter(Boolean).join(' · ');
+  return [plural(brain.pages.length, 'page'), unlisted > 0 && `${unlisted} not in the index`, local > 0 && `${local} ${local === 1 ? 'stays' : 'stay'} in your network`].filter(Boolean).join(' · ');
 }
 
 /** The brains that are on come first when they are read: of two with the same name, the other one has the problem. */
@@ -113,7 +112,7 @@ async function addBrain(failed: Failed): Promise<void> {
   const [brain] = (await new BrainReader().read([dir])).brains;
   const count = brain?.pages.length ?? 0;
   const say = [
-    `Connected the brain ${head.name}${count > 0 ? ` with ${pages(count)}` : ''}.`,
+    `Connected the brain ${head.name}${count > 0 ? ` with ${plural(count, 'page')}` : ''}.`,
     made.length > 0 && `New in the folder: ${made.join(', ')}.`,
     count === 0 && 'It has no pages yet: chats read the Markdown files in its wiki folder.',
   ];

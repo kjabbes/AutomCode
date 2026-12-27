@@ -53,9 +53,6 @@ export class Room {
   }
 }
 
-/** "3 sheets" */
-export const count = (n: number, word: string): string => `${n} ${word}${n === 1 ? '' : 's'}`;
-
 /** "Page 3", or "Pages 2, 5 to 9 and 12" */
 export function pagesNamed(numbers: readonly number[]): string {
   if (numbers.length === 1) return `Page ${numbers[0]}`;

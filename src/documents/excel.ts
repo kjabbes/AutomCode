@@ -1,5 +1,6 @@
 import type { OfficeFile } from './office';
-import { again, count, type DocumentText, type Room, Unreadable } from './text';
+import { plural } from '../shared/text';
+import { again, type DocumentText, type Room, Unreadable } from './text';
 import { attr, child, childrenOf, type El, inside, isEl, walkXml } from './xml';
 
 // The cells of an Excel workbook, as the sheets show them, with the letter of each column and the number of each row.
@@ -37,7 +38,7 @@ export function readExcel(file: OfficeFile, room: Room): DocumentText {
     }
     if (!whole || shown < rows.length) cut.push(name);
   }
-  return { text: lines.join('\n'), size: count(sheets.length, 'sheet'), ...(cut.length > 0 ? { missing: `Not all rows are here, because there are too many: ${cut.join(', ')}.` } : {}) };
+  return { text: lines.join('\n'), size: plural(sheets.length, 'sheet'), ...(cut.length > 0 ? { missing: `Not all rows are here, because there are too many: ${cut.join(', ')}.` } : {}) };
 }
 
 // ---------- the cells of a sheet ----------

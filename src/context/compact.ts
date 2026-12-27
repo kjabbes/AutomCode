@@ -1,5 +1,6 @@
 import type { ConvMessage } from '../agent/loop';
 import { maskSecrets } from '../secrets/filter';
+import { plural } from '../shared/text';
 
 /** The summary request. Short and plain, like every prompt for small local models. */
 export const SUMMARY_SYSTEM = [
@@ -53,7 +54,7 @@ export function summaryInput(older: readonly ConvMessage[], maxChars: number): s
   const keepFirst = older[0]?.compacted ? 1 : 0;
   // a long earlier summary gets half the room at most, so the newer turns always have some
   if (keepFirst) parts[0] = clip(parts[0], Math.floor(maxChars / 2));
-  const marker = (n: number): string => `[${n} older message${n === 1 ? '' : 's'} left out]`;
+  const marker = (n: number): string => `[${plural(n, 'older message')} left out]`;
   let total = parts.reduce((n, p) => n + p.length + 2, 0);
   let dropped = 0;
   // the marker counts too, so the earlier summary at the start is never cut

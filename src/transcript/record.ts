@@ -1,5 +1,6 @@
 import path from 'node:path';
 import { maskSecrets } from '../secrets/filter';
+import { plural } from '../shared/text';
 import { visibleText } from '../shared/think';
 import { plain } from '../skills/skills';
 import { type AssistantItem, type CardItem, type Mode, MODE_LABEL, type RowTool, type ThreadItem, type ToolItem } from '../ui/protocol';
@@ -164,7 +165,7 @@ export class SessionRecord {
       else if (t.state === 'stopped' && t.meta !== 'stopped') parts.push('stopped');
       if (this.auto.has(t.id)) parts.push('ran in Auto');
     }
-    if (t.masked) parts.push(`${t.masked} secret${t.masked === 1 ? '' : 's'} masked`);
+    if (t.masked) parts.push(`${plural(t.masked, 'secret')} masked`);
     if (t.purpose) parts.push(plain(t.purpose));
     return parts.join(' · ');
   }

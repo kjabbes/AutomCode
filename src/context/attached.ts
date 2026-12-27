@@ -5,6 +5,7 @@ import type { DocumentText } from '../documents/text';
 import { makeFolder, projectFolder } from '../home';
 import type { Picture } from '../providers/types';
 import { maskSecrets } from '../secrets/filter';
+import { plural } from '../shared/text';
 import { writeAtomic } from '../transcript/writer';
 import type { PictureLimits } from '../ui/protocol';
 import { type Kind, kindOf, pictureSize } from './kinds';
@@ -42,8 +43,7 @@ export function sizeLabel(bytes: number): string {
 export function describeFile(buf: Buffer, kind: Kind, read?: DocumentText): string {
   if (read?.size) return `${kind.label}, ${read.size}`;
   if (kind.sort === 'text') {
-    const lines = countLines(toLf(kind.text));
-    return `${kind.label}, ${lines} line${lines === 1 ? '' : 's'}`;
+    return `${kind.label}, ${plural(countLines(toLf(kind.text)), 'line')}`;
   }
   const size = kind.sort === 'picture' ? pictureSize(buf) : undefined;
   return `${kind.label}, ${size ? `${size.width}×${size.height}` : sizeLabel(buf.length)}`;

@@ -1,4 +1,5 @@
 import { type Approval, type AssistantItem, type CardItem, type DiffLine, FLAG_LABEL, type NoteFlag, type NoticeItem, type RowTool, type ThreadItem, type ToolItem } from '../../src/ui/protocol';
+import { plural } from '../../src/shared/text';
 import { hideNext, visibleText } from '../../src/shared/think';
 import { h, setHidden } from '../dom';
 import { icon, IconName } from '../icons';
@@ -74,10 +75,6 @@ interface Node {
   /** what the user attached */
   files?: HTMLElement;
   tool?: ToolParts;
-}
-
-function plural(n: number, word: string): string {
-  return `${n} ${word}${n === 1 ? '' : 's'}`;
 }
 
 /** The thread: messages, tool rows with their cards, plan and pause cards, notices. */

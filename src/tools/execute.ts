@@ -1,6 +1,6 @@
 import { realpathSync } from 'node:fs';
 import type { Stats } from 'node:fs';
-import { mkdir, open, readFile, stat, unlink, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, stat, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { purposeOf, type ToolArgs, type ValidCall } from '../agent/validate';
 import type { ChatFolder, SavedScript } from '../diag/folder';
@@ -22,7 +22,7 @@ import { kindOf } from '../context/kinds';
 import { isAllAttached, isAllBrains, isEverything, listed, Place } from '../context/place';
 import { unreadIn } from '../context/scans';
 import { charsThatFit, weight } from '../context/tokens';
-import { isBinaryBuffer, renderTree, walk, WalkResult } from '../context/tree';
+import { isBinaryBuffer, renderTree, startOfFile, walk, WalkResult } from '../context/tree';
 import type { DocumentReader } from '../documents/reader';
 import { partOf, type DocumentText } from '../documents/text';
 import { CheckpointStore, readIfExists } from '../edits/checkpoints';
@@ -34,6 +34,7 @@ import { computerIn, connectionProblem, runThere, There, Via } from '../exec/rem
 import { runCommand, RunResult, systemVariables } from '../exec/run';
 import { classifyHost, createGuardedFetch, isAllowlisted } from '../net/guard';
 import { isSensitiveFile, MASK, maskKeyBlocks, maskSecrets, maskSecretsKeepingLines } from '../secrets/filter';
+import { escapeRegExp, plural } from '../shared/text';
 import { bodyForModel, escapeTags, loadSkill, MAX_FILE, parseSkill, SkillMeta } from '../skills/skills';
 import { type Approval, MAX_FILE_BYTES, type ToolItem } from '../ui/protocol';
 import { matchLines, SlowPatternError, WorkerMatcher } from './lineMatch';
@@ -171,10 +172,6 @@ const MAX_COMMAND_OUTPUT = 512 * 1024;
 
 export const fail = (content: string, meta = 'error'): ToolOutcome => ({ content: `Error: ${content}`, state: 'error', meta, details: content, failed: true });
 export const stopped = (): ToolOutcome => ({ content: 'Stopped: the user pressed Stop.', state: 'stopped', meta: 'stopped' });
-
-export function plural(n: number, word: string): string {
-  return `${n} ${word}${n === 1 ? '' : 's'}`;
-}
 
 /** One line of what the model or the user typed, for a row's title. The row is on screen, so a secret in it is masked too. */
 export function titleText(text: string): string {
@@ -497,21 +494,6 @@ async function listFilesTool(args: ToolArgs['list_files'], env: ToolEnv): Promis
   return { content: trees.join('\n'), state: 'done', meta: capped ? `over ${count - 1} entries` : `${count} ${count === 1 ? 'entry' : 'entries'}` };
 }
 
-function escapeRegExp(s: string): string {
-  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-}
-
-/** Binary by its start, without reading a large file whole. */
-async function startsBinary(abs: string): Promise<boolean> {
-  const file = await open(abs, 'r');
-  try {
-    const { buffer, bytesRead } = await file.read(Buffer.alloc(8192), 0, 8192, 0);
-    return isBinaryBuffer(buffer.subarray(0, bytesRead));
-  } finally {
-    await file.close();
-  }
-}
-
 async function searchCodeTool(args: ToolArgs['search_code'], env: ToolEnv): Promise<ToolOutcome> {
   let re: RegExp;
   try {
@@ -556,7 +538,7 @@ async function searchCodeTool(args: ToolArgs['search_code'], env: ToolEnv): Prom
     if (!st || !st.isFile()) return;
     const meant = named || env.place.attached.some((dir) => isInside(abs, dir));
     if (st.size > (meant ? MAX_FILE_BYTES : MAX_SEARCH_FILE_BYTES)) {
-      if (!(await startsBinary(abs).catch(() => true))) skippedLarge++;
+      if (!(await startOfFile(abs, 8192).then(isBinaryBuffer, () => true))) skippedLarge++;
       return;
     }
     const buf = await readFile(abs).catch(() => undefined);

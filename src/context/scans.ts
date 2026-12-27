@@ -3,6 +3,7 @@ import path from 'node:path';
 import type { Shot } from '../documents/scan';
 import { type DocumentText, pagesNamed, partOf, UNREAD } from '../documents/text';
 import { makeFolder, projectFolder } from '../home';
+import { escapeRegExp } from '../shared/text';
 import { writeAtomic } from '../transcript/writer';
 import { cleanName } from './attached';
 
@@ -160,9 +161,8 @@ export async function writePage(dirs: readonly string[], document: { name: strin
 const UNREADABLE = "(This page is a picture that couldn't be read.)";
 const SEVERAL_UNREAD = "(These pages are pictures that aren't read yet.)";
 
-const escaped = (text: string): string => text.replace(/[()[\].]/g, '\\$&');
 /** Several unread pages in a row, with nothing else on them. */
-const RUN = new RegExp(`^\\[Page (\\d+) of (\\d+)\\]\\n${escaped(UNREAD)}(?:\\n+\\[Page (\\d+) of \\2\\]\\n${escaped(UNREAD)})+$`, 'gm');
+const RUN = new RegExp(`^\\[Page (\\d+) of (\\d+)\\]\\n${escapeRegExp(UNREAD)}(?:\\n+\\[Page (\\d+) of \\2\\]\\n${escapeRegExp(UNREAD)})+$`, 'gm');
 
 /** The text of a document with the pages that are written down. `scans` then has the ones that aren't yet; `failed` ones couldn't be read. */
 export function withPages(read: DocumentText, written: ReadonlyMap<number, string>, failed: ReadonlySet<number> = new Set()): DocumentText {

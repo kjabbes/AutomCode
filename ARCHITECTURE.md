@@ -116,7 +116,7 @@ AutomCode/
 │  ├─ host/profile.ts         the OS, the shell and the common tools on PATH, for the system prompt
 │  ├─ shared/                 used by both sides: think.ts (<think> handling, the next step at the end of a reply),
 │  │                          dropData.ts (reading a drop), slash.ts (what a "/" means: modes, commands, skill calls,
-│  │                          the rows of the slash menu)
+│  │                          the rows of the slash menu), text.ts ("1 file", "3 files", and other small things)
 │  ├─ transcript/             record.ts (what a chat keeps, the transcript), handoff.ts, writer.ts (atomic,
 │  │                          debounced), location.ts (where), slug.ts (names)
 │  └─ ui/                     view.ts (WebviewViewProvider for both chat views), protocol.ts, diffDocs.ts, html.ts,

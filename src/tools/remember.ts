@@ -2,8 +2,9 @@ import { FlaggedNote, Note, notesIn, sameNote, wholeNote, withNote } from '../co
 import { readIfExists } from '../edits/checkpoints';
 import { decodeText } from '../edits/text';
 import { maskSecretsKeepingLines } from '../secrets/filter';
+import { plural } from '../shared/text';
 import { FLAG_LABEL, ticked } from '../ui/protocol';
-import { alwaysAsks, Change, fail, plural, proposeChange, settleUnsaved, stopped, ToolEnv, ToolOutcome, writeChange } from './execute';
+import { alwaysAsks, Change, fail, proposeChange, settleUnsaved, stopped, ToolEnv, ToolOutcome, writeChange } from './execute';
 
 /** In Auto, one older note is replaced without a card. Several at once can be a mistake of the model. */
 const MAX_IN_AUTO = 1;

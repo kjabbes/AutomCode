@@ -1,7 +1,8 @@
 import { getDocument } from 'unpdf/pdfjs';
 import { picturesOf } from './images';
 import { linesOf, type Piece, sameLine, wholeWords } from './layout';
-import { count, pagesNamed, type Reading, type Room, tidy, UNREAD } from './text';
+import { plural } from '../shared/text';
+import { pagesNamed, type Reading, type Room, tidy, UNREAD } from './text';
 
 // The text of a PDF, page by page. PDF.js reads the file, layout.ts puts its pieces into lines.
 
@@ -66,12 +67,12 @@ export async function readPdf(data: Buffer, room: Room): Promise<Reading> {
     const shown = text ? [...text, ...(scan ? [UNREAD] : [])] : ["(this page can't be read)"];
     room.add(lines, `[Page ${read} of ${total}]`, ...(shown.length > 0 ? shown : ['(no text on this page)']), '');
   } while (read < total && !room.full);
-  if (found === 0 && scans.length === 0) return { why: `No text can be read in it (${count(total, 'page')}).` };
+  if (found === 0 && scans.length === 0) return { why: `No text can be read in it (${plural(total, 'page')}).` };
   const missing = [
     empty.length > 0 && `${pagesNamed(empty)} ${empty.length === 1 ? 'has' : 'have'} no text.`,
-    read < total && `Only the first ${read} of ${count(total, 'page')} are here: the document is too long.`,
+    read < total && `Only the first ${read} of ${plural(total, 'page')} are here: the document is too long.`,
   ].filter(Boolean);
-  return { text: tidy(wholeWords(lines)).join('\n'), size: count(total, 'page'), ...(missing.length > 0 ? { missing: missing.join(' ') } : {}), ...(scans.length > 0 ? { scans } : {}) };
+  return { text: tidy(wholeWords(lines)).join('\n'), size: plural(total, 'page'), ...(missing.length > 0 ? { missing: missing.join(' ') } : {}), ...(scans.length > 0 ? { scans } : {}) };
 }
 
 function linesOfPage(items: readonly Item[], notes: readonly Annotation[], view: Matrix): string[] {

@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto';
-import { open, readdir, readFile, rename } from 'node:fs/promises';
+import { readdir, readFile, rename } from 'node:fs/promises';
 import path from 'node:path';
 import type { ConvMessage } from '../agent/loop';
+import { startOfFile } from '../context/tree';
 import { CHAT_ID } from '../diag/folder';
 import type { ToolCall } from '../providers/types';
 import { maskSecrets } from '../secrets/filter';
@@ -88,16 +89,6 @@ function headIn(line: string): ChatHead | undefined {
   }
 }
 
-async function readHead(file: string): Promise<ChatHead | undefined> {
-  const handle = await open(file);
-  try {
-    const { buffer, bytesRead } = await handle.read(Buffer.alloc(HEAD_BYTES), 0, HEAD_BYTES, 0);
-    return headIn(buffer.toString('utf8', 0, bytesRead).split('\n', 1)[0]);
-  } finally {
-    await handle.close();
-  }
-}
-
 /** The chats in these folders, the latest first. A file that is no chat, or one of another version, is left out. */
 export async function listChats(dirs: readonly string[]): Promise<ChatEntry[]> {
   const inDir = async (dir: string): Promise<(ChatEntry | undefined)[]> => {
@@ -107,7 +98,8 @@ export async function listChats(dirs: readonly string[]): Promise<ChatEntry[]> {
         .filter((n) => n.endsWith('.json'))
         .map(async (n) => {
           const file = path.join(dir, n);
-          const head = await readHead(file).catch(() => undefined);
+          const start = await startOfFile(file, HEAD_BYTES).catch(() => undefined);
+          const head = start && headIn(start.toString('utf8').split('\n', 1)[0]);
           return head && { file, ...head };
         }),
     );

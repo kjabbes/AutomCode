@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { mkdir, open, readdir, readFile, stat } from 'node:fs/promises';
+import { mkdir, readdir, readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { ConvMessage, ModelReply, parsedArgs, runTurn, ToolRun, TurnHost } from '../agent/loop';
 import { defaultModeText, ModeText, OPENED, PromptContext, systemPrompt, ToolFormat, withCommands } from '../agent/prompts';
@@ -20,12 +20,12 @@ import { expandFolder, Focus, folderLabel, isInside, pinLabel, samePath, without
 import { listed, Place } from '../context/place';
 import { isStuck, readPage, scansFolder, unreadNote, withPages, WRITE_DOWN, writePage, writtenOf } from '../context/scans';
 import { CHARS_PER_TOKEN, charsThatFit, promptChars, TokenMeter, weight } from '../context/tokens';
-import { renderTree, walk } from '../context/tree';
+import { renderTree, startOfFile, walk } from '../context/tree';
 import { rateScript } from '../diag/rate';
 import { commandsLike, commandsOf, knownComputer } from '../diag/system';
 import { computerIn } from '../exec/remote';
 import { DocumentReader, idOf } from '../documents/reader';
-import { count, type DocumentFormat, pagesNamed, type Reading } from '../documents/text';
+import { type DocumentFormat, pagesNamed, type Reading } from '../documents/text';
 import { toLf } from '../edits/text';
 import { classifyHost, NetFetch } from '../net/guard';
 import { isOwnProblem, type Where } from '../problems';
@@ -40,6 +40,7 @@ import { callIn, commandIn, MODE_HINT, modeIn } from '../shared/slash';
 import { defaultFiles, installDefaults } from '../skills/defaults';
 import { folderNotes, problemWith, readLibrary, Skill, SkillLibrary, skillPlaces, skillSources } from '../skills/library';
 import { activeBlock, catalogText, hasBlock, parseSkill, plain, readMode } from '../skills/skills';
+import { plural } from '../shared/text';
 import { splitNext, stripThinking, visibleText } from '../shared/think';
 import { Decision, executeTool, HostHooks, titleText, ToolEnv, ToolOutcome, toolTitle } from '../tools/execute';
 import { rememberNote } from '../tools/remember';
@@ -1293,7 +1294,8 @@ export class ChatSession {
    * every message. A picture or a document goes with the next message.
    */
   async pinOrAttach(paths: readonly string[]): Promise<void> {
-    const isPin = await Promise.all(paths.map(async (p) => kindOf(await startOfFile(p), p).sort === 'text'));
+    // a folder has no start, and neither has a file that can't be read
+    const isPin = await Promise.all(paths.map(async (p) => kindOf(await startOfFile(p, 65_536).catch(() => Buffer.alloc(0)), p).sort === 'text'));
     await this.addPins(paths.filter((_, i) => isPin[i]));
     const files = paths.filter((_, i) => !isPin[i]);
     if (files.length > 0) await this.attachFiles(files);
@@ -1484,7 +1486,7 @@ export class ChatSession {
 
     const item: ToolItem = { kind: 'tool', id: randomUUID(), tool: 'read_scan', title: `Read scanned pages of ${path.basename(file)}`, state: 'running' };
     await this.runRow(chat, item, mode, signal, async (env) => {
-      const all = count(pages.length, 'page');
+      const all = plural(pages.length, 'page');
       const started = Date.now();
       for (const [done, page] of pages.entries()) {
         env.update({ meta: `${done} of ${all}${done > 0 ? ` · ${timeLeft(((Date.now() - started) / done) * (pages.length - done))}` : ''}` });
@@ -3138,19 +3140,6 @@ async function pinnedFile(file: string, rel: string, brains?: BrainGate): Promis
   return `${rel}:\n\`\`\`\n${shown}\n\`\`\`${lines.length > 400 ? `\n[First 400 of ${lines.length} lines; read_file shows the rest.]` : ''}`;
 }
 
-/** Enough of a file to say what it is; empty for a folder, and when it can't be read. */
-async function startOfFile(file: string): Promise<Buffer> {
-  const handle = await open(file).catch(() => undefined);
-  try {
-    const { buffer, bytesRead } = (await handle?.read(Buffer.alloc(65_536), 0, 65_536, 0)) ?? {};
-    return buffer?.subarray(0, bytesRead) ?? Buffer.alloc(0);
-  } catch {
-    return Buffer.alloc(0);
-  } finally {
-    await handle?.close();
-  }
-}
-
 /** A file that AutomCode can read whole. */
 async function dataOf(file: string): Promise<Buffer | undefined> {
   const st = await stat(file).catch(() => undefined);
@@ -3264,7 +3253,7 @@ function describeDecision(a: Approval, d: Decision): string {
   const word = CHOICE_WORDS[d.choice] ?? d.choice;
   switch (a.type) {
     case 'edit':
-      return `${a.isNew ? 'Create' : 'Change'} ${a.path} (${a.isNew ? `${a.added} line${a.added === 1 ? '' : 's'}` : `+${a.added} −${a.removed}`}) → ${a.isNew && d.choice === 'apply' ? 'Create' : word}`;
+      return `${a.isNew ? 'Create' : 'Change'} ${a.path} (${a.isNew ? plural(a.added, 'line') : `+${a.added} −${a.removed}`}) → ${a.isNew && d.choice === 'apply' ? 'Create' : word}`;
     case 'delete':
       return `Delete ${a.path} → ${word}`;
     case 'command':
