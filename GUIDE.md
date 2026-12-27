@@ -143,6 +143,7 @@ What a file holds counts, not its name. When the model won't get what is in a fi
 **The model can look at a file again.** Just ask about it, also days later: the model knows the files by name and opens the one it needs, without a card.
 - **A file that you attach belongs to the project,** so every chat there can use it. AutomCode keeps a copy in [its own folder](#where-automcode-keeps-its-files). A file that is already in the project or in a second brain stays where it is, without a copy.
 - **A picture that you paste belongs to its chat.** When you delete the chat, it goes too.
+- **What you wrote with a file** helps the model to find it, so a later chat gets the start of that message too. A server outside your network doesn't: from other chats it only learns the name, the type and the date of each file.
 - **The [Focus](#focus) view lists them** under **Attached files**. A click opens one. With the buttons next to it you attach it again, or move AutomCode's copy to the recycle bin. Your own file stays.
 - **Pictures in your project** need no attaching: name one, and the model opens it like any other file.
 
@@ -159,7 +160,7 @@ AutomCode turns PDF, Word, Excel and PowerPoint files into text, on your PC and 
 |---|---|
 | PDF | The number of each page, the values in a form, and comments. |
 | Word | Headings, the numbers of clauses and lists, tables, footnotes and comments. Text that was deleted with **Track Changes** is left out. |
-| Excel | The name of each sheet, the letter of each column and the number of each row. Amounts look as in the sheet, and dates always as `2027-02-01`. |
+| Excel | The name of each sheet, the letter of each column and the number of each row. Numbers look as in the sheet: an amount in thousands stays one (`1235 TCHF`), and an article number keeps its zeros (`00123`). Dates always look like `2027-02-01`. |
 | PowerPoint | The number of each slide, its title, and the notes for the speaker. |
 
 - **What can't be read:** a file with a password, the formats of old Office versions (`.doc`, `.xls`, `.ppt`), `.xlsb` and OpenDocument (`.odt`, `.ods`). Save it as `.docx`, `.xlsx`, `.pptx` or PDF, without a password.
@@ -193,7 +194,7 @@ When something clearly follows from a reply, the empty text field shows it in gr
 - **A reply that still runs** is stopped when you start or open another chat. What arrived so far is kept.
 - **Manual again.** An opened chat starts in Manual, like a new one, and asks again before it reads a link.
 - **Earlier changes** can be undone as long as their copies are in the [cache](#where-automcode-keeps-its-files). **Open diff** is only there until the chat is closed.
-- **The trash can** in the list moves a chat to the recycle bin, with the pictures that you pasted into it. Its transcript and the files that you attached stay. AutomCode never deletes a chat by itself.
+- **The trash can** in the list moves a chat to the recycle bin, with the pictures that you pasted into it and its file from the [diagnostic mode](#diagnostic-mode), if it has one. Its transcript and the files that you attached stay. AutomCode never deletes a chat by itself.
 - **Chats from before the history** are only there as transcripts. To go on from one, open it and click **Use as Context** in its title bar.
 
 ### Focus
@@ -280,6 +281,7 @@ A note with this tag, as `tags: [private]` at its top or as `#private` in its te
 - **It counts for every brain in the list,** also for one that is off, and also when its folder is open or pinned.
 - **In `index.md`** the tag works for a single line, for a heading with all that stands below it, and at the top of the file for the whole index.
 - **Commands** in or around such a brain ask, even in Auto, when the model is outside. The card says that they can print such notes.
+- **The file of the [diagnostic mode](#diagnostic-mode)** is there to be handed on. So from a chat with such notes it has only the steps, and none of the texts.
 - **Only the tag counts.** If a page without it tells what a private note says, that goes out. So do the name and the description of the brain.
 
 ## 5. Working with the agent
@@ -300,14 +302,15 @@ Choose **Diag** and name what to look at: a file, a folder, or a fault ("the log
 
 **Scripts in Auto.** A script runs without a card only when the check rates it as reading only:
 - The check takes the script apart with PowerShell's own parser and compares every part with a fixed list of harmless commands, such as `Get-Service`, `Get-WinEvent`, `Get-CimInstance`, `Where-Object` and `Format-List`.
-- Everything else asks: commands that change something, other programs, network commands, other computers, most .NET calls, files that may hold secrets.
+- Some programs that only show something are on it too, such as `ipconfig /all`, `whoami`, `netstat -ano`, `docker ps` and `git log`. Each is listed with what may stand behind its name, so `ipconfig /release` asks.
+- Everything else asks: commands that change something, other programs, network commands, other computers, environment variables, most .NET calls, files that may hold secrets.
 - After you denied access to a folder, every script asks until your next message, because it could read that folder too.
 - Outside Windows every script asks, because there is no such parser for `sh`. With `automcode.auto.scope` set to `edits` every script asks as well.
 - **The check can miss something.** It judges the text of a script and can't know what a command does in every case. Where that matters, stay in Manual and read the script before you run it.
 
 **Names that don't exist.** Models invent commands, such as `Get-WinService`, parameters and properties, or read a variable that nothing set. PowerShell shows such a property or variable as empty, without an error. On Windows, AutomCode looks these names up before you get a card. A script with a wrong one goes back to the model with the names that do exist, and nothing runs.
 
-**Single commands** that only read, such as `git status` or `Get-Process`, need no script. They ask in Manual and run by themselves in Auto, unless they read outside the focus.
+**Single commands** that only read, such as `git status`, `Get-Process` or `ipconfig /all`, need no script. They ask in Manual and run by themselves in Auto, unless they read outside the focus.
 
 **Where the scripts are.** Each chat keeps its scripts and their outputs in a folder of its own, in `cache\scripts` of [AutomCode's folder](#where-automcode-keeps-its-files). They run there, and AutomCode deletes them after two weeks, or [when you say](#where-automcode-keeps-its-files).
 
@@ -513,7 +516,7 @@ The problem log only knows what broke. When nothing broke, but an answer was wro
 
 1. Switch on **Diagnostics** in AutomCode's settings (`automcode.diagnostics`).
 2. Do the same thing again in a new chat.
-3. Run **AutomCode: Report a Problem** and choose **This chat, step by step**. It opens the file. Read it before you hand it on.
+3. Run **AutomCode: Report a Problem** and choose **This chat, step by step**. If you have opened a new chat or restarted VS Code since, pick the chat from the list below it. AutomCode opens the file. Read it before you hand it on.
 4. Click **Copy Path**, and give the path to a chat that works on AutomCode's code. Say what you expected and what happened instead.
 
 Each chat has one file. For every step it has the time and the place in AutomCode's code:
@@ -529,7 +532,8 @@ No. Auto is on, automcode.auto.scope is editsAndSafeCommands. Needs your OK: "gi
 - **What is in it:** your message, the model and why it was chosen, everything that goes to the model, its raw reply with its thinking, how AutomCode understood each tool call, what a tool gave back, each card with your answer, and how long things took. What AutomCode notes in the problem log or the output channel during the chat is in there too, so this one file is enough.
 - **What isn't:** keys and passwords that AutomCode recognises, your user name in paths, pictures, and the address of a server outside this PC. The name of the model is in it.
 - **It holds what is in your chat,** also parts of your files. So AutomCode never offers it for GitHub, and never sends it.
-- **It costs some disk space,** and no further requests. Switch it off when you are done. The files go after two weeks, like everything in [the cache](#where-automcode-keeps-its-files).
+- **With notes that must not leave your network,** the ones with a [`local-only` tag](#second-brains), it is different. As soon as such a note is in the chat, the file keeps only the steps, with their times and places in the code. AutomCode takes out all texts, the earlier ones too, and the top of the file says so.
+- **It costs some disk space,** and no further requests. Switch it off when you are done. A file goes when you delete its chat, or after two weeks, like everything in [the cache](#where-automcode-keeps-its-files).
 
 The **AutomCode** output channel is something else: it helps you with your own setup, and it names your server, your models and your files. Read it before you show it to anyone.
 

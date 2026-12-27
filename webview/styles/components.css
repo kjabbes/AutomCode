@@ -1328,8 +1328,16 @@
   display: flex;
   flex-wrap: wrap;
   gap: var(--space-1);
-  margin: 2px 0 var(--space-1);
   cursor: default;
+}
+
+/* Many pins or files scroll, so that the chat above keeps its room. The fourth file shows a part of itself, and so
+   that there are more. The padding leaves room for the focus ring. */
+.composer :is(.chips, .files) {
+  max-height: min(30vh, 158px);
+  margin: 0 -2px 2px;
+  padding: 2px;
+  overflow-y: auto;
 }
 
 .chip {
@@ -1402,10 +1410,6 @@
 
 .files:empty {
   display: none;
-}
-
-.composer .files {
-  margin: 2px 0 var(--space-1);
 }
 
 .file-card {

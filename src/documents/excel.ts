@@ -144,7 +144,7 @@ function sharedStrings(xml: string | undefined): string[] {
   return texts;
 }
 
-function valueOf({ type, style, value, formula }: Cell, strings: readonly string[], formats: readonly Format[], from1904: boolean): string {
+function valueOf({ type, style, value, formula }: Cell, strings: readonly string[], formats: readonly Format[][], from1904: boolean): string {
   // a program that writes a workbook without Excel leaves the results out
   if (value === '') return formula ? `=${formula}` : '';
   if (type === 's') return oneLine(strings[Number(value)] ?? '');
@@ -152,22 +152,38 @@ function valueOf({ type, style, value, formula }: Cell, strings: readonly string
   if (type === 'd') return value.replace('T', ' ').replace(/ 00:00:00(?:\.0+)?Z?$/, '');
   const n = Number(value);
   if (type === 'str' || type === 'inlineStr' || type === 'e' || !Number.isFinite(n)) return oneLine(value);
-  return shown(n, formats[Number(style ?? 0)] ?? PLAIN, from1904);
+  return shown(n, formats[Number(style ?? 0)] ?? [], from1904);
 }
 
 const oneLine = (text: string): string => text.trim().replace(/\s*\n\s*/g, ' / ');
 
 // ---------- how a number is shown ----------
 
+/** How a cell shows a number, or one of the ways when that depends on the number. */
 export interface Format {
+  /** [>=1000]: the numbers it is for */
+  when?: (n: number) => boolean;
   /** a date, a time of day, both, or how long something takes */
   time?: 'date' | 'time' | 'both' | 'duration';
   seconds?: boolean;
   percent?: boolean;
   /** how many digits there are behind the point; undefined for all of them */
   digits?: number;
+  /** 1 when the sheet shows thousands, 2 for millions */
+  thousands?: number;
   /** CHF, €, kg */
   unit?: string;
+  /** no amount, but a number such as 00123 or 044 123 45 67: the places of its digits up to the point, and the texts around them */
+  places?: { whole: readonly Piece[]; after: string };
+}
+
+/** A piece of a format: a text that stands there, or a sign that says how to show the number, such as 0 for a digit. */
+interface Piece {
+  text: string;
+  sign?: string;
+  /** the text goes behind an amount: CHF, kg */
+  unit?: boolean;
+  when?: Format['when'];
 }
 
 const PLAIN: Format = {};
@@ -178,7 +194,7 @@ const BUILT_IN: Record<number, string> = {
   37: '#,##0', 38: '#,##0', 39: '#,##0.00', 40: '#,##0.00', 41: '#,##0', 42: '#,##0', 43: '#,##0.00', 44: '#,##0.00', 45: 'm:s', 46: '[h]:s', 47: 'm:s',
 };
 
-function cellFormats(styles: El | undefined): Format[] {
+function cellFormats(styles: El | undefined): Format[][] {
   const codes = new Map(childrenOf(child(styles, 'numFmts'), 'numFmt').map((f) => [attr(f, 'numFmtId'), attr(f, 'formatCode') ?? '']));
   return childrenOf(child(styles, 'cellXfs'), 'xf').map((xf) => {
     const id = attr(xf, 'numFmtId');
@@ -186,41 +202,110 @@ function cellFormats(styles: El | undefined): Format[] {
   });
 }
 
-/** What a format such as "#,##0.00 [$CHF-807]" or "dd.mm.yyyy hh:mm" says about a number. */
-export function formatOf(code: string): Format {
-  // positive numbers have the first part, negative ones and zero the others
-  const first = /^(?:"[^"]*"|\\.|\[[^\]]*\]|[^;])*/.exec(code)?.[0] ?? '';
-  const units: string[] = [];
-  const bare = first
-    .replace(/\[\$([^\]-]*)[^\]]*\]/g, (_, unit: string) => (units.push(unit), ''))
-    .replace(/"([^"]*)"/g, (_, text: string) => (units.push(text), ''))
-    .replace(/[_*\\]./g, (two) => (two[0] === '\\' && /\p{L}/u.test(two[1]) ? (units.push(two[1]), '') : ''))
-    .replace(/[€$£¥]/g, (sign) => (units.push(sign), ''));
-  const duration = /\[(?:h+|m+|s+)\]/i.test(bare);
-  const parts = bare.replace(/\[[^\]]*\]/g, '').replace(/AM\/PM|A\/P/gi, 'h').toLowerCase();
-  if (duration || (/[ymdhs]/.test(parts) && !/[0#?]/.test(parts.replace(/s\.0+/g, 's')))) {
-    const [day, hour] = [/[yd]/.test(parts) || (parts.includes('m') && !/[hs]/.test(parts)), /[hs]/.test(parts)];
-    return { time: duration ? 'duration' : day && hour ? 'both' : day ? 'date' : 'time', ...(duration ? /s/i.test(bare) : parts.includes('s')) ? { seconds: true } : {} };
+/** "text", \x for the character x, _x for a space as wide as x, *x to fill the cell with x, [Red], [$CHF-807], [h] or [>=1000], and signs. */
+const PIECE = /"([^"]*)"|\\(.)|([_*]).|\[([^\]]*)\]|general|am\/pm|a\/p|e[+-]|./gisu;
+/** The signs that are longer than one character, as one. */
+const LONG_SIGNS: Record<string, string> = { general: 'g', 'am/pm': 'h', 'a/p': 'h', 'e+': 'e', 'e-': 'e' };
+/** # ##0 or #'##0: an amount like #,##0. Only the separator for thousands is a text there, because it isn't the one of the PC where the file was made. */
+const AMOUNT = /^[^0#?]*[#?]+(?:[,.'’\s][#?]{3})*[,.'’\s][#?]{2}0[^0#?]*$/;
+
+function pieceOf([all, quoted, escaped, wide, inside]: RegExpExecArray): Piece {
+  if (quoted !== undefined) return { text: quoted, unit: !/^[,.'’]$/.test(quoted) };
+  if (wide) return { text: wide === '_' ? ' ' : '' };
+  if (inside !== undefined) {
+    // how long something takes, not a time of day
+    if (/^(?:h+|m+|s+)$/i.test(inside)) return { text: '', sign: inside[0].toUpperCase() };
+    const [, compare, number] = /^([<>=]+)(-?[\d.]+)$/.exec(inside) ?? [];
+    const limit = Number(number);
+    if (compare) return { text: '', when: (n) => (compare.includes('<') && n < limit) || (compare.includes('>') && n > limit) || (compare.includes('=') && n === limit) };
+    return { text: /^\$([^-]*)/.exec(inside)?.[1] ?? '', unit: true };
   }
-  const unit = units.join('').trim();
-  const percent = parts.includes('%');
-  // thousands, fractions and powers of ten are clearer with all their digits
-  const digits = /[0#?]/.test(parts) && !/,(?:[^#0?]*)$|\/|e[+-]/.test(parts) ? (/\.([0#?]*)/.exec(parts)?.[1].length ?? 0) : undefined;
-  return { ...(percent ? { percent } : {}), ...(digits === undefined ? {} : { digits }), ...(unit ? { unit } : {}) };
+  const sign = LONG_SIGNS[all.toLowerCase()] ?? all.toLowerCase();
+  if (!escaped && /[0#?.,%/@egymdhs]/.test(sign)) return { text: sign === '%' ? sign : '', sign };
+  const text = escaped ?? all;
+  return { text, unit: /[\p{L}\p{Sc}\p{So}‰]/u.test(text) };
+}
+
+/** What a format such as "#,##0.00 [$CHF-807]" or "dd.mm.yyyy hh:mm" says, one part for each kind of number. */
+export function formatOf(code: string): Format[] {
+  const parts: Piece[][] = [[]];
+  for (const m of code.matchAll(PIECE)) {
+    if (m[0] === ';') parts.push([]);
+    else parts[parts.length - 1].push(pieceOf(m));
+  }
+  // the fourth part, or the one with @, is for texts
+  return parts.slice(0, 3).filter((p) => !p.some(({ sign }) => sign === '@')).map((p) => (p.length > 0 ? partOf(p) : PLAIN));
+}
+
+function partOf(pieces: readonly Piece[]): Format {
+  /** one character for each piece, " for a text */
+  const signs = pieces.map((p) => p.sign ?? '"').join('');
+  const letters = signs.replaceAll('"', '');
+  const when = pieces.find((p) => p.when)?.when;
+  if (/[HMS]/.test(letters) || (/[ymdhs]/.test(letters) && !/[0#?]/.test(letters.replace(/s\.0+/g, 's')))) {
+    const hour = /[hs]/.test(letters);
+    const day = /[yd]/.test(letters) || (letters.includes('m') && !hour);
+    return { when, time: /[HMS]/.test(letters) ? 'duration' : day && hour ? 'both' : day ? 'date' : 'time', seconds: /s/i.test(letters) };
+  }
+  const about: Format = { when, percent: letters.includes('%'), unit: pieces.map((p) => (p.unit ? p.text : '')).join('').trim() };
+  // fractions and powers of ten are clearer with all their digits
+  if (!/[0#?]/.test(letters) || /[/eg]/.test(letters)) return about;
+  const point = signs.includes('.') ? signs.indexOf('.') : signs.length;
+  const whole = pieces.slice(0, point);
+  return {
+    ...about,
+    digits: signs.slice(point).replace(/[^0#?]/g, '').length,
+    // a comma behind the last digit divides by a thousand
+    thousands: [...signs.matchAll(/(?<=[0#?.]),+(?=[^0#?]*(?:\.|$))/g)].join('').length,
+    // more digits than one that have to be there, or a text between them
+    places:
+      /0.*[0#?]|[0#?].*".*[0#?]/.test(signs.slice(0, point)) && !AMOUNT.test(whole.map((p) => p.sign ?? p.text).join(''))
+        ? { whole, after: pieces.slice(point).map((p) => p.text).join('') }
+        : undefined,
+  };
+}
+
+/** The part for this number: the one with a condition that holds, or the second one for a negative number. */
+function partFor(n: number, parts: readonly Format[]): Format {
+  if (parts.some((p) => p.when)) return parts.find((p, i) => p.when?.(n) ?? (i === parts.length - 1 || (i === 0 ? n > 0 : n < 0))) ?? PLAIN;
+  return (n < 0 && parts[1] !== PLAIN ? parts[1] : undefined) ?? parts[0] ?? PLAIN;
 }
 
 /** A number as its cell shows it, but dates as 2027-02-01, which nobody can take for the 2nd of January. */
-export function shown(n: number, { time, seconds, percent, digits, unit }: Format, from1904 = false): string {
+export function shown(n: number, parts: readonly Format[], from1904 = false): string {
+  const { time, seconds, percent, digits, thousands = 0, unit, places } = partFor(n, parts);
   if (time) return timeOf(n, time, seconds === true, from1904);
-  const value = percent ? n * 100 : n;
-  const text = digits === undefined ? String(Number(value.toPrecision(15))) : rounded(value, Math.min(digits, 15));
-  return `${text}${percent ? '%' : ''}${unit ? ` ${unit}` : ''}`;
+  const value = (percent ? n * 100 : n) / 1000 ** thousands;
+  if (digits === undefined) return withUnit(String(Number(value.toPrecision(15))), percent, unit);
+  const text = rounded(value, Math.min(digits, 15));
+  const [, minus, whole, decimals] = (places && /^(-?)(\d+)((?:\.\d+)?)$/.exec(text)) ?? [];
+  return places && whole ? `${minus}${`${inPlaces(whole, places.whole)}${decimals}${places.after}`.trim()}` : withUnit(text, percent, unit);
+}
+
+const withUnit = (text: string, percent?: boolean, unit?: string): string => `${text}${percent ? '%' : ''}${unit ? ` ${unit}` : ''}`;
+
+/** Puts the digits of a number into the places of its format, from the right. What is left over goes to the first place. */
+function inPlaces(digits: string, pieces: readonly Piece[]): string {
+  let left = digits === '0' ? '' : digits;
+  const first = pieces.findIndex((p) => /[0#?]/.test(p.sign ?? ''));
+  return pieces.reduceRight((done, { sign, text }, i) => {
+    if (!/[0#?]/.test(sign ?? '')) return text + done;
+    const here = i === first ? left : left.slice(-1);
+    left = left.slice(0, -1);
+    return (here || (sign === '0' ? '0' : sign === '?' ? ' ' : '')) + done;
+  }, '');
+}
+
+/** Moves the point of a number, by its digits: multiplied, 1.005 would become 100.49999999999999. */
+function movePoint(n: number, by: number): number {
+  const [digits, power = '0'] = String(n).split('e'); // 1e-7 is written like that already
+  return Number(`${digits}e${Number(power) + by}`);
 }
 
 /** Rounded as Excel does it, by the digits that one sees: 1.005 becomes 1.01. */
 function rounded(n: number, digits: number): string {
   const size = Number(Math.abs(n).toPrecision(15));
-  const text = size < 1e15 ? Number(`${Math.round(Number(`${size}e${digits}`))}e-${digits}`).toFixed(digits) : String(size);
+  const text = size < 1e15 ? movePoint(Math.round(movePoint(size, digits)), -digits).toFixed(digits) : String(size);
   return n < 0 && Number(text) !== 0 ? `-${text}` : text;
 }
 

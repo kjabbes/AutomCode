@@ -45,10 +45,18 @@ export const DIAG_SYSTEM_COMMANDS: readonly string[] = [
   'Get-ComputerInfo',
   'Get-NetTCPConnection',
   'Get-NetIPConfiguration',
+  'Get-NetIPAddress',
+  'Get-NetRoute',
   'Get-NetAdapter',
+  'Get-NetFirewallProfile',
   'Get-DnsClientServerAddress',
   'Get-Volume',
+  'Get-Disk',
+  'Get-PhysicalDisk',
+  'Get-Partition',
   'Get-PSDrive',
+  'Get-PnpDevice',
+  'Get-MpComputerStatus',
   'Get-ScheduledTask',
   'Get-ScheduledTaskInfo',
 ];
@@ -60,7 +68,7 @@ export const DIAG_SYSTEM_COMMANDS: readonly string[] = [
 export const DIAG_COMMANDS: readonly string[] = [...DEFAULT_SAFE_COMMANDS, ...DIAG_SYSTEM_COMMANDS];
 
 /** The parameters, with their aliases, that send a command to another computer or sign in as someone else. */
-const REMOTE_PARAMETERS = ['computername', 'cn', 'cimsession', 'session', 'credential', 'pscomputername', 'servername', '__server', 'ipaddress', 'storagefileserver'];
+const REMOTE_PARAMETERS = ['computername', 'cn', 'cimsession', 'session', 'pssession', 'credential', 'pscomputername', 'servername', '__server', 'ipaddress', 'storagefileserver', 'policystore'];
 
 /** PowerShell takes any beginning of a parameter's name, so -Comp and -C count too. */
 export const isRemoteParameter = (name: string): boolean => name !== '' && REMOTE_PARAMETERS.some((p) => p.startsWith(name.toLowerCase()));

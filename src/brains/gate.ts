@@ -34,6 +34,8 @@ function openText(brain: Brain, rel: string, text: string): string | undefined {
  * local-only in BRAIN.md, when the model's server is outside.
  */
 export class BrainGate {
+  private mainChars = 0;
+
   constructor(
     private readonly set: BrainSet,
     /** the model's server is outside the user's network */
@@ -48,11 +50,22 @@ export class BrainGate {
 
   /** The Main Brain for the system prompt: which brains there are and what they hold, so the model finds what no search by words does. */
   main(maxChars: number): string | undefined {
-    const { brains } = this;
+    this.mainChars = maxChars;
+    return this.mainFor(this.outside);
+  }
+
+  /** A system prompt with the Main Brain in it, as a server outside the user's network would get it. */
+  asOutside(system: string): string {
+    const shown = this.mainFor(this.outside);
+    return shown ? system.replace(shown, () => this.mainFor(true) ?? '') : system;
+  }
+
+  private mainFor(outside: boolean): string | undefined {
+    const { brains, mainChars: maxChars } = this;
     if (brains.length === 0) return undefined;
     const each = Math.min(MAX_LINE, Math.floor(maxChars / brains.length));
     const lines = brains.map((b) => {
-      const topics = b.topics(!this.outside).join(', ');
+      const topics = b.topics(!outside).join(', ');
       const about = [b.description && sentence(b.description), topics && `Topics: ${topics}.`].filter(Boolean).join(' ');
       return cut(`- brains/${b.name}${about && `: ${about}`}`, Math.max(each, b.name.length + 12));
     });
@@ -61,7 +74,7 @@ export class BrainGate {
         "The user's brains: their own notes, one folder per topic. You may read them at any time with read_file, search_code and list_files, without asking. Write each path as it stands here.",
         ...lines,
         'When a question can be about one of these topics, look there before you answer: brains/<name>/wiki/index.md has one line for each page.',
-        ...(this.outside && brains.some((b) => b.localOnly.length > 0) ? ["Some of these notes stay in the user's network, so you don't get them."] : []),
+        ...(outside && brains.some((b) => b.localOnly.length > 0) ? ["Some of these notes stay in the user's network, so you don't get them."] : []),
       ].join('\n'),
     ).text;
   }

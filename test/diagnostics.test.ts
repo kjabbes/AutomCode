@@ -5,10 +5,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import type { ChatSession } from '../src/chat/session';
-import { block, CODE_MAP, Diagnostics, shortened } from '../src/diagnostics';
+import { block, CODE_MAP, Diagnostics, nameTaker, type Noted, shortened } from '../src/diagnostics';
 import { logsFolder, problemsFile } from '../src/home';
 import type { ChatRequest, StreamEvent } from '../src/providers/types';
-import { chat, RUN, script, tempDir, WINDOWS } from './diag-chat';
+import { chat, RUN, script, sent, tempDir, WINDOWS } from './diag-chat';
 
 /** The diagnostic mode: what is in the file, and what isn't. */
 
@@ -82,6 +82,7 @@ test('each chat has its own file, next to the problem log', async () => {
 async function* reply(...events: StreamEvent[]): AsyncGenerator<StreamEvent> {
   yield* events;
 }
+const CHAT: Noted = { id: 'c', localNotes: new Set() };
 const request = (content: string): ChatRequest => ({ model: 'm', system: 'S', messages: [{ role: 'user', content }], temperature: 0, contextWindow: 1, idleMs: 1 });
 
 test('secrets, the name of the user and the address of a server stay out, also in an error of the server', async () => {
@@ -89,21 +90,98 @@ test('secrets, the name of the user and the address of a server stay out, also i
   const d = new Diagnostics(folder, () => true, 'v', () => ['llm.example.org:8000', 'llm.example.org'], assert.fail);
   const secret = ['ghp', 'a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8'].join('_');
   const file = path.join(os.homedir(), 'notes', 'a.md');
-  const events = d.request('c', 'x', request(`${secret} ${file} ${JSON.stringify(file)}`), reply({ type: 'done', reason: 'error', message: 'http://llm.example.org:8000 said no' }));
+  const events = d.request(CHAT, 'x', request(`${secret} ${file} ${JSON.stringify(file)}`), reply({ type: 'done', reason: 'error', message: 'http://LLM.example.org:8000 said no' }));
   const passed: StreamEvent[] = [];
   for await (const ev of events) passed.push(ev);
   assert.equal(passed.length, 1, 'the reply is passed on');
   await d.flush();
   const text = await readFile(d.fileOf('c'), 'utf8');
-  for (const no of [secret, os.homedir(), JSON.stringify(os.homedir()).slice(1, -1), 'llm.example.org']) assert.ok(!text.includes(no), no);
-  assert.match(text, /End: error: http:\/\/\[server\] said no/);
+  for (const no of [secret, os.homedir(), JSON.stringify(os.homedir()).slice(1, -1), 'llm.example.org', 'LLM.example.org']) assert.ok(!text.includes(no), no);
+  assert.match(text, /^## \S+ Reply 1: error after \d+ ms$/m);
+  assert.match(text, /^Message: http:\/\/\[server\] said no$/m);
+});
+
+test('the name of the user goes from every spelling of their folder, and from their account', () => {
+  const clean = nameTaker('C:\\Users\\Kim Example');
+  for (const [text, expected] of [
+    ['c:\\Users\\Kim Example\\web\\a.ts', '~\\web\\a.ts'],
+    ['{"path":"C:\\\\users\\\\kim example\\\\web"}', '{"path":"~\\\\web"}'],
+    ['C:/Users/Kim Example', '~'],
+    ['cd "/c/Users/Kim Example/web"', 'cd "~/web"'],
+    ['file:///c%3A/Users/Kim%20Example/web', 'file://~/web'],
+    ['?folder=c%3A%5CUsers%5CKim%20Example%5Cweb', '?folder=~%5Cweb'],
+    ['C:\\Users\\KIMEXA~1\\AppData', '~\\AppData'],
+    ['\\\\localhost\\C$\\Users\\Kim Example\\web', '\\\\localhost\\~\\web'],
+    ['2026-12-27_0900_open-c-users-kim-example-web.md', '2026-12-27_0900_open-~-web.md'],
+    ['desk\\kim example\nDESK\\\\Kim Example', 'desk\\[user]\nDESK\\\\[user]'],
+    // not theirs
+    ['C:\\Users\\Public\\web, src\\app and C:\\web', 'C:\\Users\\Public\\web, src\\app and C:\\web'],
+  ]) assert.equal(clean(text), expected);
+  assert.equal(nameTaker('/home/kim')('/home/kim/web and /home/other/web'), '~/web and /home/other/web');
+  assert.equal(nameTaker('/root')('/root/web'), '~/web');
+  assert.equal(nameTaker('/')('/etc/hosts'), '/etc/hosts');
+});
+
+test('once a chat has a note that stays in the network, its file says what AutomCode did, and nothing that was written or read', async () => {
+  const brain = path.join(await tempDir('brain'), 'homelab');
+  await mkdir(path.join(brain, 'wiki'), { recursive: true });
+  for (const [name, content] of Object.entries({
+    'BRAIN.md': '---\nname: homelab\ndescription: My servers\nlocal-only: private\n---\n',
+    'wiki/index.md': '# Index\n\n## Copies\n\n- [[Backups]]: when they run\n\n## Safes\n\n- [[Logins]]: where the walrus keeps them\n',
+    'wiki/Backups.md': '# Backups\n\nThe backups run at 2:40 to the disk in the attic.\n',
+    'wiki/Logins.md': '---\ntags: [private]\n---\n\nThey are with the walrus.\n',
+  })) await writeFile(path.join(brain, name), content);
+  const [root, home] = [await tempDir('project'), await tempDir('home')];
+  const settings = { brains: [brain], diagnostics: true };
+  const { session } = await chat({ root, home, settings });
+  await session.send('Good morning', 'ask');
+  const early = await read(session);
+  // the model in the network gets all topics, the file only those that a server outside would get, too
+  assert.match(sent(), /homelab: My servers\. Topics: Copies, Safes\./);
+  assert.match(early, /homelab: My servers\. Topics: Copies\.\n/);
+  assert.match(early, /\*\*It holds the chat:\*\*[\s\S]*The user wrote:\n```text\nGood morning/);
+  assert.doesNotMatch(early, /Safes/);
+
+  await session.send('read brains/homelab/wiki/Logins.md', 'ask');
+  assert.match(sent(), /with the walrus/, 'the model has the note');
+  /** Neither texts nor names of notes. Returns the steps. */
+  const bare = (text: string): string[][] => {
+    assert.match(text, /\*\*The texts are left out,\*\*/);
+    for (const no of ['It holds the chat', 'walrus', 'Logins', 'Good morning', 'You are AutomCode', '```']) assert.ok(!text.includes(no), no);
+    const all = steps(text);
+    for (const [what, code, step] of all) assert.equal(step.trimEnd(), `${step.slice(0, 13)}${what}\n\nCode: ${code}`);
+    return all;
+  };
+  const text = await read(session);
+  const names = bare(text).map(([what]) => what);
+  const before = steps(early).map(([what]) => what);
+  assert.deepEqual(names.slice(0, before.length), before, 'the steps from before are still there');
+  const at = (start: string): number => names.findIndex((n, i) => i >= before.length && n.startsWith(start));
+  const order = ['New turn in Ask', 'Request 2 to ', 'Reply 2: tool_calls after ', 'Tool read_file', 'Tool read_file: done after ', 'Request 3 to ', 'Reply 3: stop after ', 'The turn ended after '].map(at);
+  assert.ok(order.every((n, i) => n >= 0 && (i === 0 || n > order[i - 1])), names.join('\n'));
+
+  // the next day, in a new window
+  const day = /started (\S+)/.exec(text)?.[1] ?? '';
+  await writeFile((await session.diagnosticsFile()) ?? '', text.replace(`started ${day}`, 'started 2026-01-02'));
+  session.newChat();
+  const later = await chat({ root, home, settings });
+  const [saved] = await later.session.savedChats();
+  assert.equal(await later.session.openChat(saved.file), undefined);
+  await later.session.send('Good evening', 'ask');
+  const last = await read(later.session);
+  assert.deepEqual(bare(last).map(([what]) => what).slice(0, names.length), names);
+  assert.ok(!last.includes('Good evening') && last.includes('started 2026-01-02'));
+  // a chat without such a note has its texts
+  later.session.newChat();
+  await later.session.send('Good evening', 'ask');
+  assert.match(await read(later.session), /Good evening/);
 });
 
 test('a picture is only counted, a long text is cut in the middle, and a code block in a text does not end its own', async () => {
   const d = new Diagnostics(await tempDir('logs'), () => true, 'v', () => [], assert.fail);
   const req = request('look');
   req.messages = [{ role: 'user', content: 'look', pictures: [{ mime: 'image/png', data: 'QUJDREVG', tokens: 1 }] }];
-  for await (const ev of d.request('c', 'x', req, reply({ type: 'text', delta: 'hi' }))) void ev;
+  for await (const ev of d.request(CHAT, 'x', req, reply({ type: 'text', delta: 'hi' }))) void ev;
   await d.flush();
   const text = await readFile(d.fileOf('c'), 'utf8');
   assert.match(text, /user with 1 picture\(s\)/);
@@ -116,7 +194,7 @@ test('a step that fails to be written is only logged, and old files go', async (
   const said: string[] = [];
   const folder = path.join(await tempDir('logs'), 'logs');
   const d = new Diagnostics(folder, () => true, 'v', () => [], (m) => said.push(m));
-  d.note('a', 'x', () => {
+  d.note(CHAT, 'x', () => {
     throw new Error('no');
   });
   assert.match(said[0], /^A step is missing in the diagnostics: Error: no/);

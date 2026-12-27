@@ -174,25 +174,29 @@ export class Composer {
   }
 
   setPins(pins: Pin[]): void {
-    this.chips.replaceChildren();
-    for (const p of pins) {
+    const chip = (p: Pin): HTMLElement => {
       const tokens = p.tokens ? h('span', { class: 'chip-tokens' }, `≈${formatTokens(p.tokens)}`) : '';
-      this.chips.append(
-        h(
-          'span',
-          { class: 'chip', role: 'listitem', title: p.path },
-          h('button', { class: 'chip-open', type: 'button', title: `Open ${p.path}`, onclick: () => this.actions.onOpenPin(p.path) }, icon(p.kind === 'folder' ? 'folder' : 'file'), h('span', { class: 'chip-label' }, p.label), tokens),
-          h('button', { class: 'chip-x', type: 'button', title: `Unpin ${p.label}`, 'aria-label': `Unpin ${p.label}`, onclick: () => this.actions.onUnpin(p.path) }, icon('close')),
-        ),
+      return h(
+        'span',
+        { class: 'chip', role: 'listitem', title: p.path },
+        h('button', { class: 'chip-open', type: 'button', title: `Open ${p.path}`, onclick: () => this.actions.onOpenPin(p.path) }, icon(p.kind === 'folder' ? 'folder' : 'file'), h('span', { class: 'chip-label' }, p.label), tokens),
+        h('button', { class: 'chip-x', type: 'button', title: `Unpin ${p.label}`, 'aria-label': `Unpin ${p.label}`, onclick: () => this.actions.onUnpin(p.path) }, icon('close')),
       );
-    }
-    setHidden(this.chips, pins.length === 0);
+    };
+    this.fillList(this.chips, pins.map(chip));
   }
 
   setFiles(files: Attachment[]): void {
-    this.files.replaceChildren(...files.map((f) => fileCard(f, { onRemove: () => this.actions.onDetach(f.id) })));
-    setHidden(this.files, files.length === 0);
+    this.fillList(this.files, files.map((f) => fileCard(f, { onRemove: () => this.actions.onDetach(f.id) })));
     this.refreshSend();
+  }
+
+  /** The pins or the files. A long list scrolls, and a new entry comes last, so then its end comes into view. */
+  private fillList(list: HTMLElement, entries: HTMLElement[]): void {
+    const more = entries.length > list.childElementCount;
+    list.replaceChildren(...entries);
+    setHidden(list, entries.length === 0);
+    if (more) list.scrollTop = list.scrollHeight;
   }
 
   private onInput(): void {

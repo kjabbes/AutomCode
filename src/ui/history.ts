@@ -1,11 +1,12 @@
 import * as vscode from 'vscode';
+import type { ChatEntry } from '../chat/saved';
 import type { ChatSession } from '../chat/session';
 import { clock, day } from '../transcript/slug';
 import { MODE_LABEL } from './protocol';
 
 type ChatRow = vscode.QuickPickItem & { file: string; id?: string };
 
-const DELETE: vscode.QuickInputButton = { iconPath: new vscode.ThemeIcon('trash'), tooltip: 'Delete this chat, and the pictures pasted into it. Its transcript stays.' };
+const DELETE: vscode.QuickInputButton = { iconPath: new vscode.ThemeIcon('trash'), tooltip: 'Delete this chat, with the pictures pasted into it and its diagnostic file. Its transcript stays.' };
 
 /** In a label, $(name) is an icon, but in the title of a chat it is PowerShell. */
 const withoutIcons = (title: string): string => title.replace(/\$\([A-Za-z0-9-]+(?:~[A-Za-z]+)?\)/g, '\\$&');
@@ -19,6 +20,9 @@ function when(ms: number): string {
   return `${date} ${clock(at)}`;
 }
 
+/** How a list shows a chat. */
+export const chatRow = (c: ChatEntry): { label: string; description: string } => ({ label: withoutIcons(c.title), description: `${MODE_LABEL[c.mode]} · ${when(c.updated)}` });
+
 /** Lists this project's earlier chats and opens the picked one. Returns true when one was opened. */
 export async function showHistory(session: ChatSession): Promise<boolean> {
   const chats = await session.savedChats();
@@ -31,7 +35,7 @@ export async function showHistory(session: ChatSession): Promise<boolean> {
   qp.placeholder = 'Pick a chat to go on with it';
   qp.matchOnDescription = true;
   qp.keepScrollPosition = true;
-  qp.items = chats.map((c) => ({ label: withoutIcons(c.title), description: `${MODE_LABEL[c.mode]} · ${when(c.updated)}`, buttons: [DELETE], file: c.file, id: c.id }));
+  qp.items = chats.map((c) => ({ ...chatRow(c), buttons: [DELETE], file: c.file, id: c.id }));
   qp.onDidTriggerItemButton(async ({ item }) => {
     try {
       await session.deleteChat(item);

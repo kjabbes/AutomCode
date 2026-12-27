@@ -1,6 +1,8 @@
 import { stat } from 'node:fs/promises';
 import * as vscode from 'vscode';
+import type { ChatSession } from '../chat/session';
 import type { ProblemLog } from '../problems';
+import { chatRow } from './history';
 
 const ON_GITHUB = 'Report on GitHub';
 const IN_FOLDER = 'Show in Folder';
@@ -23,12 +25,12 @@ function issueText(log: string, about: string): string {
   ].join('\n');
 }
 
-/** The diagnostics of the open chat hold its content, so they go to someone the user chooses, and never into an issue. */
+/** The diagnostics of a chat hold its content, so they go to someone the user chooses, and never into an issue. */
 async function handOnChat(file: string): Promise<void> {
   const uri = vscode.Uri.file(file);
   await vscode.window.showTextDocument(uri, { preview: true });
   const pick = await vscode.window.showInformationMessage(
-    'This file holds your messages, the replies, and parts of files and outputs. Read it before you hand it on. For a chat that works on the code of AutomCode, copy the path and say what went wrong.',
+    'This file can hold your messages, the replies, and parts of files and outputs. Read it before you hand it on. For a chat that works on the code of AutomCode, copy the path and say what went wrong.',
     COPY_PATH,
     IN_FOLDER,
   );
@@ -36,24 +38,31 @@ async function handOnChat(file: string): Promise<void> {
   if (pick === IN_FOLDER) await vscode.commands.executeCommand('revealFileInOS', uri);
 }
 
-/** With the diagnostic mode there are two things to report. Undefined when the user closes the list. */
-async function chooseReport(): Promise<'chat' | 'problems' | undefined> {
-  const items = [
-    { label: 'This chat, step by step', detail: 'What AutomCode did and why, for a chat or a person that improves it. Holds what is in the chat.', what: 'chat' as const },
-    { label: "AutomCode's own problems", detail: 'What broke inside AutomCode, for an issue on GitHub. Holds nothing from your chats.', what: 'problems' as const },
+/**
+ * What to report: a file of the diagnostic mode, or '' for the problem log. Undefined when the user closes the list. The
+ * earlier chats are there too, because a new chat is open after each start of VS Code.
+ */
+async function chooseReport(session: Pick<ChatSession, 'diagnosticsFile' | 'diagnosedChats'>): Promise<string | undefined> {
+  const open = await session.diagnosticsFile();
+  const earlier = await session.diagnosedChats();
+  if (!open && earlier.length === 0) return '';
+  const items: (vscode.QuickPickItem & { file?: string })[] = [
+    ...(open ? [{ label: 'This chat, step by step', detail: 'What AutomCode did and why, for a chat or a person that improves it. Holds what is in the chat.', file: open }] : []),
+    { label: "AutomCode's own problems", detail: 'What broke inside AutomCode, for an issue on GitHub. Holds nothing from your chats.', file: '' },
+    ...(earlier.length > 0 ? [{ label: 'Earlier chats, step by step', kind: vscode.QuickPickItemKind.Separator }] : []),
+    ...earlier.map((c) => ({ ...chatRow(c), file: c.diagnostics })),
   ];
-  return (await vscode.window.showQuickPick(items, { title: 'Report a Problem', placeHolder: 'What do you want to hand on?' }))?.what;
+  return (await vscode.window.showQuickPick(items, { title: 'Report a Problem', placeHolder: 'What do you want to hand on?', matchOnDescription: true }))?.file;
 }
 
 /**
  * "Report a Problem": opens the problem log, so that the user reads all of it before anything leaves this PC. Then it
  * goes into the clipboard, for a new issue in the browser, or the file shows in its folder, to send it another way.
  */
-export async function reportProblem(problems: ProblemLog, issues: string, diagnostics: () => Promise<string | undefined>): Promise<void> {
-  const chat = await diagnostics();
-  const what = chat ? await chooseReport() : 'problems';
-  if (chat && what === 'chat') return handOnChat(chat);
-  if (!what) return;
+export async function reportProblem(problems: ProblemLog, issues: string, session: Pick<ChatSession, 'diagnosticsFile' | 'diagnosedChats'>): Promise<void> {
+  const chat = await chooseReport(session);
+  if (chat) return handOnChat(chat);
+  if (chat === undefined) return;
   await problems.flush();
   const file = vscode.Uri.file(problems.file);
   const there = await stat(problems.file).then(() => true, () => false);

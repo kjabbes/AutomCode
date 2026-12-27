@@ -386,12 +386,12 @@ export class ChatSession {
   private log(message: string): void {
     this.deps.log(message);
     // before the first message there is no chat to write about
-    if (this.chat.items.length > 0) this.diagnostics.note(this.chat.id, message, undefined, 1);
+    if (this.chat.items.length > 0) this.diagnostics.note(this.chat, 'For the output channel', () => message, 1);
   }
 
   private problem(where: Where, e: unknown, skip = 0): void {
     this.deps.problem(where, e);
-    this.diagnostics.note(this.chat.id, `A problem of AutomCode itself: ${where}`, () => block('Error', e instanceof Error ? (e.stack ?? e.message) : String(e)), skip + 1);
+    this.diagnostics.note(this.chat, `A problem of AutomCode itself: ${where}`, () => block('Error', e instanceof Error ? (e.stack ?? e.message) : String(e)), skip + 1);
   }
 
   /** The hosts of the servers that aren't on this PC. */
@@ -1287,10 +1287,13 @@ export class ChatSession {
     for (const listener of this.fileListeners) listener();
   }
 
-  /** The chat's own pictures and the files of its projects. Of the pictures, the chat knows more than their folder does. */
-  private async keptBy(chat: Chat, place: Place): Promise<KeptFile[]> {
+  /**
+   * The chat's own pictures and the files of its projects. Of the pictures, the chat knows more than their folder does.
+   * `outside`: for a server outside the user's network, so without the words of other chats.
+   */
+  private async keptBy(chat: Chat, place: Place, outside = false): Promise<KeptFile[]> {
     const told = new Map(chat.items.flatMap((i) => (i.kind === 'user' ? (i.files ?? []).map((f) => [f.path, { what: f.what, about: aboutOf(i.text) }] as const) : [])));
-    return (await keptFiles(place.attached)).map((f) => ({ ...f, ...told.get(f.path) }));
+    return (await keptFiles(place.attached)).map((f) => ({ ...f, ...(outside ? { about: undefined } : {}), ...told.get(f.path) }));
   }
 
   /** Moves AutomCode's copy of an attached file to the recycle bin, with the text of its scanned pages. */
@@ -1566,12 +1569,13 @@ export class ChatSession {
   }
 
   /** What the model can look up again of the files attached before, for the system prompt. The ones in the conversation are named there. */
-  private async attachedBefore(chat: Chat, place: Place, maxChars: number): Promise<string | undefined> {
-    const folders = place.attached.join('\n');
-    if (chat.attachedIndex?.folders !== folders) {
+  private async attachedBefore(chat: Chat, place: Place, route: Route, maxChars: number): Promise<string | undefined> {
+    const outside = this.where(route.server).kind === 'remote';
+    const key = [outside, ...place.attached].join('\n');
+    if (chat.attachedIndex?.key !== key) {
       const here = new Set(chat.conversation.flatMap((m) => (m.files ?? []).map((f) => f.path)));
-      const files = (await this.keptBy(chat, place)).filter((f) => !here.has(f.path));
-      chat.attachedIndex = { folders, text: attachedIndex(files.map((f) => ({ ...f, name: place.show(f.path) })), maxChars) };
+      const files = (await this.keptBy(chat, place, outside)).filter((f) => !here.has(f.path));
+      chat.attachedIndex = { key, text: attachedIndex(files.map((f) => ({ ...f, name: place.show(f.path) })), maxChars) };
     }
     return chat.attachedIndex.text;
   }
@@ -1930,7 +1934,7 @@ export class ChatSession {
     const tenth = Math.floor(this.contextSizeOf(route) * 0.4);
     ctx.skills = catalogText(this.catalog, tenth, format !== 'none');
     ctx.brains = this.brains?.main(tenth);
-    if (format !== 'none') ctx.attached = await this.attachedBefore(chat, place, tenth);
+    if (format !== 'none') ctx.attached = await this.attachedBefore(chat, place, route, tenth);
     if (format === 'none') {
       ctx.toolsOff = this.noteFor(chat, mode, route);
     } else {
@@ -2058,26 +2062,28 @@ export class ChatSession {
 
   /** What a turn starts with, for the diagnostics. */
   private noteStart(chat: Chat, mode: Mode): void {
-    this.diagnostics.note(chat.id, `New turn in ${MODE_LABEL[mode]}`, () => {
+    this.diagnostics.note(chat, `New turn in ${MODE_LABEL[mode]}`, () => {
       const { contextWindow, temperature, timeoutSec, autoScope, shell, maxIterations, suggestNextStep } = this.deps.settings();
       const { roots, trusted } = this.deps.workspace();
       const message = this.lastMessage(chat);
+      // the name of a note can be one that stays in the user's network
+      const named = (file: string | undefined, name = file): string => (file && this.inBrain(file) ? 'something in a second brain' : (name ?? ''));
       return [
         block('The user wrote', message?.text ?? ''),
-        `Files: ${message?.files?.map((f) => f.label).join(', ') || 'none'}`,
-        `Auto: ${chat.auto ? 'on' : 'off'}. Workspace: ${roots.length} folder(s), ${trusted ? 'trusted' : 'not trusted'}. Focus: ${chat.pins.join(', ') || 'the whole workspace'}`,
+        `Files: ${message?.files?.map((f) => named(f.path, f.label)).join(', ') || 'none'}`,
+        `Auto: ${chat.auto ? 'on' : 'off'}. Workspace: ${roots.length} folder(s), ${trusted ? 'trusted' : 'not trusted'}. Focus: ${chat.pins.map((p) => named(p)).join(', ') || 'the whole workspace'}`,
         `Settings: ${JSON.stringify({ contextWindow, temperature, timeoutSec, autoScope, shell, maxIterations, suggestNextStep })}`,
       ].join('\n\n');
     });
   }
 
   private noteEnd(chat: Chat, began: number, stopped: boolean): void {
-    this.diagnostics.note(chat.id, `The turn ended after ${Date.now() - began} ms${stopped ? ', by Stop' : ''}`);
+    this.diagnostics.note(chat, `The turn ended after ${Date.now() - began} ms${stopped ? ', by Stop' : ''}`);
   }
 
   /** Which model a turn gets, and what it may use, for the diagnostics. */
   private noteRoute(chat: Chat, mode: Mode, route: Route): void {
-    this.diagnostics.note(chat.id, `Model: ${route.model}`, () => {
+    this.diagnostics.note(chat, `Model: ${route.model}`, () => {
       const format = this.toolFormat(chat, mode, route);
       return [
         `Why this one: ${route.routed ? 'the settings name it for this mode' : 'the default model'}${route.note ? `. ${route.note}` : ''}`,
@@ -2127,7 +2133,7 @@ export class ChatSession {
       callModel: () => this.callModel(chat, mode, route, signal),
       runTool: (call, again) => this.runTool(chat, call, mode, signal, again),
       remember: (m) => {
-        if (m.role === 'user') this.diagnostics.note(chat.id, 'AutomCode asks the model again', () => block('It writes in the name of the user', m.content), 1);
+        if (m.role === 'user') this.diagnostics.note(chat, 'AutomCode asks the model again', () => block('It writes in the name of the user', m.content), 1);
         this.remember(chat, m);
       },
       pause: (text) => this.pause(chat, text, signal),
@@ -2241,7 +2247,9 @@ export class ChatSession {
         idleMs: s.timeoutSec * 1000,
         tools,
       };
-      const events = this.diagnostics.request(chat.id, `For the answer in ${MODE_LABEL[mode]}`, request, provider.chat(request, signal));
+      // the diagnostics are there to be handed on, so of the brains they get what a server outside would
+      const forFile = { ...request, ...this.systemFor(key, this.brains?.asOutside(system) ?? system, messages) };
+      const events = this.diagnostics.request(chat, `For the answer in ${MODE_LABEL[mode]}`, forFile, provider.chat(request, signal));
       for await (const ev of events) {
         if (ev.type === 'text') {
           raw += ev.delta;
@@ -2322,7 +2330,7 @@ export class ChatSession {
       if (parsed.calls.length > 0) {
         calls = parsed.calls.map((c) => ({ id: '', name: c.name, args: c.args }));
         clean = parsed.visible;
-        this.diagnostics.note(chat.id, `Found ${calls.length} tool call(s) in the text of the reply`, () => block('Calls', calls.map((c) => ({ name: c.name, args: c.args }))));
+        this.diagnostics.note(chat, `Found ${calls.length} tool call(s) in the text of the reply`, () => block('Calls', calls.map((c) => ({ name: c.name, args: c.args }))));
         item.text = clean; // the call shows as its tool row, not as JSON in the bubble
       }
     }
@@ -2401,14 +2409,14 @@ export class ChatSession {
   private async runTool(chat: Chat, call: ToolCall, mode: Mode, signal: AbortSignal, again = false): Promise<ToolRun> {
     const began = Date.now();
     if (call.cut) {
-      this.diagnostics.note(chat.id, `Tool ${call.name}: not run, the reply was cut off in it`);
+      this.diagnostics.note(chat, 'A tool call: not run, the reply was cut off in it', () => block('Its name', call.name));
       const content = `Not run: ${cutOffAnswer(call, commandsOf(knownComputer(chat.computers, chat.elsewhere), this.commands))}`;
       this.add(chat, { kind: 'tool', id: randomUUID(), tool: 'unknown', title: call.name || 'Tool call', state: 'error', meta: 'cut off', details: content });
       return { content, summary: `${call.name} · cut off`, failed: true, endTurn: false };
     }
     const v = validateCall(call.name, call.args, this.toolsOf(mode));
-    this.diagnostics.note(chat.id, v.ok ? `Tool ${v.call.name}${again ? ': not run, the model has read the same twice already' : ''}` : `Tool ${call.name}: not run, src/agent/validate.ts refused the call`, () =>
-      v.ok ? block('Arguments as AutomCode understood them', v.call.args) : `${block('Arguments', call.args)}\n\nWhy: ${v.error}`,
+    this.diagnostics.note(chat, v.ok ? `Tool ${v.call.name}${again ? ': not run, the model has read the same twice already' : ''}` : 'A tool call: not run, src/agent/validate.ts refused it', () =>
+      v.ok ? block('Arguments as AutomCode understood them', v.call.args) : [block('Its name', call.name), block('Arguments', call.args), `Why: ${v.error}`].join('\n\n'),
     );
     if (!v.ok) {
       const item: ToolItem = { kind: 'tool', id: randomUUID(), tool: 'unknown', title: call.name || 'Tool call', state: 'error', meta: 'invalid call', details: v.error };
@@ -2429,8 +2437,8 @@ export class ChatSession {
     // results are masked already, so cutting one to the budget can't leave half a secret
     const room = charsThatFit(outcome.content, this.resultChars(chat));
     const content = outcome.content.length > room ? `${outcome.content.slice(0, room)}\n[Cut to fit the model's context. Ask for a smaller part.]` : outcome.content;
-    this.diagnostics.note(chat.id, `Tool ${v.call.name}: ${outcome.state}${outcome.meta ? `, ${outcome.meta}` : ''}`, () =>
-      [`${Date.now() - began} ms, with the time a card was open.${outcome.failed ? ' Counts as a failed try.' : ''}${outcome.endTurn ? ' Ends the turn.' : ''}`, block('What the model gets', content)].join('\n\n'),
+    this.diagnostics.note(chat, `Tool ${v.call.name}: ${outcome.state} after ${Date.now() - began} ms`, () =>
+      [`In the row: ${outcome.meta ?? 'nothing'}. The time includes an open card.${outcome.failed ? ' Counts as a failed try.' : ''}${outcome.endTurn ? ' Ends the turn.' : ''}`, block('What the model gets', content)].join('\n\n'),
     );
     return {
       content,
@@ -2485,7 +2493,7 @@ export class ChatSession {
       signal,
       checkpoints: chat.checkpoints,
       hooks: this.deps.hooks ?? {},
-      trace: (what, text) => this.diagnostics.note(chat.id, what, text, 1),
+      trace: (what, text) => this.diagnostics.note(chat, what, text, 1),
       ask: (approval, inAuto) => this.ask(chat, item, approval, signal, inAuto),
       update: (patch) => {
         // the size of a proposed change, before the user decides: the transcript keeps it for rejected changes too
@@ -2508,10 +2516,10 @@ export class ChatSession {
     item.approval = approval;
     this.update(chat, item);
     const shown = Date.now();
-    this.diagnostics.note(chat.id, `Card: ${approval.type}`, () => block('What it says', approval, 4000), 2);
+    this.diagnostics.note(chat, `Card: ${approval.type}`, () => block('What it says', approval, 4000), 2);
     return new Promise((resolve) => {
       const finish = (d: Decision): void => {
-        this.diagnostics.note(chat.id, `Card: ${d.auto ? 'answered by switching Auto on' : 'answered'} with "${d.choice}" after ${Date.now() - shown} ms`, undefined, 1);
+        this.diagnostics.note(chat, `Card: ${d.auto ? 'answered by switching Auto on' : 'answered'} with "${d.choice}" after ${Date.now() - shown} ms`, undefined, 1);
         chat.pending.delete(item.id);
         signal.removeEventListener('abort', onAbort);
         item.approval = undefined;
@@ -2529,7 +2537,7 @@ export class ChatSession {
 
   private pause(chat: Chat, text: string, signal: AbortSignal): Promise<'continue' | 'stop'> {
     if (signal.aborted) return Promise.resolve('stop');
-    this.diagnostics.note(chat.id, `Paused: ${text}`, undefined, 2);
+    this.diagnostics.note(chat, 'Paused', () => text, 2);
     const card: CardItem = { kind: 'card', id: randomUUID(), card: 'pause', text, state: 'open' };
     this.add(chat, card);
     return new Promise((resolve) => {
@@ -2674,7 +2682,7 @@ export class ChatSession {
     const message: ChatMessage = { role: 'user', content: user, ...(more.picture ? { pictures: [more.picture] } : {}) };
     // the same requested context as the chat, so Ollama doesn't load the model again for it
     const request: ChatRequest = { model: route.model, ...this.systemFor(key, system, [message]), temperature: route.server.entry.temperature ?? more.temperature ?? 0.2, contextWindow: this.contextWindowOf(route), idleMs: s.timeoutSec * 1000, think: more.think };
-    const events = this.diagnostics.request(this.chat.id, 'Beside the chat, such as for a summary, a note or a scan', request, route.provider.chat(request, signal));
+    const events = this.diagnostics.request(this.chat, 'Beside the chat, such as for a summary, a note or a scan', request, route.provider.chat(request, signal));
     for await (const ev of events) {
       if (ev.type === 'text') {
         raw += ev.delta;
@@ -2913,14 +2921,22 @@ export class ChatSession {
     return chats.filter((c) => !open || !samePath(c.file, open));
   }
 
-  /** Moves a saved chat to the recycle bin, with the pictures that were pasted into it. Its transcript stays. */
+  /** The earlier chats that the diagnostic mode has written about, each once and with that file, the latest first. */
+  async diagnosedChats(): Promise<(ChatEntry & { diagnostics: string })[]> {
+    const there = new Set(await this.diagnostics.files());
+    return (await this.savedChats()).flatMap((c) => {
+      const file = c.id && c.id !== this.chat.id ? this.diagnostics.fileOf(c.id) : '';
+      return there.delete(file) ? [{ ...c, diagnostics: file }] : [];
+    });
+  }
+
+  /** Moves a saved chat to the recycle bin, with the pictures that were pasted into it and its diagnostic file. Its transcript stays. */
   async deleteChat({ file, id }: Pick<ChatEntry, 'file' | 'id'>): Promise<void> {
     const dir = path.dirname(file);
     await this.deps.hooks?.trash?.(file);
     // open in two windows, one chat has two files
     if (!id || id === this.chat.id || (await listChats([dir])).some((c) => c.id === id)) return;
-    const pictures = path.join(dir, id);
-    if (await stat(pictures).catch(() => undefined)) await this.deps.hooks?.trash?.(pictures);
+    for (const more of [path.join(dir, id), this.diagnostics.fileOf(id)]) if (await stat(more).catch(() => undefined)) await this.deps.hooks?.trash?.(more);
   }
 
   /**

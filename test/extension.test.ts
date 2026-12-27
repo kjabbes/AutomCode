@@ -740,6 +740,50 @@ test('"Report a Problem" switches the diagnostic mode on, and then hands on what
   assert.equal(ui.ran.length, 2, 'nothing opens in the browser');
 });
 
+test('after a restart of VS Code, "Report a Problem" has the earlier chats too, and a deleted chat takes its file along', async () => {
+  const root = await folder({});
+  const first = await start(root, true, async () => void (config.user['automcode.diagnostics'] = true));
+  const home = process.env.LOCALAPPDATA;
+  const done = (): number => first.posted.filter((m) => m.type === 'busy' && !m.busy).length;
+  for (const [text, mode] of [['Why does $(Get-Date) fail?', 'diag'], ['two', 'ask']]) {
+    const before = done();
+    first.page.receive({ type: 'send', text, mode });
+    await until(() => done() > before);
+    first.page.receive({ type: 'newChat' });
+  }
+  await deactivate();
+  for (const s of running.splice(0)) s.dispose();
+
+  // the diagnostic mode is off again, and a new chat is open
+  const { page, run } = await start(root, true, async () => void (process.env.LOCALAPPDATA = home));
+  const files = (): string[] => readdirSync(path.dirname(problemsFile(homeFolder()))).filter((f) => f.startsWith('chat-'));
+  assert.equal(files().length, 2);
+  let offered: string[][] = [];
+  /** The rows of the list, of which the last one is picked, and what the command did then. */
+  const report = async (): Promise<unknown[][]> => {
+    offered = [];
+    ui.ran = [];
+    ui.pick = (items) => ((offered = items.map((i) => [i.label, String(i.description ?? '').replace(/\d\d:\d\d$/, 'HH:MM')])), items.at(-1));
+    ui.button = () => 'Copy Path';
+    await run('automcode.reportProblem');
+    return ui.ran.map((step) => step.map((x) => (x instanceof Uri ? x.fsPath : x)));
+  };
+  const [[open, file], [copy, copied]] = await report();
+  const earliest = ['Why does \\$(Get-Date) fail?', 'Diag · today HH:MM'];
+  assert.deepEqual(offered, [["AutomCode's own problems", ''], ['Earlier chats, step by step', ''], ['two', 'Ask · today HH:MM'], earliest]);
+  assert.deepEqual([open, copy, copied], ['showTextDocument', 'copy', file]);
+  assert.match(await readFile(String(file), 'utf8'), /The user wrote:\n```text\nWhy does \$\(Get-Date\) fail\?/);
+
+  page.receive({ type: 'showHistory' });
+  await until(() => quickPicks.length === 1);
+  quickPicks[0].press('two');
+  await until(() => quickPicks[0].items.length === 1);
+  quickPicks[0].hide();
+  assert.deepEqual(files(), [path.basename(String(file))]);
+  await report();
+  assert.deepEqual(offered.slice(2), [earliest]);
+});
+
 test('the problem log of an older version moves into the folder of the logs', async () => {
   const old = (): string => path.join(cacheFolder(homeFolder()), 'problems.log');
   const entry = `${new Date().toISOString().slice(0, 16).replace('T', ' ')} UTC · undo · old\nError\n`;

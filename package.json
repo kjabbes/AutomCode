@@ -753,7 +753,7 @@
           "type": "boolean",
           "default": false,
           "scope": "machine",
-          "markdownDescription": "Diagnostic mode: write down step by step what AutomCode does in each chat, to find out why something went wrong. That is what it decides and why, what it sends to the model, what comes back, and the place in AutomCode's code. The files hold what is in your chats. They stay on this PC, in `cache/logs` in AutomCode's own folder, until `#automcode.cache.keep#` deletes them. [AutomCode: Report a Problem](command:automcode.reportProblem) opens the one of the open chat, to hand it on. This has nothing to do with the mode **Diag** in the chat."
+          "markdownDescription": "Diagnostic mode: write down step by step what AutomCode does in each chat, to find out why something went wrong. That is what it decides and why, what it sends to the model, what comes back, and the place in AutomCode's code. The files hold what is in your chats. They stay on this PC, in `cache/logs` in AutomCode's own folder, until you delete the chat or `#automcode.cache.keep#` deletes them. [AutomCode: Report a Problem](command:automcode.reportProblem) opens the one of the open chat or of an earlier one, to hand it on. This has nothing to do with the mode **Diag** in the chat."
         },
         "automcode.cache.keep": {
           "type": "string",

@@ -1,7 +1,7 @@
 import os from 'node:os';
 import path from 'node:path';
-import { IS_WINDOWS, pathProblem } from '../context/paths';
-import { DIAG_SYSTEM_COMMANDS, isRemoteParameter } from '../exec/policy';
+import { IS_WINDOWS, isInside, pathProblem } from '../context/paths';
+import { classifyDiagCommand, DIAG_SYSTEM_COMMANDS, isRemoteParameter } from '../exec/policy';
 import type { RunOptions } from '../exec/run';
 import { isSensitiveFile } from '../secrets/filter';
 import { Parsed, parsePowerShell, ScriptNode } from './parse';
@@ -53,12 +53,19 @@ const READERS = lower([
   'Get-ChildItem',
   'Get-Item',
   'Get-ItemProperty',
+  'Get-Acl',
   'Get-CimInstance',
+  'Get-Command',
+  'Get-Module',
+  'Get-Alias',
+  'Get-Help',
+  'Get-History',
+  'Get-Location',
   'Test-Path',
   'Select-String',
 ]);
 
-/** Commands that only shape what they are given, and the three that are harmless in spite of their verb. */
+/** Commands that only shape or show what they are given, and the three that are harmless in spite of their verb. */
 const SHAPERS = lower([
   'Where-Object',
   'ForEach-Object',
@@ -70,14 +77,42 @@ const SHAPERS = lower([
   'Format-Table',
   'Format-List',
   'Out-String',
+  'Out-Null',
   'ConvertTo-Json',
   'ConvertTo-Csv',
+  'ConvertFrom-Json',
+  'ConvertFrom-Csv',
   'Write-Output',
   'Write-Host',
+  'Write-Warning',
+  'Write-Error',
   'Set-StrictMode',
   'New-TimeSpan',
   'Start-Sleep',
 ]);
+
+/**
+ * Programs that only show something, each with all that may stand behind its name, as it is written in the script:
+ * `ipconfig /release` changes something, `netstat -a` asks the network for names, and a variable never fits.
+ */
+const SHOWING_PROGRAMS = new Map([
+  ['docker', /^(?:--version|version|info|(?:ps|images|(?:container|image|network|volume) ls)(?: (?:-a|--all|-q|--no-trunc|--format (?:json|(["'])[^"'`$]*\1)))*)$/],
+  ['git', /^--version$/],
+  ['hostname', /^$/],
+  ['ipconfig', /^(?:\/all)?$/i],
+  ['java', /^--?version$/],
+  ['netstat', /^(?=.*-\w*n)-[abenoqrst]+(?: -[abenoqrst]+)*(?: -p (?:tcp|udp)(?:v6)?)?$/i],
+  ['node', /^(?:--version|-v)$/],
+  ['npm', /^(?:--version|-v)$/],
+  ['nvidia-smi', /^(?:-L|-q|--query-(?:gpu|compute-apps)=[\w.,]+ --format=[\w,]+)?$/],
+  ['python', /^(?:--version|-V)$/],
+  ['systeminfo', /^(?:\/fo (?:csv|list|table)(?: \/nh)?)?$/i],
+  ['tasklist', /^(?:(?:^| )\/(?:svc|v|nh|fo (?:csv|list|table)|fi (["'])[\w .*-]+\1))*$/i],
+  ['where', /^[\w.-]+(?: [\w.-]+)*$/],
+  ['whoami', /^(?:\/(?:all|groups|priv|user)(?: \/fo (?:csv|list|table)(?: \/nh)?)?)?$/i],
+]);
+/** The name of a program without its ending; one with a folder in front isn't on the list. */
+const programOf = (name: string): string => name.toLowerCase().replace(/\.(?:exe|cmd)$/, '');
 
 /** The two aliases of modules that models use. PowerShell loads those modules only when a script runs. */
 const MODULE_ALIASES = new Map([['gcim', 'Get-CimInstance'], ['gip', 'Get-NetIPConfiguration']]);
@@ -156,12 +191,20 @@ const PATH_COMMANDS: Record<string, readonly string[]> = {
   'get-childitem': ['attributes', 'depth', 'exclude', 'filter', 'include'],
   'get-item': ['exclude', 'filter', 'include'],
   'get-itemproperty': ['exclude', 'filter', 'include', 'name'],
+  'get-acl': ['exclude', 'filter', 'include'],
+  'get-command': [],
+  'get-help': [],
+  'get-module': [],
   'test-path': ['exclude', 'filter', 'include', 'newerthan', 'olderthan', 'pathtype'],
   'select-string': ['context', 'culture', 'encoding', 'exclude', 'include', 'pattern'],
   'get-volume': ['driveletter', 'filesystemlabel'],
 };
 /** The two that show what is in a file. */
 const READS_CONTENT = new Set(['get-content', 'select-string']);
+/** These take names of commands and modules too. Only what has a folder or a drive in front is a path. */
+const TAKES_NAMES = new Set(['get-command', 'get-help', 'get-module']);
+/** Parameters that open a window or the browser, or run a part of the command that is asked about. */
+const DOES_MORE: Record<string, RegExp> = { 'get-help': /^(?:on|s)/, 'get-command': /^ar/ };
 
 /**
  * CIM classes that only read. Asking for Win32_Product repairs every installed program on the way, and so do
@@ -431,6 +474,8 @@ class Check {
     const label = `${operator}${name}${real.toLowerCase() === name.toLowerCase() ? '' : ` (${real})`}`;
     if (changesSomething(real)) return void this.changing.add(label);
     const key = real.toLowerCase();
+    const program = SHOWING_PROGRAMS.get(programOf(real));
+    if (program) return !operator && this.onlyShows(n, program, real) ? undefined : this.ask(n, this.text(n));
     if (operator || (!READERS.has(key) && !SHAPERS.has(key))) return this.ask(n, label);
 
     const values: Value[] = [];
@@ -446,6 +491,7 @@ class Check {
       parameters.push(p);
       if (isRemoteParameter(p)) this.ask(n, `${real} -${e.props.ParameterName}`, 'another computer or another user');
       else if (writesVariable(p)) this.ask(n, `${real} -${e.props.ParameterName}`, 'writes a variable');
+      else if (DOES_MORE[key]?.test(p)) this.ask(n, `${real} -${e.props.ParameterName}`);
       const attached = this.one(e, 'Argument');
       if (attached) values.push({ parameter: p, node: attached });
       parameter = attached ? undefined : p;
@@ -462,6 +508,18 @@ class Check {
   }
 
   /**
+   * A program that only shows something: one of the list above, or git, where the rules for a single command count.
+   * Its paths stay in the folder where the script runs, because the notes and the Git settings there were looked at.
+   */
+  private onlyShows(n: ScriptNode, harmless: RegExp, name: string): boolean {
+    const rest = this.all(n, 'CommandElements').slice(1).map((e) => this.script.slice(e.start, e.end)).join(' ');
+    if (harmless.test(rest)) return true;
+    const { base, inside, realPath } = this.place;
+    const here = (p: string): boolean => isInside(p, base) && (inside?.(p) ?? true);
+    return programOf(name) === 'git' && classifyDiagCommand(`git ${rest}`, { base, inside: here, realPath, windows: true }).safe;
+  }
+
+  /**
    * An object from the pipeline can bring parameters along, such as ComputerName or Path. So a command that
    * reads comes first in its pipeline, except where the input can only be text or a scheduled task.
    */
@@ -470,7 +528,8 @@ class Check {
     const elements = pipeline?.type === 'PipelineAst' ? this.all(pipeline, 'PipelineElements') : [n];
     const before = elements.slice(0, elements.indexOf(n)).map((e) => (e.type === 'CommandAst' ? (e.props.Real ?? '').toLowerCase() : ''));
     if (before.length === 0) return true;
-    if (key === 'select-string') return ['get-content', 'out-string'].includes(before[before.length - 1]);
+    const last = before[before.length - 1];
+    if (key === 'select-string') return ['get-content', 'out-string'].includes(last) || SHOWING_PROGRAMS.has(programOf(last));
     return key === 'get-scheduledtaskinfo' && before[0] === 'get-scheduledtask' && before.slice(1).every((c) => c === 'where-object' || c === 'sort-object');
   }
 
@@ -496,6 +555,7 @@ class Check {
     const paths = this.constants(node);
     if (!paths) return this.ask(n, `${command} ${this.text(node)}`, 'the path is only known when it runs');
     for (const p of paths) {
+      if (TAKES_NAMES.has(command.toLowerCase()) && !/[\\/:]/.test(p)) continue;
       const why = this.pathProblem(p, content);
       if (why) this.ask(n, `${command} ${p}`, why);
       else if (this.isOutside(p)) this.outside.add(p);

@@ -300,6 +300,14 @@ test('the composer footer holds the modes on the left, Auto and Send on the righ
   assert.ok(!cssRules(COMPONENTS_CSS).some((r) => /skills-toggle|foot-left \.icon-btn/.test(r.selector)));
 });
 
+test('many pins or attached files scroll in the message field, so that the chat keeps its room, and a new one is in view', () => {
+  const list = cssRules(COMPONENTS_CSS).find((r) => r.selector === '.composer :is(.chips, .files)');
+  assert.match(list?.body ?? '', /max-height: min\(30vh, 158px\);[\s\S]*overflow-y: auto;/);
+  const composer = readFileSync('webview/components/composer.ts', 'utf8');
+  assert.deepEqual(composer.match(/this\.(?:chips|files)\.replaceChildren|this\.fillList\(this\.\w+/g), ['this.fillList(this.chips', 'this.fillList(this.files']);
+  assert.match(composer, /if \(more\) list\.scrollTop = list\.scrollHeight;/);
+});
+
 test('a suggested next step is only put into the field: nothing but Enter and the Send button sends', () => {
   const composer = readFileSync('webview/components/composer.ts', 'utf8');
   assert.equal(composer.match(/actions\.onSend\(/g)?.length, 1, 'in submit()');

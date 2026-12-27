@@ -74,8 +74,8 @@ export class Chat {
   readonly pictures = new Map<string, Picture>();
   /** the pictures it has just opened with read_file: they go into a message behind the results of that step */
   readonly opened: MessageFile[] = [];
-  /** the files attached before, for the system prompt, and the folders they are in. Listed once, so that the prompt stays the same: a server then doesn't read the chat again */
-  attachedIndex?: { folders: string; text?: string };
+  /** the files attached before, for the system prompt. Listed once for these folders and this kind of server, so that the prompt stays the same: a server then doesn't read the chat again */
+  attachedIndex?: { key: string; text?: string };
   /** message and link pairs already offered, so Retry doesn't ask again */
   readonly linkAsked = new Set<string>();
   /** route notes already shown; one that no longer applies is forgotten */

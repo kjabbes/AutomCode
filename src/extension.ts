@@ -310,7 +310,7 @@ export function activate(context: vscode.ExtensionContext): void {
       await session.compact();
     }),
     registerCommand('automcode.useAsContext', (uri?: vscode.Uri) => useAsContext(uri)),
-    registerCommand('automcode.reportProblem', () => reportProblem(problems, bugs.url, () => session.diagnosticsFile())),
+    registerCommand('automcode.reportProblem', () => reportProblem(problems, bugs.url, session)),
     // the last transcript lives where the pins point
     session.onPins(() => void session.refreshRecords()),
     vscode.workspace.onDidChangeConfiguration((e) => {

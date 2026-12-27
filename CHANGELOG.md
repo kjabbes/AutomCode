@@ -26,10 +26,12 @@ You can show the model a screenshot now, or give it a PDF, a scan, an Office doc
 **Auto and cards**
 - **Switching Auto on also answers the card that is open,** if Auto needs no card for that step. Before, the card kept waiting, so Auto seemed not to work. Everything that asks in Auto still waits for you, such as `git push` or a script that changes something.
 - **The card of a command says what it is for,** in one plain sentence above the command. The cards of Diag's scripts show theirs more clearly.
+- **Diag asks less often in Auto.** Programs that only show something run without a card now, such as `ipconfig /all`, `whoami`, `netstat -ano`, `docker ps` and `nvidia-smi`, and so do more commands that only read, such as `Get-Command`, `Get-NetFirewallProfile` and `Get-Disk`. Before, each script with one of them asked. As a single command, Diag refused them ([what runs by itself](GUIDE.md#diag-find-problems)).
 
 **Diagnostic mode**
 - **Find out why a chat went wrong.** Switch on `automcode.diagnostics`, and AutomCode writes down what it does in each chat: what it decides and why, what it sends to the model, the raw reply, and why a card came. Each step names the place in AutomCode's code, so a chat that works on this code knows where to look ([how it works](GUIDE.md#diagnostic-mode)).
-- **AutomCode: Report a Problem** hands it on. When there is nothing to report, it offers to switch the mode on.
+- **AutomCode: Report a Problem** hands it on, for the open chat and for earlier ones. When there is nothing to report, it offers to switch the mode on.
+- **Notes that must not leave your network** stay out of it: from a chat with such a note, the file has only the steps.
 - **All logs are in one folder now,** `cache/logs`. The problem log moves there by itself.
 
 **Also**
@@ -38,7 +40,7 @@ You can show the model a screenshot now, or give it a PDF, a scan, an Office doc
 - **Add to Chat**, **+** and a drop on the Focus view put a picture, a PDF or any other file that isn't plain text into your next message. Before, they pinned it, and the model learned nothing from it.
 - Text files in UTF-16 and from older Windows programs can be read now. Before, the model couldn't open the first, and got the second without their umlauts.
 - The model can search a single file of up to 20 MB, instead of 1 MB.
-- The trash can in the chat history also deletes the pictures that you pasted into the chat.
+- The trash can in the chat history also deletes the pictures that you pasted into the chat, and its file from the diagnostic mode.
 - Some models, such as Mistral's, can refuse a message that comes right behind the result of a tool, as after **Stop** or a rejected change. AutomCode puts a short "OK." in between now.
 - The context line counts tables and numbers in your messages more exactly.
 

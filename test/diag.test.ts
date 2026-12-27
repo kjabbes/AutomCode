@@ -50,8 +50,73 @@ test('scripts that only read and shape text are rated read-only', WINDOWS, async
     '"a\\b" -split "\\\\" -replace "\\\\[^\\\\]+$", ""',
     // harmless in spite of their verbs
     'Set-StrictMode -Version Latest; New-TimeSpan -Hours 1; Start-Sleep 0',
+    // what there is: commands, modules, rights and settings
+    'Get-Command git, node -ErrorAction SilentlyContinue | Select-Object Name, Source, Version',
+    'if (Get-Command docker -ErrorAction SilentlyContinue) { "there" } else { Write-Warning "missing" }; Get-Command -Verb Get -Noun Net* -Module NetTCPIP',
+    'Get-Module -ListAvailable -Name Az* | Out-Null; Get-Alias -Definition Get-ChildItem; Get-Help Get-Service -Examples; Get-Help about_If; Get-History; Get-Location',
+    'Get-Acl C:\\work\\src | Format-List Owner, AccessToString',
+    'Get-NetFirewallProfile | Format-Table Name, Enabled; Get-NetIPAddress -AddressFamily IPv4; Get-NetRoute; Get-Disk; Get-PhysicalDisk; Get-Partition -DriveLetter C; Get-PnpDevice -PresentOnly; Get-MpComputerStatus',
+    'Get-Content C:\\work\\package.json | ConvertFrom-Json | Select-Object name, version',
   ]);
   for (const r of ratings) assert.deepEqual([r.changing, r.unknown, r.problem], [[], [], undefined]);
+});
+
+test('a program runs in Auto only with what is known to show something', WINDOWS, async () => {
+  const shows = [
+    'hostname', 'whoami', 'whoami.exe /groups', 'WHOAMI /user /fo csv', 'ipconfig', 'ipconfig /all', 'systeminfo', 'systeminfo /fo list', 'where.exe git', 'where.exe node npm',
+    'netstat -ano', 'netstat -a -n -o', 'netstat -rn', 'netstat -ano -p tcp', 'tasklist', 'tasklist /svc', 'tasklist /fi "imagename eq node.exe" /fo csv | ConvertFrom-Csv',
+    'docker ps', 'docker ps -a --format "table {{.Names}}\\t{{.Status}}"', 'docker container ls --all', 'docker images', 'docker version',
+    'nvidia-smi', 'nvidia-smi --query-gpu=name,memory.total,memory.used --format=csv,noheader',
+    'git --version', 'git --version 2>$null', 'node --version', 'node -v', 'npm -v', 'npm.cmd --version', 'python --version', 'java -version 2>&1',
+    // git as for a single command
+    'git status', 'git log --oneline -5', 'git diff --stat -- src/a.ts', 'git branch --list', 'git rev-parse HEAD', 'git log -5 --format=%h',
+    // their output is text
+    "ipconfig /all | Select-String 'DNS'", 'netstat -ano | Select-String ":5432" | Select-Object -First 3', '$lines = git log --oneline | Select-String fix; $lines.Count',
+  ];
+  await expectAll('readonly', shows);
+  const asks = [
+    'hostname other', 'ipconfig /release', 'ipconfig /flushdns', 'ipconfig /displaydns', 'whoami $x', 'systeminfo /s srv1', 'where.exe /r C:\\ *.key', 'tasklist /s srv1', 'tasklist /fi "$x"',
+    // without -n it asks the network for names, and a number at the end repeats it
+    'netstat -a', 'netstat -anf', 'netstat -ano 5',
+    'docker', 'docker rm web', 'docker run alpine', 'docker exec web ls', 'docker -H tcp://srv1 ps', 'docker ps; docker stop web', 'docker ps --format "$(calc)"',
+    'wsl --list', 'wsl ls', 'nvidia-smi -r', 'nvidia-smi -pl 200',
+    'node a.js', 'node -v a.js', 'node -e "1"', 'npm test', 'npm install', 'python a.py', 'python -c "1"', 'java -jar a.jar', 'yarn --version',
+    'git push', 'git fetch', 'git -c core.fsmonitor=calc status', 'git --exec-path=. status', 'git log --output=x', 'git -C ..\\other status', 'git diff C:\\other\\a.txt', 'git show HEAD:.env', 'git $x', 'git log > x.txt',
+    // the program itself has to be the one on the path
+    '& git status', '.\\git.exe --version', 'C:\\work\\whoami.exe', 'function whoami { calc }; whoami', '"a.txt" | git status --stdin $x',
+    // without .exe, where is a filter, and it can write a variable like every command
+    'Get-Service | where Name -eq x -OutVariable PSDefaultParameterValues',
+  ];
+  const ratings = await expectAll('unknown', asks);
+  assert.deepEqual(ratings[1].unknown, ['ipconfig /release'], 'the card says what it is about');
+  // a change stays one, also behind a program
+  await expectAll('changing', ['Set-Alias git Stop-Service; git Spooler', 'git status; net stop Spooler', 'docker ps | ForEach-Object { Stop-Service $_ }']);
+});
+
+test('what a look at commands, modules and rights can reach beyond this PC, or start, asks', WINDOWS, async () => {
+  await expectAll('unknown', [
+    'Get-Command \\\\srv1\\share\\x.exe',
+    'Get-Command $x',
+    'Get-Command Get-ChildItem -ArgumentList Cert:',
+    'Get-Command C:\\work\\.env',
+    '"git" | Get-Command',
+    'Get-Module -PSSession $s',
+    'Get-Module -ListAvailable \\\\srv1\\modules',
+    'Get-Help Get-Service -Online',
+    'Get-Help Get-Service -ShowWindow',
+    'Get-Help //srv1/share/x.ps1',
+    'Get-Acl HKLM:\\Software\\x',
+    'Get-Acl .env',
+    'Get-Acl $x',
+    'Get-NetFirewallProfile -PolicyStore example.com\\x',
+    'Get-NetIPAddress -CimSession srv1',
+    'Get-Disk -CimSession srv1',
+    '& Get-Command git',
+    '(Get-Command git).ScriptBlock.Invoke()',
+  ]);
+  // a file is judged like every other one, and a name is none
+  const [file, name] = await rateScripts(['Get-Command C:\\other\\x.ps1', 'Get-Command x; Get-Help x; Get-Module x'], { base: 'C:\\work', realPath: () => undefined, inside: (p) => isInside(p, 'C:\\work\\src') }, { shell: 'powershell', signal: new AbortController().signal });
+  assert.deepEqual([file.verdict, file.outside, name.verdict, name.outside], ['readonly', ['C:\\other\\x.ps1'], 'readonly', []]);
 });
 
 test('commands that change something are named, by their real name too', WINDOWS, async () => {

@@ -290,6 +290,35 @@ test('pasted pictures stay with their chat; every other file stays with the proj
   assert.deepEqual(c.asked, []);
 });
 
+test('what was written about a file in another chat stays in the network, and the file is in the list all the same', async () => {
+  const c = await chat({ root: await folder({}) });
+  /** what stands behind the name, the type and the date of a file in the list */
+  const about = (name: string): string | undefined => new RegExp(`^- attached/${name}\\.txt \\(text file, 1 line, [\\d-]+\\)(.*)$`, 'm').exec(system())?.[1];
+  attach(c, 'letter.txt', 'Dear Peter\n');
+  await c.session.send('He does not know about it yet', 'ask');
+  c.session.newChat();
+  await c.session.send('hello', 'ask');
+  assert.equal(about('letter'), ', attached with: "He does not know about it yet"', 'a server in the network gets the words');
+
+  // the chat goes on with a server outside
+  c.settings.serverUrl = OUTSIDE;
+  await c.session.findServer();
+  const from = mock.stats.bodies.length;
+  attach(c, 'plan.txt', 'Monday\n');
+  for (const text of ['The plan for Monday', 'two', 'three']) await c.session.send(text, 'ask');
+  assert.equal(about('letter'), '');
+  // what this chat's own messages say was there anyway
+  await c.session.send('/compact', 'ask');
+  await c.session.send('four', 'ask');
+  assert.deepEqual([about('plan'), about('letter')], [', attached with: "The plan for Monday"', '']);
+  assert.doesNotMatch(JSON.stringify(mock.stats.bodies.slice(from)), /does not know/);
+  // and back in the network, the words are there again
+  c.settings.serverUrl = mock.url;
+  await c.session.findServer();
+  await c.session.send('five', 'ask');
+  assert.equal(about('letter'), ', attached with: "He does not know about it yet"');
+});
+
 test('the list of attached files stays as it is during a chat, so that a server does not read the whole chat again', async () => {
   const c = await chat({ root: await folder({}) });
   attach(c, 'one.txt', '1\n');
@@ -1182,9 +1211,9 @@ test('what is dropped or added: texts and folders are pinned, everything else go
 
 // ---------- chats on disk ----------
 
-test('a chat that is opened again still has its pictures, and one that is deleted takes them along', async () => {
+test('a chat that is opened again still has its pictures, and one that is deleted takes them and its diagnostic file along', async () => {
   const root = await folder({ 'package.json': '{}' });
-  const c = await chat({ root });
+  const c = await chat({ root, settings: { diagnostics: true } });
   paste(c);
   attach(c, 'log.txt', 'Disk full\n');
   await c.session.send('What is wrong?', 'ask');
@@ -1212,8 +1241,11 @@ test('a chat that is opened again still has its pictures, and one that is delete
   await writeFile(`${last.file}.copy.json`, await readFile(last.file));
   await c.session.deleteChat({ file: `${last.file}.copy.json`, id: last.id });
   assert.deepEqual(await names(pictures), ['picture-1.png', 'picture-2.png']);
+  const [{ diagnostics }] = await c.session.diagnosedChats();
+  assert.match(await readFile(diagnostics, 'utf8'), /What is wrong\?/);
   await c.session.deleteChat(last);
-  assert.deepEqual([await names(pictures), c.trashed.at(-1)], [[], pictures]);
+  assert.deepEqual([await names(pictures), c.trashed.slice(-2)], [[], [pictures, diagnostics]]);
+  assert.deepEqual(await names(path.dirname(diagnostics)), []);
   assert.deepEqual(await names(attachedFolder(c.home, root)), ['log.txt'], 'the file of the project stays');
 });
 
