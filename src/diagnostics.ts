@@ -15,7 +15,8 @@ import { slugify } from './transcript/slug';
 
 /** Where to look for what, on top of the place that each step names. test/diagnostics.test.ts checks that the files exist. */
 export const CODE_MAP: readonly (readonly [string, string])[] = [
-  ['src/chat/session.ts', 'a message from start to end: model, requests, replies, cards'],
+  ['src/chat/session.ts', 'a message from start to end: requests, replies, cards'],
+  ['src/chat/models.ts', 'the servers, and what is known about a model: tools, pictures, context. learnFrom() decides if a refused request goes out again'],
   ['src/agent/loop.ts', 'the loop of reply and tools: when it asks again, pauses or ends'],
   ['src/agent/prompts.ts', 'the system prompt; the text of each mode is in examples/skills'],
   ['src/agent/tools.ts', 'the tools as the model sees them'],

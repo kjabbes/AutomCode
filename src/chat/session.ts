@@ -27,11 +27,9 @@ import { computerIn } from '../exec/remote';
 import { DocumentReader, idOf } from '../documents/reader';
 import { type DocumentFormat, pagesNamed, type Reading } from '../documents/text';
 import { toLf } from '../edits/text';
-import { classifyHost, NetFetch } from '../net/guard';
 import { isOwnProblem, type Where } from '../problems';
-import { createProvider, discoverLocal, probeServer } from '../providers/discovery';
-import { allowedHostsFor, isHidden, modelsOf, planRoutes, readServers, resolveRef, RouteChoice, RoutePlan, ServerConfig, ServerEntry, ServerView } from '../providers/servers';
-import { ChatMessage, type ChatRequest, contextOverflow, endlessList, Endpoint, isNoPicturesError, isNoSystemRoleError, isNoToolsError, joinUser, ModelInfo, Picture, Provider, ProviderError, takeTurns, ToolCall } from '../providers/types';
+import { allowedHostsFor } from '../providers/servers';
+import { ChatMessage, type ChatRequest, endlessList, isNoPicturesError, joinUser, Picture, takeTurns, ToolCall } from '../providers/types';
 import { isSensitiveFile, maskSecrets, maskSecretsKeepingLines } from '../secrets/filter';
 import { block, Diagnostics } from '../diagnostics';
 import { logsFolder, makeFolder, skillsFolder } from '../home';
@@ -40,7 +38,7 @@ import { callIn, commandIn, MODE_HINT, modeIn } from '../shared/slash';
 import { defaultFiles, installDefaults } from '../skills/defaults';
 import { folderNotes, problemWith, readLibrary, Skill, SkillLibrary, skillPlaces, skillSources } from '../skills/library';
 import { activeBlock, catalogText, hasBlock, parseSkill, plain, readMode } from '../skills/skills';
-import { plural } from '../shared/text';
+import { messageOf, plural } from '../shared/text';
 import { splitNext, stripThinking, visibleText } from '../shared/think';
 import { Decision, executeTool, HostHooks, titleText, ToolEnv, ToolOutcome, toolTitle } from '../tools/execute';
 import { rememberNote } from '../tools/remember';
@@ -50,6 +48,7 @@ import { renderTranscript, SessionRecord } from '../transcript/record';
 import { claimFile, fileStamp, slugify } from '../transcript/slug';
 import { RecordFile, writeAtomic } from '../transcript/writer';
 import { Chat } from './chat';
+import { Models, type ModelsDeps, type ModelSettings, type Route, type ServerState, type ServerSummary } from './models';
 import { ChatEntry, listChats, newChatFile, readChat, renderChat, SavedChat, takeOver } from './saved';
 import {
   Approval,
@@ -58,14 +57,12 @@ import {
   CardItem,
   CHOICES,
   ContextInfo,
-  EndpointKind,
   FileChip,
   MAX_FILE_BYTES,
   MAX_FILES,
   Mode,
   MODE_LABEL,
   MODES,
-  ModelRoute,
   NoticeEntry,
   NoticeItem,
   PictureLimits,
@@ -81,13 +78,7 @@ import {
   UserItem,
 } from '../ui/protocol';
 
-/** The server settings come from ServerConfig: automcode.servers, or the older single server.url. */
-export interface SessionSettings extends ServerConfig {
-  /** the default model: a model name or a server name; empty means the first server's */
-  model: string;
-  /** automcode.models: a model or server name per mode */
-  models: Partial<Record<Mode, string>>;
-  contextWindow: number;
+export interface SessionSettings extends ModelSettings {
   temperature: number;
   timeoutSec: number;
   allowedHosts: readonly string[];
@@ -110,8 +101,6 @@ export interface SessionSettings extends ServerConfig {
   summaryModel: string;
   /** the diagnostic mode: each step goes into a file (diagnostics.ts) */
   diagnostics: boolean;
-  /** automcode.hiddenModels: left out of the pickers, and never chosen automatically */
-  hiddenModels: readonly string[];
 }
 
 export interface WorkspaceInfo {
@@ -135,11 +124,8 @@ export interface SessionHooks extends HostHooks {
   trash?(file: string): Promise<void>;
 }
 
-export interface SessionDeps {
-  net: NetFetch;
+export interface SessionDeps extends ModelsDeps {
   settings(): SessionSettings;
-  /** stored API keys by base URL */
-  apiKeys(): Promise<Record<string, string>>;
   log(message: string): void;
   /** the versions of AutomCode, VS Code and the system, for the diagnostics */
   about?: string;
@@ -153,60 +139,9 @@ export interface SessionDeps {
   defaultSkills?: string;
   /** the script of the thread that reads documents (documents/worker.ts) */
   documentThread: string;
-  /** loopback ports to search when no server is configured; tests set their own */
-  ports?: readonly number[];
   /** what starts in place of ssh, with its first arguments; tests have a stand-in */
   ssh?: readonly string[];
 }
-
-/** A server as the model picker and the key commands see it. */
-export interface ServerSummary extends ServerView {
-  baseUrl: string;
-  host: string;
-  kind: EndpointKind;
-  problem?: string;
-  needsKey: boolean;
-}
-
-interface Connection {
-  provider?: Provider;
-  models: ModelInfo[];
-  /** false when the server couldn't list its models */
-  listed: boolean;
-  /** why it isn't connected, or why its model list is missing */
-  problem?: string;
-  needsKey: boolean;
-}
-
-interface ServerState extends Connection {
-  entry: ServerEntry;
-}
-
-/** The server and model of one turn: chosen when the turn starts, so a Build loop never switches. */
-interface Route {
-  server: ServerState;
-  provider: Provider;
-  model: string;
-  routed: boolean;
-  note?: string;
-}
-
-/** How a refused request goes to the server once more, and why. */
-interface Again {
-  /** for the log */
-  why: string;
-  /** about pictures, for the chat: the request goes without them */
-  say?: string;
-  /** the one picture that goes with it after all */
-  keep?: string;
-  /** a picture that was refused alone, in words that say nothing: the next reply shows whether it was the reason */
-  suspect?: string;
-  /** the prompt has to get shorter first */
-  shorten?: true;
-}
-
-/** What a server and one of its models are known by. */
-type ModelOn = Pick<Route, 'provider' | 'model'>;
 
 /** A file in the message field. */
 interface Waiting extends Attachment {
@@ -233,21 +168,6 @@ interface NewMessage {
   item: UserItem;
   message: ConvMessage;
   files: readonly Waiting[];
-}
-
-/** Servers found on loopback ports are named by what they are: ollama, lmstudio, ollama-11435. */
-function discoveredEntries(found: Endpoint[]): ServerEntry[] {
-  const taken = new Set<string>();
-  return found.map((endpoint) => {
-    let name: string = endpoint.flavor;
-    if (taken.has(name)) name = `${name}-${new URL(endpoint.baseUrl).port}`;
-    taken.add(name);
-    return { name, baseUrl: endpoint.baseUrl, apiPrefix: endpoint.apiPrefix ?? '/v1', apiStyle: 'auto', styleFixed: false };
-  });
-}
-
-function messageOf(e: unknown): string {
-  return e instanceof Error ? e.message : String(e);
 }
 
 const clone = <T>(v: T): T => structuredClone(v);
@@ -288,29 +208,6 @@ const MAX_UNREADABLE = 3;
 /** "4 min left", as short as it can be: a sidebar is narrow. */
 const timeLeft = (ms: number): string => (ms < 5_400_000 ? `${Math.max(1, Math.round(ms / 60_000))} min left` : `${Math.round(ms / 3_600_000)} h left`);
 
-/** What a server's answers taught about a model it has loaded. */
-interface Load {
-  /** the context size asked for when this was learned; it says nothing about another size */
-  requested: number;
-  contextLength?: number;
-  notes: string[];
-}
-
-/** Everything that a server's answers taught about one of its models, until "Find server" starts over. */
-interface Learned {
-  /** whether it takes tool definitions; undefined as long as nobody knows */
-  tools?: boolean;
-  /** whether it sees pictures, from what Ollama says and from what other servers took or refused */
-  sees?: boolean;
-  /** the pictures that the server refused, each alone in its request, with the status. The answers didn't say why */
-  refused: Map<string, number>;
-  /** its chat template has no system role: the instructions go into the first user message */
-  noSystemRole?: boolean;
-  /** the context sizes that the server was asked about after a reply */
-  checked: Set<number>;
-  load?: Load;
-}
-
 /**
  * What the views talk to: the open chat, the servers with the choice of models, and the turns with their
  * tools and approvals. Has no VS Code dependency, so tests drive it against the mock server and a
@@ -322,20 +219,9 @@ export class ChatSession {
    * whatever runs in a turn gets its chat as a parameter and never looks at this one.
    */
   private chat: Chat;
-  private _status: ServerStatus = { state: 'searching' };
-  private servers: ServerState[] = [];
-  private plan: RoutePlan = { modes: {} };
-  private source: 'servers' | 'url' | 'discover' = 'discover';
-  private probed: string[] = [];
-  private configProblems: string[] = [];
+  private readonly models: Models;
   /** Stop for what runs now; missing while nothing does */
   private controller?: AbortController;
-  private discoverySeq = 0;
-  private routeSeq = 0;
-  /** the running search, so a message sent meanwhile waits for it */
-  private searching?: Promise<void>;
-  /** when the last search finished */
-  private probedAt = 0;
   /** a reply failed because its server didn't answer: look again once the turn is over */
   private lostServer = false;
   private sink?: (event: SessionEvent) => void;
@@ -373,8 +259,6 @@ export class ChatSession {
   private readonly pinInfo = new Map<string, { kind: 'file' | 'folder'; tokens?: number }>();
   /** rows whose Undo is running */
   private readonly undoing = new Set<string>();
-  /** by keyOf() */
-  private readonly learned = new Map<string, Learned>();
   private scans = newScanTurn();
   /** the server and model of the latest turn */
   private turnRoute?: Route;
@@ -393,7 +277,13 @@ export class ChatSession {
 
   constructor(private readonly deps: SessionDeps) {
     this.chat = new Chat(deps.home);
-    this.diagnostics = new Diagnostics(logsFolder(deps.home), () => deps.settings().diagnostics, deps.about ?? 'AutomCode', () => this.remoteHosts(), (m) => deps.log(m));
+    this.models = new Models(deps, (m) => this.log(m), (where, e) => this.check(where, e), (status, notes) => {
+      // one that no longer counts is shown again when it comes back
+      if (notes) for (const note of this.chat.shownNotes) if (!notes.has(note)) this.chat.shownNotes.delete(note);
+      this.emit({ type: 'status', status });
+      if (notes) this.refreshToolsNotes();
+    });
+    this.diagnostics = new Diagnostics(logsFolder(deps.home), () => deps.settings().diagnostics, deps.about ?? 'AutomCode', () => this.models.remoteHosts(), (m) => deps.log(m));
     this.documents = new DocumentReader(deps.documentThread, (e) => deps.problem('document', e));
   }
 
@@ -423,14 +313,6 @@ export class ChatSession {
     this.diagnostics.note(this.chat, `A problem of AutomCode itself: ${where}`, () => block('Error', e instanceof Error ? (e.stack ?? e.message) : String(e)));
   }
 
-  /** The hosts of the servers that aren't on this PC. */
-  private remoteHosts(): string[] {
-    return this.servers.flatMap((s) => {
-      const { host, hostname } = new URL(s.entry.baseUrl);
-      return classifyHost(hostname) === 'loopback' ? [] : [host, hostname];
-    });
-  }
-
   /** The file with the diagnostics of the open chat, if there is one. */
   async diagnosticsFile(): Promise<string | undefined> {
     await this.diagnostics.flush();
@@ -444,26 +326,8 @@ export class ChatSession {
     return { dispose: () => void this.pinListeners.delete(listener) };
   }
 
-  get status(): ServerStatus {
-    return { ...this._status };
-  }
   get items(): ThreadItem[] {
     return clone(this.chat.items);
-  }
-  /** where the servers came from: automcode.servers, automcode.server.url, or loopback discovery */
-  get serverSource(): 'servers' | 'url' | 'discover' {
-    return this.source;
-  }
-  get serverList(): ServerSummary[] {
-    return this.views().map((view, i) => {
-      const x = this.servers[i];
-      return { ...view, baseUrl: x.entry.baseUrl, host: this.where(x).host, kind: this.where(x).kind, problem: x.problem, needsKey: x.needsKey };
-    });
-  }
-  /** The servers as the choice of a model sees them. */
-  private views(): ServerView[] {
-    const hidden = this.deps.settings().hiddenModels;
-    return this.servers.map((x) => ({ name: x.entry.name, connected: Boolean(x.provider), model: x.entry.model, models: x.models, listed: x.listed, hidden }));
   }
   get busy(): boolean {
     return this.controller !== undefined;
@@ -472,330 +336,22 @@ export class ChatSession {
     return this.chat.auto;
   }
 
-  // ---------- server and model ----------
+  // ---------- servers and models: all in models.ts ----------
 
-  private setStatus(status: ServerStatus): void {
-    this._status = status;
-    this.emit({ type: 'status', status: { ...status } });
+  get status(): ServerStatus {
+    return this.models.status;
   }
-
-  /**
-   * Connects to the configured servers, or with none configured to every server on the usual
-   * loopback ports, and chooses the model of each mode. What was learned about their models is
-   * learned again: the user may have loaded one with more context, or updated a server.
-   */
+  get serverSource(): 'servers' | 'url' | 'discover' {
+    return this.models.source;
+  }
+  get serverList(): ServerSummary[] {
+    return this.models.list;
+  }
   findServer(): Promise<void> {
-    return this.search(true);
+    return this.models.find();
   }
-
-  private async search(relearn: boolean): Promise<void> {
-    const run = this.discover(relearn);
-    this.searching = run;
-    try {
-      await run;
-    } finally {
-      if (this.searching === run) this.searching = undefined;
-      this.probedAt = Date.now();
-    }
-  }
-
-  /**
-   * Before a turn: waits for a search that is still running, and looks again when the mode has no
-   * model, or when a server is down and the last search is a while ago. A server started after
-   * VS Code, or one that came back, is found without "Find server".
-   */
-  private async reconnectIfNeeded(mode: Mode): Promise<void> {
-    if (await this.searchDone()) return;
-    const down = this.servers.some((x) => !x.provider);
-    if (!this.routeFor(mode) || (down && Date.now() - this.probedAt > REPROBE_MS)) await this.search(false);
-  }
-
-  /** Waits until no search is running, also when a newer one replaces the first. False when none was. */
-  private async searchDone(): Promise<boolean> {
-    if (!this.searching) return false;
-    while (this.searching) await this.searching;
-    return true;
-  }
-
-  private async discover(relearn: boolean): Promise<void> {
-    const seq = ++this.discoverySeq;
-    this.setStatus({ state: 'searching' });
-    const s = this.deps.settings();
-    const keys = await this.deps.apiKeys().catch((e: unknown) => {
-      this.log(`Couldn't read the stored API keys: ${messageOf(e)}. Looking for servers without them.`);
-      return {} as Record<string, string>;
-    });
-    const list = readServers(s);
-    let states: ServerState[];
-    let probed: string[];
-    if (list.source === 'discover') {
-      const local = await discoverLocal(this.deps.net, { ports: this.deps.ports, keyFor: (b) => keys[b] });
-      const entries = discoveredEntries(local.found);
-      probed = local.probed;
-      states = await Promise.all(
-        local.found.map(async (endpoint, i) => ({ entry: entries[i], ...(await this.listModels(endpoint, keys[endpoint.baseUrl])) })),
-      );
-    } else {
-      probed = list.entries.map((e) => e.baseUrl);
-      states = await this.connectAll(list.entries, keys);
-    }
-    if (seq !== this.discoverySeq) return;
-
-    if (relearn) {
-      this.forgetModels();
-    } else {
-      // a server that was down may be a restarted one, so it is learned again too
-      const wasUp = new Set(this.servers.filter((x) => x.provider).map((x) => x.entry.baseUrl));
-      for (const x of states) if (x.provider && !wasUp.has(x.entry.baseUrl)) this.forgetModels(x.entry.baseUrl);
-    }
-    this.servers = states;
-    this.source = list.source;
-    this.probed = probed;
-    this.configProblems = list.problems;
-    for (const p of list.problems) this.log(p);
-    for (const x of states) {
-      this.log(
-        x.provider
-          ? `Connected to ${x.entry.name} (${x.entry.baseUrl}, ${x.provider.endpoint.flavor} API: ${x.provider.endpoint.style}); ${x.listed ? `${x.models.length} model(s)` : 'no model list'}.`
-          : `${x.entry.name} (${x.entry.baseUrl}): ${x.problem ?? "didn't answer."}`,
-      );
-    }
-    if (states.length === 0 && list.source === 'discover') this.log(`No LLM server found. Probed ${probed.join(', ')}.`);
-    await this.applyRoutes(seq);
-  }
-
-  /** Called when automcode.model, automcode.models or automcode.hiddenModels changes: chooses the models again. */
-  async reroute(): Promise<void> {
-    await this.searchDone(); // it may have read the settings before the change
-    if (this._status.state !== 'connected') return;
-    await this.applyRoutes(this.discoverySeq);
-  }
-
-  /** Drops what was learned about the models of one server, or of all. */
-  private forgetModels(baseUrl?: string): void {
-    for (const key of this.learned.keys()) {
-      if (baseUrl === undefined || key.startsWith(`${baseUrl}/`) || key.startsWith(`${baseUrl}|`)) this.learned.delete(key);
-    }
-  }
-
-  /** Entries that share an address and API are probed once and share the model list. */
-  private async connectAll(entries: ServerEntry[], keys: Record<string, string>): Promise<ServerState[]> {
-    const shared = new Map<string, Promise<Connection>>();
-    return Promise.all(
-      entries.map(async (entry) => {
-        const id = `${entry.baseUrl}|${entry.apiPrefix}|${entry.apiStyle}|${entry.styleFixed}`;
-        let connection = shared.get(id);
-        if (!connection) {
-          connection = this.connect(entry, keys[entry.baseUrl]);
-          shared.set(id, connection);
-        }
-        return { entry, ...(await connection) };
-      }),
-    );
-  }
-
-  private async connect(entry: ServerEntry, key: string | undefined): Promise<Connection> {
-    const probe = await probeServer(this.deps.net, entry, { key });
-    if (!probe.endpoint) return { models: [], listed: false, problem: probe.problem, needsKey: probe.needsKey === true };
-    return this.listModels(probe.endpoint, key);
-  }
-
-  private async listModels(endpoint: Endpoint, key: string | undefined): Promise<Connection> {
-    const provider = createProvider(endpoint, this.deps.net, key);
-    try {
-      return { provider, models: await provider.listModels(AbortSignal.timeout(5000)), listed: true, needsKey: false };
-    } catch (e) {
-      // what the server answered says nothing here: a wrong address can answer anything
-      if (!(e instanceof ProviderError)) this.check('model list', e);
-      return { provider, models: [], listed: false, needsKey: false, problem: `Couldn't get the model list: ${messageOf(e)}` };
-    }
-  }
-
-  private async applyRoutes(seq: number): Promise<void> {
-    const run = ++this.routeSeq;
-    const s = this.deps.settings();
-    const plan = planRoutes(this.views(), s.model, s.models);
-    const choices = [plan.default, ...Object.values(plan.modes)].filter((c): c is RouteChoice => c !== undefined);
-    for (const c of choices) {
-      const provider = this.servers[c.index]?.provider;
-      if (provider) await this.detectAbilities({ provider, model: c.model });
-    }
-    // a newer search or a newer choice counts, however long the servers took to answer
-    if (seq !== this.discoverySeq || run !== this.routeSeq) return;
-    this.plan = plan;
-    const notes = new Set(choices.flatMap((c) => (c.note ? [c.note] : [])));
-    for (const note of this.chat.shownNotes) if (!notes.has(note)) this.chat.shownNotes.delete(note);
-    for (const note of notes) this.log(note);
-    this.setStatus(this.composeStatus());
-    this.refreshToolsNotes();
-  }
-
-  private where(x: ServerState): { server: string; host: string; kind: EndpointKind; flavor: string } {
-    const url = new URL(x.entry.baseUrl);
-    return { server: x.entry.name, host: url.host, kind: classifyHost(url.hostname), flavor: x.provider?.endpoint.flavor ?? '' };
-  }
-
-  private routeInfo(c: RouteChoice): ModelRoute {
-    const route: ModelRoute = { ...this.where(this.servers[c.index]), model: c.model };
-    if (c.routed) route.routed = true;
-    if (c.note) route.note = c.note;
-    return route;
-  }
-
-  private composeStatus(): ServerStatus {
-    const several = this.servers.length > 1;
-    const failed = this.servers.filter((x) => !x.provider);
-    const warnings = [...this.configProblems, ...failed.map((x) => (several ? `${x.entry.name}: ` : '') + (x.problem ?? "didn't answer."))];
-    const needsKey = this.servers.find((x) => x.needsKey)?.entry.name;
-    const connected = this.servers.filter((x) => x.provider);
-    if (connected.length === 0) {
-      const offline: ServerStatus = { state: 'offline', probed: this.probed };
-      if (warnings.length) offline.problem = warnings.join('\n');
-      if (needsKey) offline.needsKey = needsKey;
-      return offline;
-    }
-    const def = this.plan.default;
-    const main = def ? this.servers[def.index] : connected[0];
-    let blockedCount = 0;
-    const counted = new Set<ModelInfo[]>(); // entries that share a server share its list
-    for (const x of connected) {
-      if (counted.has(x.models)) continue;
-      counted.add(x.models);
-      blockedCount += x.models.filter((m) => m.remote).length;
-    }
-    const routes: Partial<Record<Mode, ModelRoute>> = {};
-    for (const mode of MODES) {
-      const c = this.plan.modes[mode];
-      if (c) routes[mode] = this.routeInfo(c);
-    }
-    const status: ServerStatus = {
-      state: 'connected',
-      ...this.where(main),
-      model: def?.model,
-      blockedCount,
-      problem: def ? undefined : this.noModelProblem(connected),
-      routes,
-      servers: { connected: connected.length, total: this.servers.length },
-    };
-    if (warnings.length) status.warnings = warnings;
-    if (needsKey) status.needsKey = needsKey;
-    return status;
-  }
-
-  private noModelProblem(connected: ServerState[]): string {
-    if (this.views().some((v) => v.connected && modelsOf(v).some((m) => !m.remote && isHidden(v, m.id)))) {
-      return 'Every model AutomCode could use is hidden. "AutomCode: Manage LLMs" shows one again.';
-    }
-    const unlisted = connected.find((x) => !x.listed);
-    if (unlisted) {
-      const why = (unlisted.problem ?? `${this.where(unlisted).host} didn't send a model list`).replace(/[.!?]?$/, '.');
-      return `${why} Name the model in automcode.model, or as "model" in the server's automcode.servers entry.`;
-    }
-    const several = connected.length > 1;
-    if (connected.some((x) => x.models.length > 0)) {
-      return several
-        ? "These servers only offer cloud models, and AutomCode won't send your code to the cloud."
-        : "This server only offers cloud models, and AutomCode won't send your code to the cloud.";
-    }
-    return several ? 'The servers have no models yet. Load or pull one, then try again.' : 'The server has no models yet. Load or pull one, then try again.';
-  }
-
-  private routeFor(mode: Mode): Route | undefined {
-    const c = this.plan.modes[mode];
-    const server = c ? this.servers[c.index] : undefined;
-    if (!c || !server?.provider) return undefined;
-    return { server, provider: server.provider, model: c.model, routed: c.routed === true, note: c.note };
-  }
-
-  private keyOf({ provider, model }: ModelOn): string {
-    const ep = provider.endpoint;
-    return `${ep.baseUrl}${ep.apiPrefix ?? ''}|${ep.style}|${model}`;
-  }
-
-  /** Not to be kept while waiting for something: "Find server" replaces it. */
-  private learnedOf(on: ModelOn): Learned {
-    const key = this.keyOf(on);
-    let known = this.learned.get(key);
-    if (!known) this.learned.set(key, (known = { refused: new Map(), checked: new Set() }));
-    return known;
-  }
-
-  /** Asks the server whether the model takes tool definitions and sees pictures (Ollama knows; others can't say here). */
-  private async detectAbilities(on: ModelOn): Promise<void> {
-    if (this.learnedOf(on).tools !== undefined) return;
-    try {
-      const { tools, vision } = await on.provider.abilities(on.model, AbortSignal.timeout(3000));
-      const known = this.learnedOf(on);
-      if (tools !== undefined) known.tools = tools;
-      if (vision !== undefined) known.sees = vision;
-    } catch {
-      // unknown: try it, and do without when the server refuses it
-    }
-  }
-
-  /** Whether the model sees pictures. Undefined when its server doesn't say. */
-  private sees(route: Route): boolean | undefined {
-    return this.learnedOf(route).sees ?? route.server.models.find((m) => m.id === route.model)?.vision;
-  }
-
-  private wasRefused(route: Route, picture: string): boolean {
-    return this.learnedOf(route).refused.has(picture);
-  }
-
-  /**
-   * What a refused request says about the model: it is remembered, and the request goes there once more in another form.
-   * Undefined when it says nothing of the kind. `pictures`: the ones in the request, the latest last. `mayShorten`: not again
-   * after a prompt that was shortened for this reason.
-   */
-  private learnFrom(route: Route, sent: { error?: string; cause?: unknown; tools?: boolean; pictures?: readonly string[]; mayShorten?: boolean }): Again | undefined {
-    const { model } = route;
-    const { error, pictures = [] } = sent;
-    const known = this.learnedOf(route);
-    if (sent.tools && isNoToolsError(error)) {
-      known.tools = false;
-      return { why: `${model} doesn't support native tools; using the text tool format.` };
-    }
-    if (isNoSystemRoleError(error) && !known.noSystemRole) {
-      known.noSystemRole = true;
-      return { why: `${model}'s chat template has no system role; its instructions go into the first user message.` };
-    }
-    if (pictures.length > 0 && isNoPicturesError(error)) {
-      known.sees = false;
-      return { why: `Asking ${model} again without the pictures.`, say: `${model} can't see pictures on this server, so it gets only their names.` };
-    }
-    const tooLong = contextOverflow(error);
-    // the server may not have liked the picture, which it doesn't always say
-    const code = (sent.cause instanceof ProviderError && sent.cause.status) || 0;
-    if (pictures.length > 0 && !tooLong && [400, 413, 415, 422].includes(code)) {
-      const last = pictures[pictures.length - 1];
-      // several can be too many for the server, so the last one gets a try of its own
-      if (pictures.length > 1) return { why: `Asking ${model} again with the last picture only.`, say: `The server refused the request with ${pictures.length} pictures, so AutomCode asks again with the last one only.`, keep: last };
-      known.refused.set(last, code);
-      return { why: `Asking ${model} again without the pictures.`, say: 'The server refused the request with the picture, so AutomCode asks again without it.', suspect: last };
-    }
-    // count with the size the server names, else with a quarter less
-    if (tooLong && sent.mayShorten) {
-      const size = this.contextSizeOf(route);
-      const limit = tooLong.limit && tooLong.limit < size ? tooLong.limit : Math.floor(size * 0.75);
-      const why = `${model} refused a prompt as too long for its context, so AutomCode counts with ${limit.toLocaleString('en-US')} tokens.`;
-      known.load = { requested: this.contextWindowOf(route), contextLength: limit, notes: [...(this.loadOf(route)?.notes ?? []), why] };
-      return { why, shorten: true };
-    }
-    return undefined;
-  }
-
-  /**
-   * After the same request without a picture that the server had refused in words that say nothing. If that works, the picture
-   * was the reason, and it doesn't go there again by itself. With a second one, the model counts as one that sees none, unless
-   * it has seen one or its server says that it can. A picture that was too large (413) says nothing about the model.
-   */
-  private judgeRefusal(chat: Chat, route: Route, picture: string, without: ModelReply['status']): void {
-    const known = this.learnedOf(route);
-    if (without !== 'done') return void known.refused.delete(picture);
-    if (this.sees(route) || [...known.refused.values()].filter((status) => status !== 413).length < 2) return;
-    known.sees = false;
-    this.refreshToolsNotes();
-    this.notice(chat, `The server refused two different pictures, so from now on ${route.model} gets only the names of pictures. To try again, run "AutomCode: Find LLM Server".`);
+  reroute(): Promise<void> {
+    return this.models.reroute();
   }
 
   // ---------- tools on or off ----------
@@ -810,7 +366,7 @@ export class ChatSession {
 
   private toolFormat(chat: Chat, mode: Mode, route: Route | undefined): ToolFormat {
     if (this.toolsOffReason(chat, mode)) return 'none';
-    if (route && this.learnedOf(route).tools === false) return 'text';
+    if (route && this.models.learnedOf(route).tools === false) return 'text';
     return 'native';
   }
 
@@ -818,7 +374,7 @@ export class ChatSession {
   private noteFor(chat: Chat, mode: Mode, route: Route | undefined): string | undefined {
     const off = this.toolsOffReason(chat, mode);
     if (off) return off;
-    if (route && this.learnedOf(route).tools === false) {
+    if (route && this.models.learnedOf(route).tools === false) {
       return `${route.model} has no native tool support, so it calls the tools in text form.`;
     }
     return undefined;
@@ -826,7 +382,7 @@ export class ChatSession {
 
   /** Why the tools are off or limited in a mode, and what its model won't get of the files in the message field. */
   toolsNote(mode: Mode): string | undefined {
-    const route = this.routeFor(mode);
+    const route = this.models.routeFor(mode);
     return [this.noteFor(this.chat, mode, route), this.filesNote(mode, route)].filter(Boolean).join(' ') || undefined;
   }
 
@@ -949,8 +505,8 @@ export class ChatSession {
 
   /** What stands in place of a picture from an earlier turn, or of a text that had to give way. */
   private notShown(chat: Chat, file: MessageFile): string {
-    if (file.picture && this.turnRoute && this.sees(this.turnRoute) === false) return "You can't see pictures, so you only know that it is there.";
-    if (file.picture && this.turnRoute && this.wasRefused(this.turnRoute, file.path)) return "The server doesn't take this picture, so you only know that it is there.";
+    if (file.picture && this.turnRoute && this.models.sees(this.turnRoute) === false) return "You can't see pictures, so you only know that it is there.";
+    if (file.picture && this.turnRoute && this.models.wasRefused(this.turnRoute, file.path)) return "The server doesn't take this picture, so you only know that it is there.";
     return this.toolsOffReason(chat, this.lastMode) ? "It isn't shown any more. If you need it, ask the user to attach it again." : "It isn't shown any more. To look at it, call read_file with this path.";
   }
 
@@ -1051,11 +607,7 @@ export class ChatSession {
     this.lastTranscript = this.chat.recordFile?.file ?? this.lastTranscript;
     this.closing = Promise.allSettled([this.running, this.flushRecords()]);
     this.chat = chat;
-    // a model may be loaded with another context by now
-    for (const known of this.learned.values()) {
-      known.load = undefined;
-      known.checked.clear();
-    }
+    this.models.forgetLoads();
     this.setAuto(false);
     this.emit({ type: 'cleared' });
     this.emitContext(chat);
@@ -1233,9 +785,9 @@ export class ChatSession {
   /** What the model of a mode won't get of the files in the message field, before they are sent. */
   private filesNote(mode: Mode, route: Route | undefined): string {
     const tools = this.toolFormat(this.chat, mode, route) !== 'none';
-    const blind = route !== undefined && this.sees(route) === false;
+    const blind = route !== undefined && this.models.sees(route) === false;
     const pictures = this.waiting.filter((w) => w.picture && !w.unread);
-    const size = route ? this.contextSizeOf(route) : 0;
+    const size = route ? this.models.contextSizeOf(route) : 0;
     const shrunk = (limits: PictureLimits): Waiting[] => (route && !blind ? pictures.filter((w) => w.dimensions && tooSmallToRead(w.dimensions, limits)) : []);
     const long = shrunk(limitsFor(Infinity));
     const tiny = shrunk(limitsFor(size / 2 / Math.max(1, this.waiting.length))).filter((w) => !long.includes(w)); // as openAttached shares the room
@@ -1448,12 +1000,12 @@ export class ChatSession {
     const tools = this.toolFormat(chat, mode, route) !== 'none';
     const requests = chat.conversation.filter((m) => m.role === 'user' && m.request);
     const files = requests.at(-1)?.files ?? [];
-    const half = this.contextSizeOf(route) / 2;
+    const half = this.models.contextSizeOf(route) / 2;
     // without tools the model can't look at a picture again, so there it goes on seeing the ones of the latest three requests.
     // Not where the user said no: a new message must not ask about an old picture
     const earlier = requests.slice(tools || !this.picturesMayGo(chat, route) ? -1 : -3).flatMap((m) => m.files ?? []);
-    const pictures = earlier.filter((f) => f.picture && (files.includes(f) || !this.wasRefused(route, f.path)));
-    if (pictures.length > 0 && this.sees(route) !== false) {
+    const pictures = earlier.filter((f) => f.picture && (files.includes(f) || !this.models.wasRefused(route, f.path)));
+    if (pictures.length > 0 && this.models.sees(route) !== false) {
       if (!(await this.maySee(chat, route, signal))) return false;
       for (const f of pictures) {
         if (signal.aborted) return false;
@@ -1534,7 +1086,7 @@ export class ChatSession {
   private async documentFor(chat: Chat, data: Buffer, format: DocumentFormat, signal: AbortSignal, tools = true): Promise<Reading> {
     const read = await this.readDocument(chat, data, format, signal);
     if ('why' in read) return read;
-    const sees = !this.turnRoute || this.sees(this.turnRoute) !== false;
+    const sees = !this.turnRoute || this.models.sees(this.turnRoute) !== false;
     return { ...read, missing: [read.missing, unreadNote(read, sees, tools && this.scans.over === undefined)].filter(Boolean).join(' ') || undefined };
   }
 
@@ -1543,7 +1095,7 @@ export class ChatSession {
    * chats. "Answer now" goes on with the ones it has by then. False when the user stops here.
    */
   private async readScan(chat: Chat, mode: Mode, route: Route, file: string, signal: AbortSignal): Promise<boolean> {
-    const data = this.sees(route) === false || this.scans.over !== undefined || isSensitiveFile(file) ? undefined : await dataOf(file);
+    const data = this.models.sees(route) === false || this.scans.over !== undefined || isSensitiveFile(file) ? undefined : await dataOf(file);
     const kind = data && kindOf(data, file);
     if (!data || kind?.sort !== 'document') return true;
     const read = await this.readDocument(chat, data, kind.format, signal);
@@ -1572,7 +1124,7 @@ export class ChatSession {
   /** Has the model of this turn write down a page that is a picture, and keeps the text. False when neither this nor any other page is read. */
   private async writeDown(chat: Chat, item: ToolItem, file: string, data: Buffer, page: number, stop: AbortSignal): Promise<boolean | ToolOutcome> {
     const { turnRoute: route, scans } = this;
-    if (!route || scans.over !== undefined || this.sees(route) === false) return false;
+    if (!route || scans.over !== undefined || this.models.sees(route) === false) return false;
     if (!(await this.maySee(chat, route, stop))) return { content: "The user didn't allow pictures to go to this server.", state: 'rejected', meta: 'not allowed', endTurn: true };
     const enough = new AbortController();
     const signal = AbortSignal.any([stop, enough.signal]);
@@ -1588,7 +1140,7 @@ export class ChatSession {
 
     const { model } = route;
     const id = idOf(data);
-    const limits = limitsFor(this.contextSizeOf(route) / 2);
+    const limits = limitsFor(this.models.contextSizeOf(route) / 2);
     try {
       const read = await readPage(
         async (halves) => {
@@ -1600,7 +1152,7 @@ export class ChatSession {
       if (signal.aborted) return false;
       if ('text' in read) {
         await writePage(this.scansOf(chat), { name: path.basename(file), id }, page, read.text);
-        this.learnedOf(route).sees = true;
+        this.models.saw(route);
         Object.assign(scans, { any: true, inRow: 0 });
         return true;
       }
@@ -1615,7 +1167,7 @@ export class ChatSession {
       const why = messageOf(e);
       const blind = isNoPicturesError(why);
       if (blind) {
-        this.learnedOf(route).sees = false;
+        this.models.learnedOf(route).sees = false;
         this.refreshToolsNotes();
       } else this.check('document', e);
       scans.over = blind ? `${model} can't see pictures on this server.` : why;
@@ -1647,13 +1199,13 @@ export class ChatSession {
 
   /** Nothing can be masked in a picture, so a server outside the user's network gets the first one of a chat only with an OK. */
   private picturesMayGo(chat: Chat, route: Route): boolean {
-    const { kind, host } = this.where(route.server);
+    const { kind, host } = this.models.where(route.server);
     return kind !== 'remote' || chat.picturesTo.has(host);
   }
 
   private async maySee(chat: Chat, route: Route, signal: AbortSignal): Promise<boolean> {
     if (this.picturesMayGo(chat, route)) return true;
-    const { host } = this.where(route.server);
+    const { host } = this.models.where(route.server);
     const yes = (await this.pause(chat, `${host} is outside your network, and gets the pictures of this chat if you continue. AutomCode can't mask a password in a picture.`, signal)) === 'continue';
     if (yes) chat.picturesTo.add(host);
     return yes;
@@ -1662,11 +1214,11 @@ export class ChatSession {
   /** read_file on a picture: the model sees it with its next request, in a message behind the results of this step. */
   private async openPicture(chat: Chat, file: string, name: string, signal: AbortSignal): Promise<ToolOutcome> {
     const route = this.turnRoute;
-    if (!route || this.sees(route) === false) return { content: `${name} is a picture, and you can't see pictures.`, state: 'done', meta: 'not seen' };
-    if (this.wasRefused(route, file)) return { content: `${name} is a picture that the server doesn't take, so you can't see it.`, state: 'done', meta: 'not seen' };
+    if (!route || this.models.sees(route) === false) return { content: `${name} is a picture, and you can't see pictures.`, state: 'done', meta: 'not seen' };
+    if (this.models.wasRefused(route, file)) return { content: `${name} is a picture that the server doesn't take, so you can't see it.`, state: 'done', meta: 'not seen' };
     if (chat.pictures.has(file)) return { content: `You see ${name} already: it is in one of the messages above.`, state: 'done', meta: 'seen already' };
     if (!(await this.maySee(chat, route, signal))) return { content: "The user didn't allow pictures to go to this server.", state: 'rejected', meta: 'not allowed', endTurn: true };
-    const size = this.contextSizeOf(route);
+    const size = this.models.contextSizeOf(route);
     const problem = await this.showPicture(chat, file, size / 4, size / 2);
     if (problem) return { content: `Error: ${name}: ${problem}`, state: 'error', meta: 'not opened', details: problem, failed: true };
     const data = await readFile(file);
@@ -1677,7 +1229,7 @@ export class ChatSession {
 
   /** What the model can look up again of the files attached before, for the system prompt. The ones in the conversation are named there. */
   private async attachedBefore(chat: Chat, place: Place, route: Route, maxChars: number): Promise<string | undefined> {
-    const outside = this.where(route.server).kind === 'remote';
+    const outside = this.models.where(route.server).kind === 'remote';
     const key = [outside, ...place.attached].join('\n');
     if (chat.attachedIndex?.key !== key) {
       const here = new Set(chat.conversation.flatMap((m) => (m.files ?? []).map((f) => f.path)));
@@ -1809,11 +1361,11 @@ export class ChatSession {
       this.log(`A new note wasn't compared with the older ones. ${why}`);
       return { flagged: [], problem: `Saved, but not compared with the older notes. ${why}` };
     };
-    await untilStop(this.reconnectIfNeeded(this.lastMode), signal);
+    await untilStop(this.models.reconnectIfNeeded(this.lastMode), signal);
     if (signal.aborted) return { flagged: [] };
     const route = this.summaryRoute(chat);
     if (!route) return failed('No model is connected.');
-    const { text, asked } = comparison(old, note, Math.floor(this.contextSizeOf(route) * 4 * 0.6) - COMPARE_SYSTEM.length);
+    const { text, asked } = comparison(old, note, Math.floor(this.models.contextSizeOf(route) * 4 * 0.6) - COMPARE_SYSTEM.length);
     const limit = AbortSignal.timeout(COMPARE_MS);
     let reply: string;
     try {
@@ -1833,7 +1385,7 @@ export class ChatSession {
   private async checkNotes(chat: Chat, saved: readonly string[]): Promise<void> {
     const route = this.summaryRoute(chat);
     const place = this.place(chat);
-    const { memory } = await this.projectContext(chat, place, this.contextRoom(route ? this.contextSizeOf(route) : this.deps.settings().contextWindow));
+    const { memory } = await this.projectContext(chat, place, this.contextRoom(route ? this.models.contextSizeOf(route) : this.deps.settings().contextWindow));
     const found = await this.readNotes(place);
     if (!found) return;
     if (!saved.every((n) => memory?.includes(n))) {
@@ -1970,7 +1522,7 @@ export class ChatSession {
         return;
       }
       // a quarter of the context, at 4 characters per token
-      last.content = `${activeBlock(skill, parsed.body, this.contextSizeOf(route))}\n\n${last.content}`;
+      last.content = `${activeBlock(skill, parsed.body, this.models.contextSizeOf(route))}\n\n${last.content}`;
     }
     if (!call?.rest && !last.content.endsWith(ONLY_A_SKILL)) last.content += `\n\n${ONLY_A_SKILL}`;
     this.noticeOnce(chat, `Skills for this message: ${skill.name}`);
@@ -1989,7 +1541,7 @@ export class ChatSession {
       this.notice(chat, text);
       this.log(`The brain in ${dir} isn't used: ${problem}.`);
     }
-    return new BrainGate(found, this.where(route.server).kind === 'remote', chat.localNotes);
+    return new BrainGate(found, this.models.where(route.server).kind === 'remote', chat.localNotes);
   }
 
   /** The pages that share words with the latest message go in front of it. They stay there, so the server doesn't have to read the chat again. */
@@ -2005,14 +1557,14 @@ export class ChatSession {
 
   /** This chat has notes that stay in the user's network, the server is outside, and the user hasn't said that it may have them. */
   private holdsBack(chat: Chat, { server }: Route): boolean {
-    const { kind, host } = this.where(server);
+    const { kind, host } = this.models.where(server);
     return kind === 'remote' && chat.localNotes.size > 0 && !chat.sharedWith.has(host);
   }
 
   /** Asks before such a chat goes to that server, once for each. */
   private async mayLeave(chat: Chat, route: Route, signal: AbortSignal): Promise<boolean> {
     if (!this.holdsBack(chat, route)) return true;
-    const { host } = this.where(route.server);
+    const { host } = this.models.where(route.server);
     const notes = [...chat.localNotes];
     const names = notes.slice(0, 3).join(', ') + (notes.length > 3 ? ` and ${notes.length - 3} more` : '');
     const text = `This chat can hold notes that stay in your network: ${names}. ${host} is outside it, and gets the whole chat if you continue.`;
@@ -2027,7 +1579,7 @@ export class ChatSession {
   }
 
   private async buildSystemPrompt(chat: Chat, mode: Mode, format: ToolFormat, route: Route, place: Place): Promise<string> {
-    let room = this.contextRoom(this.contextSizeOf(route));
+    let room = this.contextRoom(this.models.contextSizeOf(route));
     const { shell, suggestNextStep } = this.deps.settings();
     // after a plan, its card is the next step, and without tools nothing can be carried out
     const suggestNext = suggestNextStep && mode !== 'plan' && format !== 'none' ? { changes: !this.toolsOffReason(chat, 'build') } : undefined;
@@ -2038,7 +1590,7 @@ export class ChatSession {
     ctx.host = chat.hostText.text;
     ctx.skillPlaces = this.skillPlaces;
     // a tenth of the context for the catalog, and as much for the brains
-    const tenth = Math.floor(this.contextSizeOf(route) * 0.4);
+    const tenth = Math.floor(this.models.contextSizeOf(route) * 0.4);
     ctx.skills = catalogText(this.catalog, tenth, format !== 'none');
     ctx.brains = this.brains?.main(tenth);
     if (format !== 'none') ctx.attached = await this.attachedBefore(chat, place, route, tenth);
@@ -2194,7 +1746,7 @@ export class ChatSession {
       const format = this.toolFormat(chat, mode, route);
       return [
         `Why this one: ${route.routed ? 'the settings name it for this mode' : 'the default model'}${route.note ? `. ${route.note}` : ''}`,
-        `Server: ${route.provider.endpoint.flavor}, ${this.where(route.server).kind}. Context: ${this.contextSizeOf(route)} tokens`,
+        `Server: ${route.provider.endpoint.flavor}, ${this.models.where(route.server).kind}. Context: ${this.models.contextSizeOf(route)} tokens`,
         `Tools: ${format}${format === 'native' ? '' : ` (${this.noteFor(chat, mode, route)})`}`,
         `Instructions of the mode: ${this.modeText ? "from skills/ in AutomCode's own folder, where the user can change them" : 'the ones in the code'}`,
         `Skills: ${this.catalog.map((k) => k.name).join(', ') || 'none'}. Second brains: ${this.brains ? 'yes' : 'none'}`,
@@ -2204,14 +1756,14 @@ export class ChatSession {
 
   /** The turn's work: finds the model, checks the system, reads links and attached files, looks into the brains, adds the skill, then runs the agent loop. Returns the model used. */
   private async answer(chat: Chat, mode: Mode, signal: AbortSignal): Promise<Route | undefined> {
-    await untilStop(this.reconnectIfNeeded(mode), signal);
+    await untilStop(this.models.reconnectIfNeeded(mode), signal);
     if (signal.aborted) return undefined;
     this.catalog = await this.loadCatalog(chat, signal);
     this.modeText = await this.readModeText(chat, mode, signal);
-    const route = this.routeFor(mode);
+    const route = this.models.routeFor(mode);
     if (signal.aborted) return route;
     if (!route) {
-      this.add(chat, { kind: 'assistant', id: randomUUID(), text: '', status: 'error', mode, error: this.noRouteProblem() });
+      this.add(chat, { kind: 'assistant', id: randomUUID(), text: '', status: 'error', mode, error: this.models.noRouteProblem() });
       return undefined;
     }
     this.turnRoute = route;
@@ -2257,47 +1809,6 @@ export class ChatSession {
     if (!shown) this.add(chat, { kind: 'assistant', id: randomUUID(), text: '', status: 'stopped', mode });
   }
 
-  /** Why a turn has no model, after looking again: what was probed, and what to do. */
-  private noRouteProblem(): string {
-    if (this.servers.some((x) => x.provider)) return this._status.problem ?? 'No model is selected.';
-    const problem = this._status.state === 'offline' ? this._status.problem : undefined;
-    if (this._status.state === 'offline' && this._status.needsKey) {
-      return `${problem ?? `${this._status.needsKey} needs an API key.`}\nRun "AutomCode: Set API Key", then press Retry.`;
-    }
-    const retry = 'Press Retry once the server runs: AutomCode looks for it again.';
-    if (problem) return `${problem}\n${retry}`;
-    const hosts = this.probed.map((u) => {
-      try {
-        return new URL(u).host;
-      } catch {
-        return u;
-      }
-    });
-    return `No LLM server answered${hosts.length ? ` on ${hosts.join(', ')}` : ''}. ${retry}`;
-  }
-
-  /** What is sent as the requested context (num_ctx for Ollama). */
-  private contextWindowOf(route: Route): number {
-    return route.server.entry.contextWindow ?? this.deps.settings().contextWindow;
-  }
-
-  /**
-   * The context the model really has: the server entry's contextWindow, else what the server
-   * reports for the model (vLLM), else the setting; less when the server loaded the model with less.
-   */
-  private contextSizeOf(route: Route): number {
-    const reported = route.server.models.find((m) => m.id === route.model)?.contextLength;
-    const size = route.server.entry.contextWindow ?? reported ?? this.deps.settings().contextWindow;
-    const loaded = this.loadOf(route)?.contextLength;
-    return loaded && loaded < size ? loaded : size;
-  }
-
-  /** What was learned about the loaded model, unless another context size is requested by now. */
-  private loadOf(route: Route): Load | undefined {
-    const { load } = this.learnedOf(route);
-    return load?.requested === this.contextWindowOf(route) ? load : undefined;
-  }
-
   private uniqueCallId(chat: Chat, id: string): string {
     let v = id && !chat.usedCallIds.has(id) ? id : `call_${++this.callSeq}`;
     while (chat.usedCallIds.has(v)) v = `call_${++this.callSeq}`;
@@ -2323,14 +1834,14 @@ export class ChatSession {
     const messages = format === 'native' ? takeTurns(history) : toTextConversation(history);
     /** the pictures in the request, the latest last */
     const pictures = [...chat.pictures].flatMap(([file, p]) => (messages.some((m) => m.role === 'user' && m.pictures?.includes(p)) ? [file] : []));
-    const key = this.keyOf(route);
+    const key = this.models.keyOf(route);
     const chars = promptChars(system, messages, tools);
     chat.lastPrompt = {
       key,
       systemChars: system.length,
       toolsChars: tools ? JSON.stringify(tools).length : 0,
-      size: this.contextSizeOf(route),
-      requested: this.contextWindowOf(route),
+      size: this.models.contextSizeOf(route),
+      requested: this.models.contextWindowOf(route),
       memory: Boolean(this.turnCache?.memory),
     };
     const item: AssistantItem = { kind: 'assistant', id: randomUUID(), text: '', status: 'streaming', mode, model, server: route.server.entry.name };
@@ -2351,7 +1862,7 @@ export class ChatSession {
         model,
         ...this.systemFor(route, system, messages),
         temperature: route.server.entry.temperature ?? s.temperature,
-        contextWindow: this.contextWindowOf(route),
+        contextWindow: this.models.contextWindowOf(route),
         idleMs: s.timeoutSec * 1000,
         tools,
       };
@@ -2388,7 +1899,7 @@ export class ChatSession {
     this.log(`Reply ${status} after ${Date.now() - started} ms${usage}${calls.length ? `, ${calls.length} tool call(s)` : ''}${error ? `: ${error}` : ''}`);
 
     // a refusal can say something about the model: then the request goes there once more, in another form
-    const again = status === 'error' ? this.learnFrom(route, { error, cause, tools: format === 'native', pictures, mayShorten: mayRetry }) : undefined;
+    const again = status === 'error' ? this.models.learnFrom(route, { error, cause, tools: format === 'native', pictures, mayShorten: mayRetry }) : undefined;
     if (again) {
       this.log(again.why);
       this.remove(chat, item.id);
@@ -2402,15 +1913,14 @@ export class ChatSession {
         await this.compactIfFull(chat, mode, route, await this.buildSystemPrompt(chat, mode, format, route, place), tools, signal, true);
       }
       const reply = await this.callModel(chat, mode, route, signal, mayRetry && !again.shorten);
-      if (again.suspect) this.judgeRefusal(chat, route, again.suspect, reply.status);
+      if (again.suspect && this.models.judgeRefusal(route, again.suspect, reply.status === 'done')) {
+        this.refreshToolsNotes();
+        this.notice(chat, `The server refused two different pictures, so from now on ${model} gets only the names of pictures. To try again, run "AutomCode: Find LLM Server".`);
+      }
       return reply;
     }
     if (status === 'error') this.check(`reply · ${provider.endpoint.flavor} · ${mode}`, cause);
-    if (status === 'done' && pictures.length > 0) {
-      const known = this.learnedOf(route);
-      known.sees = true;
-      for (const file of pictures) known.refused.delete(file);
-    }
+    if (status === 'done' && pictures.length > 0) this.models.saw(route, pictures);
 
     let clean = visibleText(raw).text.trim();
     // text format, or a model that wrote a tool block although it had native tools
@@ -2686,36 +2196,11 @@ export class ChatSession {
     });
   }
 
-  /** After a reply: does the loaded model really have the requested context, and does it fit the GPU? */
+  /** After a reply: the context line follows the size that the server loaded the model with. */
   private async checkContext(route: Route): Promise<void> {
-    const { provider, model } = route;
-    const requested = this.contextWindowOf(route); // a changed setting can load the model with another size
-    if (!provider.loadedInfo || this.learnedOf(route).checked.has(requested)) return;
-    this.learnedOf(route).checked.add(requested);
-    try {
-      const info = await provider.loadedInfo(model, AbortSignal.timeout(3000));
-      if (!info) {
-        // not loaded (yet): look again after the next reply
-        this.learnedOf(route).checked.delete(requested);
-        return;
-      }
-      // a size learned from a refusal stays, if it is smaller
-      const before = this.loadOf(route);
-      const seen: Load = { requested, contextLength: before?.contextLength, notes: [...(before?.notes ?? [])] };
-      const n = (v: number): string => v.toLocaleString('en-US');
-      if (info.contextLength && info.contextLength < requested) {
-        seen.contextLength = Math.min(info.contextLength, seen.contextLength ?? info.contextLength);
-        seen.notes.push(`${model} is loaded with a ${n(info.contextLength)}-token context, less than the ${n(requested)} requested.`);
-      }
-      if (info.partialOffload) seen.notes.push(`${model} doesn't fit into GPU memory completely, so replies are slower.`);
-      for (const note of seen.notes.slice(before?.notes.length ?? 0)) this.log(note);
-      this.learnedOf(route).load = seen;
-      // the context line follows the loaded size
-      if (this.chat.lastPrompt?.key === this.keyOf(route)) this.chat.lastPrompt.size = this.contextSizeOf(route);
-      this.emitContext(this.chat);
-    } catch {
-      // informational only
-    }
+    if (!(await this.models.checkContext(route))) return;
+    if (this.chat.lastPrompt?.key === this.models.keyOf(route)) this.chat.lastPrompt.size = this.models.contextSizeOf(route);
+    this.emitContext(this.chat);
   }
 
   // ---------- context line and compaction ----------
@@ -2727,13 +2212,12 @@ export class ChatSession {
   private contextInfo(chat: Chat): ContextInfo | undefined {
     const p = chat.lastPrompt;
     if (!p || chat.conversation.length === 0) return undefined;
-    const load = this.learned.get(p.key)?.load;
     return {
       used: this.meter.tokens(p.key, p.systemChars + p.toolsChars + promptChars('', this.historyOf(chat))),
       size: p.size,
       estimated: !this.meter.calibrated(p.key),
       memory: p.memory,
-      notes: load?.requested === p.requested ? [...load.notes] : [],
+      notes: this.models.loadNotes(p.key, p.requested),
       canCompact: compactionCut(chat.conversation) > 0,
     };
   }
@@ -2746,19 +2230,17 @@ export class ChatSession {
   private summaryRoute(chat: Chat): Route | undefined {
     const ref = this.deps.settings().summaryModel.trim();
     if (ref) {
-      const r = resolveRef(ref, this.views());
-      const server = r.ok ? this.servers[r.index] : undefined;
-      const route = r.ok && server?.provider ? { server, provider: server.provider, model: r.model, routed: true } : undefined;
+      const { route, problem } = this.models.routeOf(ref);
       if (route && !this.holdsBack(chat, route)) return route;
-      const why = route ? "is outside your network, and this chat holds notes that stay in it" : `isn't available${r.ok ? '' : `: ${r.problem}`}`;
+      const why = route ? 'is outside your network, and this chat holds notes that stay in it' : `isn't available${problem ? `: ${problem}` : ''}`;
       this.log(`The summary model "${ref}" ${why}. The chat's model writes the summary.`);
     }
-    return this.routeFor(this.lastMode) ?? this.routeFor('ask');
+    return this.models.routeFor(this.lastMode) ?? this.models.routeFor('ask');
   }
 
   /** For a chat template without a system role: the system prompt at the start of the first user message. */
   private systemFor(route: Route, system: string, messages: ChatMessage[]): { system: string; messages: ChatMessage[] } {
-    if (!this.learnedOf(route).noSystemRole || !system) return { system, messages };
+    if (!this.models.learnedOf(route).noSystemRole || !system) return { system, messages };
     const i = messages.findIndex((m) => m.role === 'user');
     if (i < 0) return { system: '', messages: [{ role: 'user', content: system }, ...messages] };
     const out = [...messages];
@@ -2773,7 +2255,7 @@ export class ChatSession {
     let failed: Error | undefined;
     const message: ChatMessage = { role: 'user', content: user, ...(more.picture ? { pictures: [more.picture] } : {}) };
     // the same requested context as the chat, so Ollama doesn't load the model again for it
-    const request: ChatRequest = { model: route.model, ...this.systemFor(route, system, [message]), temperature: route.server.entry.temperature ?? more.temperature ?? 0.2, contextWindow: this.contextWindowOf(route), idleMs: s.timeoutSec * 1000, think: more.think };
+    const request: ChatRequest = { model: route.model, ...this.systemFor(route, system, [message]), temperature: route.server.entry.temperature ?? more.temperature ?? 0.2, contextWindow: this.models.contextWindowOf(route), idleMs: s.timeoutSec * 1000, think: more.think };
     const events = this.diagnostics.request(this.chat, 'Beside the chat, such as for a summary, a note or a scan', request, route.provider.chat(request, signal));
     for await (const ev of events) {
       if (ev.type === 'text') {
@@ -2783,7 +2265,7 @@ export class ChatSession {
       else if (ev.type === 'done' && ev.reason === 'error') failed = ev.cause instanceof Error ? ev.cause : new Error(ev.message ?? 'The request failed.');
     }
     // a request before the first message can be the one that finds this out
-    if (failed && this.learnFrom(route, { error: failed.message })) return this.request(route, system, user, signal, more);
+    if (failed && this.models.learnFrom(route, { error: failed.message })) return this.request(route, system, user, signal, more);
     if (failed) throw failed;
     return visibleText(raw).text.trim();
   }
@@ -2813,8 +2295,8 @@ export class ChatSession {
    * The text of an attached file gives way like a result, and in the latest message like one of the latest two.
    */
   private async compactIfFull(chat: Chat, mode: Mode, route: Route, system: string, tools: unknown[] | undefined, signal: AbortSignal, refused = false): Promise<void> {
-    const size = this.contextSizeOf(route);
-    const key = this.keyOf(route);
+    const size = this.models.contextSizeOf(route);
+    const key = this.models.keyOf(route);
     const fixed = system.length + (tools ? JSON.stringify(tools).length : 0);
     const used = (): number => this.meter.tokens(key, fixed + promptChars('', this.historyOf(chat)));
     let over = refused || used() >= size * AUTO_COMPACT;
@@ -2874,7 +2356,7 @@ export class ChatSession {
     if (!(await this.mayLeave(chat, route, signal))) return 'failed';
     const older = chat.conversation.slice(0, cut);
     const before = this.contextInfo(chat)?.used;
-    const budget = Math.max(4000, Math.floor(this.contextSizeOf(route) * 4 * 0.6));
+    const budget = Math.max(4000, Math.floor(this.models.contextSizeOf(route) * 4 * 0.6));
     let summary: string;
     try {
       summary = maskSecrets(await this.complete(route, SUMMARY_SYSTEM, `The conversation so far:\n\n${summaryInput(older, budget)}`, signal)).text;
@@ -2912,7 +2394,7 @@ export class ChatSession {
   }
 
   private endpointLabel(x: ServerState): string {
-    const w = this.where(x);
+    const w = this.models.where(x);
     return `${w.kind === 'loopback' ? 'Local' : w.kind === 'lan' ? 'LAN' : 'Remote'} (${w.host})`;
   }
 
@@ -2923,7 +2405,7 @@ export class ChatSession {
   /** The first message of a chat starts its transcript and its entry in the history (ARCHITECTURE.md, section 16). */
   private startRecord(chat: Chat, first: string, mode: Mode): void {
     if (chat.record) return;
-    const route = this.routeFor(mode);
+    const route = this.models.routeFor(mode);
     const record = new SessionRecord({
       started: new Date(),
       slug: slugify(first),
@@ -3135,7 +2617,7 @@ export class ChatSession {
     const route = this.summaryRoute(chat);
     if (!route) return { missing: 'no model was connected.' };
     if (!(await this.mayLeave(chat, route, signal))) return { missing: 'it was cancelled.' };
-    const budget = Math.max(4000, Math.min(60_000, Math.floor(this.contextSizeOf(route) * 4 * 0.5)));
+    const budget = Math.max(4000, Math.min(60_000, Math.floor(this.models.contextSizeOf(route) * 4 * 0.5)));
     const input = `The conversation:\n\n${conversationText(record, items, budget)}`;
     try {
       const text = await this.complete(route, HANDOFF_SYSTEM, input, signal);
@@ -3237,9 +2719,6 @@ const withoutItsEnd = (content: string): string => {
 
 /** Comparing a new note with the older ones may take this long (ms), loading the model included. Then the note is saved without it. */
 const COMPARE_MS = 90_000;
-
-/** With a server down, a message looks for it again at most this often (ms), so typing doesn't wait on a probe each time. */
-const REPROBE_MS = 30_000;
 
 /** A saved chat holds more than its transcript, so it is written less often while a turn runs (ms). */
 const CHAT_DELAY_MS = 2000;

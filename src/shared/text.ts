@@ -5,3 +5,6 @@ export const plural = (n: number, word: string): string => `${n} ${word}${n === 
 
 /** For a regular expression that looks for the text as it is. */
 export const escapeRegExp = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+/** What an error says. */
+export const messageOf = (e: unknown): string => (e instanceof Error ? e.message : String(e));

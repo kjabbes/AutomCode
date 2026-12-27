@@ -8,7 +8,7 @@ import { maskSecrets } from '../secrets/filter';
 import { plural } from '../shared/text';
 import { writeAtomic } from '../transcript/writer';
 import type { PictureLimits } from '../ui/protocol';
-import { type Kind, kindOf, pictureSize } from './kinds';
+import { type Kind, pictureSize } from './kinds';
 import { pathProblem } from './paths';
 import { charsThatFit } from './tokens';
 

@@ -80,6 +80,7 @@ AutomCode/
 │  ├─ providers/              types.ts, servers.ts (server list, names, model per mode), discovery.ts, http.ts,
 │  │                          stream.ts (NDJSON/SSE), ollama.ts, openai.ts, anthropic.ts
 │  ├─ chat/                   session.ts (the conversation: history, pins, Auto, approvals, checkpoints and Undo),
+│  │                          models.ts (the servers, the model of each mode, and what is known about a model),
 │  │                          chat.ts (all the data of one chat), saved.ts (chats on disk, to open them again)
 │  ├─ agent/                  loop.ts, prompts.ts, tools.ts, validate.ts, toolText.ts
 │  ├─ tools/                  execute.ts (the tools: path checks, approvals, results for the model),
@@ -208,6 +209,7 @@ type StreamEvent =
 ```
 - **What a server sends is checked field by field (Phase 5).** The stream parsers read every field through small helpers (`textOf`, `countOf`, `objectOf`, `listOf`, `errorTextOf` in `providers/types.ts`): a number where text belongs, `null` as a line or a list that isn't one counts as missing. A line in an NDJSON stream that isn't JSON, such as a proxy's HTML page, ends the reply with "The server sent a line that isn't JSON: …". A seeded fuzz test holds every provider to this (section 21).
 - **`code` on an error** says why it happened; `unreachable` (connection refused, host not found, connection reset) makes the session look for the server again (below).
+- **Who knows what.** `providers/` talks to one server and remembers nothing. `chat/models.ts` has the servers of the window, chooses the model of each mode, and keeps one record per model with all that the server's answers taught about it: tools, pictures, system role, context size. Something new to know about a model is one more field there, and a new kind of refusal one more rule in `learnFrom()`. What a chat does with it is in `chat/session.ts`.
 
 ### Discovery
 - **When it runs:** at startup, when a server or network setting changes, after an API key is set or cleared, and when the user clicks the status while no server is found. With a server connected, the status opens the model picker instead. A search that starts while another runs replaces it, and Stop ends the wait for one. Each of these searches also forgets what was learned about the models (tool support, whether they see pictures, a missing system role, the context size) and learns it again.

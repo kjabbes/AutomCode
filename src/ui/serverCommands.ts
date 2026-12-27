@@ -1,5 +1,6 @@
 import * as vscode from 'vscode';
-import type { ChatSession, ServerSummary } from '../chat/session';
+import type { ServerSummary } from '../chat/models';
+import type { ChatSession } from '../chat/session';
 import type { ApiKeyStore } from '../keys';
 import { checkUrl, classifyHost, createGuardedFetch } from '../net/guard';
 import { createProvider, probeServer, ProbeOutcome, ProbeTarget } from '../providers/discovery';

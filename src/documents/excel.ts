@@ -1,7 +1,7 @@
 import type { OfficeFile } from './office';
 import { plural } from '../shared/text';
 import { again, type DocumentText, type Room, Unreadable } from './text';
-import { attr, child, childrenOf, type El, inside, isEl, walkXml } from './xml';
+import { attr, child, childrenOf, type El, walkXml } from './xml';
 
 // The cells of an Excel workbook, as the sheets show them, with the letter of each column and the number of each row.
 
