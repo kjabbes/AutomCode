@@ -191,6 +191,9 @@ interface Route {
   note?: string;
 }
 
+/** What a server and one of its models are known by. */
+type ModelOn = Pick<Route, 'provider' | 'model'>;
+
 /** A file in the message field. */
 interface Waiting extends Attachment {
   /** what it holds, or where it is when it stays there: a file of the project itself, or one that AutomCode keeps already */
@@ -279,6 +282,21 @@ interface Load {
   notes: string[];
 }
 
+/** Everything that a server's answers taught about one of its models, until "Find server" starts over. */
+interface Learned {
+  /** whether it takes tool definitions; undefined as long as nobody knows */
+  tools?: boolean;
+  /** whether it sees pictures, from what Ollama says and from what other servers took or refused */
+  sees?: boolean;
+  /** the pictures that the server refused, each alone in its request, with the status. The answers didn't say why */
+  refused: Map<string, number>;
+  /** its chat template has no system role: the instructions go into the first user message */
+  noSystemRole?: boolean;
+  /** the context sizes that the server was asked about after a reply */
+  checked: Set<number>;
+  load?: Load;
+}
+
 /**
  * What the views talk to: the open chat, the servers with the choice of models, and the turns with their
  * tools and approvals. Has no VS Code dependency, so tests drive it against the mock server and a
@@ -306,7 +324,6 @@ export class ChatSession {
   private probedAt = 0;
   /** a reply failed because its server didn't answer: look again once the turn is over */
   private lostServer = false;
-  private checkedContext = new Set<string>();
   private sink?: (event: SessionEvent) => void;
   /** more listeners for pin changes, such as the Focus view next to the chat */
   private readonly pinListeners = new Set<(pins: Pin[]) => void>();
@@ -342,16 +359,11 @@ export class ChatSession {
   private readonly pinInfo = new Map<string, { kind: 'file' | 'folder'; tokens?: number }>();
   /** rows whose Undo is running */
   private readonly undoing = new Set<string>();
-  private readonly toolSupport = new Map<string, boolean>();
-  /** which models see pictures, from what Ollama says and from what other servers took or refused */
-  private readonly sight = new Map<string, boolean>();
-  /** by model: the pictures that its server refused, each alone in its request, with the status. The answers didn't say why */
-  private readonly refusedPictures = new Map<string, Map<string, number>>();
+  /** by keyOf() */
+  private readonly learned = new Map<string, Learned>();
   private scans = newScanTurn();
   /** the server and model of the latest turn */
   private turnRoute?: Route;
-  /** models whose chat template has no system role: their instructions go into the first user message */
-  private readonly noSystemRole = new Set<string>();
   private callSeq = 0;
   /** `key` names the place it was made for */
   private turnCache?: { key: string; focus?: string; memory?: string };
@@ -362,8 +374,6 @@ export class ChatSession {
   private lastTranscript?: string;
   private lastRecords: RecordsInfo = { transcript: false, last: false };
   private readonly meter = new TokenMeter();
-  /** what the servers reported about their loaded models, by model */
-  private readonly loaded = new Map<string, Load>();
   /** the mode of the latest request: summaries use its model unless automcode.models.summary names one */
   private lastMode: Mode = 'ask';
 
@@ -549,17 +559,9 @@ export class ChatSession {
 
   /** Drops what was learned about the models of one server, or of all. */
   private forgetModels(baseUrl?: string): void {
-    const drop = (known: Map<string, unknown> | Set<string>): void => {
-      for (const key of [...known.keys()]) {
-        if (baseUrl === undefined || key.startsWith(`${baseUrl}/`) || key.startsWith(`${baseUrl}|`)) known.delete(key);
-      }
-    };
-    drop(this.toolSupport);
-    drop(this.sight);
-    drop(this.refusedPictures);
-    drop(this.noSystemRole);
-    drop(this.loaded);
-    drop(this.checkedContext);
+    for (const key of this.learned.keys()) {
+      if (baseUrl === undefined || key.startsWith(`${baseUrl}/`) || key.startsWith(`${baseUrl}|`)) this.learned.delete(key);
+    }
   }
 
   /** Entries that share an address and API are probed once and share the model list. */
@@ -602,7 +604,7 @@ export class ChatSession {
     const choices = [plan.default, ...Object.values(plan.modes)].filter((c): c is RouteChoice => c !== undefined);
     for (const c of choices) {
       const provider = this.servers[c.index]?.provider;
-      if (provider) await this.detectAbilities(provider, c.model);
+      if (provider) await this.detectAbilities({ provider, model: c.model });
     }
     // a newer search or a newer choice counts, however long the servers took to answer
     if (seq !== this.discoverySeq || run !== this.routeSeq) return;
@@ -691,31 +693,39 @@ export class ChatSession {
     return { server, provider: server.provider, model: c.model, routed: c.routed === true, note: c.note };
   }
 
-  private toolKey(provider: Provider, model: string): string {
+  private keyOf({ provider, model }: ModelOn): string {
     const ep = provider.endpoint;
     return `${ep.baseUrl}${ep.apiPrefix ?? ''}|${ep.style}|${model}`;
   }
 
+  /** Not to be kept while waiting for something: "Find server" replaces it. */
+  private learnedOf(on: ModelOn): Learned {
+    const key = this.keyOf(on);
+    let known = this.learned.get(key);
+    if (!known) this.learned.set(key, (known = { refused: new Map(), checked: new Set() }));
+    return known;
+  }
+
   /** Asks the server whether the model takes tool definitions and sees pictures (Ollama knows; others can't say here). */
-  private async detectAbilities(provider: Provider, model: string): Promise<void> {
-    const key = this.toolKey(provider, model);
-    if (this.toolSupport.has(key)) return;
+  private async detectAbilities(on: ModelOn): Promise<void> {
+    if (this.learnedOf(on).tools !== undefined) return;
     try {
-      const { tools, vision } = await provider.abilities(model, AbortSignal.timeout(3000));
-      if (tools !== undefined) this.toolSupport.set(key, tools);
-      if (vision !== undefined) this.sight.set(key, vision);
+      const { tools, vision } = await on.provider.abilities(on.model, AbortSignal.timeout(3000));
+      const known = this.learnedOf(on);
+      if (tools !== undefined) known.tools = tools;
+      if (vision !== undefined) known.sees = vision;
     } catch {
       // unknown: try it, and do without when the server refuses it
     }
   }
 
   /** Whether the model sees pictures. Undefined when its server doesn't say. */
-  private sees({ server, provider, model }: Route): boolean | undefined {
-    return this.sight.get(this.toolKey(provider, model)) ?? server.models.find((m) => m.id === model)?.vision;
+  private sees(route: Route): boolean | undefined {
+    return this.learnedOf(route).sees ?? route.server.models.find((m) => m.id === route.model)?.vision;
   }
 
-  private wasRefused({ provider, model }: Route, picture: string): boolean {
-    return this.refusedPictures.get(this.toolKey(provider, model))?.has(picture) === true;
+  private wasRefused(route: Route, picture: string): boolean {
+    return this.learnedOf(route).refused.has(picture);
   }
 
   /**
@@ -724,11 +734,10 @@ export class ChatSession {
    * it has seen one or its server says that it can. A picture that was too large (413) says nothing about the model.
    */
   private judgeRefusal(chat: Chat, route: Route, picture: string, without: ModelReply['status']): void {
-    const key = this.toolKey(route.provider, route.model);
-    const refused = this.refusedPictures.get(key);
-    if (without !== 'done') return void refused?.delete(picture);
-    if (this.sees(route) || [...(refused?.values() ?? [])].filter((status) => status !== 413).length < 2) return;
-    this.sight.set(key, false);
+    const known = this.learnedOf(route);
+    if (without !== 'done') return void known.refused.delete(picture);
+    if (this.sees(route) || [...known.refused.values()].filter((status) => status !== 413).length < 2) return;
+    known.sees = false;
     this.refreshToolsNotes();
     this.notice(chat, `The server refused two different pictures, so from now on ${route.model} gets only the names of pictures. To try again, run "AutomCode: Find LLM Server".`);
   }
@@ -745,7 +754,7 @@ export class ChatSession {
 
   private toolFormat(chat: Chat, mode: Mode, route: Route | undefined): ToolFormat {
     if (this.toolsOffReason(chat, mode)) return 'none';
-    if (route && this.toolSupport.get(this.toolKey(route.provider, route.model)) === false) return 'text';
+    if (route && this.learnedOf(route).tools === false) return 'text';
     return 'native';
   }
 
@@ -753,7 +762,7 @@ export class ChatSession {
   private noteFor(chat: Chat, mode: Mode, route: Route | undefined): string | undefined {
     const off = this.toolsOffReason(chat, mode);
     if (off) return off;
-    if (route && this.toolSupport.get(this.toolKey(route.provider, route.model)) === false) {
+    if (route && this.learnedOf(route).tools === false) {
       return `${route.model} has no native tool support, so it calls the tools in text form.`;
     }
     return undefined;
@@ -987,8 +996,10 @@ export class ChatSession {
     this.closing = Promise.allSettled([this.running, this.flushRecords()]);
     this.chat = chat;
     // a model may be loaded with another context by now
-    this.loaded.clear();
-    this.checkedContext.clear();
+    for (const known of this.learned.values()) {
+      known.load = undefined;
+      known.checked.clear();
+    }
     this.setAuto(false);
     this.emit({ type: 'cleared' });
     this.emitContext(chat);
@@ -1533,7 +1544,7 @@ export class ChatSession {
       if (signal.aborted) return false;
       if ('text' in read) {
         await writePage(this.scansOf(chat), { name: path.basename(file), id }, page, read.text);
-        this.sight.set(this.toolKey(route.provider, model), true);
+        this.learnedOf(route).sees = true;
         Object.assign(scans, { any: true, inRow: 0 });
         return true;
       }
@@ -1548,7 +1559,7 @@ export class ChatSession {
       const why = messageOf(e);
       const blind = isNoPicturesError(why);
       if (blind) {
-        this.sight.set(this.toolKey(route.provider, model), false);
+        this.learnedOf(route).sees = false;
         this.refreshToolsNotes();
       } else this.check('document', e);
       scans.over = blind ? `${model} can't see pictures on this server.` : why;
@@ -2227,7 +2238,7 @@ export class ChatSession {
 
   /** What was learned about the loaded model, unless another context size is requested by now. */
   private loadOf(route: Route): Load | undefined {
-    const load = this.loaded.get(this.toolKey(route.provider, route.model));
+    const { load } = this.learnedOf(route);
     return load?.requested === this.contextWindowOf(route) ? load : undefined;
   }
 
@@ -2256,7 +2267,7 @@ export class ChatSession {
     const messages = format === 'native' ? takeTurns(history) : toTextConversation(history);
     /** the pictures in the request, the latest last */
     const pictures = [...chat.pictures].flatMap(([file, p]) => (messages.some((m) => m.role === 'user' && m.pictures?.includes(p)) ? [file] : []));
-    const key = this.toolKey(provider, model);
+    const key = this.keyOf(route);
     const chars = promptChars(system, messages, tools);
     chat.lastPrompt = {
       key,
@@ -2282,14 +2293,14 @@ export class ChatSession {
     try {
       const request: ChatRequest = {
         model,
-        ...this.systemFor(key, system, messages),
+        ...this.systemFor(route, system, messages),
         temperature: route.server.entry.temperature ?? s.temperature,
         contextWindow: this.contextWindowOf(route),
         idleMs: s.timeoutSec * 1000,
         tools,
       };
       // the diagnostics are there to be handed on, so of the brains they get what a server outside would
-      const forFile = { ...request, ...this.systemFor(key, this.brains?.asOutside(system) ?? system, messages) };
+      const forFile = { ...request, ...this.systemFor(route, this.brains?.asOutside(system) ?? system, messages) };
       const events = this.diagnostics.request(chat, `For the answer in ${MODE_LABEL[mode]}`, forFile, provider.chat(request, signal));
       for await (const ev of events) {
         if (ev.type === 'text') {
@@ -2322,15 +2333,15 @@ export class ChatSession {
 
     // the model can't take tool definitions: remember that and ask again without them
     if (status === 'error' && format === 'native' && isNoToolsError(error)) {
-      this.toolSupport.set(key, false);
+      this.learnedOf(route).tools = false;
       this.log(`${model} doesn't support native tools; using the text tool format.`);
       this.remove(chat, item.id);
       this.refreshToolsNotes();
       return this.callModel(chat, mode, route, signal, mayRetry);
     }
     // a chat template without a system role: from now on the instructions go into the first user message
-    if (status === 'error' && isNoSystemRoleError(error) && !this.noSystemRole.has(key)) {
-      this.noSystemRole.add(key);
+    if (status === 'error' && isNoSystemRoleError(error) && !this.learnedOf(route).noSystemRole) {
+      this.learnedOf(route).noSystemRole = true;
       this.log(`${model}'s chat template has no system role; its instructions go into the first user message.`);
       this.remove(chat, item.id);
       return this.callModel(chat, mode, route, signal, mayRetry);
@@ -2343,8 +2354,8 @@ export class ChatSession {
       // several can be too many for the server, so the last one gets a try of its own
       const several = !blind && pictures.length > 1;
       for (const file of chat.pictures.keys()) if (!several || file !== last) chat.pictures.delete(file);
-      if (blind) this.sight.set(key, false);
-      else if (!several) this.refusedPictures.set(key, (this.refusedPictures.get(key) ?? new Map<string, number>()).set(last, code));
+      if (blind) this.learnedOf(route).sees = false;
+      else if (!several) this.learnedOf(route).refused.set(last, code);
       this.log(`Asking ${model} again ${several ? 'with the last picture only' : 'without the pictures'}.`);
       this.remove(chat, item.id);
       const why = blind
@@ -2359,8 +2370,9 @@ export class ChatSession {
       return reply;
     }
     if (status === 'done' && pictures.length > 0) {
-      this.sight.set(key, true);
-      for (const file of pictures) this.refusedPictures.get(key)?.delete(file);
+      const known = this.learnedOf(route);
+      known.sees = true;
+      for (const file of pictures) known.refused.delete(file);
     }
     // the prompt didn't fit: count with the size the server names (else a quarter less), compact, ask once more
     const overflow = status === 'error' && mayRetry ? contextOverflow(error) : undefined;
@@ -2368,7 +2380,7 @@ export class ChatSession {
       const size = this.contextSizeOf(route);
       const limit = overflow.limit && overflow.limit < size ? overflow.limit : Math.floor(size * 0.75);
       const why = `${model} refused a prompt as too long for its context, so AutomCode counts with ${limit.toLocaleString('en-US')} tokens.`;
-      this.loaded.set(key, { requested: this.contextWindowOf(route), contextLength: limit, notes: [...(this.loadOf(route)?.notes ?? []), why] });
+      this.learnedOf(route).load = { requested: this.contextWindowOf(route), contextLength: limit, notes: [...(this.loadOf(route)?.notes ?? []), why] };
       this.log(why);
       this.remove(chat, item.id);
       this.turnCache = undefined; // the pins and AUTOMCODE.md get the smaller budget too
@@ -2654,16 +2666,14 @@ export class ChatSession {
   /** After a reply: does the loaded model really have the requested context, and does it fit the GPU? */
   private async checkContext(route: Route): Promise<void> {
     const { provider, model } = route;
-    const key = this.toolKey(provider, model);
-    const requested = this.contextWindowOf(route);
-    const check = `${key}|${requested}`; // a changed setting can load the model with another size
-    if (!provider.loadedInfo || this.checkedContext.has(check)) return;
-    this.checkedContext.add(check);
+    const requested = this.contextWindowOf(route); // a changed setting can load the model with another size
+    if (!provider.loadedInfo || this.learnedOf(route).checked.has(requested)) return;
+    this.learnedOf(route).checked.add(requested);
     try {
       const info = await provider.loadedInfo(model, AbortSignal.timeout(3000));
       if (!info) {
         // not loaded (yet): look again after the next reply
-        this.checkedContext.delete(check);
+        this.learnedOf(route).checked.delete(requested);
         return;
       }
       // a size learned from a refusal stays, if it is smaller
@@ -2676,9 +2686,9 @@ export class ChatSession {
       }
       if (info.partialOffload) seen.notes.push(`${model} doesn't fit into GPU memory completely, so replies are slower.`);
       for (const note of seen.notes.slice(before?.notes.length ?? 0)) this.log(note);
-      this.loaded.set(key, seen);
+      this.learnedOf(route).load = seen;
       // the context line follows the loaded size
-      if (this.chat.lastPrompt?.key === key) this.chat.lastPrompt.size = this.contextSizeOf(route);
+      if (this.chat.lastPrompt?.key === this.keyOf(route)) this.chat.lastPrompt.size = this.contextSizeOf(route);
       this.emitContext(this.chat);
     } catch {
       // informational only
@@ -2694,7 +2704,7 @@ export class ChatSession {
   private contextInfo(chat: Chat): ContextInfo | undefined {
     const p = chat.lastPrompt;
     if (!p || chat.conversation.length === 0) return undefined;
-    const load = this.loaded.get(p.key);
+    const load = this.learned.get(p.key)?.load;
     return {
       used: this.meter.tokens(p.key, p.systemChars + p.toolsChars + promptChars('', this.historyOf(chat))),
       size: p.size,
@@ -2724,8 +2734,8 @@ export class ChatSession {
   }
 
   /** For a chat template without a system role: the system prompt at the start of the first user message. */
-  private systemFor(key: string, system: string, messages: ChatMessage[]): { system: string; messages: ChatMessage[] } {
-    if (!this.noSystemRole.has(key) || !system) return { system, messages };
+  private systemFor(route: Route, system: string, messages: ChatMessage[]): { system: string; messages: ChatMessage[] } {
+    if (!this.learnedOf(route).noSystemRole || !system) return { system, messages };
     const i = messages.findIndex((m) => m.role === 'user');
     if (i < 0) return { system: '', messages: [{ role: 'user', content: system }, ...messages] };
     const out = [...messages];
@@ -2736,12 +2746,11 @@ export class ChatSession {
   /** One request without tools and without a thread item. Throws when it fails. `until`: ends the reply once that is true for it. */
   private async request(route: Route, system: string, user: string, signal: AbortSignal, more: { think?: false; temperature?: number; picture?: Picture; until?: (text: string) => boolean } = {}): Promise<string> {
     const s = this.deps.settings();
-    const key = this.toolKey(route.provider, route.model);
     let raw = '';
     let failed: Error | undefined;
     const message: ChatMessage = { role: 'user', content: user, ...(more.picture ? { pictures: [more.picture] } : {}) };
     // the same requested context as the chat, so Ollama doesn't load the model again for it
-    const request: ChatRequest = { model: route.model, ...this.systemFor(key, system, [message]), temperature: route.server.entry.temperature ?? more.temperature ?? 0.2, contextWindow: this.contextWindowOf(route), idleMs: s.timeoutSec * 1000, think: more.think };
+    const request: ChatRequest = { model: route.model, ...this.systemFor(route, system, [message]), temperature: route.server.entry.temperature ?? more.temperature ?? 0.2, contextWindow: this.contextWindowOf(route), idleMs: s.timeoutSec * 1000, think: more.think };
     const events = this.diagnostics.request(this.chat, 'Beside the chat, such as for a summary, a note or a scan', request, route.provider.chat(request, signal));
     for await (const ev of events) {
       if (ev.type === 'text') {
@@ -2751,8 +2760,8 @@ export class ChatSession {
       else if (ev.type === 'done' && ev.reason === 'error') failed = ev.cause instanceof Error ? ev.cause : new Error(ev.message ?? 'The request failed.');
     }
     // a request before the first message can be the one that finds this out
-    if (isNoSystemRoleError(failed?.message) && !this.noSystemRole.has(key)) {
-      this.noSystemRole.add(key);
+    if (isNoSystemRoleError(failed?.message) && !this.learnedOf(route).noSystemRole) {
+      this.learnedOf(route).noSystemRole = true;
       return this.request(route, system, user, signal, more);
     }
     if (failed) throw failed;
@@ -2785,7 +2794,7 @@ export class ChatSession {
    */
   private async compactIfFull(chat: Chat, mode: Mode, route: Route, system: string, tools: unknown[] | undefined, signal: AbortSignal, refused = false): Promise<void> {
     const size = this.contextSizeOf(route);
-    const key = this.toolKey(route.provider, route.model);
+    const key = this.keyOf(route);
     const fixed = system.length + (tools ? JSON.stringify(tools).length : 0);
     const used = (): number => this.meter.tokens(key, fixed + promptChars('', this.historyOf(chat)));
     let over = refused || used() >= size * AUTO_COMPACT;
