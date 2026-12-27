@@ -327,10 +327,16 @@ test('a broken document is read as far as it goes, or AutomCode says why not: it
 
   // PDF.js has its own ways to go on, which only the thread can take
   const reader = new DocumentReader(THREAD, assert.fail);
-  const pdf = pdfOf([{ texts: [{ text: 'Name', x: 50, y: 100 }], notes: [field('Anna', [120, 100]), box(true, [58, 180])], picture: true }]).toString('latin1');
-  const readings = await Promise.all(Array.from({ length: 16 }, (_, i) => reader.read(Buffer.from(broken(random(i), pdf, true), 'latin1'), 'pdf')));
-  assert.ok(readings.some((x) => 'text' in x));
+  const pdf = pdfOf([{ texts: [{ text: 'Name', x: 50, y: 100 }], notes: [field('Anna', [120, 100]), box(true, [58, 180])], pictures: [{ width: 60, height: 80, data: Buffer.alloc(4800, Buffer.from([0, 200, 90, 255])) }] }]).toString('latin1');
+  const files = Array.from({ length: 24 }, (_, i) => Buffer.from(broken(random(i), pdf, true), 'latin1'));
+  const readings = await Promise.all(files.map((f) => reader.read(f, 'pdf')));
+  assert.ok(readings.some((x) => 'text' in x && x.scans) && readings.some((x) => 'why' in x));
   for (const x of readings) assert.doesNotMatch('why' in x ? x.why : '', /AutomCode|too long/);
+  // the pages that are said to be pictures become some, or it is said why not
+  const scans = files.filter((_, i) => 'scans' in readings[i]);
+  const shots = await Promise.all(scans.map((f, i) => reader.picture(f, { page: 1, halves: i % 2 === 1, limits: { maxSide: 1000, maxPixels: 1e6, maxBytes: 1e6 } })));
+  assert.ok(shots.some((x) => 'shots' in x && x.shots.length > 0));
+  for (const x of shots) assert.doesNotMatch('why' in x ? x.why : '', /AutomCode|too long/);
 });
 
 test('tool blocks in a reply: any text parses without throwing', () => {

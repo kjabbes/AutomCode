@@ -940,6 +940,23 @@
   color: var(--text-faint);
 }
 
+/* A row that takes long: a narrow sidebar must not cut how far it is. */
+.tool.two-lines .tool-head {
+  align-items: flex-start;
+}
+
+.tool.two-lines .tool-toggle {
+  display: grid;
+  grid-template: 24px auto / auto auto minmax(0, 1fr); /* the title is as high as the button next to it */
+  gap: 0 6px;
+  height: auto;
+}
+
+.tool.two-lines .tool-meta {
+  grid-column: 3;
+  white-space: normal;
+}
+
 .tool-meta .masked {
   margin-left: 6px;
   vertical-align: -2px;
@@ -983,7 +1000,7 @@
   --icon-size: 14px;
 }
 
-.text-btn.undo {
+.text-btn.in-row {
   display: inline-flex;
   align-items: center;
   gap: 4px;
@@ -991,7 +1008,7 @@
   font-size: var(--text-small);
 }
 
-.text-btn.undo .svg-icon {
+.text-btn.in-row .svg-icon {
   --icon-size: 13px;
 }
 

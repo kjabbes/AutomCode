@@ -46,9 +46,12 @@
 // summary or paragraph. When /remember compares notes, "not npm" in the new note reverses an old one
 // that names npm, the same words say the same, and another end behind the same first three words is
 // out of date; "unclear" gets an answer that says nothing, and the words above pick a scenario.
+// A model that sees writes down the page of a scan: what is printed on it in the letters of
+// lib/dot-print.mjs, or else always the same few lines, and the check number.
 // Every reply reports prompt tokens as characters / 4 (times tokenRatio), and OpenAI streams carry
 // them when the request asks with stream_options.
 import http from 'node:http';
+import { numberBelow, pixelsOf, readPrint } from './lib/dot-print.mjs';
 
 export const MOCK_MODELS = [
   { name: 'mock-coder:7b', model: 'mock-coder:7b', size: 4_700_000_000, details: { parameter_size: '7B', quantization_level: 'Q4_K_M' } },
@@ -193,12 +196,24 @@ export const MOCK_SUMMARY = [
 export const MOCK_APPROACH =
   'The work happened in a small TypeScript project with one module per concern. AutomCode read the affected files first and changed them in small, reviewed steps. This is a mock paragraph from the AutomCode test server.';
 
-/** AutomCode's own requests that aren't chat turns: a summary for compaction, the handoff paragraph, or the notes of /remember. */
-function specialReply(system, user) {
+/** AutomCode's own requests that aren't chat turns: a summary for compaction, the handoff paragraph, the notes of /remember, or a page of a scan. */
+function specialReply(system, user, pictures) {
   if (/summarise the earlier part of a coding conversation/.test(system)) return { kind: 'summary', text: MOCK_SUMMARY };
   if (/one section of a handoff document/.test(system)) return { kind: 'handoff', text: MOCK_APPROACH };
   if (/keep the notes of a software project up to date/.test(system)) return compareNotes(user);
+  if (/write down scanned pages/.test(system)) return { kind: 'scan', text: writtenDown(pictures[0]) };
   return undefined;
+}
+
+const MOCK_PAGE = "This is the text of a scanned page, as the mock server writes it down.\nIt can't read real letters, so every page says the same.";
+
+/** What a model writes down of a page, with the check number as the last line. */
+function writtenDown(picture) {
+  const dots = picture && pixelsOf(Buffer.from(picture, 'base64'));
+  const number = dots && numberBelow(dots);
+  if (!number) return "I can't see a page.";
+  const lines = readPrint(dots).filter((l) => l !== number);
+  return `${lines.join('\n') || MOCK_PAGE}\n${number}`;
 }
 
 /** The lines of the old notes that the new one corrects, each with a word. `scene`: its words can pick a scenario. */
@@ -674,7 +689,7 @@ export async function startMockServer({
     }
     const user = normalize(messages, style, false).at(-1)?.text ?? '';
     // without a system role, the instructions stand in front of the user's text
-    const special = specialReply(system || user, user);
+    const special = specialReply(system || user, user, pictures);
     if (special) {
       stats.special[special.kind] = (stats.special[special.kind] ?? 0) + 1;
       log(`${style} ${body.model} ${special.kind}`);

@@ -306,6 +306,9 @@ Read on 26 December 2026. Only sources from the three months before count, and p
 - **How well open models read a page:**
   - 45 models, five languages: the best average was 69 of 100, and the two best results came from models with 27B. Larger models didn't close the gap between the languages. German was the weakest for 42 of the 45. ([arXiv 2611.14758](https://arxiv.org/abs/2611.14758), 10 November 2026)
   - Qwen4 35B-A3B did well with pictures and with text in pictures, in one local test. ([MindStudio](https://www.mindstudio.ai/blog/qwen4-35b-a3b-local-test), 4 December 2026)
+- **Scans:**
+  - Seven models that see pictures got 244 to 262 of 264 values right on scanned pages, and Tesseract, a program for text recognition, 46 of 88. The most serious error was a value that looks plausible but isn't on the page. The marker `[?]` for what can't be read hardly helped: four of the seven never used it. Recommended are one page for each request, reasoning switched off, and to count a reply as incomplete when it was cut off. ([OpenRouter](https://openrouter.ai/blog/insights/best-ocr-model/), dated 11/10/2026; it sells access to models)
+  - In old archives, most of the error comes from replies that repeat themselves without an end, above all in tables and lists. Finding those and reading only them again cut the error from 4.74 to 1.97 %, for 1.6 % more requests. More pixels helped. Where several readings of a page disagree, that is the best cheap sign of a mistake. ([arXiv 2612.29271](https://arxiv.org/abs/2612.29271), 17 December 2026)
 - **OpenCode:**
   - The bytes decide the type, not the name. Pictures shrink to at most 2,000 px a side and 5 MB, a file has at most 20 MB, and an SVG counts as text. The model gets a short note in place of a file that it can't take. ([attachments](https://opencode.ai/docs/attachments/), no date)
   - Twice in December the client refused pictures although the model could see them: it had decided by itself, and wrongly, what the model takes. ([#69695](https://github.com/anomalyco/opencode/issues/69695), [#71576](https://github.com/anomalyco/opencode/issues/71576))
@@ -318,6 +321,7 @@ Read on 26 December 2026. Only sources from the three months before count, and p
 - Any file can be attached. Its content decides what the model gets, and the server has the last word on whether the model sees pictures.
 - A short text goes in whole. Of a longer one the model reads and searches parts, without embeddings.
 - A picture goes along once, and after that the model opens it by its name. At most 2,000 px a side, as PNG where that is small enough, and otherwise as JPEG in good quality.
+- A scan is read once, one page for each request and without reasoning, and its text is kept. What a model writes about a page is checked: it has to have seen the picture, and a second reading has to agree. A reply that repeats itself is cut off.
 - The text of a file is data, says a line next to it, and it can't end its own block.
 - The text of PDF and Office files by plain code, with a mark for each page, sheet and slide, and limits. Pictures of the pages later, and only where there is no text.
 - A table as one line for each row, with the headings above each value.

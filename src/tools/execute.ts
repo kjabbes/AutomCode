@@ -20,6 +20,7 @@ import type { LoadedPage } from '../page/page';
 import { canonical, displayPath, expandFolder, Focus, IS_WINDOWS, isInside, pathProblem, samePath } from '../context/paths';
 import { kindOf } from '../context/kinds';
 import { isAllAttached, isAllBrains, isEverything, listed, Place } from '../context/place';
+import { unreadIn } from '../context/scans';
 import { charsThatFit, weight } from '../context/tokens';
 import { isBinaryBuffer, renderTree, walk, WalkResult } from '../context/tree';
 import type { DocumentReader } from '../documents/reader';
@@ -112,6 +113,8 @@ export interface ToolEnv {
   openPicture?(file: string, name: string): Promise<ToolOutcome>;
   /** reads PDF, Word, Excel and PowerPoint files */
   documents: Pick<DocumentReader, 'read'>;
+  /** has the model write down a page of a PDF that is a picture. True when that page isn't unread any more; an outcome ends the call */
+  readPage?(file: string, data: Buffer, page: number): Promise<boolean | ToolOutcome>;
 }
 
 export interface ToolOutcome {
@@ -390,6 +393,19 @@ async function readFileTool(args: ToolArgs['read_file'], env: ToolEnv): Promise<
     if (d.choice !== 'send') return { content: `The user chose not to share ${r.rel}, because it may contain secrets.`, state: 'rejected', meta: 'not shared' };
   }
   const data = await readFile(r.abs);
+  // the pages of a scan are read when the part asked for has them, until it is full
+  for (;;) {
+    const { unread, ...outcome } = await partOfFile(r, data, args, env);
+    if (unread !== undefined) env.update({ meta: `reading page ${unread}` });
+    const more = unread !== undefined && (await env.readPage?.(r.abs, data, unread));
+    if (env.signal.aborted) return stopped();
+    if (typeof more === 'object') return more;
+    if (!more) return outcome;
+  }
+}
+
+/** What read_file shows of a file. `unread`: a page in it is a picture that nobody has read yet. */
+async function partOfFile(r: Resolved, data: Buffer, args: ToolArgs['read_file'], env: ToolEnv): Promise<ToolOutcome & { unread?: number }> {
   const kind = kindOf(data, r.abs);
   const read = kind.sort === 'document' ? await env.documents.read(data, kind.format, env.signal) : undefined;
   if (env.signal.aborted) return stopped();
@@ -427,7 +443,7 @@ async function readFileTool(args: ToolArgs['read_file'], env: ToolEnv): Promise<
   if (doc?.missing) content += `\n[${doc.missing}]`;
   if (count) content += `\n[${plural(count, 'secret value')} masked.]`;
   const partial = offset > 1 || end < total;
-  return { content, state: 'done', meta: partial ? place : plural(total, 'line'), masked: count };
+  return { content, state: 'done', meta: partial ? place : plural(total, 'line'), masked: count, unread: doc?.scans && unreadIn(lines, offset - 1, end) };
 }
 
 /** What stands above a part of a document: its page, slide or heading. For a sheet its columns, too, or nobody knows what the numbers are. */

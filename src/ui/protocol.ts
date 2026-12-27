@@ -22,8 +22,8 @@ export type ToolName =
   | 'run_diag_script'
   | 'check_system';
 
-/** What a tool row stands for: a tool of the model, a note of /remember, or 'unknown' for a call AutomCode couldn't make sense of. */
-export type RowTool = ToolName | 'remember' | 'unknown';
+/** What a tool row stands for: a tool of the model, a note of /remember, a scan that the model writes down, or 'unknown' for a call AutomCode couldn't make sense of. */
+export type RowTool = ToolName | 'remember' | 'read_scan' | 'unknown';
 
 /** Why an older note in AUTOMCODE.md doesn't fit next to a new one. */
 export type NoteFlag = 'reversed' | 'outdated' | 'same';
@@ -159,6 +159,8 @@ export const CHOICES = {
   question: ['answer'],
   plan: ['build', 'keep'],
   pause: ['continue', 'stop'],
+  /** no card, but the button of a scan that is being read */
+  scan: ['enough'],
 } as const;
 
 /** The items of a card that are still ticked: the answer names their places, such as "0,2". Without a text, all are. */
@@ -186,6 +188,8 @@ export interface ToolItem {
   undo?: 'available' | 'done';
   /** the change can be shown in a diff editor */
   diff?: boolean;
+  /** it reads the pages of a scan, and "Answer now" goes on with the ones it has by then */
+  enough?: true;
 }
 
 export interface CardItem {

@@ -134,7 +134,7 @@ The files stand above the text field until you send, and × takes one out again.
 | What is in the file | What the model gets |
 |---|---|
 | Text, such as code, a log, CSV or Markdown | The text. Of a long one it gets the start, and it can search the rest and read on. |
-| A PDF, or a Word, Excel or PowerPoint file | The text in it, in the same way ([more](#pdf-and-office-files)). |
+| A PDF, or a Word, Excel or PowerPoint file | The text in it, in the same way ([more](#pdf-and-office-files)). If the PDF is a scan, the model reads its pages first ([more](#scans)). |
 | A picture, such as PNG, JPEG, GIF, WebP or BMP | The picture, if the model sees pictures. |
 | Anything else, such as a ZIP | Only its name, type and size. In Build and Diag, the model can suggest a script that opens it, with the same checks as every script. |
 
@@ -162,12 +162,22 @@ AutomCode turns PDF, Word, Excel and PowerPoint files into text, on your PC and 
 | Excel | The name of each sheet, the letter of each column and the number of each row. Amounts look as in the sheet, and dates always as `2027-02-01`. |
 | PowerPoint | The number of each slide, its title, and the notes for the speaker. |
 
-- **A scan has no text.** AutomCode says so before you send, and which pages of a longer document may be pictures. Attach a screenshot of the page instead, if your model sees pictures.
-- **What else can't be read:** a file with a password, the formats of old Office versions (`.doc`, `.xls`, `.ppt`), `.xlsb` and OpenDocument (`.odt`, `.ods`). Save it as `.docx`, `.xlsx`, `.pptx` or PDF, without a password.
+- **What can't be read:** a file with a password, the formats of old Office versions (`.doc`, `.xls`, `.ppt`), `.xlsb` and OpenDocument (`.odt`, `.ods`). Save it as `.docx`, `.xlsx`, `.pptx` or PDF, without a password.
 - **Pictures, charts and the layout are missing.** For a drawing or a chart, attach a screenshot.
 - **Check what matters.** A PDF only says which letters stand where, so AutomCode puts lines, columns and tables together again. In an unusual layout, a value can end up next to the wrong label.
 - **For sums over a long table, use Build or Diag.** The model can suggest a script that adds up all rows; by itself it sees only a part of them, and models aren't good at sums.
 - **The model can't change a document.** It can give you a new text, or write it into a text file.
+
+### Scans
+In a scan, such as a letter from the copier, the pages are pictures, and there is no text to search. If your model sees pictures, it writes down once what is on each page. After that, the scan is like any other document: every chat of the project can read and search it, also with a model that sees no pictures.
+
+- **It starts when you send the scan.** A row in the chat shows how many pages are read, and about how long the rest takes. A large model on a server took 2 to 14 seconds for a page. A model on a laptop needs longer.
+- **You don't have to wait.** Click **Answer now**, and the model answers with the pages it has by then. It reads the others when it opens them later. **Stop** keeps the pages that are read, too.
+- **Scans in your project or in a second brain** need no attaching. The model reads the pages that it opens.
+- **Check what matters.** AutomCode has a part of each page read twice, and leaves out the page when the two texts don't fit together. Single mistakes still get through, above all in small print, in handwriting and in a poor copy.
+- **You can correct the text.** Click the file button in the row, **Open the text**, then change what is wrong and save. If you want a page read again, for example by a better model, delete it there together with the `[Page 3]` above it.
+- **A server outside your network** gets the pages only after you allow it on a card, as with every picture.
+- **What isn't read:** the pictures in Word and PowerPoint files, and pages that only have lines, such as a building plan. If somebody has typed more than a line or two onto a scanned form, AutomCode takes that for the text of the page. In all these cases, attach a screenshot.
 
 ### The next step
 When something clearly follows from a reply, the empty text field shows it in gray. After Ask has found a bug, for example, it can be `/build Fix the loop start in src/sum.ts`.
@@ -405,6 +415,7 @@ All its files are in one folder, and none are in your projects. On Windows it is
 ├─ projects\                  one folder per project
 │  └─ web-3f9a1c\             its name, and a code for its path
 │     ├─ attached\            the files that you attached
+│     ├─ scans\               what a model wrote down from scanned pages
 │     ├─ chats\               for the chat history, with the pictures that you pasted
 │     ├─ transcripts\
 │     └─ handoff\
@@ -415,7 +426,7 @@ All its files are in one folder, and none are in your projects. On Windows it is
 ```
 
 - **The cache** can go whenever you like: only Undo for earlier changes and the problem log are lost. AutomCode cleans it up by itself too: each time it starts, it deletes what is older than two weeks. For another time, set `automcode.cache.keep` in your user settings to a number of days, weeks or months, such as `10D`, `2W` or `3M`. Two limits stay the same: the copies for Undo are only kept for the 20 latest chats, and the problem log holds 200 problems.
-- **Chats, attached files, transcripts and handoffs** stay until you delete them.
+- **Chats, attached files, the texts of scans, transcripts and handoffs** stay until you delete them.
 - **Settings and API keys** are not in there. VS Code keeps them.
 - **Transcripts from before** stay where they are, in `.automcode/` in the project, or in VS Code's storage for chats without a folder. AutomCode doesn't look there any more: delete the folder, or move its content into the project's new one.
 
@@ -423,7 +434,7 @@ All its files are in one folder, and none are in your projects. On Windows it is
 - **No telemetry.** AutomCode has no analytics, crash reporting, update checks or cloud fallback. There is no such code, so there is nothing to switch off. Its own problems are only noted in a file on this PC, which you can read and [report](#report-a-problem) yourself.
 - **Network guard.** AutomCode connects only to `localhost`, to the servers you set up, to hosts in `automcode.network.allowedHosts`, and to a link you pass on in the chat after you allow its host. Redirects to another host are refused. Everything else is blocked.
 - **Other computers.** In Diag, AutomCode can start your system's own `ssh` or PowerShell remoting, only for a computer that you allowed on a card in this chat, and every script for it asks first.
-- **Secrets.** `.env` files, keys, certificates and credential files reach the model only after you say yes, also when they are named another way, such as by a Windows short name. Values that look like keys or passwords are masked in all text the model sees and in transcripts, handoff documents and saved chats. In a picture nothing can be masked, so a card asks before one goes to a server outside your network.
+- **Secrets.** `.env` files, keys, certificates and credential files reach the model only after you say yes, also when they are named another way, such as by a Windows short name. Values that look like keys or passwords are masked in all text the model sees and in transcripts, handoff documents and saved chats. In a picture nothing can be masked, so a card asks before one goes to a server outside your network. That goes for the pages of a scan too.
 - **Private notes.** In a [second brain](#second-brains), notes with a tag that you choose never go to a server outside your network.
 - **Folders on a network server.** Your system opens them, and signs in there with your account. AutomCode reads one only where you chose it, such as for a second brain, and on Windows only after you have allowed the server. If the model names a network path itself, its file tools refuse it, unless your project is on one.
 - **The chat view** loads nothing from the internet: no fonts, scripts or images.
@@ -449,7 +460,9 @@ The **AutomCode** output channel (**View › Output**, then AutomCode) logs each
 | "The server refused the request with the picture, so AutomCode asks again without it." | Click **Show the server's answer**. Often the model can't see pictures. If the answer is 413 or says "too large", a proxy in front of the server allows only small requests. |
 | "The model gets … much smaller …: small text in it may be unreadable." | Show only the part that matters, and a long page in several pictures. If the note says that the context is small, a larger one in your server's settings helps too. |
 | "AutomCode can't read what is in …" | It can't open this type of file. Save it as PDF, copy the text into the chat, or attach a screenshot of the page. In Build and Diag you can also ask for a script that reads the file. |
-| "It has no text, only pictures: it is most likely a scan …" or "Pages … have hardly any text …" | Attach screenshots of the pages that matter, if your model sees pictures. Or let a program with text recognition (OCR) make a PDF with text of it first. |
+| "Pages … have pictures instead of text, as in a scan …" | If your model sees pictures, nothing: it [reads them first](#scans). If the note says that it can't, choose a model that can for this one message. Or let a program with text recognition (OCR) make a PDF with text of it. |
+| "… couldn't be read: what *model* wrote doesn't fit the picture" | The page may be too faint or its print too small, or the model made something up. Ask about the page again, and the model tries once more. If that doesn't help, choose a larger model, or attach a sharper picture of the page. |
+| "*model* doesn't read the pictures it gets …" | Choose another model that sees pictures. If you know that this one does, the server makes the pictures too small for it: look for a setting for the size of pictures there. |
 | "It has a password." | Save a copy without the password, and attach that. |
 | "No text can be read in it …" | The PDF doesn't say which letters its fonts show. Attach a screenshot of the page, if your model sees pictures. |
 | "Not attached: …" | The reason is in the message. A folder can't be attached: drop it on the Focus view to pin it. |

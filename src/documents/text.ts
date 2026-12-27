@@ -7,9 +7,14 @@ export interface DocumentText {
   text: string;
   /** "48 pages", "3 sheets", "12 slides"; nothing for a Word document, which doesn't say where its pages end */
   size?: string;
-  /** what the text leaves out, as sentences: "Pages 3 to 7 have hardly any text and may be pictures, as in a scan." */
+  /** what the text leaves out, as sentences: "Only the first 300 of 400 pages are here: the document is too long." */
   missing?: string;
+  /** the pages of a PDF that are pictures, as in a scan: UNREAD stands in their place */
+  scans?: number[];
 }
+
+/** In the text of a PDF, below the mark of a page that is a picture, until a model has written it down (context/scans.ts). */
+export const UNREAD = "(This page is a picture that isn't read yet.)";
 
 /** The text of a document, or why there is none, as a sentence. `bug`: the reader failed at something that it should know. */
 export type Reading = DocumentText | { why: string; bug?: string };
@@ -51,6 +56,20 @@ export class Room {
 /** "3 sheets" */
 export const count = (n: number, word: string): string => `${n} ${word}${n === 1 ? '' : 's'}`;
 
+/** "Page 3", or "Pages 2, 5 to 9 and 12" */
+export function pagesNamed(numbers: readonly number[]): string {
+  if (numbers.length === 1) return `Page ${numbers[0]}`;
+  const parts: number[][] = [];
+  for (const n of numbers) {
+    const last = parts.at(-1);
+    if (last && n === last[last.length - 1] + 1) last.push(n);
+    else parts.push([n]);
+  }
+  const named = parts.flatMap((p) => (p.length > 2 ? [`${p[0]} to ${p[p.length - 1]}`] : p.map(String)));
+  const shown = named.length > 10 ? [...named.slice(0, 10), `${named.length - 10} more`] : named;
+  return `Pages ${shown.length > 1 ? `${shown.slice(0, -1).join(', ')} and ${shown.at(-1)}` : shown[0]}`;
+}
+
 /** A raised number behind a text: 10⁵ isn't 105, and 8,935,112³ is a number with a footnote. */
 export const raised = (before: string, text: string): string => (/^\d/.test(text) && /[\p{L}\p{N})\]]$/u.test(before) ? `^${text}` : text);
 
@@ -58,7 +77,7 @@ export const raised = (before: string, text: string): string => (/^\d/.test(text
 export function partOf(lines: readonly string[], at: number): number | undefined {
   let heading: number | undefined;
   for (let i = at; i >= 0; i--) {
-    if (/^\[(?:Page|Slide|Sheet) /.test(lines[i])) return i;
+    if (/^\[(?:Pages?|Slide|Sheet) /.test(lines[i])) return i;
     if (heading === undefined && /^#{1,6} /.test(lines[i])) heading = i;
   }
   return heading;

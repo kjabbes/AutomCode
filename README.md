@@ -22,7 +22,7 @@ AutomCode is a coding agent for VS Code that works with your own LLM server: on 
 - **Suggests the next step,** such as the fix for a bug it found. One key puts it into the text field ([how it looks](#the-next-step)).
 - **Finds faults on this PC and on others.** Diag writes short scripts for your system, such as for services, event logs or disks, runs them after your OK, and answers from their output. It can do the same on [another computer](GUIDE.md#diag-find-problems) with Windows, Linux or macOS, over SSH or PowerShell remoting.
 - **Looks into your notes.** Connect folders with your own notes as [second brains](#second-brains), and every chat finds the pages that fit your message.
-- **Takes screenshots, PDFs and other files.** Paste a picture, or attach a log, a PDF, or a Word, Excel or PowerPoint file. The model reads the text, sees pictures if it can, and [opens both again](GUIDE.md#attach-files) when it needs them.
+- **Takes screenshots, PDFs and other files.** Paste a picture, or attach a log, a PDF, or a Word, Excel or PowerPoint file. The model reads the text, sees pictures and [scans](GUIDE.md#scans) if it can, and [opens them again](GUIDE.md#attach-files) when it needs them.
 - **Follows your instructions.** A [skill](#skills) holds the steps for one kind of task, and [`AUTOMCODE.md`](#project-notes) what the model should always know about a project.
 - **Uses your models.** Ollama, LM Studio, llama.cpp, vLLM and other servers with an OpenAI-compatible or Anthropic-compatible API. Each mode can have a model of its own.
 - **Reads links you paste:** web pages, text documents and API descriptions (OpenAPI or Swagger JSON). It asks before it contacts a new host, and never calls an API itself.
@@ -216,12 +216,12 @@ Everything AutomCode writes for itself goes into one folder in your user profile
 ```text
 %LOCALAPPDATA%\.automcode\     on macOS and Linux: ~/.local/share/.automcode
 ├─ skills\                     the modes, the default skills and your own
-├─ projects\                   one folder per project: chats, attached files, transcripts and handoffs
+├─ projects\                   one folder per project: chats, attached files, texts of scans, transcripts and handoffs
 └─ cache\                      Diag's scripts, the copies for Undo, and the problem log
 ```
 
 - **You can delete the cache** at any time; only Undo for earlier changes and the problem log are lost. AutomCode also cleans it up by itself: each time it starts, it deletes what is older than two weeks, or [older than you say](GUIDE.md#where-automcode-keeps-its-files).
-- **Chats, attached files, transcripts and handoffs** stay until you delete them.
+- **Chats, attached files, the texts of scans, transcripts and handoffs** stay until you delete them.
 - **If you uninstall AutomCode,** the folder stays. Delete it if you don't need it any more. Your second brains aren't in it: they stay in the folders you chose.
 
 ## Privacy

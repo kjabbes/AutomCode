@@ -34,11 +34,15 @@ const TOOL_ICONS: Record<RowTool, IconName> = {
   run_diag_script: 'terminal',
   remember: 'bookmark',
   check_system: 'computer',
+  read_scan: 'file',
   unknown: 'alert',
 };
 
 /** Rows whose file can be opened from the row. */
-const OPENS_FILE = new Set<RowTool>(['read_file', 'replace_in_file', 'write_file', 'run_diag_script', 'check_system', 'remember']);
+const OPENS_FILE = new Set<RowTool>(['read_file', 'replace_in_file', 'write_file', 'run_diag_script', 'check_system', 'remember', 'read_scan']);
+
+/** What the button for the file is called where the title doesn't name it. */
+const OPEN_LABEL: Partial<Record<RowTool, string>> = { run_diag_script: 'Open the script', check_system: 'Open the script', remember: 'Open the notes', read_scan: 'Open the text' };
 
 const STATE_WORDS: Partial<Record<ToolItem['state'], string>> = {
   waiting: 'waiting for you',
@@ -57,6 +61,8 @@ interface ToolParts {
   card: HTMLElement;
   /** what the card shows now, so updates don't rebuild it (and lose typed text) */
   cardKey: string;
+  /** the same for the buttons of the row, which would lose the keyboard focus */
+  actionsKey: string;
 }
 
 interface Node {
@@ -219,7 +225,7 @@ export class Thread {
     const details = h('pre', { class: 'tool-details' });
     const card = h('div', { class: 'approval-slot' });
     const el = h('div', { class: 'tool' }, h('div', { class: 'tool-head' }, toggle, actions), details, card);
-    return { item, el, tool: { toggle, chev, ico, title, meta, actions, details, card, cardKey: '' } };
+    return { item, el, tool: { toggle, chev, ico, title, meta, actions, details, card, cardKey: '', actionsKey: '' } };
   }
 
   // ---------- rendering ----------
@@ -308,7 +314,7 @@ export class Thread {
 
   private renderTool(node: Node, t: ToolItem): void {
     const p = node.tool as ToolParts;
-    node.el.className = `tool ${t.state}`;
+    node.el.className = `tool ${t.state}${t.enough ? ' two-lines' : ''}`;
     p.ico.replaceChildren(icon(TOOL_ICONS[t.tool] ?? 'alert'));
     p.title.textContent = t.title;
     p.title.title = t.path ?? t.title;
@@ -334,17 +340,19 @@ export class Thread {
       if (stick) p.details.scrollTop = p.details.scrollHeight;
     }
 
-    p.actions.replaceChildren();
     const done = t.state !== 'waiting' && t.state !== 'running';
-    if (t.path && OPENS_FILE.has(t.tool) && t.state !== 'error' && (t.tool === 'read_file' || done)) {
-      const label = t.tool === 'run_diag_script' || t.tool === 'check_system' ? 'Open the script' : t.tool === 'remember' ? 'Open the notes' : `Open ${t.title.replace(/^\S+\s/, '')}`;
-      p.actions.append(this.rowButton('file', label, () => this.actions.onOpenFile(t.path as string)));
-    }
-    if (t.diff && t.state !== 'error') {
-      p.actions.append(this.rowButton('diff', 'Open diff', () => this.actions.onOpenDiff(t.id)));
-    }
-    if (t.undo === 'available') {
-      p.actions.append(h('button', { class: 'text-btn undo', type: 'button', title: 'Put the file back the way it was before this step', onclick: () => this.actions.onUndo(t.id) }, icon('undo'), 'Undo'));
+    const file = OPENS_FILE.has(t.tool) && t.state !== 'error' && (t.tool === 'read_file' || done) ? t.path : undefined;
+    const diff = t.diff && t.state !== 'error';
+    const actionsKey = JSON.stringify([file, diff, t.undo, t.enough]);
+    if (actionsKey !== p.actionsKey) {
+      p.actionsKey = actionsKey;
+      p.actions.replaceChildren();
+      if (t.enough) p.actions.append(h('button', { class: 'text-btn in-row', type: 'button', title: 'Answer with the pages that are read by now', onclick: () => this.actions.onDecide(t.id, 'enough') }, 'Answer now'));
+      if (file) p.actions.append(this.rowButton('file', OPEN_LABEL[t.tool] ?? `Open ${t.title.replace(/^\S+\s/, '')}`, () => this.actions.onOpenFile(file)));
+      if (diff) p.actions.append(this.rowButton('diff', 'Open diff', () => this.actions.onOpenDiff(t.id)));
+      if (t.undo === 'available') {
+        p.actions.append(h('button', { class: 'text-btn in-row', type: 'button', title: 'Put the file back the way it was before this step', onclick: () => this.actions.onUndo(t.id) }, icon('undo'), 'Undo'));
+      }
     }
 
     const key = t.state === 'waiting' && t.approval ? JSON.stringify(t.approval) : '';

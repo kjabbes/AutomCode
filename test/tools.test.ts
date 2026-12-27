@@ -8,12 +8,13 @@ import { BrainReader } from '../src/brains/brain';
 import { BrainGate } from '../src/brains/gate';
 import { Focus } from '../src/context/paths';
 import { Place } from '../src/context/place';
+import { unreadNote, withPages } from '../src/context/scans';
 import { readDocument } from '../src/documents/read';
 import { CheckpointStore } from '../src/edits/checkpoints';
 import { MASK } from '../src/secrets/filter';
 import { Decision, executeTool, ToolEnv } from '../src/tools/execute';
 import type { Approval } from '../src/ui/protocol';
-import { excelOf, para, pdfOf, type PdfPage, wordOf } from './documents';
+import { excelOf, para, pdfOf, type PdfPage, scanOf, wordOf } from './documents';
 import { pngOf } from './pictures';
 
 // One tool call at a time, without a session or a model: what happens on disk, and what the model reads.
@@ -253,21 +254,89 @@ test('read_file gives the text of a document. A part from its middle says on whi
 });
 
 test('a document says what its text leaves out, or why there is none', async () => {
-  const written = pageOf('This page has enough text to be more than a stamp.');
-  const root = await project({ 'mixed.pdf': pdfOf([written, { picture: true }]), 'scan.pdf': pdfOf([{ picture: true }]), 'locked.pdf': pdfOf([written], { password: true }) });
+  const written = pageOf('This page has text about a stamp.');
+  const root = await project({ 'half.pdf': pdfOf([written, {}]), 'empty.pdf': pdfOf([{}]), 'locked.pdf': pdfOf([written], { password: true }) });
   const { run } = await toolEnv(root, () => 'stop');
   const read = async (file: string) => run({ name: 'read_file', args: { path: file } });
   const search = async (file: string) => (await run({ name: 'search_code', args: { query: 'stamp', path: file } })).content;
-  assert.match((await read('mixed.pdf')).content, /\n\(no text on this page\)\n\[Page 2 has hardly any text and may be pictures, as in a scan\.\]$/);
-  assert.equal(await search('mixed.pdf'), 'mixed.pdf:2 (Page 1 of 2): This page has enough text to be more than a stamp.\n[mixed.pdf: Page 2 has hardly any text and may be pictures, as in a scan.]');
-  const scan = 'It has no text, only pictures: it is most likely a scan (1 page).';
-  assert.deepEqual([(await read('scan.pdf')).content, (await read('scan.pdf')).meta], [`scan.pdf can't be shown as text (PDF document). ${scan}`, 'PDF document']);
-  assert.equal(await search('scan.pdf'), `No matches for "stamp".\n[scan.pdf can't be searched as text (PDF document). ${scan}]`);
+  assert.match((await read('half.pdf')).content, /\n\(no text on this page\)\n\[Page 2 has no text\.\]$/);
+  assert.equal(await search('half.pdf'), 'half.pdf:2 (Page 1 of 2): This page has text about a stamp.\n[half.pdf: Page 2 has no text.]');
+  const none = 'No text can be read in it (1 page).';
+  assert.deepEqual([(await read('empty.pdf')).content, (await read('empty.pdf')).meta], [`empty.pdf can't be shown as text (PDF document). ${none}`, 'PDF document']);
+  assert.equal(await search('empty.pdf'), `No matches for "stamp".\n[empty.pdf can't be searched as text (PDF document). ${none}]`);
   assert.equal((await read('locked.pdf')).content, "locked.pdf can't be shown as text (PDF document). It has a password.");
 });
 
+/** A scan of five pages as the chat has it, and a model that writes down one of them when it is asked to. */
+async function scan(readPage?: ToolEnv['readPage']) {
+  const root = await project({ 'lease.pdf': pdfOf(Array.from({ length: 5 }, () => scanOf('A'))) });
+  const written = new Map<number, string>();
+  const asked: number[] = [];
+  const metas: (string | undefined)[] = [];
+  const { run, env } = await toolEnv(root, () => 'stop', {
+    documents: {
+      read: async (data, format) => {
+        const read = await readDocument(data, format);
+        const doc = 'why' in read ? assert.fail(read.why) : withPages(read, written);
+        return { ...doc, missing: unreadNote(doc, true, true) };
+      },
+    },
+    readPage: async (file, data, page) => {
+      asked.push(page);
+      assert.equal(file, path.join(root, 'lease.pdf'));
+      assert.ok(data.equals(await readFile(file)));
+      if (readPage) return readPage(file, data, page);
+      written.set(page, `Page ${page} begins.\nThe rent is ${page}000 francs.\nIt ends.`);
+      return true;
+    },
+    update: (change) => void metas.push(change.meta),
+  });
+  return { run, env, asked, metas, written, read: (offset?: number, limit?: number) => run({ name: 'read_file', args: { path: 'lease.pdf', offset, limit } }) };
+}
+
+test('read_file has the pages of a scan written down that are in the part it was asked for, and no others', async () => {
+  const s = await scan();
+  const first = await s.read(1, 8);
+  assert.deepEqual([s.asked, s.metas], [[1, 2], ['reading page 1', 'reading page 2']]);
+  const head = (n: number): string => `[Page ${n} of 5, read from a picture: may have mistakes]`;
+  assert.equal(
+    first.content,
+    `lease.pdf (text of the PDF document, lines 1-8 of 12)\n${head(1)}\nPage 1 begins.\nThe rent is 1000 francs.\nIt ends.\n\n${head(2)}\nPage 2 begins.\nThe rent is 2000 francs.\n` +
+      "[Lines 9-12 not shown. Call read_file with offset=9 to read on.]\n[Pages 3 to 5 are pictures that aren't read yet: read_file with offset=12 reads on there.]",
+  );
+  assert.deepEqual([first.state, first.meta], ['done', 'lines 1-8 of 12']);
+  const { content } = await s.read(12);
+  assert.deepEqual(s.asked, [1, 2, 3, 4, 5]);
+  assert.ok(content.startsWith(`lease.pdf (text of the PDF document, lines 12-24 of 24)\n${head(3)}\n…\nPage 3 begins.\n`) && content.endsWith('\nIt ends.'), content);
+  // what is there is there
+  await s.read();
+  assert.equal(s.asked.length, 5);
+});
+
+test('read_file on a scan ends when no page more is read, when the user says no, and with Stop', async () => {
+  const none = await scan(async () => false);
+  assert.equal((await none.read()).content, "lease.pdf (text of the PDF document, lines 1-2 of 2)\n[Pages 1 to 5 of 5]\n(These pages are pictures that aren't read yet.)\n[Pages 1 to 5 are pictures that aren't read yet: read_file with offset=2 reads on there.]");
+  assert.deepEqual(none.asked, [1]);
+  const no = { content: "The user didn't allow pictures to go to this server.", state: 'rejected', meta: 'not allowed', endTurn: true } as const;
+  assert.deepEqual(await (await scan(async () => no)).read(), no);
+  const stop = new AbortController();
+  const stopped = await scan(async () => (stop.abort(), true));
+  stopped.env.signal = stop.signal;
+  assert.deepEqual([(await stopped.read()).state, stopped.asked], ['stopped', [1]]);
+});
+
+test('search_code finds words in the pages of a scan that are written down, and names the others', async () => {
+  const s = await scan();
+  const search = async (query: string) => (await s.run({ name: 'search_code', args: { query, path: 'lease.pdf' } })).content;
+  const rest = "[lease.pdf: Pages 1 to 5 are pictures that aren't read yet: read_file with offset=2 reads on there.]";
+  assert.equal(await search('rent'), `No matches for "rent".\n${rest}`);
+  s.written.set(2, 'The rent is 2000 francs.');
+  assert.equal(await search('rent'), "lease.pdf:5 (Page 2 of 5, read from a picture: may have mistakes): The rent is 2000 francs.\n[lease.pdf: Pages 1 and 3 to 5 are pictures that aren't read yet: read_file with offset=2 reads on there.]");
+  assert.deepEqual(s.asked, [], 'a search reads no pages');
+});
+
 test('search_code finds words in a document that the path names or that the user attached, and says on which page', async () => {
-  const kept = await project({ 'demo/plan.pdf': PLAN, 'demo/costs.xlsx': COSTS, 'demo/scan.pdf': pdfOf([{ picture: true }]) });
+  const kept = await project({ 'demo/plan.pdf': PLAN, 'demo/costs.xlsx': COSTS, 'demo/empty.pdf': pdfOf([{}]) });
   const root = await project({ 'docs/plan.pdf': PLAN, 'docs/costs.xlsx': COSTS, 'readme.md': 'Nothing about slate here.\n' });
   const read: string[] = [];
   const place = new Place({ pins: [], roots: [root], attached: { pictures: path.join(kept, 'chat'), of: () => path.join(kept, 'demo') } });
@@ -276,7 +345,7 @@ test('search_code finds words in a document that the path names or that the user
   assert.equal(await search('roof', 'docs/plan.pdf'), 'docs/plan.pdf:6 (Page 2 of 2): The roof costs 4711 francs.');
   assert.equal(await search('page 2', 'docs/plan.pdf'), 'docs/plan.pdf:5: [Page 2 of 2]');
   assert.equal(await search('Tile 42 ', 'docs/costs.xlsx'), 'docs/costs.xlsx:46 (Sheet "Costs"): 44 | Tile 42 | 420');
-  assert.equal(await search('4711', 'attached'), "attached/plan.pdf:6 (Page 2 of 2): The roof costs 4711 francs.\n[attached/scan.pdf can't be searched as text (PDF document). It has no text, only pictures: it is most likely a scan (1 page).]");
+  assert.equal(await search('4711', 'attached'), "attached/plan.pdf:6 (Page 2 of 2): The roof costs 4711 francs.\n[attached/empty.pdf can't be searched as text (PDF document). No text can be read in it (1 page).]");
   assert.equal(await search('abcdef', 'attached/plan.pdf'), 'No matches for "abcdef".', 'a masked value is not found');
   // all documents of a project would take minutes, so a search of all of it leaves them out, and says so when it finds nothing
   read.length = 0;

@@ -14,8 +14,14 @@ You can show the model a screenshot now, or give it a PDF, an Office document or
 - **The model reads the text of PDF, Word, Excel and PowerPoint files,** in your project and in second brains too. It knows on which page, slide or sheet something stands, so you can ask "What does page 47 say?", or for clause 4.2 of a contract ([what it gets](GUIDE.md#pdf-and-office-files)).
 - **Long documents work too.** The model gets the start, searches the rest and reads on where it finds something.
 - **AutomCode reads them on your PC,** without asking a model. The part that opens them has no network functions.
-- **A scan has no text,** and a file with a password can't be opened. AutomCode says so before you send.
-- The download grows from 0.3 to 0.8 MB, because it contains Mozilla's library for PDFs now. It is loaded only when a document is read.
+- **A file with a password can't be opened.** AutomCode says so before you send.
+- The download grows from 0.3 to 1.2 MB, because it contains Mozilla's library for PDFs now, with what it takes to open the pictures in a scan. It is loaded only when a document is read.
+
+**Scans**
+- **The model reads scans too, if it sees pictures.** Before it answers, it writes down once what is on each page. The text is kept, so every chat of the project can read and search it, also with a model that sees no pictures ([how it works](GUIDE.md#scans)).
+- **You don't have to wait for a long scan.** A row in the chat shows how far it is, and **Answer now** goes on with the pages that are read by then.
+- **AutomCode checks what the model writes.** The model has to show that it has seen the page, and a part of each page is read twice. If the two texts don't fit together, the page counts as not read. Single mistakes still get through, so check what matters.
+- **You can correct the text.** It is in a file that opens with a click.
 
 **Also**
 - The package contains the licenses of the libraries in it, in `dist/licenses.txt`.

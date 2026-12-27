@@ -4,7 +4,7 @@
 // `npm test`.
 //
 //   npm run smoke -- [--url http://127.0.0.1:1234] [--model google/gemma-4-e4b] [--runs 3]
-//                    [--cases ask,build,folders,brain,topic,moved,picture,again,log,invoice,manual,page,table,clause,next,quiet,diag,auto,skill,all,disk,remote,remember]
+//                    [--cases ask,build,folders,brain,topic,moved,picture,again,log,invoice,manual,page,scan,table,clause,next,quiet,diag,auto,skill,all,disk,remote,remember]
 //                    [--show]
 //
 //   --runs   how often each case runs
@@ -17,8 +17,8 @@
 //
 // An answer counts only when it holds a fact the model can't know without the tools: a port from a
 // file, a time from a page of a second brain, a number in a picture, one line of a long log, an amount in
-// a PDF, a Word document or an Excel workbook, a stopped service of this PC, the state of its Print
-// Spooler, the free space of its disk, a failed service of another computer, which test/fake/ssh.mjs
+// a PDF, a scan, a Word document or an Excel workbook, a stopped service of this PC, the state of its
+// Print Spooler, the free space of its disk, a failed service of another computer, which test/fake/ssh.mjs
 // plays. /remember has no answer: there the right note in AUTOMCODE.md has to be replaced, and only that
 // one. A bug has to bring the next step that fixes it, and a plain fact none. Whether an answer gives the
 // right reason is for a person to judge: the transcripts of all runs stay in out/smoke/<time>/. They hold
@@ -35,6 +35,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
+import { print } from './lib/dot-print.mjs';
 import { png } from './lib/png.mjs';
 
 /** Ends the script with a message. Not process.exit: on Windows, Node can crash when a connection is still closing. */
@@ -106,6 +107,20 @@ function invoice() {
 function manual() {
   const line = (page, i) => (page === 47 && i === 18 ? `The clamp of the cooling pump is tightened with ${NUMBER} Nm.` : `Check the seal of valve ${page}-${i} once a year, and note the date on the card beside it.`);
   return pdfOf(Array.from({ length: 60 }, (_, p) => Array.from({ length: 45 }, (_, i) => ({ text: i === 0 ? `Chapter ${p + 1}` : line(p + 1, i), x: 50, y: 60 + i * 15 }))));
+}
+
+/** A scanned lease: two pages that are pictures, without a letter in the file. */
+function lease() {
+  const page = (...lines) => {
+    const { grey, width, height } = print(lines, { x: 60, y: 80 });
+    // as large as a scanner makes it
+    const data = Buffer.from(Uint8Array.from({ length: width * height * 9 }, (_, i) => grey[Math.floor(i / width / 9) * width + Math.floor((i % (width * 3)) / 3)]));
+    return { pictures: [{ width: width * 3, height: height * 3, data }] };
+  };
+  return pdfOf([
+    page('LEASE OF A FLAT', '', 'THE CITY HOMES LTD. LETS THE FLAT IN SLATE STREET 12', 'ON THE THIRD FLOOR TO ANNA MUSTER.', '', 'THE LEASE BEGINS ON 1 DECEMBER 2026.', 'IT ENDS WITH A NOTICE OF THREE MONTHS.'),
+    page('COSTS', '', `THE RENT FOR EACH MONTH IS ${NUMBER} FRANCS.`, 'HEATING AND WATER ARE 180 FRANCS MORE.', 'THE DEPOSIT IS 3500 FRANCS.', '', 'ZURICH, 20 NOVEMBER 2026'),
+  ]);
 }
 
 /** What 40 places cost in each month, with two headings that stand over six months each. */
@@ -242,6 +257,14 @@ const CASES = {
     attached: () => ({ 'manual.pdf': manual() }),
     text: 'What does page 47 say about the cooling pump?',
     problem: (run) => !digits(run.answer).includes(NUMBER) && 'the number is wrong or missing',
+  },
+  scan: {
+    title: 'A value on the second page of a scan',
+    mode: 'ask',
+    attached: () => ({ 'lease.pdf': lease() }),
+    text: 'What is the rent for each month, and how much is the deposit?',
+    problem: (run) => !(digits(run.answer).includes(NUMBER) && digits(run.answer).includes('3500')) && 'the rent or the deposit is wrong or missing',
+    note: (run) => (/scan|picture|mistake/i.test(run.answer) ? 'says that it comes from a scan' : ''),
   },
   table: {
     title: 'A cell in an attached Excel workbook',

@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { after, before, test } from 'node:test';
+import { numberBelow, pixelsOf } from '../scripts/lib/dot-print.mjs';
 import { startMockServer } from '../scripts/mock-llm.mjs';
 import { ChatSession, SessionHooks, SessionSettings, WorkspaceInfo } from '../src/chat/session';
 import { attachedFolder, pictureOf } from '../src/context/attached';
@@ -15,7 +16,7 @@ import { allowedHostsFor } from '../src/providers/servers';
 import { MASK } from '../src/secrets/filter';
 import { chatsDir } from '../src/transcript/location';
 import type { AssistantItem, CardItem, Mode, NoticeItem, PictureLimits, SessionEvent, ToolItem, UserItem } from '../src/ui/protocol';
-import { excelOf, para, pdfOf, type PdfPage, powerPointOf, shape, THREAD, wordOf } from './documents';
+import { excelOf, para, pdfOf, type PdfPage, powerPointOf, scanOf, shape, THREAD, wordOf } from './documents';
 import { pngOf } from './pictures';
 
 // Files attached to a message: what the model gets of them, when, and what stays for later.
@@ -155,6 +156,11 @@ const paste = (c: Chat, data = ERROR): void => c.session.attachData([file('image
 /** the files in the message field */
 const waiting = (c: Chat): string[] => c.session.attachments.map((f) => f.label);
 const names = async (dir: string): Promise<string[]> => (await readdir(dir).catch(() => [])).sort();
+/** the check number below the page in a request */
+function readNumber(body: string): string {
+  const dots = pixelsOf(Buffer.from(JSON.parse(body).messages.at(-1).images[0], 'base64'));
+  return (dots && numberBelow(dots)) ?? assert.fail('no number');
+}
 
 // ---------- pictures ----------
 
@@ -609,19 +615,19 @@ test('a PDF or an Office file goes with a message as its text, and later the mod
 
 test('before sending, the user hears what the model won\'t get of a document', async () => {
   const c = await chat({ root: await folder({}) });
-  const written = pageOf('This page has enough text to be more than a stamp.');
-  attach(c, 'scan.pdf', pdfOf([{ picture: true }, { picture: true }]));
-  attach(c, 'mixed.pdf', pdfOf([written, { picture: true }]));
+  const written = pageOf('This page has text.');
+  attach(c, 'empty.pdf', pdfOf([{}]));
+  attach(c, 'half.pdf', pdfOf([written, {}]));
   attach(c, 'locked.pdf', pdfOf([written], { password: true }));
   await describedAs(c, 'PDF document, 2 pages');
   await until(() => c.session.toolsNote('ask')?.includes('locked') === true);
-  const [scan, part, locked] = ['It has no text, only pictures: it is most likely a scan (2 pages).', 'Page 2 has hardly any text and may be pictures, as in a scan.', 'It has a password.'];
-  assert.equal(c.session.toolsNote('build'), `scan.pdf: ${scan} The model gets only its name. mixed.pdf: ${part} locked.pdf: ${locked} The model gets only its name.`);
+  const [empty, part, locked] = ['No text can be read in it (1 page).', 'Page 2 has no text.', 'It has a password.'];
+  assert.equal(c.session.toolsNote('build'), `empty.pdf: ${empty} The model gets only its name. half.pdf: ${part} locked.pdf: ${locked} The model gets only its name.`);
   await c.session.send('hello', 'build');
   const [message] = sent()[0];
   const cant = "You can't read what is in it. Say so if the question is about that.";
-  assert.match(message, new RegExp(`scan\\.pdf">\\nPDF document, \\d+ \\w+\\. ${scan.replace(/[()]/g, '\\$&')} ${cant}\\n`));
-  assert.match(message, new RegExp(`mixed\\.pdf">\\nPDF document, 2 pages\\. ${NOTE} ${part}\\n\\n\\[Page 1 of 2\\]\\nThis page has enough`));
+  assert.match(message, new RegExp(`empty\\.pdf">\\nPDF document, \\d+ \\w+\\. ${empty.replace(/[()]/g, '\\$&')} ${cant}\\n`));
+  assert.match(message, new RegExp(`half\\.pdf">\\nPDF document, 2 pages\\. ${NOTE} ${part}\\n\\n\\[Page 1 of 2\\]\\nThis page has text`));
   assert.match(message, new RegExp(`locked\\.pdf">\\nPDF document, \\d+ \\w+\\. ${locked} ${cant}\\n`));
   assert.equal(c.session.toolsNote('build'), undefined);
 });
@@ -691,6 +697,310 @@ test('a document in a second brain that stays in the network does not leave it a
   assert.match(message, /offer\.pdf">\nPDF document, [^\n]*\. It stays in the user's network, so you only know that it is there\.\n/);
   assert.match(message, /Slate is a stone\./);
   assert.doesNotMatch(message, /4711/);
+});
+
+// ---------- scans ----------
+
+const PAGES = [
+  ['LEASE OF THE FLAT IN SLATE STREET 12', 'BETWEEN ANNA MUSTER AND THE CITY HOMES LTD.', 'IT BEGINS ON 2026-12-01.'],
+  ['THE RENT IS 1250 FRANCS FOR EACH MONTH.', 'HEATING IS 180 FRANCS MORE.', 'IT IS DUE ON THE FIRST DAY.'],
+  ['SIGNED IN ZURICH ON 2026-11-20', 'BY BOTH PARTIES IN TWO COPIES.'],
+];
+const LEASE = pdfOf(PAGES.map((p) => scanOf(...p)));
+const READ = 'read from a picture: may have mistakes';
+/** the requests in which a model writes down a page, and all others */
+const isPage = (b: Record<string, unknown>): boolean => JSON.stringify(b).includes('You write down scanned pages');
+const split = (bodies: readonly Record<string, unknown>[]): { pages: number; others: number } => ({ pages: bodies.filter(isPage).length, others: bodies.filter((b) => !isPage(b)).length });
+const scanRow = (c: Chat): ToolItem => rows(c.session).filter((r) => r.tool === 'read_scan').at(-1) ?? assert.fail('no row');
+const scansOf = (c: Chat): string => path.join(attachedFolder(c.home, c.workspace.roots[0]), '..', 'scans');
+/** An answer of the server of vision:35b, in place of the mock. */
+const says = (text: string): Response => new Response(`${JSON.stringify({ message: { role: 'assistant', content: text }, done: false })}\n${JSON.stringify({ done: true, done_reason: 'stop' })}\n`);
+/** A chat with a scan in its message field, once it is known to be one. */
+async function withScan(o: Options = {}, data = LEASE): Promise<Chat> {
+  const c = await chat({ root: await folder({}), ...o });
+  attach(c, 'lease.pdf', data);
+  await until(() => /^PDF document, \d+ pages?$/.test(c.session.attachments[0].what));
+  return c;
+}
+
+test('a scan is written down page by page before the answer, once for all chats, and is then read and searched like any text', async () => {
+  const c = await withScan();
+  assert.deepEqual(c.session.attachments[0].what, 'PDF document, 3 pages');
+  assert.equal(c.session.toolsNote('ask'), 'lease.pdf: Pages 1 to 3 have pictures instead of text, as in a scan. The model first writes down what is on them. With a slow one that takes a while, but only once: the text is kept.');
+  const from = mock.stats.bodies.length;
+  await c.session.send('hello', 'ask');
+  const bodies = mock.stats.bodies.slice(from);
+  assert.deepEqual(split(bodies), { pages: 6, others: 1 }, 'each page twice: a part of it, and all of it');
+  assert.ok(bodies.slice(0, 6).every(isPage));
+  for (const b of bodies.slice(0, 6)) assert.deepEqual([b.messages.at(-1).images.length, b.messages.length, b.tools, b.think, b.options.temperature], [1, 2, undefined, false, 0]);
+  const whole = PAGES.map((lines, i) => `[Page ${i + 1} of 3, ${READ}]\n${lines.join('\n')}`).join('\n\n');
+  assert.equal(sent()[0][0], `user: ${HEADER}\n<attached path="attached/lease.pdf">\nPDF document, 3 pages. ${NOTE}\n\n${whole}\n</attached>\n\nhello`);
+
+  const row = scanRow(c);
+  assert.deepEqual([row.title, row.state, row.meta, row.details, row.enough], ['Read scanned pages of lease.pdf', 'done', '3 pages', undefined, undefined]);
+  const [name] = await names(scansOf(c));
+  assert.match(name, /^lease-[0-9a-f]{16}\.txt$/);
+  assert.equal(row.path, path.join(scansOf(c), name));
+  assert.match(await readFile(row.path ?? '', 'utf8'), /^The text of lease\.pdf, [^]*\n\[Page 2\]\nTHE RENT IS 1250 FRANCS/);
+  const seen = c.events.flatMap((e) => (e.type === 'itemUpdate' && e.item.kind === 'tool' && e.item.tool === 'read_scan' ? [`${e.item.meta} ${e.item.enough ?? ''}`] : []));
+  assert.ok(seen.includes('0 of 3 pages true') && seen.includes('2 of 3 pages · 1 min left true'), seen.join('\n'));
+
+  await c.session.send('searchfile attached/lease.pdf heating\nread attached/lease.pdf', 'ask');
+  const answers = sent()[0].filter((m) => m.startsWith('tool: '));
+  assert.equal(answers[0], `tool: attached/lease.pdf:8 (Page 2 of 3, ${READ}): HEATING IS 180 FRANCS MORE.`);
+  assert.equal(answers[1], `tool: attached/lease.pdf (text of the PDF document, lines 1-13 of 13)\n${whole}`);
+  // the same file again, under another name and in another chat
+  c.session.newChat();
+  attach(c, 'copy.pdf', LEASE);
+  await describedAs(c, 'PDF document, 3 pages');
+  assert.equal(c.session.toolsNote('ask'), undefined, 'the model gets all of it');
+  await c.session.send('hello', 'ask');
+  assert.match(sent()[0][0], /copy\.pdf">[^]*THE RENT IS 1250 FRANCS/);
+  assert.equal(split(mock.stats.bodies.slice(from)).pages, 6);
+  assert.deepEqual(rows(c.session), []);
+  // what the user corrects in the text counts
+  await writeFile(row.path ?? '', (await readFile(row.path ?? '', 'utf8')).replace('1250', '1350'));
+  await c.session.send('searchfile attached/lease.pdf rent is', 'ask');
+  assert.match(sent()[0].at(-1) ?? '', /THE RENT IS 1350 FRANCS/);
+  const md = await readFile((await c.session.transcriptFile()) ?? '', 'utf8');
+  assert.doesNotMatch(md, /RENT IS 1250/);
+});
+
+test('Answer now goes on with the pages that are read, and the others are read when somebody needs them', async () => {
+  let c: Chat | undefined;
+  let written = 0;
+  /** presses the button while the second page is being read */
+  const press = (body: string): undefined => {
+    if (body.includes('You write down scanned pages') && ++written === 3) {
+      const row = scanRow(c as Chat);
+      assert.equal(c?.session.decide(row.id, 'apply'), false, 'only what the button says');
+      assert.equal(c?.session.decide(row.id, 'enough'), true);
+    }
+    return undefined;
+  };
+  c = await withScan({ answer: press });
+  await c.session.send('hello', 'ask');
+  assert.deepEqual([scanRow(c).state, scanRow(c).meta, scanRow(c).details, written], ['done', '1 of 3 pages', undefined, 3]);
+  const [message] = sent()[0];
+  assert.match(message, new RegExp(`PDF document, 3 pages\\. ${NOTE} Pages 2 and 3 are pictures that aren't read yet, and won't be for this answer\\. Answer with what is here, and say what is missing\\.\\n\\n\\[Page 1 of 3, ${READ}\\]\\nLEASE`));
+  assert.match(message, /\n\n\[Pages 2 to 3 of 3\]\n\(These pages are pictures that aren't read yet\.\)\n<\/attached>/);
+  assert.equal(c.session.decide(scanRow(c).id, 'enough'), false, 'the row is done');
+  // read_file reads on, with the button on its own row
+  await c.session.send('read attached/lease.pdf', 'ask');
+  assert.match(sent()[0].at(-1) ?? '', new RegExp(`\\[Page 2 of 3, ${READ}\\]\\nTHE RENT[^]*\\[Page 3 of 3, ${READ}\\]\\nSIGNED[^]*COPIES\\.$`));
+  const shown = c.events.flatMap((e) => (e.type === 'itemUpdate' && e.item.kind === 'tool' && e.item.tool === 'read_file' ? [[e.item.meta, e.item.enough]] : []));
+  assert.deepEqual(shown.find(([meta]) => meta === 'reading page 3'), ['reading page 3', true]);
+  const row = rows(c.session).at(-1);
+  assert.deepEqual([row?.title, row?.meta, row?.enough], ['Read attached/lease.pdf', '13 lines', undefined]);
+});
+
+test('Stop keeps the pages that are read, and Retry reads only the others', async () => {
+  let c: Chat | undefined;
+  let written = 0;
+  const stop = (body: string): undefined => {
+    if (body.includes('You write down scanned pages') && ++written === 5) c?.session.stop();
+    return undefined;
+  };
+  c = await withScan({ answer: stop });
+  const from = mock.stats.bodies.length;
+  await c.session.send('hello', 'ask');
+  assert.deepEqual([scanRow(c).state, scanRow(c).meta, c.session.busy], ['stopped', '2 of 3 pages', false]);
+  assert.equal(split(mock.stats.bodies.slice(from)).others, 0, 'no question about half a document');
+  await c.session.retry('ask');
+  assert.equal(written, 7);
+  assert.match(sent()[0][0], /THE RENT[^]*SIGNED IN ZURICH/);
+  assert.equal(scanRow(c).meta, '1 page');
+});
+
+test('a model that can\'t see gets the pages that are read, and says so of the others', async () => {
+  const c = await withScan({ model: 'coder:7b' });
+  assert.equal(c.session.toolsNote('ask'), "lease.pdf: Pages 1 to 3 have pictures instead of text, as in a scan, and coder:7b can't see pictures. A model that can has to read them only once, for all chats.");
+  const from = mock.stats.bodies.length;
+  await c.session.send('read attached/lease.pdf', 'ask');
+  assert.equal(split(mock.stats.bodies.slice(from)).pages, 0);
+  const note = "Pages 1 to 3 are pictures that aren't read yet, and you can't see pictures. Say so if the question is about that.";
+  assert.ok(sent()[0][0].includes(`PDF document, 3 pages. ${NOTE} ${note}\n\n[Pages 1 to 3 of 3]\n`));
+  assert.ok(sent()[0].at(-1)?.endsWith(`\n[${note}]`));
+  assert.deepEqual(rows(c.session).map((r) => r.tool), ['read_file']);
+
+  c.settings.model = 'vision:35b';
+  await c.session.reroute();
+  await c.session.send('read attached/lease.pdf', 'ask');
+  c.settings.model = 'coder:7b';
+  await c.session.reroute();
+  await c.session.send('searchfile attached/lease.pdf rent is', 'ask');
+  assert.match(sent()[0].at(-1) ?? '', /THE RENT IS 1250 FRANCS/);
+});
+
+test('a server that refuses pictures is asked once, and the answer goes on without them', async () => {
+  const c = await withScan({ url: silent.url, model: 'coder:7b' });
+  const from = silent.stats.bodies.length;
+  await c.session.send('hello', 'ask');
+  assert.deepEqual(split(silent.stats.bodies.slice(from)), { pages: 1, others: 1 });
+  assert.deepEqual([scanRow(c).state, scanRow(c).meta, scanRow(c).details], ['error', '0 of 3 pages', "coder:7b can't see pictures on this server."]);
+  assert.match(sent(1, silent)[0][0], /Pages 1 to 3 are pictures that aren't read yet, and you can't see pictures\./);
+  assert.equal(replies(c.session)[0].status, 'done');
+  // now it is known
+  await c.session.send('read attached/lease.pdf', 'ask');
+  assert.equal(split(silent.stats.bodies.slice(from)).pages, 1);
+});
+
+test('a model that says nothing of the number below a page hasn\'t seen it, and gets no other page', async () => {
+  let asked = 0;
+  const c = await withScan({ answer: (body) => (body.includes('You write down scanned pages') ? (asked++, says('A page of a contract about a house.')) : undefined) });
+  await c.session.send('hello', 'ask');
+  assert.equal(asked, 2);
+  assert.deepEqual([scanRow(c).state, scanRow(c).meta], ['error', '0 of 3 pages']);
+  assert.equal(scanRow(c).details, "Page 1 couldn't be read: what vision:35b wrote doesn't fit the picture. It may be too faint or too small.\nvision:35b doesn't read the pictures it gets: it may not see pictures at all, or the server makes them too small for it.");
+  assert.match(sent()[0][0], /Page 1 is a picture that couldn't be read\. Pages 2 and 3 are pictures that aren't read yet, and won't be for this answer\./);
+  assert.doesNotMatch(sent()[0][0], /about a house/);
+  assert.deepEqual(await names(scansOf(c)), []);
+});
+
+test('what a model makes up is not kept, and after three such pages in a row it gets no other', async () => {
+  const five = pdfOf([...PAGES, ...PAGES].slice(0, 5).map((p, i) => scanOf(...p, `PAGE ${i + 1}`)));
+  let asked = 0;
+  /** each time something else, with the right number */
+  const invents = (body: string): Response | undefined => {
+    if (!body.includes('You write down scanned pages')) return undefined;
+    const number = readNumber(body);
+    const words = 'ABCDEFGHIJKLMNOP'.split('').map((l) => l.repeat(3 + (asked % 5))).join(` ${asked++} `);
+    return says(`${words}\n${number}`);
+  };
+  const c = await withScan({ answer: invents }, five);
+  await c.session.send('hello', 'ask');
+  assert.deepEqual([scanRow(c).state, scanRow(c).meta, asked], ['error', '0 of 5 pages', 9], 'three pictures for each of three pages: the lower half is empty');
+  assert.match(scanRow(c).details ?? '', /^Pages 1 to 3 couldn't be read: [^\n]+\nvision:35b couldn't read 3 pages in a row, so AutomCode doesn't ask it for more\.$/);
+  assert.match(sent()[0][0], /Pages 1 to 3 are pictures that couldn't be read\. Pages 4 and 5 are pictures that aren't read yet, and won't be for this answer\./);
+  assert.deepEqual(await names(scansOf(c)), []);
+  // the next message tries again
+  await c.session.send('read attached/lease.pdf', 'ask');
+  assert.ok(asked > 9);
+});
+
+test('a model that repeats itself without an end is cut off, and the page is read in halves', async () => {
+  let cut = 0;
+  let asked = 0;
+  const loops = (body: string): Response | undefined => {
+    if (!body.includes('You write down scanned pages') || ++asked !== 2) return undefined;
+    const row = new TextEncoder().encode(`${JSON.stringify({ message: { role: 'assistant', content: 'ITEM | 1 | 0.00\n' }, done: false })}\n`);
+    return new Response(new ReadableStream({ pull: (s) => s.enqueue(row), cancel: () => void cut++ }));
+  };
+  const c = await withScan({ answer: loops });
+  await c.session.send('hello', 'ask');
+  assert.deepEqual([cut, asked, scanRow(c).meta, scanRow(c).state], [1, 7, '3 pages', 'done'], 'two for each page, and the upper half of the first');
+  assert.match(sent()[0][0], /\]\nLEASE OF THE FLAT[^]*2026-12-01\.\n\n\[Page 2/);
+});
+
+test('when a server fails at a page, the user sees why, and the question goes all the same', async () => {
+  const c = await withScan({ answer: (body) => (body.includes('You write down scanned pages') ? new Response('{"error": "out of memory"}', { status: 500 }) : undefined) });
+  await c.session.send('hello', 'ask');
+  assert.deepEqual([scanRow(c).state, scanRow(c).meta], ['error', '0 of 3 pages']);
+  assert.match(scanRow(c).details ?? '', /out of memory/);
+  assert.match(sent()[0][0], /Pages 1 to 3 are pictures that aren't read yet, and won't be for this answer\./);
+  assert.equal(replies(c.session)[0].status, 'done');
+});
+
+test('a scan of the project itself is read with read_file, and its text is kept in AutomCode\'s folder', async () => {
+  const root = await folder({ 'docs/lease.pdf': LEASE });
+  const c = await chat({ root });
+  await c.session.send('read docs/lease.pdf', 'ask');
+  assert.match(sent()[0].at(-1) ?? '', /docs\/lease\.pdf \(text of the PDF document, lines 1-13 of 13\)\n\[Page 1 of 3, [^]*THE RENT IS 1250 FRANCS/);
+  assert.equal((await names(scansOf(c))).length, 1);
+  assert.deepEqual([await names(root), await names(path.join(root, 'docs'))], [['docs'], ['lease.pdf']]);
+});
+
+test('empty pages, title pages and logos cost no request; what a page says besides its picture stays', async () => {
+  const title = pageOf('The history of roofs');
+  const stamped = { ...scanOf(...PAGES[1]), texts: [{ text: 'Received 2026-12-01', x: 50, y: 20 }] };
+  const c = await withScan({}, pdfOf([title, {}, scanOf(), stamped]));
+  assert.match(c.session.toolsNote('ask') ?? '', /^lease\.pdf: Page 2 has no text\. lease\.pdf: Pages 3 and 4 have pictures instead of text/);
+  const from = mock.stats.bodies.length;
+  await c.session.send('hello', 'ask');
+  assert.deepEqual(split(mock.stats.bodies.slice(from)), { pages: 2, others: 1 });
+  assert.match(sent()[0][0], new RegExp(`\\[Page 1 of 4\\]\\nThe history of roofs\\n\\n\\[Page 2 of 4\\]\\n\\(no text on this page\\)\\n\\n\\[Page 3 of 4\\]\\n\\(no text on this page\\)\\n\\n\\[Page 4 of 4, ${READ}\\]\\nReceived 2026-12-01\\nTHE RENT IS`));
+});
+
+test('without tools the model gets the scan with the message, and nothing it can\'t do is offered', async () => {
+  let pages = 0;
+  const c = await withScan({ model: 'vision-notools:9b', answer: (body) => (body.includes('You write down scanned pages') && ++pages > 2 ? new Response('{"error": "busy"}', { status: 500 }) : undefined) });
+  await c.session.send('hello', 'ask');
+  assert.match(sent()[0][0], /\]\nLEASE OF THE FLAT[^]*\[Pages 2 to 3 of 3\]/);
+  assert.match(sent()[0][0], /aren't read yet, and won't be for this answer\./);
+  assert.doesNotMatch(sent()[0][0], /read_file/);
+});
+
+test('a scan whose name says that it holds secrets is read only when the user allows it', async () => {
+  let answer = 'skip';
+  const c = await chat({ root: await folder({}), decide: () => answer });
+  attach(c, 'secrets.pdf', LEASE);
+  await describedAs(c, 'PDF document, 3 pages');
+  assert.equal(c.session.toolsNote('ask'), 'secrets.pdf may hold secrets: the model gets it only if you allow it.');
+  const from = mock.stats.bodies.length;
+  await c.session.send('read attached/secrets.pdf', 'ask');
+  assert.deepEqual([c.asked, split(mock.stats.bodies.slice(from)).pages, rows(c.session).map((r) => r.tool)], [['sensitive'], 0, ['read_file']]);
+  answer = 'send';
+  await c.session.send('read attached/secrets.pdf', 'ask');
+  assert.equal(split(mock.stats.bodies.slice(from)).pages, 6);
+  assert.match(sent()[0].at(-1) ?? '', /THE RENT IS 1250/);
+});
+
+test('a server outside the network gets the pages of a scan only after a yes', async () => {
+  let answer = 'stop';
+  const c = await withScan({ url: OUTSIDE, decide: () => answer });
+  const from = mock.stats.bodies.length;
+  await c.session.send('read attached/lease.pdf', 'ask');
+  assert.deepEqual([c.asked, mock.stats.bodies.length, rows(c.session)], [['pause'], from, []]);
+  await c.session.send('read attached/lease.pdf', 'ask');
+  assert.deepEqual([c.asked.length, rows(c.session).map((r) => r.meta), split(mock.stats.bodies.slice(from)).pages], [2, ['not allowed'], 0]);
+  answer = 'continue';
+  await c.session.send('read attached/lease.pdf', 'ask');
+  assert.equal(c.asked.length, 3);
+  assert.match(sent()[0].at(-1) ?? '', /THE RENT IS 1250/);
+});
+
+test('the text of a scan in a second brain stays in the network when one of its pages says so', async () => {
+  const brain = await folder({ 'BRAIN.md': '---\nname: home\ndescription: At home\nlocal-only: private\n---\n', 'sources/lease.pdf': LEASE, 'sources/typed.pdf': pdfOf([pageOf('#private', 'The code is 4711.'), scanOf(...PAGES[1])]) }, 'home');
+  const c = await chat({ url: OUTSIDE, root: await folder({}), settings: { brains: [brain] }, decide: (type) => (type === 'pause' ? 'continue' : 'once') });
+  await c.session.attachFiles(['lease.pdf', 'typed.pdf'].map((f) => path.join(brain, 'sources', f)));
+  const from = mock.stats.bodies.length;
+  await c.session.send('hello', 'ask');
+  assert.equal(split(mock.stats.bodies.slice(from)).pages, 6, 'no page of a document that stays');
+  assert.match(sent()[0][0], /typed\.pdf">\nPDF document, [^\n]*\. It stays in the user's network/);
+  const [name] = await names(scansOf(c));
+  const text = path.join(scansOf(c), name);
+  await writeFile(text, (await readFile(text, 'utf8')).replace('THE RENT', '#private\nTHE RENT'));
+  await c.session.send('read brains/home/sources/lease.pdf', 'ask');
+  assert.doesNotMatch(sent()[0].at(-1) ?? '', /THE RENT|LEASE/);
+});
+
+test('with a removed scan its text goes, too, and a chat that is opened again shows no button', async () => {
+  const c = await withScan();
+  await c.session.send('hello', 'ask');
+  const { path: text = '', id } = scanRow(c);
+  const [kept] = c.session.keptFiles;
+  c.session.newChat();
+  const [saved] = await c.session.savedChats();
+  const json = await readFile(saved.file, 'utf8');
+  await writeFile(saved.file, json.replace(`"state":"done","meta":"3 pages"`, '"state":"running","enough":true,"meta":"1 of 3 pages"'));
+  assert.notEqual(await readFile(saved.file, 'utf8'), json);
+  assert.equal(await c.session.openChat(saved.file), undefined);
+  assert.deepEqual([scanRow(c).id, scanRow(c).state, scanRow(c).enough, scanRow(c).path], [id, 'stopped', undefined, text]);
+  await c.session.removeKept(kept.path);
+  assert.deepEqual([c.trashed, await names(scansOf(c))], [[kept.path, text], []]);
+});
+
+test('with a small context the pages go as smaller pictures', async () => {
+  const large = pdfOf([{ pictures: [{ width: 1800, height: 2400, data: Buffer.alloc(1800 * 2400, Buffer.from([...Array(40).fill(255), ...Array(23).fill(0)])) }] }]);
+  const sizeOf = async (contextWindow: number): Promise<number> => {
+    const c = await withScan({ settings: { contextWindow } }, large);
+    const from = mock.stats.bodies.length;
+    await c.session.send('hello', 'ask');
+    const { width, height } = pictureSize(Buffer.from(mock.stats.bodies[from + 1].messages.at(-1).images[0], 'base64')) ?? assert.fail();
+    return width * height;
+  };
+  const [small, full] = [await sizeOf(4096), await sizeOf(32_768)];
+  assert.ok(small < 1_700_000 && full > 2_000_000, `${small} and ${full}`);
 });
 
 // ---------- servers outside the network ----------

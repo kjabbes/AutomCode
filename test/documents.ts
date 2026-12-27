@@ -1,5 +1,6 @@
 import path from 'node:path';
 import { crc32, deflateRawSync, deflateSync } from 'node:zlib';
+import { print } from '../scripts/lib/dot-print.mjs';
 
 // Documents for the tests, without a file for each of them. They have what the real programs write, and nothing more.
 
@@ -18,13 +19,35 @@ export interface Placed {
   turn?: 0 | 90 | 180 | 270;
 }
 
+/** A picture in a PDF, in grey with a byte for each dot, unless `dict` says something else. */
+export interface PdfPicture {
+  width: number;
+  height: number;
+  data: Uint8Array;
+  dict?: string;
+  /** how solid each dot is */
+  alpha?: Uint8Array;
+  /** puts the square from (0, 0) to (1, 1) to its place on the page, where `y` counts from the bottom. Without it, the picture is as large as the page */
+  at?: readonly number[];
+  /** what comes before it in the content of the page, such as a color */
+  before?: string;
+  /** `form`: in a group that is moved by (10, 20). `stamp`: in an annotation. `mask`: it only says how solid something else is. `layer`: in one that is switched off */
+  in?: 'form' | 'stamp' | 'mask' | 'layer';
+}
+
 export interface PdfPage {
   texts?: readonly Placed[];
   /** the page is shown turned to the right by so many degrees */
   rotate?: number;
-  picture?: boolean;
+  pictures?: readonly PdfPicture[];
   /** fields of a form and comments, as the file has them: "/Subtype /Text /Contents (Too expensive)" */
   notes?: readonly string[];
+}
+
+/** A scanned page with these lines of text on it. */
+export function scanOf(...lines: string[]): PdfPage {
+  const { grey, width, height } = print(lines);
+  return { pictures: [{ width, height, data: grey }] };
 }
 
 const pdfText = (text: string): string => `(${text.replace(/[\\()]/g, '\\$&')})`;
@@ -40,23 +63,38 @@ export function pdfOf(pages: readonly (PdfPage | readonly Placed[])[], { passwor
   const tree = add('');
   const inside = ownFont ? stream('/Filter /FlateDecode', deflateSync(Buffer.from(Array.from({ length: 2000 }, (_, i) => crc32(String(i)) & 255))).toString('latin1')) : 0;
   const font = add(`<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding ${inside ? `/FontDescriptor << /Type /FontDescriptor /FontName /Helvetica /Flags 32 /FontFile ${inside} 0 R >>` : ''} >>`);
-  const ids = pages.map((p) => {
-    const page: PdfPage = 'length' in p ? { texts: p } : p;
+  const sheets = pages.map((p): PdfPage => ('length' in p ? { texts: p } : p));
+  const off = sheets.some((p) => p.pictures?.some((i) => i.in === 'layer')) ? add('<< /Type /OCG /Name (Off) >>') : 0;
+  const image = ({ width, height, data, alpha, dict = '/ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /FlateDecode' }: PdfPicture): number => {
+    const mask = alpha ? `/SMask ${image({ width, height, data: alpha })} 0 R` : '';
+    return stream(`/Type /XObject /Subtype /Image /Width ${width} /Height ${height} ${mask} ${dict}`, (dict.includes('/FlateDecode') ? deflateSync(data) : Buffer.from(data)).toString('latin1'));
+  };
+  const ids = sheets.map((page) => {
     const shown = (page.texts ?? []).map(({ text, x, y, size = 10, turn = 0 }) => {
       const [cos, sin] = [[1, 0], [0, 1], [-1, 0], [0, -1]][turn / 90];
       return `BT /F1 ${size} Tf ${cos} ${sin} ${-sin} ${cos} ${x} ${800 - y} Tm ${pdfText(text)} Tj ET`;
     });
-    const image = page.picture ? stream('/Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8', 'x') : 0;
-    const content = stream('', [...shown, ...(image ? ['q 600 0 0 800 0 0 cm /I Do Q'] : [])].join('\n'));
-    const notes = (page.notes ?? []).map((n) => add(`<< /Type /Annot ${n.includes('/F ') ? '' : '/F 4'} ${n.includes('/Rect') ? '' : '/Rect [0 0 9 9]'} ${n} >>`));
+    const stamps: string[] = [];
+    const painted = (page.pictures ?? []).map((p, i) => {
+      const id = image(p);
+      const paint = `q ${p.before ?? ''} ${(p.at ?? [600, 0, 0, 800, 0, 0]).join(' ')} cm /I${i} Do Q`;
+      const form = (more = ''): number => stream(`/Type /XObject /Subtype /Form /BBox [0 0 600 800] /Resources << /XObject << /I${i} ${id} 0 R >> >> ${more}`, paint);
+      if (p.in === 'form') return { does: `/I${i} Do`, id: form('/Matrix [1 0 0 1 10 20]') };
+      if (p.in === 'stamp') stamps.push(`/Subtype /Stamp /Rect [0 0 600 800] /AP << /N ${form()} 0 R >>`);
+      if (p.in === 'mask') return { does: `q /M${i} gs 0 0 600 800 re f Q`, id, mask: `/M${i} << /Type /ExtGState /SMask << /Type /Mask /S /Luminosity /G ${form('/Group << /S /Transparency /CS /DeviceGray >>')} 0 R >> >>` };
+      return { does: p.in === 'stamp' ? '' : p.in === 'layer' ? `/OC /Off BDC ${paint} EMC` : paint, id };
+    });
+    const content = stream('', [...shown, ...painted.map((p) => p.does)].join('\n'));
+    const notes = [...(page.notes ?? []), ...stamps].map((n) => add(`<< /Type /Annot ${n.includes('/F ') ? '' : '/F 4'} ${n.includes('/Rect') ? '' : '/Rect [0 0 9 9]'} ${n} >>`));
     return add(
       `<< /Type /Page /Parent ${tree} 0 R /MediaBox [0 0 600 800] /Rotate ${page.rotate ?? 0} /Contents ${content} 0 R /Annots [${notes.map((n) => `${n} 0 R`).join(' ')}] ` +
-        `/Resources << /Font << /F1 ${font} 0 R >> ${image ? `/XObject << /I ${image} 0 R >>` : ''} >> >>`,
+        `/Resources << /Font << /F1 ${font} 0 R >> /XObject << ${painted.map((p, i) => `/I${i} ${p.id} 0 R`).join(' ')} >> /ExtGState << ${painted.map((p) => p.mask ?? '').join(' ')} >> ${off ? `/Properties << /Off ${off} 0 R >>` : ''} >> >>`,
     );
   });
   objects[tree - 1] = `<< /Type /Pages /Count ${ids.length} /Kids [${ids.map((i) => `${i} 0 R`).join(' ')}] >>`;
   const fields = objects.flatMap((o, i) => (o.includes('/Subtype /Widget') ? [`${i + 1} 0 R`] : []));
-  const root = add(`<< /Type /Catalog /Pages ${tree} 0 R /AcroForm << /Fields [${fields.join(' ')}] /DR << /Font << /F1 ${font} 0 R >> >> >> >>`);
+  const layers = off ? `/OCProperties << /OCGs [${off} 0 R] /D << /OFF [${off} 0 R] >> >>` : '';
+  const root = add(`<< /Type /Catalog /Pages ${tree} 0 R /AcroForm << /Fields [${fields.join(' ')}] /DR << /Font << /F1 ${font} 0 R >> >> >> ${layers} >>`);
   const lock = password ? `/Encrypt << /Filter /Standard /V 1 /R 2 /P -4 /O <${'5a'.repeat(32)}> /U <${'a5'.repeat(32)}> >> /ID [<00> <00>]` : '';
 
   let file = '%PDF-1.7\n';

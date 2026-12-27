@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { existsSync } from 'node:fs';
 import { mkdir, open, readdir, readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { ConvMessage, ModelReply, parsedArgs, runTurn, ToolRun, TurnHost } from '../agent/loop';
@@ -11,18 +12,20 @@ import { BrainReader } from '../brains/brain';
 import { BrainGate, FOUND } from '../brains/gate';
 import { linksIn, MAX_LINKS_PER_MESSAGE } from '../link/read';
 import { pagePromptText } from '../page/page';
-import { aboutOf, ATTACHED, attachedFolder, attachedIndex, cleanName, describeFile, documentNote, fileBlock, keepFile, keptFiles, KeptFile, limitsFor, MessageFile, noteFiles, readyPicture, startOf, THUMB, tooSmallToRead } from '../context/attached';
+import { aboutOf, ATTACHED, attachedFolder, attachedIndex, cleanName, describeFile, documentNote, fileBlock, keepFile, keptFiles, KeptFile, limitsFor, MessageFile, noteFiles, pictureOf, readyPicture, startOf, THUMB, tooSmallToRead } from '../context/attached';
 import { compactionCut, SUMMARY_SYSTEM, summaryInput, summaryMessage } from '../context/compact';
 import { COMPARE_SYSTEM, comparison, flaggedIn, FlaggedNote, missingPaths, Note, NOTES_FILE, NOTES_LINES, notesFrom, notesIn } from '../context/notes';
 import { type Kind, kindOf, pictureSize } from '../context/kinds';
 import { expandFolder, Focus, folderLabel, isInside, pinLabel, samePath, withoutHome } from '../context/paths';
 import { listed, Place } from '../context/place';
+import { isStuck, readPage, scansFolder, unreadNote, withPages, WRITE_DOWN, writePage, writtenOf } from '../context/scans';
 import { CHARS_PER_TOKEN, charsThatFit, promptChars, TokenMeter, weight } from '../context/tokens';
 import { renderTree, walk } from '../context/tree';
 import { rateScript } from '../diag/rate';
 import { commandsLike, commandsOf, knownComputer } from '../diag/system';
 import { computerIn } from '../exec/remote';
-import { DocumentReader } from '../documents/reader';
+import { DocumentReader, idOf } from '../documents/reader';
+import { count, type DocumentFormat, pagesNamed, type Reading } from '../documents/text';
 import { toLf } from '../edits/text';
 import { classifyHost, NetFetch } from '../net/guard';
 import { isOwnProblem, type Where } from '../problems';
@@ -192,6 +195,8 @@ interface Waiting extends Attachment {
   unread: boolean;
   /** of a document: why it can't be read, or what is missing in its text, as sentences */
   about?: string;
+  /** of a PDF: the pages that are pictures, and that no model has written down yet */
+  scans?: readonly number[];
   /** a text that may hold secrets */
   secret: boolean;
   /** of a picture that says them at its start */
@@ -237,6 +242,26 @@ function untilStop(work: Promise<void>, signal: AbortSignal): Promise<void> {
     work.then(resolve, reject).finally(() => signal.removeEventListener('abort', stop));
   });
 }
+
+/** What happened with scans in this turn. The next one may have another model, and tries again. */
+interface ScanTurn {
+  /** the pages that couldn't be read, by what is in their file */
+  failed: Map<string, Set<number>>;
+  /** how many of them one after the other */
+  inRow: number;
+  /** a page was read */
+  any: boolean;
+  /** why no other page is read in this turn; empty after "Answer now" */
+  over?: string;
+}
+
+const newScanTurn = (): ScanTurn => ({ failed: new Map(), inRow: 0, any: false });
+
+/** After so many pages that can't be read, a model isn't asked for another one. */
+const MAX_UNREADABLE = 3;
+
+/** "4 min left", as short as it can be: a sidebar is narrow. */
+const timeLeft = (ms: number): string => (ms < 5_400_000 ? `${Math.max(1, Math.round(ms / 60_000))} min left` : `${Math.round(ms / 3_600_000)} h left`);
 
 /** What a server's answers taught about a model it has loaded. */
 interface Load {
@@ -311,6 +336,7 @@ export class ChatSession {
   private readonly toolSupport = new Map<string, boolean>();
   /** which models see pictures, from what Ollama says and from what other servers refused */
   private readonly sight = new Map<string, boolean>();
+  private scans = newScanTurn();
   /** the server and model of the latest turn */
   private turnRoute?: Route;
   /** models whose chat template has no system role: their instructions go into the first user message */
@@ -1086,6 +1112,10 @@ export class ChatSession {
     return [
       about(unread, (names, it) => `AutomCode can't read what is in ${names}: the model gets only the name, the type and the size.${script ? ` It can suggest a script that opens ${it}.` : ''}`),
       ...this.waiting.filter((w) => w.about).map((w) => `${w.label}: ${w.about}${w.unread ? ' The model gets only its name.' : ''}`),
+      ...this.waiting.filter((w) => w.scans && !w.secret).map(({ label, scans = [] }) => {
+        const which = `${label}: ${pagesNamed(scans)} ${scans.length === 1 ? 'has a picture' : 'have pictures'} instead of text, as in a scan`;
+        return blind ? `${which}, and ${route?.model} can't see pictures. A model that can has to read them only once, for all chats.` : `${which}. The model first writes down what is on ${scans.length === 1 ? 'it' : 'them'}. With a slow one that takes a while, but only once: the text is kept.`;
+      }),
       about(this.waiting.filter((w) => w.secret), (names, it) => `${names} may hold secrets: ${tools ? `the model gets ${it} only if you allow it.` : 'the model gets only the name.'}`),
       about(blind ? pictures : [], (names) => `${route?.model} can't see pictures: it gets only the name of ${names}.`),
       about(tiny, (names, it) => `The context is small (${size.toLocaleString('en-US')} tokens), so the model gets ${names} much smaller: small text in ${it} may be unreadable.`),
@@ -1152,9 +1182,9 @@ export class ChatSession {
 
   /** Reads a document while the user is still writing. Then the chat shows how long it is, and what the model won't get of it. */
   private async readAhead(file: Waiting, data: Buffer, kind: Kind & { sort: 'document' }): Promise<void> {
-    const read = await this.documents.read(data, kind.format);
+    const read = await this.readDocument(this.chat, data, kind.format);
     if ('why' in read) Object.assign(file, { unread: true, about: read.why });
-    else Object.assign(file, { what: describeFile(data, kind, read), about: read.missing });
+    else Object.assign(file, { what: describeFile(data, kind, read), about: read.missing, scans: read.scans?.length ? read.scans : undefined });
     if (this.waiting.includes(file)) this.emitAttachments();
   }
 
@@ -1223,10 +1253,13 @@ export class ChatSession {
     return (await keptFiles(place.attached)).map((f) => ({ ...f, ...told.get(f.path) }));
   }
 
-  /** Moves AutomCode's copy of an attached file to the recycle bin. */
+  /** Moves AutomCode's copy of an attached file to the recycle bin, with the text of its scanned pages. */
   async removeKept(file: string): Promise<void> {
     if (!this.kept.some((k) => k.path === file)) return;
+    const data = await readFile(file).catch(() => undefined);
+    const text = data && (await writtenOf(this.scansOf(this.chat), idOf(data))).file;
     await this.deps.hooks?.trash?.(file);
+    if (text) await this.deps.hooks?.trash?.(text);
     this.chat.attachedIndex = undefined;
     if (this.waiting.some((w) => w.from === file)) {
       this.waiting = this.waiting.filter((w) => w.from !== file);
@@ -1284,7 +1317,8 @@ export class ChatSession {
     for (const f of files) {
       f.name = place.show(f.path);
       if (f.picture) continue;
-      const read = await this.textIn(f.path, mode, tools, signal);
+      if (!(await this.readScan(chat, mode, route, f.path, signal))) return false;
+      const read = await this.textIn(chat, f.path, mode, tools, signal);
       if (signal.aborted) return false;
       if ('text' in read) texts.push({ file: f, ...read });
       else f.text = `${f.what}. ${read.why}`;
@@ -1304,10 +1338,9 @@ export class ChatSession {
    * The text of an attached file, masked, or why the model doesn't get it. `note`: what it should know about the text of a
    * document. `scriptPath`: where a script finds the file, if the mode runs one.
    */
-  private async textIn(file: string, mode: Mode, tools: boolean, signal: AbortSignal): Promise<{ text: string; note?: string; scriptPath?: string } | { why: string }> {
-    const st = await stat(file).catch(() => undefined);
-    const data = st && st.size <= MAX_FILE_BYTES ? await readFile(file).catch(() => undefined) : undefined;
-    if (!data) return { why: st ? "It can't be read now." : "It isn't there any more." };
+  private async textIn(chat: Chat, file: string, mode: Mode, tools: boolean, signal: AbortSignal): Promise<{ text: string; note?: string; scriptPath?: string } | { why: string }> {
+    const data = await dataOf(file);
+    if (!data) return { why: existsSync(file) ? "It can't be read now." : "It isn't there any more." };
     const kind = kindOf(data, file);
     const secret = isSensitiveFile(file);
     // a script needs the user's OK like any other, and can open what AutomCode can't
@@ -1316,18 +1349,129 @@ export class ChatSession {
       return { why: scriptPath ? `You can't read what is in it, unless a script opens it. For a script, its path is ${scriptPath}` : "You can't read what is in it. Say so if the question is about that." };
     }
     if (secret) return { why: tools ? 'It may hold secrets: read it with read_file, and the user decides.' : 'It may hold secrets, so you only know that it is there.' };
-    const read = kind.sort === 'document' ? await this.documents.read(data, kind.format, signal) : undefined;
+    const read = kind.sort === 'document' ? await this.documentFor(chat, data, kind.format, signal, tools) : undefined;
     if (read && 'why' in read) return { why: `${read.why} You can't read what is in it. Say so if the question is about that.` };
     const note = read && documentNote(describeFile(data, kind, read), read);
-    const whole = kind.sort === 'text' ? toLf(kind.text) : (read?.text ?? '');
-    // without tools no brain is open, and then nobody can say which of its notes stay in the user's network
-    const text = this.brains ? await this.brains.pass(file, whole) : this.inBrain(file) ? undefined : whole;
+    const text = await this.passBrains(file, kind.sort === 'text' ? toLf(kind.text) : (read?.text ?? ''));
     return text === undefined ? { why: "It stays in the user's network, so you only know that it is there." } : { text: maskSecrets(text).text, note, scriptPath };
   }
 
   private inBrain(file: string): boolean {
     const { brains, brainsOff } = this.deps.settings();
     return [...brains, ...brainsOff].some((b) => isInside(file, expandFolder(b) ?? b));
+  }
+
+  /** What the model may have of a file's text. Without tools no brain is open, and then nobody can say which of its notes stay in the user's network. */
+  private async passBrains(file: string, text: string): Promise<string | undefined> {
+    return this.brains ? this.brains.pass(file, text) : this.inBrain(file) ? undefined : text;
+  }
+
+  // ---------- scans ----------
+
+  /** Where the texts of scans are that this chat can use: of its own project first, then of the others it has worked in. */
+  private scansOf(chat: Chat): string[] {
+    const { filedUnder, worked } = this.place(chat);
+    return [...new Set([filedUnder, ...worked].map((p) => scansFolder(this.deps.home, p)))];
+  }
+
+  /** What a document says, with the scanned pages that a model has written down. */
+  private async readDocument(chat: Chat, data: Buffer, format: DocumentFormat, signal?: AbortSignal): Promise<Reading> {
+    const read = await this.documents.read(data, format, signal);
+    if ('why' in read || !read.scans) return read;
+    const id = idOf(data);
+    return withPages(read, (await writtenOf(this.scansOf(chat), id)).pages, this.scans.failed.get(id));
+  }
+
+  /** The same for the model of this turn, which also hears how it gets at the pages that are still pictures. */
+  private async documentFor(chat: Chat, data: Buffer, format: DocumentFormat, signal: AbortSignal, tools = true): Promise<Reading> {
+    const read = await this.readDocument(chat, data, format, signal);
+    if ('why' in read) return read;
+    const sees = !this.turnRoute || this.sees(this.turnRoute) !== false;
+    return { ...read, missing: [read.missing, unreadNote(read, sees, tools && this.scans.over === undefined)].filter(Boolean).join(' ') || undefined };
+  }
+
+  /**
+   * The pages of an attached PDF that are pictures: before it answers, the model writes them down, each one once and for all
+   * chats. "Answer now" goes on with the ones it has by then. False when the user stops here.
+   */
+  private async readScan(chat: Chat, mode: Mode, route: Route, file: string, signal: AbortSignal): Promise<boolean> {
+    const data = this.sees(route) === false || this.scans.over !== undefined || isSensitiveFile(file) ? undefined : await dataOf(file);
+    const kind = data && kindOf(data, file);
+    if (!data || kind?.sort !== 'document') return true;
+    const read = await this.readDocument(chat, data, kind.format, signal);
+    const pages = 'text' in read ? (read.scans ?? []) : [];
+    if (pages.length === 0 || (await this.passBrains(file, 'text' in read ? read.text : '')) === undefined) return !signal.aborted;
+    if (!(await this.maySee(chat, route, signal))) return false;
+
+    const item: ToolItem = { kind: 'tool', id: randomUUID(), tool: 'read_scan', title: `Read scanned pages of ${path.basename(file)}`, state: 'running' };
+    await this.runRow(chat, item, mode, signal, async (env) => {
+      const all = count(pages.length, 'page');
+      const started = Date.now();
+      for (const [done, page] of pages.entries()) {
+        env.update({ meta: `${done} of ${all}${done > 0 ? ` · ${timeLeft(((Date.now() - started) / done) * (pages.length - done))}` : ''}` });
+        if (!(await env.readPage?.(file, data, page))) break;
+      }
+      const { pages: written, file: text } = await writtenOf(this.scansOf(chat), idOf(data));
+      const got = pages.filter((p) => written.has(p)).length;
+      const failed = [...(this.scans.failed.get(idOf(data)) ?? [])];
+      const details = [failed.length > 0 && `${pagesNamed(failed)} couldn't be read: what ${route.model} wrote doesn't fit the picture. It may be too faint or too small.`, this.scans.over].filter(Boolean).join('\n');
+      env.update({ path: text });
+      return { content: '', state: signal.aborted ? 'stopped' : got === 0 && details ? 'error' : 'done', meta: got === pages.length ? all : `${got} of ${all}`, details: details || undefined };
+    });
+    return !signal.aborted;
+  }
+
+  /** Has the model of this turn write down a page that is a picture, and keeps the text. False when neither this nor any other page is read. */
+  private async writeDown(chat: Chat, item: ToolItem, file: string, data: Buffer, page: number, stop: AbortSignal): Promise<boolean | ToolOutcome> {
+    const { turnRoute: route, scans } = this;
+    if (!route || scans.over !== undefined || this.sees(route) === false) return false;
+    if (!(await this.maySee(chat, route, stop))) return { content: "The user didn't allow pictures to go to this server.", state: 'rejected', meta: 'not allowed', endTurn: true };
+    const enough = new AbortController();
+    const signal = AbortSignal.any([stop, enough.signal]);
+    chat.pending.set(item.id, {
+      kind: 'scan',
+      finish: () => {
+        scans.over = '';
+        enough.abort();
+      },
+    });
+    item.enough = true;
+    this.update(chat, item);
+
+    const { model } = route;
+    const id = idOf(data);
+    const limits = limitsFor(this.contextSizeOf(route) / 2);
+    try {
+      const read = await readPage(
+        async (halves) => {
+          const made = await this.documents.picture(data, { page, halves, limits }, signal);
+          return 'shots' in made ? made.shots : undefined;
+        },
+        (shot) => this.request(route, WRITE_DOWN.system, WRITE_DOWN.user, signal, { think: false, temperature: 0, picture: pictureOf('image/png', Buffer.from(shot.png), shot.width, shot.height), until: isStuck }),
+      );
+      if (signal.aborted) return false;
+      if ('text' in read) {
+        await writePage(this.scansOf(chat), { name: path.basename(file), id }, page, read.text);
+        Object.assign(scans, { any: true, inRow: 0 });
+        return true;
+      }
+      scans.failed.set(id, (scans.failed.get(id) ?? new Set()).add(page));
+      if (read.why === 'broken') return true;
+      scans.inRow++;
+      if (read.why === 'unseen' && !scans.any) scans.over = `${model} doesn't read the pictures it gets: it may not see pictures at all, or the server makes them too small for it.`;
+      else if (scans.inRow >= MAX_UNREADABLE) scans.over = `${model} couldn't read ${MAX_UNREADABLE} pages in a row, so AutomCode doesn't ask it for more.`;
+      return true;
+    } catch (e) {
+      if (signal.aborted) return false;
+      const why = messageOf(e);
+      const blind = isNoPicturesError(why);
+      if (blind) {
+        this.sight.set(this.toolKey(route.provider, model), false);
+        this.refreshToolsNotes();
+      } else this.check('document', e);
+      scans.over = blind ? `${model} can't see pictures on this server.` : why;
+      return false;
+    }
   }
 
   /**
@@ -1882,6 +2026,7 @@ export class ChatSession {
       return undefined;
     }
     this.turnRoute = route;
+    this.scans = newScanTurn();
     this.recordRoute(chat, route);
     this.commands = this.toolFormat(chat, mode, route) === 'none' ? '' : ((this.modeText ?? defaultModeText(mode)).commands ?? '');
     this.refused.clear();
@@ -2162,6 +2307,8 @@ export class ChatSession {
     item.details = outcome.details ?? item.details;
     item.masked = outcome.masked || undefined;
     item.approval = undefined;
+    item.enough = undefined;
+    chat.pending.delete(item.id);
     if (outcome.checkpoint) {
       item.undo = 'available';
       chat.checkpointOf.set(item.id, outcome.checkpoint);
@@ -2256,7 +2403,8 @@ export class ChatSession {
       addToFocus: (p) => this.addToFocus(chat, p),
       rememberDiff: (file, before, after) => chat.diffs.set(item.id, { file, before, after }),
       openPicture: (file, name) => this.openPicture(chat, file, name, signal),
-      documents: this.documents,
+      documents: { read: (data, format) => this.documentFor(chat, data, format, signal) },
+      readPage: (file, data, page) => this.writeDown(chat, item, file, data, page, signal),
     };
   }
 
@@ -2420,29 +2568,37 @@ export class ChatSession {
     return { system: '', messages: out };
   }
 
-  /** One request without tools and without a thread item, for summaries and notes. Throws when it fails or comes back empty. */
-  private async complete(route: Route, system: string, user: string, signal: AbortSignal, think?: false): Promise<string> {
+  /** One request without tools and without a thread item. Throws when it fails. `until`: ends the reply once that is true for it. */
+  private async request(route: Route, system: string, user: string, signal: AbortSignal, more: { think?: false; temperature?: number; picture?: Picture; until?: (text: string) => boolean } = {}): Promise<string> {
     const s = this.deps.settings();
     const key = this.toolKey(route.provider, route.model);
     let raw = '';
     let failed: Error | undefined;
+    const message: ChatMessage = { role: 'user', content: user, ...(more.picture ? { pictures: [more.picture] } : {}) };
     const events = route.provider.chat(
       // the same requested context as the chat, so Ollama doesn't load the model again for it
-      { model: route.model, ...this.systemFor(key, system, [{ role: 'user', content: user }]), temperature: route.server.entry.temperature ?? 0.2, contextWindow: this.contextWindowOf(route), idleMs: s.timeoutSec * 1000, think },
+      { model: route.model, ...this.systemFor(key, system, [message]), temperature: route.server.entry.temperature ?? more.temperature ?? 0.2, contextWindow: this.contextWindowOf(route), idleMs: s.timeoutSec * 1000, think: more.think },
       signal,
     );
     for await (const ev of events) {
-      if (ev.type === 'text') raw += ev.delta;
-      else if (ev.type === 'done' && ev.reason === 'aborted') failed = new Error('Stopped.');
+      if (ev.type === 'text') {
+        raw += ev.delta;
+        if (more.until?.(raw)) break; // that ends the request, too
+      } else if (ev.type === 'done' && ev.reason === 'aborted') failed = new Error('Stopped.');
       else if (ev.type === 'done' && ev.reason === 'error') failed = ev.cause instanceof Error ? ev.cause : new Error(ev.message ?? 'The request failed.');
     }
     // a request before the first message can be the one that finds this out
     if (isNoSystemRoleError(failed?.message) && !this.noSystemRole.has(key)) {
       this.noSystemRole.add(key);
-      return this.complete(route, system, user, signal, think);
+      return this.request(route, system, user, signal, more);
     }
     if (failed) throw failed;
-    const text = visibleText(raw).text.trim();
+    return visibleText(raw).text.trim();
+  }
+
+  /** The same for summaries and notes, which can't be empty. */
+  private async complete(route: Route, system: string, user: string, signal: AbortSignal, think?: false): Promise<string> {
+    const text = await this.request(route, system, user, signal, { think });
     if (!text) throw new Error('The model sent an empty reply.');
     return text;
   }
@@ -2824,6 +2980,12 @@ async function startOfFile(file: string): Promise<Buffer> {
   } finally {
     await handle?.close();
   }
+}
+
+/** A file that AutomCode can read whole. */
+async function dataOf(file: string): Promise<Buffer | undefined> {
+  const st = await stat(file).catch(() => undefined);
+  return st && st.size <= MAX_FILE_BYTES ? readFile(file).catch(() => undefined) : undefined;
 }
 
 const tooMany = (name: string): string => `${name}: a message takes at most ${MAX_FILES} files.`;

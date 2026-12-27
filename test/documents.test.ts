@@ -115,16 +115,11 @@ test('fields in a page with columns stay in the column of their label', async ()
   assert.deepEqual(lines, [...LEFT, 'Your name | Anna Muster', '', ...RIGHT]);
 });
 
-test('a PDF says how many pages it has, and which ones may be pictures', async () => {
-  const written = 'This page has enough text to be more than a stamp.';
-  const doc = await textOf(pdfOf([[at(written, 50, 100)], { picture: true }, { picture: true, texts: [at('Scan 3', 50, 100)] }, { picture: true }, [at(written, 50, 100)], { picture: true }]));
-  assert.equal(doc.size, '6 pages');
-  assert.equal(doc.missing, 'Pages 2 to 4 and 6 have hardly any text and may be pictures, as in a scan.');
-  assert.equal(doc.text, `[Page 1 of 6]\n${written}\n\n[Page 2 of 6]\n(no text on this page)\n\n[Page 3 of 6]\nScan 3\n\n[Page 4 of 6]\n(no text on this page)\n\n[Page 5 of 6]\n${written}\n\n[Page 6 of 6]\n(no text on this page)`);
-  // few words are no scan when the file has no pictures
+test('a PDF says how many pages it has, and which ones have no text', async () => {
   assert.deepEqual(await read(pdfOf([[at('Hello', 50, 100)]])), { text: '[Page 1 of 1]\nHello', size: '1 page' });
-  const many = await textOf(pdfOf(Array.from({ length: 24 }, (_, i) => (i % 2 ? {} : [at(written, 50, 100)]))));
-  assert.equal(many.missing, 'Pages 2, 4, 6, 8, 10, 12, 14, 16, 18, 20 and 2 more have hardly any text.');
+  const many = await textOf(pdfOf(Array.from({ length: 24 }, (_, i) => (i % 2 ? {} : [at('Hello', 50, 100)]))));
+  assert.deepEqual([many.size, many.missing], ['24 pages', 'Pages 2, 4, 6, 8, 10, 12, 14, 16, 18, 20 and 2 more have no text.']);
+  assert.match(many.text, /\n\n\[Page 2 of 24\]\n\(no text on this page\)\n\n/);
 });
 
 test('what is damaged in a PDF costs no more than that: a page, its text or its comments', async () => {
@@ -134,17 +129,15 @@ test('what is damaged in a PDF costs no more than that: a page, its text or its 
   for (const damaged of [whole.replace(second, 'null'.padEnd(second.length)), `${whole.slice(0, end)}         ${whole.slice(end + 9)}`]) {
     const { text, missing } = await textOf(Buffer.from(damaged, 'latin1'));
     assert.equal(text, "[Page 1 of 2]\nOne\n\n[Page 2 of 2]\n(this page can't be read)");
-    assert.equal(missing, 'Page 2 has hardly any text.');
+    assert.equal(missing, 'Page 2 has no text.');
   }
   assert.deepEqual(await page({ texts: [at('One', 50, 100)], notes: ['/Subtype /Text /Contents (a comment) /Popup <<'] }), ['One']);
 });
 
 test('why a PDF can\'t be read', async () => {
-  const scan = pdfOf([{ picture: true }, { picture: true }]);
-  assert.deepEqual(await read(scan), { why: 'It has no text, only pictures: it is most likely a scan (2 pages).' });
-  assert.deepEqual(await read(Buffer.from(scan.toString('latin1').replaceAll('/Subtype /Image ', '/Subtype/Image  '), 'latin1')), await read(scan));
-  assert.deepEqual(await read(Buffer.from(scan.toString('latin1').replace('/Count 2', '/Count 0'), 'latin1')), { why: 'It is damaged.' });
-  assert.deepEqual(await read(pdfOf([{}])), { why: 'No text can be read in it (1 page).' });
+  const two = pdfOf([{}, {}]);
+  assert.deepEqual(await read(two), { why: 'No text can be read in it (2 pages).' });
+  assert.deepEqual(await read(Buffer.from(two.toString('latin1').replace('/Count 2', '/Count 0'), 'latin1')), { why: 'It is damaged.' });
   assert.deepEqual(await read(pdfOf([[at('Hello', 50, 100)]], { password: true })), { why: 'It has a password.' });
   assert.deepEqual(await read(Buffer.from('%PDF-1.7\nnothing more')), { why: 'It is damaged.' });
 });
@@ -517,12 +510,12 @@ test('parts of a ZIP: stored or packed, with short or long numbers, in UTF-16, w
 const temps: string[] = [];
 after(() => Promise.all(temps.map((d) => rm(d, { recursive: true, force: true, maxRetries: 5 }))));
 
-/** A script in place of the one that reads documents. It has `post`, and the document in `data` and `format`. */
+/** A script in place of the one that reads documents. It has `post`, the document in `data`, and what to do with it in `task`. */
 async function thread(script: string): Promise<string> {
   const dir = await mkdtemp(path.join(tmpdir(), 'automcode-thread-'));
   temps.push(dir);
   const file = path.join(dir, 'thread.js');
-  await writeFile(file, `const { parentPort, workerData: { data, format } } = require('node:worker_threads');\nconst post = (r) => parentPort.postMessage(r);\n${script}\n`);
+  await writeFile(file, `const { parentPort, workerData: { data, task } } = require('node:worker_threads');\nconst post = (r) => parentPort.postMessage(r);\n${script}\n`);
   return file;
 }
 
@@ -545,13 +538,17 @@ test('a PDF that gives the places of its pages wrongly is read all the same', as
   assert.deepEqual(text.split('\n').filter((l) => /^\w/.test(l)), ['One', 'Two', 'Three']);
 });
 
-test('a document is read once, and two of them one after the other', async () => {
-  const reader = new DocumentReader(await thread("const from = Date.now(); setTimeout(() => post({ text: JSON.stringify({ from, to: Date.now(), was: Buffer.from(data).toString(), format, env: process.env }) }), 60);"));
-  const [a, b, again] = (await Promise.all(['one', 'two', 'one'].map((t) => reader.read(bytes(t), 'word')))).map((r) => JSON.parse((r as DocumentText).text));
-  assert.deepEqual([a.was, a.format, b.was], ['one', 'word', 'two']);
+test('a document is read once, and two of them one after the other, as are the pictures of a page', async () => {
+  const reader = new DocumentReader(await thread("const from = Date.now(); setTimeout(() => post({ text: JSON.stringify({ from, to: Date.now(), was: Buffer.from(data).toString(), task, env: process.env }) }), 60);"));
+  const page = { page: 3, halves: true, limits: { maxSide: 1, maxPixels: 2, maxBytes: 3 } };
+  const all = await Promise.all([...['one', 'two', 'one'].map((t) => reader.read(bytes(t), 'word')), reader.picture(bytes('two'), page), reader.picture(bytes('two'), page)]);
+  const [a, b, again, c, d] = all.map((r) => JSON.parse((r as unknown as DocumentText).text));
+  assert.deepEqual([a.was, a.task, b.was], ['one', { format: 'word' }, 'two']);
   assert.deepEqual(a.env, {}, 'what is in the variables of the system is none of its business');
   assert.deepEqual(again, a);
-  assert.ok(b.from >= a.to, `${b.from} ${a.to}`);
+  assert.deepEqual([c.was, c.task], ['two', page]);
+  // no two threads at the same time, and a picture is made each time: nobody asks for it twice
+  for (const [first, second] of [[a, b], [b, c], [c, d]]) assert.ok(second.from >= first.to, `${second.from} ${first.to}`);
   assert.deepEqual(JSON.parse((await reader.read(bytes('one'), 'word') as DocumentText).text), a);
 });
 
@@ -565,6 +562,8 @@ test('Stop ends the wait for a document, and its text is there the next time', a
   assert.deepEqual(await reader.read(bytes('a'), 'pdf', stop.signal), { why: 'Stopped.' });
   assert.ok(Date.now() - from < 100);
   assert.deepEqual(await reader.read(bytes('a'), 'pdf', new AbortController().signal), { text: 'read' });
+  const page = { page: 1, halves: false, limits: { maxSide: 1, maxPixels: 2, maxBytes: 3 } };
+  assert.deepEqual(await reader.picture(bytes('a'), page, stop.signal), { why: 'Stopped.' });
 });
 
 test('a document that hangs or crashes the thread holds up nothing, and what is AutomCode\'s own fault is noted', async () => {
@@ -587,6 +586,10 @@ test('a document that hangs or crashes the thread holds up nothing, and what is 
   assert.deepEqual(await read('exit'), { why: "AutomCode can't read it." });
   assert.equal(((await read('bug')) as { why: string }).why, "AutomCode can't read it.");
   assert.deepEqual(problems, ['Error: it broke', 'TypeError: x is not a function']);
+  // the same for the pictures of a page
+  const page = { page: 1, halves: false, limits: { maxSide: 1, maxPixels: 2, maxBytes: 3 } };
+  assert.equal(((await reader.picture(bytes('bug'), page)) as { why: string }).why, "AutomCode can't read it.");
+  assert.deepEqual([await reader.picture(bytes('crash'), page), problems.splice(2)], [{ why: "AutomCode can't read it." }, ['TypeError: x is not a function', 'Error: it broke']]);
   assert.deepEqual(await read('fine'), { text: 'fine' });
   const missing = new DocumentReader(path.join(path.dirname(script), 'gone.js'), (e) => problems.push(e.message));
   assert.deepEqual(await missing.read(bytes('a'), 'pdf'), { why: "AutomCode can't read it." });

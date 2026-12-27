@@ -123,7 +123,7 @@ function atRest(item: ThreadItem): ThreadItem {
       return item.status === 'streaming' ? { ...item, status: 'stopped' } : item;
     case 'tool': {
       // both versions of a change were only in memory, so there is no diff to open
-      const { approval, diff, ...row } = item;
+      const { approval, diff, enough, ...row } = item;
       return row.state === 'running' || row.state === 'waiting' ? { ...row, state: 'stopped' } : row;
     }
     case 'card':

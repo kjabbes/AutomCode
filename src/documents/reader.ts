@@ -1,6 +1,8 @@
 import { createHash } from 'node:crypto';
 import { Worker } from 'node:worker_threads';
+import type { PageRequest, Shots } from './scan';
 import type { DocumentFormat, Reading } from './text';
+import type { Task } from './worker';
 
 /** The thread itself stops sooner, with what it has read (Room in text.ts). This is for a document that hangs it. */
 const LIMIT_MS = 60_000;
@@ -9,6 +11,23 @@ const MAX_MEMORY_MB = 1536;
 const KEPT_CHARS = 20_000_000;
 
 const CANT = "AutomCode can't read it.";
+
+/** What a file is known by, wherever it is and whatever its name is. */
+export const idOf = (data: Buffer): string => createHash('sha256').update(data).digest('hex').slice(0, 16);
+
+/** Waits for `work`, but no longer than until `signal`. The work goes on for the next one who asks. */
+function unlessStopped<T>(work: Promise<T>, signal: AbortSignal | undefined): Promise<T | { why: string }> {
+  if (!signal) return work;
+  return new Promise((resolve) => {
+    const stop = (): void => resolve({ why: 'Stopped.' });
+    signal.addEventListener('abort', stop, { once: true });
+    if (signal.aborted) stop();
+    void work.then((r) => {
+      signal.removeEventListener('abort', stop);
+      resolve(r);
+    });
+  });
+}
 
 /**
  * Reads documents, one after the other, each in a thread of its own: a large or damaged one can't hold up VS Code, and the
@@ -25,30 +44,24 @@ export class DocumentReader {
     private readonly limitMs = LIMIT_MS,
   ) {}
 
-  /** The text of a document, or why there is none. When `signal` ends the wait, the reading goes on for the next one who asks. */
+  /** The text of a document, or why there is none. */
   read(data: Buffer, format: DocumentFormat, signal?: AbortSignal): Promise<Reading> {
-    const key = createHash('sha256').update(data).digest('hex');
+    const key = idOf(data);
     let entry = this.known.get(key);
     this.known.delete(key); // the latest one is at the end
     if (!entry) {
-      const reading = this.last.then(() => this.start(data, format, key));
-      this.last = reading;
+      // what went wrong in the thread may work the next time
+      const reading = this.next<Reading>(data, { format }, () => this.known.delete(key));
       entry = { reading, chars: 0 };
-      const { reading: own } = entry;
-      void own.then((r) => this.keep(key, 'text' in r ? r.text.length : 0));
+      void reading.then((r) => this.keep(key, 'text' in r ? r.text.length : 0));
     }
     this.known.set(key, entry);
-    const { reading } = entry;
-    if (!signal) return reading;
-    return new Promise((resolve) => {
-      const stop = (): void => resolve({ why: 'Stopped.' });
-      signal.addEventListener('abort', stop, { once: true });
-      if (signal.aborted) stop();
-      void reading.then((r) => {
-        signal.removeEventListener('abort', stop);
-        resolve(r);
-      });
-    });
+    return unlessStopped(entry.reading, signal);
+  }
+
+  /** Pictures of a page that is one itself, for a model that sees, or why there are none. */
+  picture(data: Buffer, page: PageRequest, signal?: AbortSignal): Promise<Shots> {
+    return unlessStopped(this.next<Shots>(data, page), signal);
   }
 
   /** Forgets the documents that nobody asked for lately, when all together take too much room. */
@@ -63,24 +76,30 @@ export class DocumentReader {
     }
   }
 
-  private start(data: Buffer, format: DocumentFormat, key: string): Promise<Reading> {
+  /** Starts a thread for a file once the ones before it have ended. `failed`: it didn't come to an end by itself. */
+  private next<T extends Reading | Shots>(data: Buffer, task: Task, failed: () => void = () => undefined): Promise<T> {
+    const done = this.last.then(() => this.start<T>(data, task, failed));
+    this.last = done;
+    return done;
+  }
+
+  private start<T extends Reading | Shots>(data: Buffer, task: Task, failed: () => void): Promise<T> {
     return new Promise((resolve) => {
       // without the variables of the system, where keys can be
-      const worker = new Worker(this.file, { workerData: { data, format }, env: {}, execArgv: [], stdout: true, stderr: true, resourceLimits: { maxOldGenerationSizeMb: MAX_MEMORY_MB } });
-      const end = (reading: Reading): void => {
+      const worker = new Worker(this.file, { workerData: { data, task }, env: {}, execArgv: [], stdout: true, stderr: true, resourceLimits: { maxOldGenerationSizeMb: MAX_MEMORY_MB } });
+      const end = (result: T | { why: string }): void => {
         clearTimeout(timer);
-        resolve(reading);
+        resolve(result as T);
         void worker.terminate();
       };
-      /** what went wrong here may work the next time */
       const fail = (why: string): void => {
-        this.known.delete(key);
+        failed();
         end({ why });
       };
       const timer = setTimeout(() => fail('Reading it takes too long.'), this.limitMs);
-      worker.on('message', (reading: Reading) => {
-        if ('why' in reading && reading.bug) this.problem(Object.assign(new Error('A document could not be read'), { stack: reading.bug }));
-        end(reading);
+      worker.on('message', (result: T) => {
+        if ('bug' in result && result.bug) this.problem(Object.assign(new Error('A document could not be read'), { stack: result.bug }));
+        end(result);
       });
       worker.on('error', (e: NodeJS.ErrnoException) => {
         if (e.code === 'ERR_WORKER_OUT_OF_MEMORY') return end({ why: 'It is too large.' });
