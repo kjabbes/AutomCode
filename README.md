@@ -198,6 +198,7 @@ With a server on this PC, AutomCode needs no settings. For the most common chang
 | Add a second folder with skills | `automcode.skills.folder` |
 | Put transcripts and handoffs into another folder | `automcode.transcripts.folder` |
 | Keep the cache for a longer or shorter time | `automcode.cache.keep` |
+| Write down what happens in a chat, to find out why something went wrong | `automcode.diagnostics` |
 
 Your user settings then look like this, for example:
 
@@ -217,10 +218,10 @@ Everything AutomCode writes for itself goes into one folder in your user profile
 %LOCALAPPDATA%\.automcode\     on macOS and Linux: ~/.local/share/.automcode
 ├─ skills\                     the modes, the default skills and your own
 ├─ projects\                   one folder per project: chats, attached files, texts of scans, transcripts and handoffs
-└─ cache\                      Diag's scripts, the copies for Undo, and the problem log
+└─ cache\                      Diag's scripts, the copies for Undo, and the logs
 ```
 
-- **You can delete the cache** at any time; only Undo for earlier changes and the problem log are lost. AutomCode also cleans it up by itself: each time it starts, it deletes what is older than two weeks, or [older than you say](GUIDE.md#where-automcode-keeps-its-files).
+- **You can delete the cache** at any time; only Undo for earlier changes and the logs are lost. AutomCode also cleans it up by itself: each time it starts, it deletes what is older than two weeks, or [older than you say](GUIDE.md#where-automcode-keeps-its-files).
 - **Chats, attached files, the texts of scans, transcripts and handoffs** stay until you delete them.
 - **If you uninstall AutomCode,** the folder stays. Delete it if you don't need it any more. Your second brains aren't in it: they stay in the folders you chose.
 
@@ -242,6 +243,8 @@ When something breaks inside AutomCode, it notes that in a file on your PC: the 
 2. Click **Report on GitHub**. AutomCode copies the text and opens a new issue in your browser, where you paste it. Everyone can see an issue. To send the file in another way, click **Show in Folder** instead.
 
 The guide shows [what an entry looks like, and what counts as a problem](GUIDE.md#report-a-problem).
+
+**When nothing broke, but the answer or a step was wrong,** switch on the [diagnostic mode](GUIDE.md#diagnostic-mode), `automcode.diagnostics`. AutomCode then writes down each step of a chat, with the place in its code. That file holds what is in your chat. It stays on your PC, and it isn't meant for a public issue.
 
 ## Documents
 - [GUIDE.md](GUIDE.md): installing AutomCode, a how-to for every feature, and what to do when something doesn't work.

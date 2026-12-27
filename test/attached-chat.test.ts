@@ -81,7 +81,7 @@ async function chat(o: Options = {}) {
   const settings: SessionSettings = {
     servers: [], serverUrl: o.url ?? mock.url, apiStyle: 'auto', model: o.model ?? 'vision:35b', models: {}, contextWindow: 8192, temperature: 0.2, timeoutSec: 30, allowedHosts: [],
     autoScope: 'editsAndSafeCommands', safeCommands: DEFAULT_SAFE_COMMANDS, deniedCommands: DEFAULT_DENIED_COMMANDS, shell: 'powershell', maxIterations: 25,
-    suggestNextStep: false, transcriptsFolder: '', skillsFolder: '', brains: [], brainsOff: [], summaryModel: '', hiddenModels: [], ...o.settings,
+    suggestNextStep: false, diagnostics: false, transcriptsFolder: '', skillsFolder: '', brains: [], brainsOff: [], summaryModel: '', hiddenModels: [], ...o.settings,
   };
   const workspace: WorkspaceInfo = { roots: [o.root ?? []].flat(), trusted: true, excludes: [], newFileEol: '\n' };
   const home = o.home ?? (await tempDir('home'));

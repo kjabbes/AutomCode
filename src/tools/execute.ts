@@ -109,6 +109,8 @@ export interface ToolEnv {
    * choice that answers the card when the user switches Auto on meanwhile, or undefined when Auto asks too.
    */
   ask(approval: Approval, inAuto?: () => string | undefined): Promise<Decision>;
+  /** why this step needs a card or none, for the diagnostic mode */
+  trace?(what: string, text: () => string): void;
   /** live changes to the tool's row */
   update(patch: Partial<ToolItem>): void;
   /** "Add to focus" on the outside-the-focus card; what is new also counts for the call that asked */
@@ -715,7 +717,9 @@ async function applyChange(c: Change, env: ToolEnv): Promise<ToolOutcome> {
   const isNew = c.before === undefined;
   const sum = proposeChange(c, env);
 
-  const mayInAuto = (await env.focus.contains(c.abs)) && !(await alwaysAsks(c.abs, env));
+  const inside = await env.focus.contains(c.abs);
+  const mayInAuto = inside && !(await alwaysAsks(c.abs, env));
+  env.trace?.('May this change be made without a card?', () => `${env.auto && mayInAuto ? 'Yes' : 'No'}. Auto is ${env.auto ? 'on' : 'off'}. ${mayInAuto ? 'Auto may change this file.' : inside ? 'This file always asks (alwaysAsks).' : 'The file is outside the focus.'}`);
   if (!env.auto || !mayInAuto) {
     const d = await env.ask({ type: 'edit', path: c.label, isNew, added: sum.added, removed: sum.removed, diff: sum.preview }, () => (mayInAuto ? 'apply' : undefined));
     if (d.choice === 'stop') return stopped();
@@ -855,6 +859,7 @@ async function runCommandTool(args: ToolArgs['run_command'], env: ToolEnv): Prom
   const guarded = places.filter((p) => env.brains?.guards(realPathOrUndefined(p) ?? p)); // each is asked: for a model inside, that is noted
   if (guarded.length > 0) verdict = { safe: false, reason: `${verdict.safe ? 'Needs your OK: it' : `${verdict.reason} It`} can print notes that stay in your network, and the model runs outside it.` };
   const mayInAuto = (): boolean => env.autoScope === 'editsAndSafeCommands' && verdict.safe;
+  env.trace?.('May this command run without a card?', () => `${env.auto && mayInAuto() ? 'Yes' : 'No'}. Auto is ${env.auto ? 'on' : 'off'}, automcode.auto.scope is ${env.autoScope}. ${verdict.reason}`);
   if (!env.auto || !mayInAuto()) {
     // the card shows the command with secrets masked; the user approves the command that runs
     const purpose = args.purpose && maskSecrets(args.purpose).text;
@@ -1104,6 +1109,7 @@ async function runDiagScriptTool({ purpose, script, computer }: ToolArgs['run_di
   const asks = there !== undefined || command?.foreign || notes || outside.length > 0 || env.denied.length > 0;
   const mayInAuto = (): boolean => !asks && env.autoScope === 'editsAndSafeCommands' && rating.verdict === 'readonly';
   let alone = env.auto && mayInAuto();
+  env.trace?.('May this script run without a card?', () => `${alone ? 'Yes' : 'No'}. Auto is ${env.auto ? 'on' : 'off'}, automcode.auto.scope is ${env.autoScope}. The check of the script (src/diag/rate.ts) says:\n\n${JSON.stringify({ ...rating, otherComputer: there !== undefined, outsideWorkspace: command?.foreign === true, notesThatStay: notes, deniedFolders: env.denied.length })}`);
   if (!alone) {
     // not masked: the user approves what runs, and a part that looks like a secret could be the harmful one
     const { changing, problem } = rating;

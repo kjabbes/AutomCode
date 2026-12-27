@@ -18,11 +18,14 @@ export function homeFolder(): string {
 /** One folder per skill, and one per mode with its instructions. */
 export const skillsFolder = (home: string): string => path.join(home, 'skills');
 
-/** What is needed for a while, as long as the setting `cache.keep` says: `checkpoints` (edits/checkpoints.ts), `scripts` and the problem log. */
+/** What is needed for a while, as long as the setting `cache.keep` says: `checkpoints` (edits/checkpoints.ts), `scripts` and `logs`. */
 export const cacheFolder = (home: string): string => path.join(home, 'cache');
 
+/** The only place for logs: AutomCode's own problems, and with the diagnostic mode a file for each chat (diagnostics.ts). */
+export const logsFolder = (home: string): string => path.join(cacheFolder(home), 'logs');
+
 /** AutomCode's own problems, for its developer (problems.ts). */
-export const problemsFile = (home: string): string => path.join(cacheFolder(home), 'problems.log');
+export const problemsFile = (home: string): string => path.join(logsFolder(home), 'problems.log');
 
 /** The scripts that ran in the chats and what they printed, in one folder per chat (diag/folder.ts). */
 export const scriptsFolder = (home: string): string => path.join(cacheFolder(home), 'scripts');

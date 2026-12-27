@@ -25,7 +25,7 @@ test('a fresh install reads the defaults of package.json', () => {
     deniedCommands: DEFAULT_DENIED_COMMANDS,
     shell: 'powershell',
     maxIterations: 25,
-    suggestNextStep: true,
+    suggestNextStep: true, diagnostics: false,
     transcriptsFolder: '',
     skillsFolder: '',
     brains: [],

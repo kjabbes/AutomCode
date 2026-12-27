@@ -31,9 +31,10 @@ import { classifyHost, NetFetch } from '../net/guard';
 import { isOwnProblem, type Where } from '../problems';
 import { createProvider, discoverLocal, probeServer } from '../providers/discovery';
 import { allowedHostsFor, isHidden, modelsOf, planRoutes, readServers, resolveRef, RouteChoice, RoutePlan, ServerConfig, ServerEntry, ServerView } from '../providers/servers';
-import { ChatMessage, contextOverflow, endlessList, Endpoint, isNoPicturesError, isNoSystemRoleError, isNoToolsError, joinUser, ModelInfo, Picture, Provider, ProviderError, takeTurns, ToolCall } from '../providers/types';
+import { ChatMessage, type ChatRequest, contextOverflow, endlessList, Endpoint, isNoPicturesError, isNoSystemRoleError, isNoToolsError, joinUser, ModelInfo, Picture, Provider, ProviderError, takeTurns, ToolCall } from '../providers/types';
 import { isSensitiveFile, maskSecrets, maskSecretsKeepingLines } from '../secrets/filter';
-import { makeFolder, skillsFolder } from '../home';
+import { block, Diagnostics } from '../diagnostics';
+import { logsFolder, makeFolder, skillsFolder } from '../home';
 import { findTools, hostBlock, today } from '../host/profile';
 import { callIn, commandIn, MODE_HINT, modeIn } from '../shared/slash';
 import { defaultFiles, installDefaults } from '../skills/defaults';
@@ -106,6 +107,8 @@ export interface SessionSettings extends ServerConfig {
   brainsOff: readonly string[];
   /** automcode.models.summary: the model or server that writes summaries; empty for the chat's model */
   summaryModel: string;
+  /** the diagnostic mode: each step goes into a file (diagnostics.ts) */
+  diagnostics: boolean;
   /** automcode.hiddenModels: left out of the pickers, and never chosen automatically */
   hiddenModels: readonly string[];
 }
@@ -137,6 +140,8 @@ export interface SessionDeps {
   /** stored API keys by base URL */
   apiKeys(): Promise<Record<string, string>>;
   log(message: string): void;
+  /** the versions of AutomCode, VS Code and the system, for the diagnostics */
+  about?: string;
   /** notes one of AutomCode's own problems for its developer (problems.ts) */
   problem(where: Where, error: unknown): void;
   workspace(): WorkspaceInfo;
@@ -317,6 +322,7 @@ export class ChatSession {
   private commands = '';
   private readonly brainReader = new BrainReader();
   private readonly documents: DocumentReader;
+  readonly diagnostics: Diagnostics;
   /** the second brains in the current turn, as its model may read them; missing when none is connected, and without tools */
   private brains?: BrainGate;
   /** the default files for the skills folder, read once */
@@ -358,6 +364,7 @@ export class ChatSession {
 
   constructor(private readonly deps: SessionDeps) {
     this.chat = new Chat(deps.home);
+    this.diagnostics = new Diagnostics(logsFolder(deps.home), () => deps.settings().diagnostics, deps.about ?? 'AutomCode', () => this.remoteHosts(), (m) => deps.log(m));
     this.documents = new DocumentReader(deps.documentThread, (e) => deps.problem('document', e));
   }
 
@@ -372,7 +379,34 @@ export class ChatSession {
 
   /** An error that the chat shows anyway: the problem log gets it too when AutomCode itself is behind it. */
   private check(where: Where, e: unknown): void {
-    if (isOwnProblem(e, this.deps.home)) this.deps.problem(where, e);
+    if (isOwnProblem(e, this.deps.home)) this.problem(where, e, 1);
+  }
+
+  /** A line for the output channel, and for the diagnostics. */
+  private log(message: string): void {
+    this.deps.log(message);
+    // before the first message there is no chat to write about
+    if (this.chat.items.length > 0) this.diagnostics.note(this.chat.id, message, undefined, 1);
+  }
+
+  private problem(where: Where, e: unknown, skip = 0): void {
+    this.deps.problem(where, e);
+    this.diagnostics.note(this.chat.id, `A problem of AutomCode itself: ${where}`, () => block('Error', e instanceof Error ? (e.stack ?? e.message) : String(e)), skip + 1);
+  }
+
+  /** The hosts of the servers that aren't on this PC. */
+  private remoteHosts(): string[] {
+    return this.servers.flatMap((s) => {
+      const { host, hostname } = new URL(s.entry.baseUrl);
+      return classifyHost(hostname) === 'loopback' ? [] : [host, hostname];
+    });
+  }
+
+  /** The file with the diagnostics of the open chat, if there is one. */
+  async diagnosticsFile(): Promise<string | undefined> {
+    await this.diagnostics.flush();
+    const file = this.diagnostics.fileOf(this.chat.id);
+    return (await stat(file).catch(() => undefined)) && file;
   }
 
   /** Calls `listener` with the pins whenever they or their token estimates change. */
@@ -459,7 +493,7 @@ export class ChatSession {
     this.setStatus({ state: 'searching' });
     const s = this.deps.settings();
     const keys = await this.deps.apiKeys().catch((e: unknown) => {
-      this.deps.log(`Couldn't read the stored API keys: ${messageOf(e)}. Looking for servers without them.`);
+      this.log(`Couldn't read the stored API keys: ${messageOf(e)}. Looking for servers without them.`);
       return {} as Record<string, string>;
     });
     const list = readServers(s);
@@ -489,15 +523,15 @@ export class ChatSession {
     this.source = list.source;
     this.probed = probed;
     this.configProblems = list.problems;
-    for (const p of list.problems) this.deps.log(p);
+    for (const p of list.problems) this.log(p);
     for (const x of states) {
-      this.deps.log(
+      this.log(
         x.provider
           ? `Connected to ${x.entry.name} (${x.entry.baseUrl}, ${x.provider.endpoint.flavor} API: ${x.provider.endpoint.style}); ${x.listed ? `${x.models.length} model(s)` : 'no model list'}.`
           : `${x.entry.name} (${x.entry.baseUrl}): ${x.problem ?? "didn't answer."}`,
       );
     }
-    if (states.length === 0 && list.source === 'discover') this.deps.log(`No LLM server found. Probed ${probed.join(', ')}.`);
+    if (states.length === 0 && list.source === 'discover') this.log(`No LLM server found. Probed ${probed.join(', ')}.`);
     await this.applyRoutes(seq);
   }
 
@@ -569,7 +603,7 @@ export class ChatSession {
     this.plan = plan;
     const notes = new Set(choices.flatMap((c) => (c.note ? [c.note] : [])));
     for (const note of this.chat.shownNotes) if (!notes.has(note)) this.chat.shownNotes.delete(note);
-    for (const note of notes) this.deps.log(note);
+    for (const note of notes) this.log(note);
     this.setStatus(this.composeStatus());
     this.refreshToolsNotes();
   }
@@ -994,7 +1028,7 @@ export class ChatSession {
     item.state = 'undone';
     const n = chat.record?.checkpointOf(item.id);
     chat.record?.decision(`Undo: ${item.title}${n ? ` (checkpoint ${n})` : ''}`);
-    this.deps.log(`Undid ${item.title}.`);
+    this.log(`Undid ${item.title}.`);
     // New chat came in between: the old chat is written already. If it is open again, more would make a second entry of it
     if (chat !== this.chat) return;
     this.update(chat, item);
@@ -1661,7 +1695,7 @@ export class ChatSession {
   /** Asks the model which older notes the new one corrects: one short request, without thinking where that can be switched off. */
   private async compareNotes(chat: Chat, old: readonly Note[], note: string, signal: AbortSignal): Promise<{ flagged: FlaggedNote[]; problem?: string }> {
     const failed = (why: string): { flagged: FlaggedNote[]; problem: string } => {
-      this.deps.log(`A new note wasn't compared with the older ones. ${why}`);
+      this.log(`A new note wasn't compared with the older ones. ${why}`);
       return { flagged: [], problem: `Saved, but not compared with the older notes. ${why}` };
     };
     await untilStop(this.reconnectIfNeeded(this.lastMode), signal);
@@ -1680,7 +1714,7 @@ export class ChatSession {
     }
     const flagged = flaggedIn(reply, old.slice(0, asked));
     if (!flagged) return failed(`The answer of ${route.model} wasn't clear.`);
-    this.deps.log(`Compared a new note with ${asked} older ones (${route.model}): ${flagged.length} flagged.`);
+    this.log(`Compared a new note with ${asked} older ones (${route.model}): ${flagged.length} flagged.`);
     return asked < old.length ? { flagged, problem: `Compared with only ${asked} of the ${old.length} older notes: the context of ${route.model} holds no more.` } : { flagged };
   }
 
@@ -1715,8 +1749,8 @@ export class ChatSession {
         this.defaults ??= defaultFiles(this.deps.defaultSkills);
         await installDefaults(skillsFolder(this.deps.home), await this.defaults);
       } catch (e) {
-        this.deps.log(`Couldn't write the default skills to ${skillsFolder(this.deps.home)}: ${messageOf(e)}`);
-        this.deps.problem('default skills', e);
+        this.log(`Couldn't write the default skills to ${skillsFolder(this.deps.home)}: ${messageOf(e)}`);
+        this.problem('default skills', e);
       }
     });
     return this.installed;
@@ -1730,7 +1764,7 @@ export class ChatSession {
       .filter((x) => x.scan.problems.length > 0)
       .map((x) => `Not usable in ${x.source.folder}: ${x.scan.problems.join('; ')}`)
       .join('\n');
-    if (log && log !== this.skillsLog) this.deps.log(log);
+    if (log && log !== this.skillsLog) this.log(log);
     this.skillsLog = log;
     return library;
   }
@@ -1820,7 +1854,7 @@ export class ChatSession {
       const parsed = parseSkill(text);
       if (!('body' in parsed)) {
         const left = `The skill ${skill.name} was left out: its SKILL.md can't be read any more.`;
-        this.deps.log(left);
+        this.log(left);
         this.noticeOnce(chat, left);
         return;
       }
@@ -1842,7 +1876,7 @@ export class ChatSession {
       const text = `The brain in ${dir} isn't used: ${problem}. Type /brains to see your brains.`;
       if (chat.items.some((i) => i.kind === 'notice' && i.text === text)) continue;
       this.notice(chat, text);
-      this.deps.log(`The brain in ${dir} isn't used: ${problem}.`);
+      this.log(`The brain in ${dir} isn't used: ${problem}.`);
     }
     return new BrainGate(found, this.where(route.server).kind === 'remote', chat.localNotes);
   }
@@ -1988,15 +2022,17 @@ export class ChatSession {
   private async turn(mode: Mode, sent?: NewMessage): Promise<void> {
     const route = await this.busyWith(async (chat, signal) => {
       const start = chat.items.length;
+      const began = Date.now();
       this.lastMode = mode;
+      this.noteStart(chat, mode);
       this.turnCache = undefined;
       chat.denied = [];
       try {
         if (sent) await this.fileAway(chat, sent);
         return await this.answer(chat, mode, signal);
       } catch (e) {
-        this.deps.log(`The turn failed: ${messageOf(e)}`);
-        this.deps.problem(`turn · ${mode}`, e);
+        this.log(`The turn failed: ${messageOf(e)}`);
+        this.problem(`turn · ${mode}`, e);
         chat.record?.problem(`Something went wrong: ${messageOf(e)}`);
         this.notice(chat, `Something went wrong: ${messageOf(e).replace(/[^.?!]$/, '$&.')} To report it, run "AutomCode: Report a Problem".`);
         return undefined;
@@ -2008,6 +2044,7 @@ export class ChatSession {
           this.emitContext(chat);
         }
         chat.opened.length = 0;
+        this.noteEnd(chat, began, signal.aborted);
       }
     });
     // also after a refused reply: LM Studio loads the model first, maybe with less context than the prompt needs
@@ -2017,6 +2054,39 @@ export class ChatSession {
       this.lostServer = false;
       void this.findServer();
     }
+  }
+
+  /** What a turn starts with, for the diagnostics. */
+  private noteStart(chat: Chat, mode: Mode): void {
+    this.diagnostics.note(chat.id, `New turn in ${MODE_LABEL[mode]}`, () => {
+      const { contextWindow, temperature, timeoutSec, autoScope, shell, maxIterations, suggestNextStep } = this.deps.settings();
+      const { roots, trusted } = this.deps.workspace();
+      const message = this.lastMessage(chat);
+      return [
+        block('The user wrote', message?.text ?? ''),
+        `Files: ${message?.files?.map((f) => f.label).join(', ') || 'none'}`,
+        `Auto: ${chat.auto ? 'on' : 'off'}. Workspace: ${roots.length} folder(s), ${trusted ? 'trusted' : 'not trusted'}. Focus: ${chat.pins.join(', ') || 'the whole workspace'}`,
+        `Settings: ${JSON.stringify({ contextWindow, temperature, timeoutSec, autoScope, shell, maxIterations, suggestNextStep })}`,
+      ].join('\n\n');
+    });
+  }
+
+  private noteEnd(chat: Chat, began: number, stopped: boolean): void {
+    this.diagnostics.note(chat.id, `The turn ended after ${Date.now() - began} ms${stopped ? ', by Stop' : ''}`);
+  }
+
+  /** Which model a turn gets, and what it may use, for the diagnostics. */
+  private noteRoute(chat: Chat, mode: Mode, route: Route): void {
+    this.diagnostics.note(chat.id, `Model: ${route.model}`, () => {
+      const format = this.toolFormat(chat, mode, route);
+      return [
+        `Why this one: ${route.routed ? 'the settings name it for this mode' : 'the default model'}${route.note ? `. ${route.note}` : ''}`,
+        `Server: ${route.provider.endpoint.flavor}, ${this.where(route.server).kind}. Context: ${this.contextSizeOf(route)} tokens`,
+        `Tools: ${format}${format === 'native' ? '' : ` (${this.noteFor(chat, mode, route)})`}`,
+        `Instructions of the mode: ${this.modeText ? "from skills/ in AutomCode's own folder, where the user can change them" : 'the ones in the code'}`,
+        `Skills: ${this.catalog.map((k) => k.name).join(', ') || 'none'}. Second brains: ${this.brains ? 'yes' : 'none'}`,
+      ].join('\n');
+    }, 1);
   }
 
   /** The turn's work: finds the model, checks the system, reads links and attached files, looks into the brains, adds the skill, then runs the agent loop. Returns the model used. */
@@ -2037,6 +2107,7 @@ export class ChatSession {
     this.commands = this.toolFormat(chat, mode, route) === 'none' ? '' : ((this.modeText ?? defaultModeText(mode)).commands ?? '');
     this.refused.clear();
     this.brains = await this.openBrains(chat, mode, route);
+    this.noteRoute(chat, mode, route);
     if (!(await this.mayLeave(chat, route, signal))) return undefined;
     await this.checkSystem(chat, mode, route, signal);
     if (!signal.aborted) await this.readLinks(chat, mode, signal);
@@ -2055,7 +2126,10 @@ export class ChatSession {
       toolsOn: () => this.toolFormat(chat, mode, route) !== 'none',
       callModel: () => this.callModel(chat, mode, route, signal),
       runTool: (call, again) => this.runTool(chat, call, mode, signal, again),
-      remember: (m) => this.remember(chat, m),
+      remember: (m) => {
+        if (m.role === 'user') this.diagnostics.note(chat.id, 'AutomCode asks the model again', () => block('It writes in the name of the user', m.content), 1);
+        this.remember(chat, m);
+      },
       pause: (text) => this.pause(chat, text, signal),
       planCard: () => this.planCard(chat),
     };
@@ -2159,17 +2233,15 @@ export class ChatSession {
     let usage = '';
     const started = Date.now();
     try {
-      const events = provider.chat(
-        {
-          model,
-          ...this.systemFor(key, system, messages),
-          temperature: route.server.entry.temperature ?? s.temperature,
-          contextWindow: this.contextWindowOf(route),
-          idleMs: s.timeoutSec * 1000,
-          tools,
-        },
-        signal,
-      );
+      const request: ChatRequest = {
+        model,
+        ...this.systemFor(key, system, messages),
+        temperature: route.server.entry.temperature ?? s.temperature,
+        contextWindow: this.contextWindowOf(route),
+        idleMs: s.timeoutSec * 1000,
+        tools,
+      };
+      const events = this.diagnostics.request(chat.id, `For the answer in ${MODE_LABEL[mode]}`, request, provider.chat(request, signal));
       for await (const ev of events) {
         if (ev.type === 'text') {
           raw += ev.delta;
@@ -2197,12 +2269,12 @@ export class ChatSession {
       error = status === 'error' ? messageOf(e) : undefined;
       cause = e;
     }
-    this.deps.log(`Reply ${status} after ${Date.now() - started} ms${usage}${calls.length ? `, ${calls.length} tool call(s)` : ''}${error ? `: ${error}` : ''}`);
+    this.log(`Reply ${status} after ${Date.now() - started} ms${usage}${calls.length ? `, ${calls.length} tool call(s)` : ''}${error ? `: ${error}` : ''}`);
 
     // the model can't take tool definitions: remember that and ask again without them
     if (status === 'error' && format === 'native' && isNoToolsError(error)) {
       this.toolSupport.set(key, false);
-      this.deps.log(`${model} doesn't support native tools; using the text tool format.`);
+      this.log(`${model} doesn't support native tools; using the text tool format.`);
       this.remove(chat, item.id);
       this.refreshToolsNotes();
       return this.callModel(chat, mode, route, signal, mayRetry);
@@ -2210,7 +2282,7 @@ export class ChatSession {
     // a chat template without a system role: from now on the instructions go into the first user message
     if (status === 'error' && isNoSystemRoleError(error) && !this.noSystemRole.has(key)) {
       this.noSystemRole.add(key);
-      this.deps.log(`${model}'s chat template has no system role; its instructions go into the first user message.`);
+      this.log(`${model}'s chat template has no system role; its instructions go into the first user message.`);
       this.remove(chat, item.id);
       return this.callModel(chat, mode, route, signal, mayRetry);
     }
@@ -2219,7 +2291,7 @@ export class ChatSession {
     if (status === 'error' && withPictures && (blind || (cause instanceof ProviderError && [400, 413, 415, 422].includes(cause.status ?? 0) && !contextOverflow(error)))) {
       if (blind) this.sight.set(key, false);
       chat.pictures.clear();
-      this.deps.log(`Asking ${model} again without the pictures.`);
+      this.log(`Asking ${model} again without the pictures.`);
       this.remove(chat, item.id);
       const why = blind ? `${model} can't see pictures on this server, so it gets only their names.` : 'The server refused the request with the picture, so AutomCode asks again without it.';
       this.noticeOnce(chat, why, { details: plain(error ?? ''), label: "Show the server's answer" });
@@ -2233,7 +2305,7 @@ export class ChatSession {
       const limit = overflow.limit && overflow.limit < size ? overflow.limit : Math.floor(size * 0.75);
       const why = `${model} refused a prompt as too long for its context, so AutomCode counts with ${limit.toLocaleString('en-US')} tokens.`;
       this.loaded.set(key, { requested: this.contextWindowOf(route), contextLength: limit, notes: [...(this.loadOf(route)?.notes ?? []), why] });
-      this.deps.log(why);
+      this.log(why);
       this.remove(chat, item.id);
       this.turnCache = undefined; // the pins and AUTOMCODE.md get the smaller budget too
       await this.compactIfFull(chat, mode, route, await this.buildSystemPrompt(chat, mode, format, route, place), tools, signal, true);
@@ -2250,6 +2322,7 @@ export class ChatSession {
       if (parsed.calls.length > 0) {
         calls = parsed.calls.map((c) => ({ id: '', name: c.name, args: c.args }));
         clean = parsed.visible;
+        this.diagnostics.note(chat.id, `Found ${calls.length} tool call(s) in the text of the reply`, () => block('Calls', calls.map((c) => ({ name: c.name, args: c.args }))));
         item.text = clean; // the call shows as its tool row, not as JSON in the bubble
       }
     }
@@ -2326,12 +2399,17 @@ export class ChatSession {
   }
 
   private async runTool(chat: Chat, call: ToolCall, mode: Mode, signal: AbortSignal, again = false): Promise<ToolRun> {
+    const began = Date.now();
     if (call.cut) {
+      this.diagnostics.note(chat.id, `Tool ${call.name}: not run, the reply was cut off in it`);
       const content = `Not run: ${cutOffAnswer(call, commandsOf(knownComputer(chat.computers, chat.elsewhere), this.commands))}`;
       this.add(chat, { kind: 'tool', id: randomUUID(), tool: 'unknown', title: call.name || 'Tool call', state: 'error', meta: 'cut off', details: content });
       return { content, summary: `${call.name} · cut off`, failed: true, endTurn: false };
     }
     const v = validateCall(call.name, call.args, this.toolsOf(mode));
+    this.diagnostics.note(chat.id, v.ok ? `Tool ${v.call.name}${again ? ': not run, the model has read the same twice already' : ''}` : `Tool ${call.name}: not run, src/agent/validate.ts refused the call`, () =>
+      v.ok ? block('Arguments as AutomCode understood them', v.call.args) : `${block('Arguments', call.args)}\n\nWhy: ${v.error}`,
+    );
     if (!v.ok) {
       const item: ToolItem = { kind: 'tool', id: randomUUID(), tool: 'unknown', title: call.name || 'Tool call', state: 'error', meta: 'invalid call', details: v.error };
       this.add(chat, item);
@@ -2351,6 +2429,9 @@ export class ChatSession {
     // results are masked already, so cutting one to the budget can't leave half a secret
     const room = charsThatFit(outcome.content, this.resultChars(chat));
     const content = outcome.content.length > room ? `${outcome.content.slice(0, room)}\n[Cut to fit the model's context. Ask for a smaller part.]` : outcome.content;
+    this.diagnostics.note(chat.id, `Tool ${v.call.name}: ${outcome.state}${outcome.meta ? `, ${outcome.meta}` : ''}`, () =>
+      [`${Date.now() - began} ms, with the time a card was open.${outcome.failed ? ' Counts as a failed try.' : ''}${outcome.endTurn ? ' Ends the turn.' : ''}`, block('What the model gets', content)].join('\n\n'),
+    );
     return {
       content,
       summary: `${item.title} · ${outcome.meta ?? outcome.state}`,
@@ -2404,6 +2485,7 @@ export class ChatSession {
       signal,
       checkpoints: chat.checkpoints,
       hooks: this.deps.hooks ?? {},
+      trace: (what, text) => this.diagnostics.note(chat.id, what, text, 1),
       ask: (approval, inAuto) => this.ask(chat, item, approval, signal, inAuto),
       update: (patch) => {
         // the size of a proposed change, before the user decides: the transcript keeps it for rejected changes too
@@ -2425,8 +2507,11 @@ export class ChatSession {
     item.state = 'waiting';
     item.approval = approval;
     this.update(chat, item);
+    const shown = Date.now();
+    this.diagnostics.note(chat.id, `Card: ${approval.type}`, () => block('What it says', approval, 4000), 2);
     return new Promise((resolve) => {
       const finish = (d: Decision): void => {
+        this.diagnostics.note(chat.id, `Card: ${d.auto ? 'answered by switching Auto on' : 'answered'} with "${d.choice}" after ${Date.now() - shown} ms`, undefined, 1);
         chat.pending.delete(item.id);
         signal.removeEventListener('abort', onAbort);
         item.approval = undefined;
@@ -2444,6 +2529,7 @@ export class ChatSession {
 
   private pause(chat: Chat, text: string, signal: AbortSignal): Promise<'continue' | 'stop'> {
     if (signal.aborted) return Promise.resolve('stop');
+    this.diagnostics.note(chat.id, `Paused: ${text}`, undefined, 2);
     const card: CardItem = { kind: 'card', id: randomUUID(), card: 'pause', text, state: 'open' };
     this.add(chat, card);
     return new Promise((resolve) => {
@@ -2521,7 +2607,7 @@ export class ChatSession {
         seen.notes.push(`${model} is loaded with a ${n(info.contextLength)}-token context, less than the ${n(requested)} requested.`);
       }
       if (info.partialOffload) seen.notes.push(`${model} doesn't fit into GPU memory completely, so replies are slower.`);
-      for (const note of seen.notes.slice(before?.notes.length ?? 0)) this.deps.log(note);
+      for (const note of seen.notes.slice(before?.notes.length ?? 0)) this.log(note);
       this.loaded.set(key, seen);
       // the context line follows the loaded size
       if (this.chat.lastPrompt?.key === key) this.chat.lastPrompt.size = this.contextSizeOf(route);
@@ -2564,7 +2650,7 @@ export class ChatSession {
       const route = r.ok && server?.provider ? { server, provider: server.provider, model: r.model, routed: true } : undefined;
       if (route && !this.holdsBack(chat, route)) return route;
       const why = route ? "is outside your network, and this chat holds notes that stay in it" : `isn't available${r.ok ? '' : `: ${r.problem}`}`;
-      this.deps.log(`The summary model "${ref}" ${why}. The chat's model writes the summary.`);
+      this.log(`The summary model "${ref}" ${why}. The chat's model writes the summary.`);
     }
     return this.routeFor(this.lastMode) ?? this.routeFor('ask');
   }
@@ -2586,11 +2672,9 @@ export class ChatSession {
     let raw = '';
     let failed: Error | undefined;
     const message: ChatMessage = { role: 'user', content: user, ...(more.picture ? { pictures: [more.picture] } : {}) };
-    const events = route.provider.chat(
-      // the same requested context as the chat, so Ollama doesn't load the model again for it
-      { model: route.model, ...this.systemFor(key, system, [message]), temperature: route.server.entry.temperature ?? more.temperature ?? 0.2, contextWindow: this.contextWindowOf(route), idleMs: s.timeoutSec * 1000, think: more.think },
-      signal,
-    );
+    // the same requested context as the chat, so Ollama doesn't load the model again for it
+    const request: ChatRequest = { model: route.model, ...this.systemFor(key, system, [message]), temperature: route.server.entry.temperature ?? more.temperature ?? 0.2, contextWindow: this.contextWindowOf(route), idleMs: s.timeoutSec * 1000, think: more.think };
+    const events = this.diagnostics.request(this.chat.id, 'Beside the chat, such as for a summary, a note or a scan', request, route.provider.chat(request, signal));
     for await (const ev of events) {
       if (ev.type === 'text') {
         raw += ev.delta;
@@ -2674,7 +2758,7 @@ export class ChatSession {
       bitByBit(latest);
     }
     if (shrunk.size === 0) return;
-    this.deps.log(`Shortened ${shrunk.size} tool ${shrunk.size === 1 ? 'result' : 'results'} to fit the context.`);
+    this.log(`Shortened ${shrunk.size} tool ${shrunk.size === 1 ? 'result' : 'results'} to fit the context.`);
     this.emitContext(chat);
   }
 
@@ -2703,7 +2787,7 @@ export class ChatSession {
         return 'failed';
       }
       const why = `Couldn't compact the context: ${messageOf(e)}`;
-      this.deps.log(why);
+      this.log(why);
       this.check('compact', e);
       chat.record?.problem(why);
       this.notice(chat, why);
@@ -2714,7 +2798,7 @@ export class ChatSession {
     const after = this.contextInfo(chat)?.used;
     const sizes = before && after ? ` (≈${tokensLabel(before)} → ≈${tokensLabel(after)} tokens)` : '';
     const lead = autoAt ? `The context was ${autoAt} % full, so AutomCode compacted it` : 'Compacted the context';
-    this.deps.log(`Compacted ${older.length} messages with ${route.model}${sizes}.`);
+    this.log(`Compacted ${older.length} messages with ${route.model}${sizes}.`);
     this.notice(chat, `${lead}: everything before the latest two requests is now a summary${sizes}. The chat and the transcript keep it all.`, { details: summary, label: 'Show the summary' });
     this.emitContext(chat);
     return 'done';
@@ -2764,7 +2848,7 @@ export class ChatSession {
   /** Writes a chat from now on: its entry in the history, and its transcript, a new one unless it has one. */
   private keepFiles(chat: Chat, record: SessionRecord, place: RecordRoot, entry: Promise<string>, transcript?: string): void {
     const log = (m: string, e?: unknown): void => {
-      this.deps.log(m);
+      this.log(m);
       if (e) this.check('save chat', e);
     };
     const stem = `${fileStamp(record.meta.started)}_${record.meta.slug}`;
@@ -2817,7 +2901,7 @@ export class ChatSession {
   /** Writes the chat and its transcript now, also what is left of the chats before it, e.g. before VS Code closes. */
   async flushRecords(): Promise<void> {
     if (this.controller) this.touchFiles(this.chat); // a reply that is still coming, as far as it got
-    await Promise.all([this.closing, this.flushFiles(this.chat)]);
+    await Promise.all([this.closing, this.flushFiles(this.chat), this.diagnostics.flush()]);
   }
 
   /** The chats of this window's projects except the open one, the latest first. */
@@ -2852,7 +2936,7 @@ export class ChatSession {
       record = SessionRecord.from(saved.record);
     } catch (e) {
       // AutomCode wrote it, so it should be able to read it, unless it was deleted meanwhile
-      if (await stat(file).catch(() => undefined)) this.deps.problem('open chat', e);
+      if (await stat(file).catch(() => undefined)) this.problem('open chat', e);
       return `Couldn't open this chat: ${messageOf(e)}`;
     }
     const own = await takeOver(file);
@@ -2933,7 +3017,7 @@ export class ChatSession {
         const file = await claimFile(dir, `${fileStamp(written)}_${record.meta.slug}-handoff`);
         const transcriptLink = transcript ? path.relative(dir, transcript).split(path.sep).join('/') : undefined;
         await writeAtomic(file, renderHandoff({ record, items, approach, written, focus: this.focusLabel(chat), transcriptLink }));
-        this.deps.log(`Handoff: ${file}`);
+        this.log(`Handoff: ${file}`);
         return { file };
       } catch (e) {
         this.check('handoff', e);
@@ -2953,7 +3037,7 @@ export class ChatSession {
       return { text: maskSecrets(text).text };
     } catch (e) {
       const why = messageOf(e).replace(/[.\s]+$/, '');
-      this.deps.log(`The handoff paragraph wasn't written: ${why}.`);
+      this.log(`The handoff paragraph wasn't written: ${why}.`);
       this.check('handoff', e);
       return { missing: why === 'Stopped' ? 'it was cancelled.' : `the model didn't answer (${why}).` };
     }

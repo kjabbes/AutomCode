@@ -46,6 +46,7 @@ export function readSettings(): SessionSettings {
     shell: c.get<string>('exec.shell') === 'pwsh' ? 'pwsh' : 'powershell',
     maxIterations: Math.round(clamp(c.get('agent.maxIterations'), 1, 200, 25)),
     suggestNextStep: c.get<unknown>('suggestNextStep') !== false,
+    diagnostics: c.get<unknown>('diagnostics') === true,
     transcriptsFolder: (c.get<string>('transcripts.folder', '') ?? '').trim(),
     skillsFolder: expandFolder(c.get<string>('skills.folder', '') ?? '') ?? '',
     brains: foldersIn(c.get<unknown>('brains'), true),

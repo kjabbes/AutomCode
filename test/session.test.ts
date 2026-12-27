@@ -124,7 +124,7 @@ function defaults(): SessionSettings {
     deniedCommands: DEFAULT_DENIED_COMMANDS,
     shell: 'powershell',
     maxIterations: 25,
-    suggestNextStep: true,
+    suggestNextStep: true, diagnostics: false,
     transcriptsFolder: '',
     skillsFolder: '',
     brains: [],

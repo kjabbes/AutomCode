@@ -194,7 +194,7 @@ test('the button of "Report a Problem" shows on the problem log, and on no other
   assert.ok(m, when);
   const paths = new RegExp(m[1]);
   assert.ok(paths.test(problemsFile(homeFolder())), problemsFile(homeFolder()));
-  for (const no of ['C:\\work\\problems.log', '/work/cache/problems.log', '/home/me/.automcode/cache/problems.log.md', '/home/me/.automcode/cache/xproblems.log']) assert.ok(!paths.test(no), no);
+  for (const no of ['C:\\work\\problems.log', '/work/cache/logs/problems.log', '/home/me/.automcode/cache/logs/problems.log.md', '/home/me/.automcode/cache/logs/xproblems.log']) assert.ok(!paths.test(no), no);
 });
 
 test('the problem log can name the function and the line: only the stylesheet is minified, and the page passes its errors on', () => {

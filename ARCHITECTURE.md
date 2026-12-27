@@ -40,7 +40,7 @@ AutomCode is a VS Code coding agent that talks only to an LLM server you control
 | Second brains | Folders with the user's own notes in Markdown, one for each topic. The system prompt names them with their topics (the Main Brain). Code finds the pages that share words with a message and puts a line for each in front of it. Notes with a tag that the user chose never go to a server outside the network (section 14.2). | The notes stay files that the user can read and edit anywhere. Finding a page takes no request, so it works with small models too. |
 | Attached files | Any file can go with a message. What it holds decides what the model gets: text as text, of a PDF or an Office file its text, a picture as a picture, and of anything else the name, the type and the size. A file stays with the project and a pasted picture with its chat, in AutomCode's folder, and the model opens them again by name (section 14.4). | Which files are of use depends on the model, so a list of allowed types would be wrong sooner or later. A picture goes along for one turn and is only named after that, which keeps the requests small. Code writes the list of names, so finding a file again takes no request and no embeddings. |
 | PDF and Office files | Plain code turns them into text: PDF.js for a PDF, and small readers of our own for Word, Excel and PowerPoint. Each document is read in a thread of its own that has no network functions (section 14.5). | The same file always gives the same text, in seconds, and also for a model that sees no pictures. An Office file is XML in a ZIP, and one library for each format would be more code than the readers. A document can come from anywhere, so it is opened away from the rest. |
-| Problem log | AutomCode notes its own problems in `cache/problems.log`, in words from its own code only. The user reads the file and hands it on, with a command (section 22). | A defect on another PC has to reach the developer. The output channel names servers, models and files, so nobody can hand it on, and a report that sends itself would be telemetry. |
+| Problem log | AutomCode notes its own problems in `cache/logs/problems.log`, in words from its own code only. The user reads the file and hands it on, with a command (section 22). | A defect on another PC has to reach the developer. The output channel names servers, models and files, so nobody can hand it on, and a report that sends itself would be telemetry. |
 | Next step | When a step clearly follows from a reply, the model ends it with one line, `Next: …`. Code takes the line off and checks it, and the empty text field shows it in gray. Tab takes it, Enter sends it (section 9). | It takes no further request, so it suits a slow model on a PC too. The user sees every step before it is sent, and a change goes through Build and its cards. |
 | Checkpoints | Pre-images of touched files in AutomCode's cache, no shadow git. | Fast on any repo size, no nested-repo problems, no `reset --hard`. |
 | License | MIT. | Permissive; matches the dependencies. |
@@ -75,6 +75,7 @@ AutomCode/
 │  ├─ settings.ts, keys.ts    settings with clamping; API keys in SecretStorage
 │  ├─ home.ts                 AutomCode's own folder, and what goes where in it (section 16)
 │  ├─ problems.ts             the problem log: which errors count, what an entry holds, and the file (section 22)
+│  ├─ diagnostics.ts          the diagnostic mode: what happened in a chat, with the place in the code (section 22)
 │  ├─ net/guard.ts            the only network door
 │  ├─ providers/              types.ts, servers.ts (server list, names, model per mode), discovery.ts, http.ts,
 │  │                          stream.ts (NDJSON/SSE), ollama.ts, openai.ts, anthropic.ts
@@ -839,7 +840,7 @@ The pages of a scan are pictures, so there is no text to take out. A model that 
 └─ cache/                     can be deleted at any time
    ├─ scripts/<chat id>/      Diag's scripts and their output (section 11)
    ├─ checkpoints/<chat id>/  the copies for Undo, of the 20 latest chats (section 13)
-   └─ problems.log            AutomCode's own problems, the latest 200 (section 22)
+   └─ logs/                   problems.log, AutomCode's own problems, and chat-<chat id>.md from the diagnostic mode (section 22)
 ```
 - **Where something new goes:** into `cache/<kind>` when it can be deleted at any time, into `projects/<project>/<kind>` when it belongs to a project, and else into a folder of its own next to `skills`.
 - **Cleanup:** each time AutomCode starts, it deletes what is in `cache/` and older than `cache.keep` says, two weeks by default. When that setting can't be read, it deletes nothing. What is in `projects/` belongs to the user: AutomCode never deletes any of it by itself.
@@ -967,9 +968,10 @@ The pages of a scan are pictures, so there is no text to take out. A model that 
 | `suggestNextStep` | `true` | A reply may end with the next step, which the empty text field then shows in gray (section 9) |
 | `skills.folder` | `""` | A second folder with skills, one folder per skill, next to AutomCode's own: an absolute path, or one that starts with `~` (section 22) |
 | `brains` | `{}` | The second brains: each folder, as an absolute path or one that starts with `~`, and whether chats look into it, such as `{"D:/Brains/homelab": true, "//nas/notes/garden": true}` (section 14.2). AutomCode: Second Brains fills it |
+| `diagnostics` | `false` | The diagnostic mode: a file for each chat that says what AutomCode did and why (section 22) |
 | `cache.keep` | `2W` | How long `cache/` keeps things: a number and `D`, `W` or `M` for days, weeks or months of 30 days (section 16) |
 
-**Machine scope:** `servers`, `server.url`, `server.apiStyle`, `hiddenModels`, `network.allowedHosts`, `auto.scope`, `auto.safeCommands`, `auto.deniedCommands`, `exec.shell`, `transcripts.folder`, `skills.folder`, `brains` and `cache.keep` are declared with `"scope": "machine"`, so only user settings count. A workspace's `.vscode/settings.json` can't point AutomCode at another server, widen the allowlist, make more commands run by themselves, send the transcripts elsewhere, bring its own skills, open a folder as a second brain or delete what other projects still need. `model` and `models` may differ per workspace, but they can only choose among the servers in the user settings.
+**Machine scope:** `servers`, `server.url`, `server.apiStyle`, `hiddenModels`, `network.allowedHosts`, `auto.scope`, `auto.safeCommands`, `auto.deniedCommands`, `exec.shell`, `transcripts.folder`, `skills.folder`, `brains`, `diagnostics` and `cache.keep` are declared with `"scope": "machine"`, so only user settings count. A workspace's `.vscode/settings.json` can't point AutomCode at another server, widen the allowlist, make more commands run by themselves, send the transcripts elsewhere, bring its own skills, open a folder as a second brain or delete what other projects still need. `model` and `models` may differ per workspace, but they can only choose among the servers in the user settings.
 
 **Untrusted workspaces:** AutomCode chats, but the tools stay off until you trust the workspace. When no folder is open or pinned, they are off too, except in Diag, which can still examine this PC (section 11), and in Ask and Plan while a second brain is on (section 14.2).
 
@@ -1445,6 +1447,7 @@ Drop overlay over the chat
   - The server commands (`serverCommands.test.ts`): Add LLM Server up to its last step and left before it, Add Anyway, a refused key, Set API Key, the model picker, and which settings file a choice is written to. From 0.7.0 also Assign Models to Modes, hiding a model, and removing a server, with the question for a replacement.
   - The settings (`settings.test.ts`): a fresh install reads the defaults of `package.json`, and values out of range never reach the session.
 - **The problem log** (`problems.test.ts`): what an entry looks like, which lines of a stack are AutomCode's own, which errors count, and the file: each problem once, the latest 200, two windows, a file that the user changed or deleted, and one that can't be written. 3,000 random errors with private text in every field leave none of it in an entry. The session tests collect what is noted too: with servers that are off or fail, wrong keys, stopped replies and wrong calls of the model, that has to be nothing.
+- **The diagnostic mode** (`diagnostics.test.ts`): nothing is written without the setting, a turn is there from the message to the end, each step names a function in a file that exists, and secrets, the user's name and server addresses stay out.
 - **Tools** (`tools.test.ts`): one call at a time, without a session: a file that changed while its card was open, Stop before a write, Undo of a delete, what a search leaves out, and a secret in the live output of a command. For second brains: the paths that models write, what needs no card, and what is held back.
 - **Diag** (`diag.test.ts`, `diag-run.test.ts`, `diag-output.test.ts`; 0.7.0). `diag-chat.ts` holds what they share: they start PowerShell many times, so they are several files that run at the same time.
   - The check: scripts of every kind with the verdict each must get, among them every way around it that was found while it was built.
@@ -1893,6 +1896,16 @@ Asked for by the user: a log that doesn't follow what the user does, but AutomCo
 - **It is never in the way.** Noting a problem throws nothing and waits for nothing. A problem is in the file once, with the last time it happened, so one in a loop writes the file once a minute. A file that can't be read isn't written over.
 - **One time for the whole cache.** Also asked for by the user: the folder with the log must not grow too big, with a setting for days, weeks or months. The scripts of Diag had a fixed 7 days until then, and the copies for Undo 14. Now `cache.keep` counts for all three. One setting is easier to explain than three, and the cleanup at the start was there already.
 - **The user hands it on.** The command opens the file first. It then copies the text in the editor, so what the user deleted there stays out. The issue on GitHub opens empty: a link can't hold the whole log.
+
+### The diagnostic mode (after 0.11.0)
+Asked for by the user: the problem log says nothing when an answer is wrong but nothing broke. A chat that improves AutomCode needs the logic, the replies and the place in the code. `src/diagnostics.ts` writes it, with `automcode.diagnostics`.
+- **One folder for all logs,** also asked for by the user: `cache/logs`. The file of a chat has the lines of the output channel and AutomCode's own problems in it too, so nobody has to put several logs together. The command is the one that was there, Report a Problem.
+- **The problem log stays a file of its own.** It goes into public issues and promises that nothing private is in it. The diagnostics hold the chat. In one file, one click would publish both.
+- **One file for each chat,** so that no other chat is handed on with it.
+- **The place in the code is never written by hand.** It comes from the stack: esbuild writes the name of the source file above each part of the bundle, and the functions keep their names. So a place can't get out of date when code moves. This works only as long as the JavaScript isn't minified.
+- **Requests are noted at one point,** around the provider, so a summary, a comparison of notes and a scan are in there too. A text that was sent before is only named, because each request repeats the whole chat.
+- **Off, it costs nothing:** the texts are only put together when the mode is on. A step that can't be written is a line in the output channel, and the chat goes on.
+- **Something new gets a line** with `diagnostics.note()` in the session, or `env.trace()` in a tool, when it decides something that a user could wonder about.
 
 ### The next step (0.11.0)
 Asked for by the user: the chat should suggest the next step to carry out. What other tools do is in [RESEARCH.md](RESEARCH.md), section 13, and how it works here in section 9.

@@ -36,7 +36,7 @@ test('everything is in one folder: what every project uses, what one project has
     if (before !== undefined) process.env.LOCALAPPDATA = before;
   }
   const at = path.join(tmpdir(), 'home');
-  assert.deepEqual([skillsFolder(at), cacheFolder(at), scriptsFolder(at), problemsFile(at)], ['skills', 'cache', path.join('cache', 'scripts'), path.join('cache', 'problems.log')].map((p) => path.join(at, p)));
+  assert.deepEqual([skillsFolder(at), cacheFolder(at), scriptsFolder(at), problemsFile(at)], ['skills', 'cache', path.join('cache', 'scripts'), path.join('cache', 'logs', 'problems.log')].map((p) => path.join(at, p)));
 });
 
 test('a project has a folder with its name, and shares it with no other project of that name', () => {

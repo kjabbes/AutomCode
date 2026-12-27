@@ -27,6 +27,11 @@ You can show the model a screenshot now, or give it a PDF, a scan, an Office doc
 - **Switching Auto on also answers the card that is open,** if Auto needs no card for that step. Before, the card kept waiting, so Auto seemed not to work. Everything that asks in Auto still waits for you, such as `git push` or a script that changes something.
 - **The card of a command says what it is for,** in one plain sentence above the command. The cards of Diag's scripts show theirs more clearly.
 
+**Diagnostic mode**
+- **Find out why a chat went wrong.** Switch on `automcode.diagnostics`, and AutomCode writes down what it does in each chat: what it decides and why, what it sends to the model, the raw reply, and why a card came. Each step names the place in AutomCode's code, so a chat that works on this code knows where to look ([how it works](GUIDE.md#diagnostic-mode)).
+- **AutomCode: Report a Problem** hands it on. When there is nothing to report, it offers to switch the mode on.
+- **All logs are in one folder now,** `cache/logs`. The problem log moves there by itself.
+
 **Also**
 - The package contains the licenses of the libraries in it, in `dist/licenses.txt`.
 - A drop on the text in the empty Focus view counts now. Before, VS Code took drops only in the space below it.

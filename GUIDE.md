@@ -422,10 +422,10 @@ All its files are in one folder, and none are in your projects. On Windows it is
 └─ cache\                     you can delete it at any time
    ├─ scripts\                Diag's scripts and what they printed
    ├─ checkpoints\            copies of changed files, for Undo
-   └─ problems.log            what broke inside AutomCode, to report it
+   └─ logs\                  what broke inside AutomCode, and the files of the diagnostic mode
 ```
 
-- **The cache** can go whenever you like: only Undo for earlier changes and the problem log are lost. AutomCode cleans it up by itself too: each time it starts, it deletes what is older than two weeks. For another time, set `automcode.cache.keep` in your user settings to a number of days, weeks or months, such as `10D`, `2W` or `3M`. Two limits stay the same: the copies for Undo are only kept for the 20 latest chats, and the problem log holds 200 problems.
+- **The cache** can go whenever you like: only Undo for earlier changes and the logs are lost. AutomCode cleans it up by itself too: each time it starts, it deletes what is older than two weeks. For another time, set `automcode.cache.keep` in your user settings to a number of days, weeks or months, such as `10D`, `2W` or `3M`. Two limits stay the same: the copies for Undo are only kept for the 20 latest chats, and the problem log holds 200 problems.
 - **Chats, attached files, the texts of scans, transcripts and handoffs** stay until you delete them.
 - **Settings and API keys** are not in there. VS Code keeps them.
 - **Transcripts from before** stay where they are, in `.automcode/` in the project, or in VS Code's storage for chats without a folder. AutomCode doesn't look there any more: delete the folder, or move its content into the project's new one.
@@ -508,6 +508,29 @@ The message goes away after a few seconds. The button at the top right of the fi
 - **What counts as a problem:** an error in AutomCode's code, a request that your server calls malformed, an answer that AutomCode can't read, and a file in AutomCode's folder that it can't open or save. A server that is off, a wrong key or a wrong call of the model doesn't count.
 - **It stays on this PC.** AutomCode never sends the file. It holds the latest 200 problems, each one once, with the last time it happened. One that doesn't happen again goes after two weeks, like everything in [the cache](#where-automcode-keeps-its-files).
 
+### Diagnostic mode
+The problem log only knows what broke. When nothing broke, but an answer was wrong, a card came for no reason, or a step took long, the diagnostic mode shows why. It has nothing to do with the mode Diag.
+
+1. Switch on **Diagnostics** in AutomCode's settings (`automcode.diagnostics`).
+2. Do the same thing again in a new chat.
+3. Run **AutomCode: Report a Problem** and choose **This chat, step by step**. It opens the file. Read it before you hand it on.
+4. Click **Copy Path**, and give the path to a chat that works on AutomCode's code. Say what you expected and what happened instead.
+
+Each chat has one file. For every step it has the time and the place in AutomCode's code:
+
+```text
+## 08:56:16.231 May this command run without a card?
+
+Code: src/tools/execute.ts · runCommandTool
+
+No. Auto is on, automcode.auto.scope is editsAndSafeCommands. Needs your OK: "git push" always asks.
+```
+
+- **What is in it:** your message, the model and why it was chosen, everything that goes to the model, its raw reply with its thinking, how AutomCode understood each tool call, what a tool gave back, each card with your answer, and how long things took. What AutomCode notes in the problem log or the output channel during the chat is in there too, so this one file is enough.
+- **What isn't:** keys and passwords that AutomCode recognises, your user name in paths, pictures, and the address of a server outside this PC. The name of the model is in it.
+- **It holds what is in your chat,** also parts of your files. So AutomCode never offers it for GitHub, and never sends it.
+- **It costs some disk space,** and no further requests. Switch it off when you are done. The files go after two weeks, like everything in [the cache](#where-automcode-keeps-its-files).
+
 The **AutomCode** output channel is something else: it helps you with your own setup, and it names your server, your models and your files. Read it before you show it to anyone.
 
 ## 9. Settings
@@ -537,7 +560,8 @@ All settings start with `automcode.`. The most used:
 | `agent.maxIterations` | `25` | Model calls per request before AutomCode asks whether to go on. |
 | `suggestNextStep` | `true` | Shows the [next step](#the-next-step) that follows from a reply in gray in the empty text field. |
 | `transcripts.folder` | (empty) | Another folder for transcripts and handoff documents. |
-| `cache.keep` | `2W` | How long AutomCode keeps its problem log, Diag's scripts and the copies for Undo: a number and `D`, `W` or `M` for days, weeks or months. |
+| `diagnostics` | `false` | The [diagnostic mode](#diagnostic-mode): writes down what happens in each chat, to find out why something went wrong. |
+| `cache.keep` | `2W` | How long AutomCode keeps its logs, Diag's scripts and the copies for Undo: a number and `D`, `W` or `M` for days, weeks or months. |
 | `skills.folder` | (empty) | A second folder with skills, one folder per skill. An absolute path, or one that starts with `~`. |
 | `brains` | `{}` | Your [second brains](#second-brains), each with `true` for on or `false` for off. `/brains` fills it. A folder in your network looks like `//nas/notes/homelab`. |
 | `appearance.theme` | `claude` | The chat's look; `vscode` follows your VS Code theme. |

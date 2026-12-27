@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readdirSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { mkdir, mkdtemp, readdir, readFile, rm, utimes, writeFile } from 'node:fs/promises';
 import { release, tmpdir } from 'node:os';
 import path from 'node:path';
@@ -697,6 +697,7 @@ test('what is older than automcode.cache.keep goes when AutomCode starts, but ne
         }
       }
       const entries = AGES.map((days) => `${ago(days).toISOString().slice(0, 16).replace('T', ' ')} UTC · undo · ${days} days\nError\n`);
+      await mkdir(path.dirname(problemsFile(homeFolder())), { recursive: true });
       await writeFile(problemsFile(homeFolder()), entries.reverse().join('\n'));
     });
     const ages = (...at: string[]): number[] => readdirSync(path.join(homeFolder(), ...at)).filter((name) => /^\d{8}-/.test(name)).map((name) => Number(name.slice(0, 8)));
@@ -717,6 +718,38 @@ test('what is older than automcode.cache.keep goes when AutomCode starts, but ne
   assert.deepEqual(ui.warned, []);
   assert.deepEqual(await left('6 months', AGES), { scripts: AGES, checkpoints: AGES, problems: AGES, ...all });
   assert.deepEqual(ui.warned, ['Nothing old is deleted: "automcode.cache.keep" has to be a number and D, W or M, such as 10D, 2W or 3M.']);
+});
+
+test('"Report a Problem" switches the diagnostic mode on, and then hands on what happened in the chat, without GitHub', async () => {
+  const { page, run, last } = await start(await folder({}));
+  ui.button = () => 'Switch On Diagnostic Mode';
+  await run('automcode.reportProblem');
+  assert.equal(config.user['automcode.diagnostics'], true);
+  page.receive({ type: 'send', text: 'hello', mode: 'ask' });
+  await until(() => last('busy')?.busy === false);
+  const offered: string[] = [];
+  ui.pick = (items) => (offered.push(...items.map((i) => i.label)), items[0]);
+  ui.ran = [];
+  ui.button = () => 'Copy Path';
+  await run('automcode.reportProblem');
+  assert.deepEqual(offered, ['This chat, step by step', "AutomCode's own problems"]);
+  const [[open, file], [copy, text]] = ui.ran.map((step) => step.map((x) => (x instanceof Uri ? x.fsPath : x)));
+  assert.deepEqual([open, copy, text], ['showTextDocument', 'copy', file]);
+  assert.equal(path.dirname(String(file)), path.dirname(problemsFile(homeFolder())));
+  assert.match(await readFile(String(file), 'utf8'), /^# AutomCode diagnostics\n\nAutomCode 1\.2\.3 · VS Code [\s\S]*The user wrote:\n```text\nhello/);
+  assert.equal(ui.ran.length, 2, 'nothing opens in the browser');
+});
+
+test('the problem log of an older version moves into the folder of the logs', async () => {
+  const old = (): string => path.join(cacheFolder(homeFolder()), 'problems.log');
+  const entry = `${new Date().toISOString().slice(0, 16).replace('T', ' ')} UTC · undo · old\nError\n`;
+  await start(await folder({}), true, async () => {
+    await mkdir(cacheFolder(homeFolder()), { recursive: true });
+    await writeFile(old(), entry);
+  });
+  await until(() => existsSync(problemsFile(homeFolder())));
+  assert.ok(!existsSync(old()));
+  assert.match(await readFile(problemsFile(homeFolder()), 'utf8'), /undo · old/);
 });
 
 test('"Report a Problem" opens the log first; then it copies what the user left of it and opens a new issue, or shows the file', async () => {

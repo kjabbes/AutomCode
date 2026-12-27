@@ -363,7 +363,7 @@
         },
         {
           "command": "automcode.reportProblem",
-          "when": "resourceScheme == file && resourcePath =~ /[\\\\/]\\.automcode[\\\\/]cache[\\\\/]problems\\.log$/",
+          "when": "resourceScheme == file && resourcePath =~ /[\\\\/]\\.automcode[\\\\/]cache[\\\\/]logs[\\\\/]problems\\.log$/",
           "group": "navigation@1"
         }
       ],
@@ -749,13 +749,19 @@
           "scope": "machine",
           "markdownDescription": "A fixed folder for transcripts and handoff documents: an absolute path, or one starting with `~`. They go to its `transcripts` and `handoff` subfolders. Empty: AutomCode's own folder, `%LOCALAPPDATA%\\.automcode` (macOS and Linux: `~/.local/share/.automcode`), with one subfolder per project. Secrets are masked in both."
         },
+        "automcode.diagnostics": {
+          "type": "boolean",
+          "default": false,
+          "scope": "machine",
+          "markdownDescription": "Diagnostic mode: write down step by step what AutomCode does in each chat, to find out why something went wrong. That is what it decides and why, what it sends to the model, what comes back, and the place in AutomCode's code. The files hold what is in your chats. They stay on this PC, in `cache/logs` in AutomCode's own folder, until `#automcode.cache.keep#` deletes them. [AutomCode: Report a Problem](command:automcode.reportProblem) opens the one of the open chat, to hand it on. This has nothing to do with the mode **Diag** in the chat."
+        },
         "automcode.cache.keep": {
           "type": "string",
           "default": "2W",
           "scope": "machine",
           "pattern": "^[1-9]\\d{0,2}:?[DWMdwm]$",
           "patternErrorMessage": "A number and D, W or M for days, weeks or months, such as 10D, 2W or 3M.",
-          "markdownDescription": "How long AutomCode keeps its problem log, the scripts of Diag with their output, and the copies for **Undo**: a number and `D`, `W` or `M` for days, weeks or months, such as `10D`, `2W` or `3M`. What is older goes each time AutomCode starts. Chats, transcripts and handoff documents always stay."
+          "markdownDescription": "How long AutomCode keeps its logs, the scripts of Diag with their output, and the copies for **Undo**: a number and `D`, `W` or `M` for days, weeks or months, such as `10D`, `2W` or `3M`. What is older goes each time AutomCode starts. Chats, transcripts and handoff documents always stay."
         }
       }
     }
