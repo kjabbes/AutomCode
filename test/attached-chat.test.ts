@@ -1462,7 +1462,7 @@ test('a file that cannot be kept is named, and the message goes all the same', a
   await c.session.send('hello', 'ask');
   assert.match(notices(c.session).join('\n'), /Not attached: a\.txt: /);
   assert.equal(replies(c.session)[0].status, 'done');
-  assert.deepEqual([...new Set(problems.splice(0).map((p) => p.split(':')[0]))].sort(), ['attach', 'default skills', 'save chat']);
+  assert.deepEqual([...new Set(problems.splice(0).map((p) => p.split(':')[0]))].sort(), ['api templates', 'attach', 'default skills', 'save chat']);
 });
 
 test('in all the tests above, nothing else was noted', () => assert.deepEqual(problems, []));

@@ -1,0 +1,58 @@
+{
+  "help": [
+    "The APIs that \"AutomCode: Add LLM Server\" offers, and what their models want otherwise in a request.",
+    "Change it when a provider changes something: save the file, and it counts from your next message. If it can't be read, the chat says so and AutomCode uses its own copy.",
+    "url: the address as the provider's docs give it. AutomCode asks for a name in braces, such as {region}. It looks for servers at the addresses on this PC, unless \"search\" is false.",
+    "request: fields for every request to this API. A value adds or replaces a field, null leaves it out. \"tools\": null describes the tools in text instead.",
+    "models: the same for single models. The name can have a * for any text, and a later entry counts more than an earlier one.",
+    "Don't put API keys in here. AutomCode asks for them and keeps them in VS Code's secret storage.",
+    "A newer version of AutomCode replaces this file when its own date is newer. The APIs that you added stay, and your old file is kept next to it."
+  ],
+  "date": "2026-12-28",
+  "apis": {
+    "Ollama": { "url": "http://127.0.0.1:11434" },
+    "LM Studio": { "url": "http://127.0.0.1:1234" },
+    "llama.cpp": { "url": "http://127.0.0.1:9931" },
+    "LocalAI": { "url": "http://127.0.0.1:8080", "note": "llama.cpp had this port in older versions" },
+    "vLLM": { "url": "http://127.0.0.1:8000" },
+    "Jan": { "url": "http://127.0.0.1:1337/v1/chat/completions" },
+    "KoboldCpp": { "url": "http://127.0.0.1:5001/v1/chat/completions" },
+    "LiteLLM": { "url": "http://127.0.0.1:4000/v1/chat/completions", "note": "A gateway: it can send your code on to an online API", "search": false },
+    "Claude": { "url": "https://api.anthropic.com/v1/messages", "request": { "temperature": null } },
+    "OpenAI": {
+      "url": "https://api.openai.com/v1/chat/completions",
+      "models": {
+        "gpt-5*": { "temperature": null, "tools": null },
+        "gpt-6*": { "temperature": null, "tools": null }
+      }
+    },
+    "Gemini": { "url": "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions", "request": { "tools": null } },
+    "Mistral": { "url": "https://api.mistral.ai/v1/chat/completions" },
+    "xAI": { "url": "https://api.grok.com/v1/chat/completions" },
+    "Groq": { "url": "https://api.groq.com/openai/v1/chat/completions" },
+    "DeepSeek": { "url": "https://api.deepseek.com/chat/completions", "request": { "tools": null } },
+    "Qwen": { "url": "https://dashscope-intl.aliyuncs.com/compatible-mode/v1/chat/completions", "note": "Alibaba Model Studio, with a key for the region Singapore" },
+    "Kimi": { "url": "https://api.moonshot.ai/v1/chat/completions" },
+    "GLM": { "url": "https://api.z.ai/api/paas/v4/chat/completions" },
+    "OpenRouter": { "url": "https://openrouter.ai/api/v1/chat/completions" },
+    "Microsoft Foundry": {
+      "url": "https://{resource}.openai.azure.com/openai/v1/chat/completions",
+      "note": "The model is the name of your deployment",
+      "models": {
+        "gpt-5*": { "temperature": null, "tools": null },
+        "gpt-6*": { "temperature": null, "tools": null }
+      }
+    },
+    "Microsoft Foundry, Claude": {
+      "url": "https://{resource}.services.ai.azure.com/anthropic/v1/messages",
+      "note": "The model is the name of your deployment",
+      "request": { "temperature": null }
+    },
+    "AWS Bedrock": { "url": "https://bedrock-runtime.{region}.amazonaws.com/openai/v1/chat/completions", "note": "With a Bedrock API key" },
+    "AWS Bedrock, Claude": {
+      "url": "https://bedrock-mantle.{region}.api.aws/anthropic/v1/messages",
+      "note": "With a Bedrock API key. The model is a name such as anthropic.claude-…",
+      "request": { "temperature": null }
+    }
+  }
+}

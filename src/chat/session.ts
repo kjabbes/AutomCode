@@ -29,6 +29,7 @@ import { type DocumentFormat, pagesNamed, type Reading } from '../documents/text
 import { toLf } from '../edits/text';
 import { isOwnProblem, type Where } from '../problems';
 import { allowedHostsFor } from '../providers/servers';
+import { type Template, templatesFile } from '../providers/templates';
 import { ChatMessage, type ChatRequest, contextOverflow, endlessList, isNoPicturesError, joinUser, Picture, takeTurns, ToolCall } from '../providers/types';
 import { isSensitiveFile, maskSecrets, maskSecretsKeepingLines } from '../secrets/filter';
 import { block, Diagnostics } from '../diagnostics';
@@ -350,6 +351,11 @@ export class ChatSession {
   findServer(): Promise<void> {
     return this.models.find();
   }
+  /** The templates of the known APIs, read again, for Add LLM Server. */
+  async readApis(): Promise<{ apis: readonly Template[]; file: string }> {
+    await this.models.readApis();
+    return { apis: this.models.apis, file: templatesFile(this.deps.home) };
+  }
   reroute(): Promise<void> {
     return this.models.reroute();
   }
@@ -366,7 +372,7 @@ export class ChatSession {
 
   private toolFormat(chat: Chat, mode: Mode, route: Route | undefined): ToolFormat {
     if (this.toolsOffReason(chat, mode)) return 'none';
-    if (route && this.models.learnedOf(route).tools === false) return 'text';
+    if (route && this.models.toolsAsText(route)) return 'text';
     return 'native';
   }
 
@@ -374,10 +380,7 @@ export class ChatSession {
   private noteFor(chat: Chat, mode: Mode, route: Route | undefined): string | undefined {
     const off = this.toolsOffReason(chat, mode);
     if (off) return off;
-    if (route && this.models.learnedOf(route).tools === false) {
-      return `${route.model} has no native tool support, so it calls the tools in text form.`;
-    }
-    return undefined;
+    return route && this.models.toolsAsText(route);
   }
 
   /** Why the tools are off or limited in a mode, and what its model won't get of the files in the message field. */
@@ -1751,6 +1754,7 @@ export class ChatSession {
       return [
         `Why this one: ${route.routed ? 'the settings name it for this mode' : 'the default model'}${route.note ? `. ${route.note}` : ''}`,
         `Server: ${route.provider.endpoint.flavor}, ${this.models.where(route.server).kind}. Context: ${this.models.contextSizeOf(route)} tokens`,
+        `API template: ${this.models.templateOf(route)?.name ?? 'none'}`,
         `Tools: ${format}${format === 'native' ? '' : ` (${this.noteFor(chat, mode, route)})`}`,
         `Instructions of the mode: ${this.modeText ? "from skills/ in AutomCode's own folder, where the user can change them" : 'the ones in the code'}`,
         `Skills: ${this.catalog.map((k) => k.name).join(', ') || 'none'}. Second brains: ${this.brains ? 'yes' : 'none'}`,
@@ -1761,7 +1765,12 @@ export class ChatSession {
   /** The turn's work: finds the model, checks the system, reads links and attached files, looks into the brains, adds the skill, then runs the agent loop. Returns the model used. */
   private async answer(chat: Chat, mode: Mode, signal: AbortSignal): Promise<Route | undefined> {
     await untilStop(this.models.reconnectIfNeeded(mode), signal);
+    if (await this.models.readApis()) await untilStop(this.models.reroute(), signal);
     if (signal.aborted) return undefined;
+    if (this.models.apisProblem) {
+      const text = `The file with the API templates can't be used (${this.models.apisProblem}), so AutomCode takes its own. "AutomCode: Edit API Templates" opens it.`;
+      if (!chat.items.some((i) => i.kind === 'notice' && i.text === text)) this.notice(chat, text);
+    }
     this.catalog = await this.loadCatalog(chat, signal);
     this.modeText = await this.readModeText(chat, mode, signal);
     const route = this.models.routeFor(mode);

@@ -18,6 +18,9 @@ export function homeFolder(): string {
 /** One folder per skill, and one per mode with its instructions. */
 export const skillsFolder = (home: string): string => path.join(home, 'skills');
 
+/** The templates of the known APIs (providers/templates.ts). */
+export const apiFolder = (home: string): string => path.join(home, 'api');
+
 /** What is needed for a while, as long as the setting `cache.keep` says: `checkpoints` (edits/checkpoints.ts), `scripts` and `logs`. */
 export const cacheFolder = (home: string): string => path.join(home, 'cache');
 

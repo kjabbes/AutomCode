@@ -4,9 +4,11 @@ import type { ChatSession } from '../chat/session';
 import type { ApiKeyStore } from '../keys';
 import { checkUrl, classifyHost, createGuardedFetch } from '../net/guard';
 import { createProvider, probeServer, ProbeOutcome, ProbeTarget } from '../providers/discovery';
-import { allowedHostsFor, isHidden, modelsOf, parseServerUrl, planRoutes, readServers, resolveRef } from '../providers/servers';
+import { allowedHostsFor, isHidden, modelsOf, parseServerUrl, planRoutes, readServers, resolveRef, uniqueName } from '../providers/servers';
+import { blanksOf, fillBlanks, type Template } from '../providers/templates';
 import { type ModelInfo, sameModel } from '../providers/types';
 import { readSettings } from '../settings';
+import { messageOf } from '../shared/text';
 import { Change, config, references, setModel, Slot, SLOT_LABEL, SLOTS, unsetModel, writeHidden, writeModels } from './modelSettings';
 import { type Mode, MODE_LABEL, MODES } from './protocol';
 
@@ -388,15 +390,40 @@ function connecting<T>(host: string, task: () => Promise<T>): Thenable<T> {
   return vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: `AutomCode: connecting to ${host}…` }, task);
 }
 
-type UseItem = vscode.QuickPickItem & { use: 'default' | Mode | 'none' };
+const placeOf = (t: Template): 'loopback' | 'lan' | 'remote' => classifyHost(new URL(t.at.baseUrl).hostname);
 
-/**
- * Asks for a URL (as the server's docs give it), the API key if the server wants one, and the model,
- * then adds the server to automcode.servers. Nothing is written before the last step, the key included.
- */
-export async function addServer(d: ServerCommandDeps): Promise<void> {
-  const title = 'AutomCode: Add LLM Server';
-  const raw = await vscode.window.showInputBox({
+/** Asks which API to add: one of the known ones, or another address, which is undefined here. */
+async function pickApi(d: ServerCommandDeps, title: string): Promise<{ template?: Template } | undefined> {
+  const { apis } = await d.session.readApis();
+  const items: (vscode.QuickPickItem & { template?: Template })[] = [];
+  for (const [place, label] of [['loopback', 'On this PC'], ['lan', 'In your network'], ['remote', 'Online: your code leaves this PC, and you need an API key']] as const) {
+    const here = apis.filter((t) => placeOf(t) === place);
+    if (here.length > 0) items.push(separator(label), ...here.map((template) => ({ label: template.name, description: template.url, detail: template.note, template })));
+  }
+  items.push(separator(), { label: '$(link) Another address…', description: "the URL from the server's docs" });
+  const pick = await vscode.window.showQuickPick(items, { title, placeHolder: 'Which server or API do you want to add?', matchOnDescription: true, ignoreFocusOut: true });
+  return pick && { template: pick.template };
+}
+
+/** The address of a known API, with what the user fills in for the names in braces. */
+async function addressOf(template: Template, title: string): Promise<string | undefined> {
+  const values: Record<string, string> = {};
+  for (const name of blanksOf(template.url)) {
+    const typed = await vscode.window.showInputBox({
+      title: `${title}: ${template.name}`,
+      prompt: `Enter the {${name}} of the address ${template.url}`,
+      placeHolder: name,
+      ignoreFocusOut: true,
+      validateInput: (v) => (/^[\w-]*$/.test(v.trim()) ? undefined : 'Only this part of the address: letters, digits and hyphens.'),
+    });
+    if (!typed?.trim()) return undefined;
+    values[name] = typed.trim();
+  }
+  return fillBlanks(template.url, (name) => values[name]);
+}
+
+function askAddress(title: string): Thenable<string | undefined> {
+  return vscode.window.showInputBox({
     title,
     prompt: "The server's URL as its docs give it. AutomCode works out the API from it.",
     placeHolder: 'http://127.0.0.1:11434, https://llm.example.com/v1/chat/completions or …/v1/messages',
@@ -407,7 +434,28 @@ export async function addServer(d: ServerCommandDeps): Promise<void> {
       return 'error' in r ? r.error : undefined;
     },
   });
-  const url = raw?.trim();
+}
+
+/** Opens the file with the API templates in an editor. */
+export async function editTemplates(d: ServerCommandDeps): Promise<void> {
+  const { file } = await d.session.readApis();
+  await vscode.window.showTextDocument(vscode.Uri.file(file), { preview: false }).then(undefined, (e: unknown) => {
+    void vscode.window.showErrorMessage(`Couldn't open ${file}: ${messageOf(e)}`);
+  });
+}
+
+type UseItem = vscode.QuickPickItem & { use: 'default' | Mode | 'none' };
+
+/**
+ * Asks for the API (a known one, or a URL as the server's docs give it), the API key if the server wants one, and the
+ * model, then adds the server to automcode.servers. Nothing is written before the last step, the key included.
+ */
+export async function addServer(d: ServerCommandDeps): Promise<void> {
+  const title = 'AutomCode: Add LLM Server';
+  const api = await pickApi(d, title);
+  if (!api) return;
+  const { template } = api;
+  const url = (await (template ? addressOf(template, title) : askAddress(title)))?.trim();
   if (!url) return;
   const location = parseServerUrl(url);
   if ('error' in location) return;
@@ -424,10 +472,17 @@ export async function addServer(d: ServerCommandDeps): Promise<void> {
   const net = createGuardedFetch(() => allowed);
   const target: ProbeTarget = { baseUrl: location.baseUrl, apiPrefix: location.apiPrefix, apiStyle: location.style ?? 'auto', styleFixed: false };
   let key: string | undefined = (await d.keys.all())[location.baseUrl];
-  let probe: ProbeOutcome = await connecting(host, () => probeServer(net, target, { key }));
+  const label = template?.name ?? host;
   let newKey: string | undefined;
-  if (probe.needsKey) {
-    newKey = await askKey(host, host, location.baseUrl);
+  // an online API needs a key, also one that doesn't say so when it is asked for its models
+  if (template && placeOf(template) === 'remote' && !key) {
+    newKey = await askKey(label, host, location.baseUrl);
+    if (!newKey) return;
+    key = newKey;
+  }
+  let probe: ProbeOutcome = await connecting(host, () => probeServer(net, target, { key }));
+  if (probe.needsKey && !newKey) {
+    newKey = await askKey(label, host, location.baseUrl);
     if (!newKey) return;
     key = newKey;
     probe = await connecting(host, () => probeServer(net, target, { key }));
@@ -453,21 +508,25 @@ export async function addServer(d: ServerCommandDeps): Promise<void> {
   const shown = models.filter((m) => !m.remote && !s.hiddenModels.some((h) => sameModel(h, m.id)));
   const local = shown.length > 0 ? shown : models.filter((m) => !m.remote);
   let model: string | undefined;
-  if (local.length > 0) {
-    const pick = await vscode.window.showQuickPick([...local.map((m) => ({ label: m.id, description: m.detail, id: m.id })), { label: 'Decide later', description: 'use the first model the server lists', id: '' }], {
+  let typing = local.length === 0;
+  if (!typing) {
+    const other = { label: '$(edit) Another name…', description: "a model that isn't in the list", id: undefined };
+    const pick = await vscode.window.showQuickPick([...local.map((m) => ({ label: m.id, description: m.detail, id: m.id })), { label: 'Decide later', description: 'use the first model the server lists', id: '' }, other], {
       title,
-      placeHolder: `Which model should AutomCode use on ${host}?`,
+      placeHolder: `Which model should AutomCode use on ${label}?`,
       ignoreFocusOut: true,
     });
     if (!pick) return;
+    typing = pick.id === undefined;
     model = pick.id || undefined;
-  } else {
+  }
+  if (typing) {
     // without a model list the server only works with a name; one that lists none yet, or isn't answering, can get it later
-    const needed = probe.endpoint !== undefined && !listed;
-    const why = !probe.endpoint ? `${host} isn't answering now.` : listed ? `${host} lists no local model yet.` : `${host} has no model list, so AutomCode needs the name.`;
+    const needed = local.length > 0 || (probe.endpoint !== undefined && !listed);
+    const why = local.length > 0 ? '' : !probe.endpoint ? `${host} isn't answering now.` : listed ? `${host} lists no local model yet.` : `${host} has no model list, so AutomCode needs the name.`;
     const typed = await vscode.window.showInputBox({
       title,
-      prompt: `${why} Enter the model name as the server's docs give it.`,
+      prompt: `${why} Enter the model name as the server's docs give it.`.trim(),
       placeHolder: needed ? 'Model name' : 'Model name, or leave it empty to decide later',
       ignoreFocusOut: true,
       validateInput: (v) => (needed && !v.trim() ? 'A model name is needed.' : undefined),
@@ -499,7 +558,7 @@ export async function addServer(d: ServerCommandDeps): Promise<void> {
     return;
   }
   const added = readServers({ servers: [...entries, { url, model }], serverUrl: '', apiStyle: 'auto' }).entries.at(-1);
-  const name = added?.name ?? host;
+  const name = template ? uniqueName(template.name, '', new Set(before.map((e) => e.name.toLowerCase()))) : (added?.name ?? host);
 
   let use: UseItem['use'] = 'default';
   if (before.length > 0) {

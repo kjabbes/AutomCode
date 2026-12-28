@@ -1,8 +1,9 @@
 import { classifyHost, type NetFetch } from '../net/guard';
 import type { Where } from '../problems';
 import { createProvider, discoverLocal, probeServer } from '../providers/discovery';
-import { isHidden, modelsOf, planRoutes, readServers, resolveRef, type RouteChoice, type RoutePlan, type ServerConfig, type ServerEntry, type ServerView } from '../providers/servers';
+import { type ApiLocation, isHidden, modelsOf, planRoutes, readServers, resolveRef, type RouteChoice, type RoutePlan, type ServerConfig, type ServerEntry, type ServerView } from '../providers/servers';
 import { LEAST_REPLY } from '../providers/anthropic';
+import { fieldsFor, readTemplates, type Template, templateFor } from '../providers/templates';
 import { contextOverflow, type Endpoint, isNoPicturesError, isNoSystemRoleError, isNoToolsError, type ModelInfo, optionalFields, type Provider, ProviderError, refusedField } from '../providers/types';
 import { messageOf } from '../shared/text';
 import { type EndpointKind, type Mode, type ModelRoute, MODES, type ServerStatus } from '../ui/protocol';
@@ -26,7 +27,9 @@ export interface ModelsDeps {
   settings(): ModelSettings;
   /** stored API keys by base URL */
   apiKeys(): Promise<Record<string, string>>;
-  /** loopback ports to search when no server is configured; tests set their own */
+  /** AutomCode's own folder, with the templates of the APIs */
+  home: string;
+  /** loopback ports to search when no server is configured, for tests; else the templates name the addresses */
   ports?: readonly number[];
 }
 
@@ -148,6 +151,11 @@ export class Models {
   private searching?: Promise<void>;
   /** when the last search finished */
   private probedAt = 0;
+  /** the templates of the known APIs, as last read */
+  private _apis: readonly Template[] = [];
+  private apisText?: string;
+  /** why the user's file with them can't be used */
+  private _apisProblem?: string;
   /** by keyOf() */
   private readonly learned = new Map<string, Learned>();
 
@@ -177,6 +185,31 @@ export class Models {
   private views(): ServerView[] {
     const hidden = this.deps.settings().hiddenModels;
     return this.servers.map((x) => ({ name: x.entry.name, connected: Boolean(x.provider), model: x.entry.model, models: x.models, listed: x.listed, hidden }));
+  }
+
+  get apis(): readonly Template[] {
+    return this._apis;
+  }
+  /** Why the user's file with the templates can't be used. AutomCode's own count then. */
+  get apisProblem(): string | undefined {
+    return this._apisProblem;
+  }
+
+  /** Reads the templates of the APIs again. After a change, everything about the models is learned anew. True when there was one. */
+  async readApis(): Promise<boolean> {
+    const found = await readTemplates(this.deps.home);
+    if (found.log) this.log(found.log);
+    if (found.problem && found.problem !== this._apisProblem) this.log(`Couldn't use the API templates: ${found.problem}`);
+    this._apis = found.apis;
+    this._apisProblem = found.problem;
+    if (found.text === this.apisText) return false;
+    this.apisText = found.text;
+    if (found.unwritten) {
+      this.log(`Couldn't write the API templates: ${messageOf(found.unwritten)}`);
+      this.check('api templates', found.unwritten);
+    }
+    this.forget();
+    return true;
   }
 
   where(x: ServerState): { server: string; host: string; kind: EndpointKind; flavor: string } {
@@ -240,11 +273,12 @@ export class Models {
       this.log(`Couldn't read the stored API keys: ${messageOf(e)}. Looking for servers without them.`);
       return {} as Record<string, string>;
     });
+    await this.readApis();
     const list = readServers(s);
     let states: ServerState[];
     let probed: string[];
     if (list.source === 'discover') {
-      const local = await discoverLocal(this.deps.net, { ports: this.deps.ports, keyFor: (b) => keys[b] });
+      const local = await discoverLocal(this.deps.net, this.usualPlaces(), { keyFor: (b) => keys[b] });
       const entries = discoveredEntries(local.found);
       probed = local.probed;
       states = await Promise.all(
@@ -277,6 +311,10 @@ export class Models {
     }
     if (states.length === 0 && list.source === 'discover') this.log(`No LLM server found. Probed ${probed.join(', ')}.`);
     await this.applyRoutes(seq);
+  }
+
+  private usualPlaces(): ApiLocation[] {
+    return this.deps.ports?.map((port) => ({ baseUrl: `http://127.0.0.1:${port}`, apiPrefix: '/v1' })) ?? this._apis.flatMap((t) => (t.search ? [t.at] : []));
   }
 
   /** Entries that share an address and API are probed once and share the model list. */
@@ -563,9 +601,19 @@ export class Models {
     return undefined;
   }
 
-  /** What the model wants otherwise in the body of a request. */
+  /** What the model wants otherwise in the body of a request: what its template says, and what it refused. */
   fieldsOf(route: Route): Record<string, unknown> {
-    return this.learnedOf(route).fields;
+    return { ...fieldsFor(this.templateOf(route), route.model), ...this.learnedOf(route).fields };
+  }
+
+  templateOf(route: Route): Template | undefined {
+    return templateFor(this._apis, route.provider.endpoint);
+  }
+
+  /** Why the model gets the tools in text form; undefined when it takes tool definitions, or nobody knows better yet. */
+  toolsAsText(route: Route): string | undefined {
+    if (this.learnedOf(route).tools === false) return `${route.model} has no native tool support, so it calls the tools in text form.`;
+    return this.fieldsOf(route).tools === null ? `${route.model} calls the tools in text form, as the template of its API says.` : undefined;
   }
 
   /**

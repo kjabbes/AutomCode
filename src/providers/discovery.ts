@@ -3,10 +3,9 @@ import { hostOf, joinUrl, toProviderError } from './http';
 import { AnthropicProvider, API_VERSION } from './anthropic';
 import { OllamaProvider } from './ollama';
 import { OpenAiProvider } from './openai';
+import type { ApiLocation } from './servers';
 import { ApiStyle, apiUrl, Endpoint, Flavor, objectOf, Provider } from './types';
 
-/** Ollama, LM Studio, llama.cpp (current default), llama.cpp (Docker / older default). */
-export const DEFAULT_PORTS = [11434, 1234, 9931, 8080];
 const LOOPBACK_PROBE_MS = 1500;
 const OTHER_PROBE_MS = 5000;
 /** A URL without an API path never tries the Anthropic Messages API, so the messages name its URL. */
@@ -118,21 +117,22 @@ export async function probeServer(net: NetFetch, target: ProbeTarget, opts: { ke
 }
 
 export interface LocalServers {
-  /** in the order of the ports */
+  /** in the order of the addresses */
   found: Endpoint[];
   probed: string[];
 }
 
-/** With nothing configured: every loopback server that answers on the usual ports. */
+/** With nothing configured: every loopback server that answers at the usual addresses. Only one with a model list counts, since anything can listen there. */
 export async function discoverLocal(
   net: NetFetch,
-  opts: { ports?: readonly number[]; timeoutMs?: number; keyFor?: (baseUrl: string) => string | undefined } = {},
+  addresses: readonly ApiLocation[],
+  opts: { timeoutMs?: number; keyFor?: (baseUrl: string) => string | undefined } = {},
 ): Promise<LocalServers> {
-  const probed = (opts.ports ?? DEFAULT_PORTS).map((p) => `http://127.0.0.1:${p}`);
+  const places = [...new Map(addresses.map((a) => [a.baseUrl, a])).values()];
   const results = await Promise.all(
-    probed.map((baseUrl) =>
-      probeServer(net, { baseUrl, apiPrefix: '/v1', apiStyle: 'auto', styleFixed: false }, { key: opts.keyFor?.(baseUrl), timeoutMs: opts.timeoutMs ?? LOOPBACK_PROBE_MS }),
+    places.map(({ baseUrl, apiPrefix }) =>
+      probeServer(net, { baseUrl, apiPrefix, apiStyle: 'auto', styleFixed: false }, { key: opts.keyFor?.(baseUrl), timeoutMs: opts.timeoutMs ?? LOOPBACK_PROBE_MS }),
     ),
   );
-  return { found: results.flatMap((r) => (r.endpoint ? [r.endpoint] : [])), probed };
+  return { found: results.flatMap((r) => (r.endpoint ? [r.endpoint] : [])), probed: places.map((p) => p.baseUrl) };
 }

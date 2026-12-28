@@ -60,10 +60,30 @@ The header at the top of the chat always shows the state:
 The dot before the label turns amber when something needs your attention, such as a model the settings ask for that isn't there; hover over the header to read why. A click on it picks another model.
 
 ### A server on this PC
-Start Ollama, LM Studio or `llama-server`. With no server configured, AutomCode looks on `127.0.0.1` at ports 11434 (Ollama), 1234 (LM Studio), 9931 and 8080 (llama.cpp), and connects to every server it finds. If you start the server after VS Code, just send your message or press **Retry**: AutomCode looks again by itself. **AutomCode: Find LLM Server** does the same by hand.
+Start Ollama, LM Studio or `llama-server`. With no server configured, AutomCode looks on `127.0.0.1` at the usual ports of Ollama (11434), LM Studio (1234), llama.cpp (9931), LocalAI (8080), vLLM (8000), Jan (1337) and KoboldCpp (5001), and connects to every server it finds. If you start the server after VS Code, just send your message or press **Retry**: AutomCode looks again by itself. **AutomCode: Find LLM Server** does the same by hand.
+
+### Online APIs
+Run **AutomCode: Add LLM Server** and choose one from the list: Claude, OpenAI, Gemini, Mistral, xAI, Groq, DeepSeek, Qwen, Kimi, GLM, OpenRouter, Microsoft Foundry or AWS Bedrock. AutomCode knows the address, and asks for your API key and the model. With Foundry and Bedrock it first asks for the name of your resource or your region.
+
+- **Your code leaves this PC then,** and the provider charges for each message. AutomCode never adds an online API by itself.
+- **Some models get the tools described in text,** because their API wants something for tools that AutomCode doesn't send. That is so for Gemini, DeepSeek and the newer models of OpenAI.
+- **Not possible:** Google's Vertex AI, whose access ends after an hour. Use Gemini with an API key instead.
+- The addresses are from the providers' docs of December 2026. Not all of them have been tried with a real key, so please report one that doesn't work.
+
+**When a provider changes something,** you don't have to wait for a new version. **AutomCode: Edit API Templates** opens the file with all APIs, and its first lines say how it works. Save it, and the change counts from your next message. You can also put a newer copy of the file in its place, or add an API of your own:
+
+```json
+"My gateway": {
+  "url": "https://llm.example.com/v1/chat/completions",
+  "request": { "temperature": null },
+  "models": { "big-*": { "top_p": 0.9 } }
+}
+```
+
+`request` is for all models of the API, and `models` for single ones. A value adds a field to each request, and `null` leaves one out. Keys never go into this file. If a later version of AutomCode brings newer templates, yours stay next to them under a name with their date, and the APIs you added are taken over.
 
 ### Any other server
-Run **AutomCode: Add LLM Server** and paste the URL from the server's docs. It checks the server, offers its models and writes the entry into your user settings. Or add the entry yourself:
+Run **AutomCode: Add LLM Server**, choose **Another address…** and paste the URL from the server's docs. It checks the server, offers its models and writes the entry into your user settings. Or add the entry yourself:
 
 ```jsonc
 // settings.json (user settings)
@@ -86,7 +106,7 @@ Run **AutomCode: Add LLM Server** and paste the URL from the server's docs. It c
 - Both commands are also at the end of the list that opens when you click the header.
 - **Where a choice goes:** picking a model writes your user settings. If the workspace sets its own `automcode.model`, the choice goes there, because that value counts.
 - **Context size:** the context is what the model can read at once, the conversation and your code. AutomCode asks Ollama for 32,768 tokens. With more, the model sees more of your code but needs more memory, for example with `"automcode.contextWindow": 65536`. Other servers set the size when they load the model: AutomCode uses the one that vLLM, LM Studio or llama.cpp reports, and this setting where a server doesn't say. Online APIs often take a million tokens. AutomCode uses up to 128,000 of them, because the whole conversation goes out with each message and you pay for it. For more, set `contextWindow` in the server's entry.
-- **Per server:** an entry can set its own `contextWindow` and `temperature`, for a model that needs them. Summaries use that temperature too.
+- **Per server:** an entry can set its own `contextWindow` and `temperature`, for a model that needs them. Summaries use that temperature too. If the [API template](#online-apis) of the server leaves the temperature out, as for Claude, none is sent.
 
 ### Models without tool calls
 Some models have no native tool calls, or their server's chat template has none. AutomCode notices this from the server, or from the server's refusal, and from then on describes the tools in the system prompt. The model answers with a `tool` block, and AutomCode also reads `json` blocks, `<tool_call>` tags and plain JSON. The call then shows as a normal tool row. Nothing needs to be set; the composer says which form a model uses.
@@ -418,6 +438,7 @@ All its files are in one folder, and none are in your projects. On Windows it is
 │  ├─ ask\ plan\ build\ diag\  the instructions of the modes
 │  ├─ windows-service-check\   a default skill
 │  └─ …                        your own skills
+├─ api\                       the known APIs, which you can change (section 2)
 ├─ projects\                  one folder per project
 │  └─ web-3f9a1c\             its name, and a code for its path
 │     ├─ attached\            the files that you attached
@@ -459,6 +480,7 @@ The **AutomCode** output channel (**View › Output**, then AutomCode) logs each
 | "… looks like an embedding model, which can't chat" | Load a chat model, or name one in `automcode.model`. |
 | A reply stops with "No reply from *host* for …" | A large model can take a while to load. Raise `automcode.timeoutSec`; the first piece may take three times as long. After five minutes of silence the connection ends in any case, so load the model on the server first if it needs longer. |
 | The model forgets the start of a long file or chat | The context is too small. Raise `automcode.contextWindow` (sent to Ollama as `num_ctx`) or the context in your server's settings, or use `/compact`. |
+| "The file with the API templates can't be used …" | There is a mistake in it, and the message says where. **AutomCode: Edit API Templates** opens it. If you delete the file, AutomCode writes a new one. |
 | "*model* has no native tool support, so it calls the tools in text form" | Nothing to do. If the model gets the text form wrong often, pick a model with tool calls. |
 | "Not run: your reply hit the output limit …" | The model wrote more than the server lets it in one reply, or the context was full. It usually retries with less; a larger output limit or context in the server's settings helps. |
 | "The model listed values without end, so AutomCode ended the reply." | Nothing to do. Small models sometimes write a filter such as `1001,1002,1003,…`, or the same few filters again and again, and can't stop. AutomCode ends such a script early and tells the model to leave the filter out. |

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { after, before, beforeEach, test } from 'node:test';
@@ -10,8 +10,9 @@ import { ChatSession } from '../src/chat/session';
 import { ApiKeyStore } from '../src/keys';
 import { createGuardedFetch } from '../src/net/guard';
 import { allowedHostsFor } from '../src/providers/servers';
+import { templatesFile } from '../src/providers/templates';
 import { readSettings, readWorkspace } from '../src/settings';
-import { addServer, assignModels, manageLlms, selectModel, setApiKey } from '../src/ui/serverCommands';
+import { addServer, assignModels, editTemplates, manageLlms, selectModel, setApiKey } from '../src/ui/serverCommands';
 import { THREAD } from './documents';
 import { config, reset, ui } from './fake/vscode';
 
@@ -39,7 +40,7 @@ after(async () => {
 beforeEach(() => reset());
 
 /** The commands with a real session and key store on the settings of the fake window. */
-async function commands(ports: number[] = []) {
+async function commands(ports: number[] = [], templates?: object) {
   const home = await mkdtemp(path.join(tmpdir(), 'automcode-commands-'));
   temps.push(home);
   const kept = new Map<string, string>();
@@ -58,18 +59,24 @@ async function commands(ports: number[] = []) {
     documentThread: THREAD,
     ports,
   });
+  if (templates) {
+    await mkdir(path.dirname(templatesFile(home)));
+    await writeFile(templatesFile(home), JSON.stringify({ date: '2099-01-01', apis: templates }));
+  }
   await session.findServer();
-  return { session, keys, openSettings: async () => undefined };
+  return { session, keys, home, openSettings: async () => undefined };
 }
 
 /** Answers the text dialogs in order; a dialog without an answer is closed. */
 function type(...answers: (string | undefined)[]): void {
   ui.input = () => answers.shift();
 }
-/** Picks the items with these labels, one per picker, and notes the titles of all pickers shown. */
+const WHICH_API = 'Which server or API do you want to add?';
+/** Picks the items with these labels, one per picker, and notes the titles of all pickers shown. The server is always another one than the known APIs. */
 function choose(...labels: string[]): string[] {
   const shown: string[] = [];
   ui.pick = (items, options) => {
+    if (options.placeHolder === WHICH_API) return items.find((i) => i.label.endsWith('Another address…'));
     shown.push(options.placeHolder ?? '');
     const label = labels.shift();
     return items.find((i) => i.label === label);
@@ -129,6 +136,7 @@ test('"Add Anyway" keeps the key that was typed', async (t) => {
   const url = `http://127.0.0.1:${typeof addr === 'object' && addr ? addr.port : 0}`;
   const d = await commands();
   type(url, 'test-key-123', 'my-model');
+  choose();
   ui.button = (_message, buttons) => buttons.find((b) => b === 'Add Anyway');
   await addServer(d);
   assert.deepEqual(config.user['automcode.servers'], [{ url, model: 'my-model', name: 'local' }]);
@@ -138,6 +146,7 @@ test('"Add Anyway" keeps the key that was typed', async (t) => {
 test('a refused key adds nothing and is not kept', async () => {
   const d = await commands();
   type(`${locked.url}/v1/chat/completions`, 'wrong');
+  choose();
   await addServer(d);
   assert.deepEqual([config.user, await d.keys.all()], [{}, {}]);
   assert.match(ui.messages.at(-1) ?? '', /Nothing was added\.$/);
@@ -181,6 +190,81 @@ test('adding a server that is there already only stores its new key', async () =
   assert.equal((config.user['automcode.servers'] as unknown[]).length, 1);
   assert.equal(d.session.status.state, 'connected');
   assert.match(ui.messages.at(-1) ?? '', /already in automcode\.servers as gateway\. Its new API key is stored\./);
+});
+
+test('Add LLM Server lists the known APIs by where they are, with their addresses', async () => {
+  const d = await commands();
+  const shown = pickers();
+  await addServer(d);
+  const [{ text, items }] = shown;
+  assert.equal(text, `AutomCode: Add LLM Server | ${WHICH_API}`);
+  const at = (label: string): number => items.findIndex((i) => i.startsWith(label));
+  const order = ['On this PC', 'Ollama | http://127.0.0.1:11434', 'LiteLLM', 'Online: your code leaves this PC', 'Claude | https://api.anthropic.com/v1/messages', 'Microsoft Foundry | https://{resource}.', '$(link) Another address…'].map(at);
+  assert.deepEqual(order, [...order].sort((a, b) => a - b));
+  assert.ok(order.every((i) => i >= 0) && !items.includes('In your network'), items.join('\n'));
+  assert.deepEqual(config.user, {}, 'closing the list changes nothing');
+});
+
+test('a known API: its blanks are asked for, it gets its name, and a model that is not in the list can be typed', async () => {
+  const gw = await startMockServer({ port: 0, quiet: true, tokenDelayMs: 0, apis: ['openai'], prefixes: ['/blue/v1'], models: ['m1', 'm2'] });
+  try {
+    const url = `${gw.url}/{team}/v1/chat/completions`;
+    const d = await commands([], { 'My gateway': { url } });
+    const asked: string[] = [];
+    const answers = ['blue', 'm3', 'blue', '  ', 'no'];
+    ui.input = (options) => {
+      asked.push(String(options.prompt));
+      return answers.shift();
+    };
+    pickers('My gateway', '$(edit) Another name…');
+    await addServer(d);
+    assert.deepEqual(asked, [`Enter the {team} of the address ${url}`, "Enter the model name as the server's docs give it."]);
+    const first = { url: `${gw.url}/blue/v1/chat/completions`, model: 'm3', name: 'My gateway' };
+    assert.deepEqual(config.user['automcode.servers'], [first]);
+
+    await d.session.findServer();
+    pickers('My gateway', 'm2', 'Only add it');
+    await addServer(d);
+    assert.deepEqual(config.user['automcode.servers'], [first, { ...first, model: 'm2', name: 'My gateway-2' }]);
+    pickers('My gateway');
+    await addServer(d);
+    assert.equal((config.user['automcode.servers'] as unknown[]).length, 2, 'a blank left empty ends it');
+  } finally {
+    await gw.close();
+  }
+});
+
+test('an online API asks for its key first, also when it would not say that it needs one', async (t) => {
+  // stands in for the server outside: it has no model list, and says nothing about a key
+  const keys: (string | null)[] = [];
+  t.mock.method(globalThis, 'fetch', async (url: string | URL, init: RequestInit) => {
+    assert.equal(new URL(url).origin, 'https://eu.example.com');
+    // the first question is whether it is an Ollama server, which takes the key in another field
+    const headers = new Headers(init.headers);
+    keys.push(headers.get('x-api-key') ?? headers.get('authorization')?.replace('Bearer ', '') ?? null);
+    return new Response('{}', { status: 404 });
+  });
+  const d = await commands([], { Cloud: { url: 'https://{region}.example.com/v1/messages' } });
+  type('eu', undefined);
+  pickers('Cloud');
+  await addServer(d);
+  assert.deepEqual([keys, config.user], [[], {}], 'without a key nothing is asked');
+
+  type('eu', 'test-key-123', 'my-model');
+  pickers('Cloud');
+  await addServer(d);
+  assert.ok(keys.length > 0 && keys.every((k) => k === 'test-key-123'), JSON.stringify(keys));
+  assert.deepEqual(config.user, { 'automcode.servers': [{ url: 'https://eu.example.com/v1/messages', model: 'my-model', name: 'Cloud' }] });
+  assert.deepEqual(await d.keys.all(), { 'https://eu.example.com': 'test-key-123' });
+});
+
+test('Edit API Templates opens the file, and brings it back when it is gone', async () => {
+  const d = await commands();
+  const file = templatesFile(d.home);
+  await rm(file);
+  await editTemplates(d);
+  assert.deepEqual(ui.ran.at(-1), ['showTextDocument', file]);
+  assert.match(await readFile(file, 'utf8'), /"Claude"/);
 });
 
 test('Set API Key asks for the server that needs one, and the chat connects', async () => {

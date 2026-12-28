@@ -24,6 +24,7 @@ export const CODE_MAP: readonly (readonly [string, string])[] = [
   ['src/tools/execute.ts', 'what each tool does, and when it shows a card'],
   ['src/exec/policy.ts', 'which commands Auto runs; for scripts src/diag/rate.ts'],
   ['src/providers/servers.ts', 'which server and model a mode gets'],
+  ['src/providers/templates.ts', "reads api/templates.json in AutomCode's own folder: the addresses of the known APIs, and what their models want otherwise"],
 ];
 
 /** Of a longer text, the start and the end are kept. */

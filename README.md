@@ -186,10 +186,11 @@ With a server on this PC, AutomCode needs no settings. For the most common chang
 
 | What you want | Command or setting |
 |---|---|
-| Connect another server | **AutomCode: Add LLM Server** |
+| Connect another server, or an online API such as Claude | **AutomCode: Add LLM Server** |
 | Change or remove an API key | **AutomCode: Set API Key** or **AutomCode: Clear API Key** |
 | Give a mode a model of its own | **AutomCode: Assign Models to Modes** |
 | Hide models, or remove a server | **AutomCode: Manage LLMs** |
+| Adapt to a change of an online API | **AutomCode: Edit API Templates** |
 | Give a model in Ollama more context | `automcode.contextWindow` |
 | Let Auto run more commands, or none | `automcode.auto.safeCommands`, `automcode.auto.scope` |
 | Switch off the next step | `automcode.suggestNextStep` |
@@ -216,6 +217,7 @@ Everything AutomCode writes for itself goes into one folder in your user profile
 ```text
 %LOCALAPPDATA%\.automcode\     on macOS and Linux: ~/.local/share/.automcode
 ├─ skills\                     the modes, the default skills and your own
+├─ api\                        the known APIs, which you can change
 ├─ projects\                   one folder per project: chats, attached files, texts of scans, transcripts and handoffs
 └─ cache\                      Diag's scripts, the copies for Undo, and the logs
 ```
@@ -227,7 +229,7 @@ Everything AutomCode writes for itself goes into one folder in your user profile
 ## Privacy
 - **No telemetry.** AutomCode has no analytics, crash reporting, update checks or cloud fallback. There is no such code, so there is nothing to switch off. Its own problems are only noted in a file on this PC, and only you can [hand it on](#report-a-problem).
 - **Network guard.** Every request goes through one guarded function. It lets AutomCode reach this PC, the servers you set up, the hosts you add to `automcode.network.allowedHosts`, and a link you paste, once you allow its host. Everything else is blocked. Public hosts need HTTPS, and while one is in use the header shows "Remote".
-- **No cloud models.** Some local servers also offer models that run in their provider's cloud. AutomCode refuses them.
+- **No cloud models.** Some local servers also offer models that run in their provider's cloud. AutomCode refuses them. An online API gets your code only if you add it yourself.
 - **Secrets stay out.** `.env` files, keys and certificates reach the model only after you say yes. Values that look like keys or passwords are masked in all text the model sees, and in transcripts, handoffs and saved chats. In a picture nothing can be masked, so a card asks before one goes to a server outside your network.
 - **Private notes stay in your network.** Name a tag in a second brain, and [pages with this tag](#private-notes) never go to a server outside your network.
 - **Other computers only after your OK.** For a computer you name in Diag, AutomCode starts your system's own `ssh` or PowerShell remoting. It never asks for a password, and shows you every script first.

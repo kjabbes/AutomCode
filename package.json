@@ -191,6 +191,11 @@
         "category": "AutomCode"
       },
       {
+        "command": "automcode.editTemplates",
+        "title": "Edit API Templates",
+        "category": "AutomCode"
+      },
+      {
         "command": "automcode.brains",
         "title": "Second Brains",
         "category": "AutomCode"
@@ -524,7 +529,7 @@
           "type": "string",
           "default": "",
           "scope": "machine",
-          "markdownDescription": "One LLM server, e.g. `http://127.0.0.1:11434`. Used only while `#automcode.servers#` is empty; that list can hold several. Leave both empty to search localhost ports 11434, 1234, 9931 and 8080."
+          "markdownDescription": "One LLM server, e.g. `http://127.0.0.1:11434`. Used only while `#automcode.servers#` is empty; that list can hold several. Leave both empty to search this PC for Ollama, LM Studio, llama.cpp and others."
         },
         "automcode.server.apiStyle": {
           "type": "string",

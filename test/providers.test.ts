@@ -204,9 +204,10 @@ test('probing explains a reserved port', async () => {
   assert.match(out.problem ?? '', /reserved port/);
 });
 
-test('with nothing configured, every server on the usual ports is found', async () => {
+test('with nothing configured, every server at the usual addresses is found, each one once', async () => {
   await withMock({ apis: ['openai'] }, async (second) => {
-    const out = await discoverLocal(net, { ports: [mock.port, await freePort(), second.port] });
+    const at = (port: number) => ({ baseUrl: `http://127.0.0.1:${port}`, apiPrefix: '/v1' });
+    const out = await discoverLocal(net, [at(mock.port), at(await freePort()), at(second.port), at(mock.port)]);
     assert.deepEqual(
       out.found.map((e) => [e.baseUrl, e.style]),
       [

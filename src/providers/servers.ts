@@ -101,7 +101,7 @@ export function nameFor(baseUrl: string): string {
   return host.split('.')[0] || host;
 }
 
-function uniqueName(base: string, port: string, taken: Set<string>): string {
+export function uniqueName(base: string, port: string, taken: ReadonlySet<string>): string {
   const free = (n: string): boolean => !taken.has(n.toLowerCase());
   if (free(base)) return base;
   if (port && free(`${base}-${port}`)) return `${base}-${port}`;

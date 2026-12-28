@@ -25,6 +25,7 @@ export type Where =
   | 'document'
   | 'open chat'
   | 'default skills'
+  | 'api templates'
   | 'mode instructions'
   | 'cleanup'
   | 'command'

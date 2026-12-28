@@ -20,7 +20,7 @@ import { byWorkspace, localPaths } from './ui/drops';
 import { type FocusRow, FocusTree, NOT_LOCAL } from './ui/focusView';
 import { showHistory } from './ui/history';
 import { reportProblem } from './ui/report';
-import { addServer, assignModels, clearApiKey, manageLlms, selectModel, ServerCommandDeps, setApiKey } from './ui/serverCommands';
+import { addServer, assignModels, clearApiKey, editTemplates, manageLlms, selectModel, ServerCommandDeps, setApiKey } from './ui/serverCommands';
 import { canReach, showFile, useAllowedServers } from './ui/share';
 import { ChatView } from './ui/view';
 
@@ -284,6 +284,7 @@ export function activate(context: vscode.ExtensionContext): void {
     registerCommand('automcode.selectModel', () => selectModel(servers)),
     registerCommand('automcode.assignModels', () => assignModels(servers)),
     registerCommand('automcode.manageLlms', () => manageLlms(servers)),
+    registerCommand('automcode.editTemplates', () => editTemplates(servers)),
     registerCommand('automcode.brains', openBrains),
     registerCommand('automcode.findServer', () => session.findServer()),
     registerCommand('automcode.addServer', () => addServer(servers)),

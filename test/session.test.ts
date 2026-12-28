@@ -1929,7 +1929,7 @@ test('a chat leaves nothing in the project, trusted or not: its files are in Aut
   await session.transcriptFile();
   assert.deepEqual(await readdir(root, { recursive: true }), ['src', path.join('src', 'app.js')]);
 
-  assert.deepEqual((await readdir(home)).sort(), ['cache', 'projects', 'skills']);
+  assert.deepEqual((await readdir(home)).sort(), ['api', 'cache', 'projects', 'skills']);
   assert.deepEqual(await readdir(cacheFolder(home)), ['checkpoints']);
   assert.deepEqual((await readdir(projectFolder(home, root))).sort(), ['chats', 'handoff', 'transcripts']);
 });

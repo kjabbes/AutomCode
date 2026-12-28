@@ -2,6 +2,9 @@
 
 ## Unreleased
 **Any API**
+- **Add LLM Server has a list now:** choose Claude, OpenAI, Gemini, Mistral, OpenRouter, Microsoft Foundry, AWS Bedrock or one of six others, and AutomCode only asks for your key and the model. Any other address works as before ([how it works](GUIDE.md#online-apis)).
+- **When a provider changes something, you can adapt AutomCode yourself.** All APIs are in one file, with their address and what their models want otherwise. **AutomCode: Edit API Templates** opens it, and a saved change counts from your next message. You can also replace the file with a newer one.
+- **AutomCode finds more servers on your PC by itself:** vLLM, Jan and KoboldCpp too.
 - **Newer Claude models answer now.** They refuse the temperature that AutomCode sends, and the chat showed "`temperature` is deprecated for this model". When a server refuses a setting, AutomCode now asks again without it, and leaves it out from then on.
 - **When a server doesn't say what is wrong,** AutomCode asks once more with only what a request needs, and describes the tools in text. This way models can work whose API wants something special for tools.
 - **The real sizes of online models:** the context comes from the server's model list, up to 128,000 tokens ([why not more](GUIDE.md#models)). Replies of Claude can be up to 16,000 tokens long. Before, they ended after 4,096.

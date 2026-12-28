@@ -23,6 +23,7 @@ AutomCode is a VS Code coding agent that talks only to an LLM server you control
 | LLM server | Any server, reached over HTTP. The API style is detected: Ollama native, OpenAI-compatible or Anthropic Messages. An optional API key is kept in VS Code SecretStorage. | The target server isn't fixed. Each of the three styles covers several servers. |
 | Several LLMs | From Phase 3b: several servers in `automcode.servers`, and a model per mode (Ask, Plan, Build, Diag) with `model` as the default. One model answers at a time. From Phase 4, `models.summary` can name the model for summaries, the handoff paragraph and comparing notes. | Modes differ: a large model can plan while a fast one builds, and local, LAN and remote servers can be mixed. |
 | Adding a server | One entry: the URL as the server's docs give it, plus the model. The API, the path prefix and a short name are worked out from the URL, and a configured server needs no separate allowlist entry. | Setting up a server should take one change. The server list is machine-scoped like the allowlist, so naming a server there is the explicit step. |
+| API templates | One JSON file, `api/templates.json` in AutomCode's folder, holds the address of each known API and what its models want otherwise in a request. The three API styles stay code (section 8). | Providers change such things often. A change is an edit or a new copy of the file, not a new version of AutomCode, and the code stays the same for every API. |
 | Network | localhost always. LAN hosts only when allowlisted. Public hosts only when allowlisted, over HTTPS, and with a permanent "Remote" marker. | Local by default, while still allowing your own server elsewhere, but never silently. |
 | Look | Claude-inspired look with Sans, light or dark following VS Code. Serif replies and "Follow VS Code theme" are settings. High-contrast themes always use VS Code colours. | Sans reads best in a narrow panel full of code; high-contrast users need their theme. |
 | Auto scope | Auto applies file edits inside the focus and runs allowlisted safe commands. Deletes outside the focus, `git push`, installs, network and system commands always ask. Auto resets to Manual for each new chat. | The small steps go fast, with a hard floor of safety. Build and test commands run by themselves only when the user lists them, because they run the project's own code (0.6.0). |
@@ -78,7 +79,8 @@ AutomCode/
 │  ├─ diagnostics.ts          the diagnostic mode: what happened in a chat, with the place in the code (section 22)
 │  ├─ net/guard.ts            the only network door
 │  ├─ providers/              types.ts, servers.ts (server list, names, model per mode), discovery.ts, http.ts,
-│  │                          stream.ts (NDJSON/SSE), ollama.ts, openai.ts, anthropic.ts
+│  │                          stream.ts (NDJSON/SSE), ollama.ts, openai.ts, anthropic.ts, templates.json (the known
+│  │                          APIs) and templates.ts (reads the user's copy of it)
 │  ├─ chat/                   session.ts (the conversation: history, pins, Auto, approvals, checkpoints and Undo),
 │  │                          models.ts (the servers, the model of each mode, and what is known about a model),
 │  │                          chat.ts (all the data of one chat), saved.ts (chats on disk, to open them again)
@@ -121,7 +123,8 @@ AutomCode/
 │  ├─ transcript/             record.ts (what a chat keeps, the transcript), handoff.ts, writer.ts (atomic,
 │  │                          debounced), location.ts (where), slug.ts (names)
 │  └─ ui/                     view.ts (WebviewViewProvider for both chat views), protocol.ts, diffDocs.ts, html.ts,
-│                             serverCommands.ts (model picker, Assign Models, Manage LLMs, Add LLM Server, API keys),
+│                             serverCommands.ts (model picker, Assign Models, Manage LLMs, Add LLM Server, API keys,
+│                             Edit API Templates),
 │                             modelSettings.ts (what a choice writes into which settings file),
 │                             history.ts (the list of earlier chats), brains.ts (the list of second brains),
 │                             report.ts (hands the problem log on),
@@ -215,7 +218,7 @@ type StreamEvent =
 - **When it runs:** at startup, when a server or network setting changes, after an API key is set or cleared, and when the user clicks the status while no server is found. With a server connected, the status opens the model picker instead. A search that starts while another runs replaces it, and Stop ends the wait for one. Each of these searches also forgets what was learned about the models (tool support, whether they see pictures, a missing system role, the context size) and learns it again.
 - **Looking again (Phase 5):** before each message, the session waits for a search that is still running, and searches again when the mode has no model, or when a server is down and the last search is more than 30 s ago. What was learned about the models stays, except for a server that comes back. A reply that fails with `unreachable` starts a search right after the turn, so the header shows the server as gone before the next message. Send stays on while no server answers; the reply then names what was probed, or the server's own problem, and says to press Retry once the server runs.
 - **Configured servers:** if `automcode.servers` is set (or, while it is empty, `server.url`), only those servers are probed, in parallel: 1.5 s each on loopback, 5 s elsewhere.
-- **Otherwise:** loopback ports 11434, 1234, 9931 and 8080 are probed in parallel, with a 1.5 s timeout each, and every server that answers is kept.
+- **Otherwise:** the loopback addresses in the API templates (ports 11434, 1234, 9931, 8080, 8000, 1337 and 5001) are probed in parallel, with a 1.5 s timeout each. Every server that answers with a model list is kept. LiteLLM isn't searched for, because it can pass the code on to an online API: the user has to add it.
 - **Style detection, in this order** (`<prefix>` is `/v1` unless the URL says otherwise, see below):
   1. `GET /api/tags` → Ollama. Skipped when the entry sets another `apiStyle`.
   2. `GET /api/v1/models` → LM Studio (served through the OpenAI style). Only when the URL names no API.
@@ -248,6 +251,18 @@ type StreamEvent =
 - **Stop:** `AbortController.abort()` closes the socket, which is what actually stops generation on Ollama. The UI shows "Stopped" and keeps the partial text.
 - **Timeouts:** connect timeout 10 s. `timeoutSec` (default 120) is the idle timeout between stream chunks, not a total limit. The first chunk may take three times as long, because the server may still be loading the model. Node's `fetch` ends any connection after five minutes of silence, so a longer wait isn't possible, and the message then says so.
 
+### API templates (`providers/templates.ts`, after 0.12.0)
+```jsonc
+"Claude": { "url": "https://api.anthropic.com/v1/messages", "request": { "temperature": null } },
+"OpenAI": { "url": "https://api.openai.com/v1/chat/completions", "models": { "gpt-6*": { "temperature": null, "tools": null } } }
+```
+- **What it is for:** Add LLM Server offers the APIs in the file, the search on this PC looks at its loopback addresses, and each request gets what the file says for the API and the model. A value adds or replaces a field, and `null` leaves it out. `"tools": null` describes the tools in text. It can't change the model, the messages, the system prompt or `stream`.
+- **Which template a server gets:** by the host and the API of its address, so a server set up before has one too. A name in braces, such as `{region}`, fits any part of a host name. Of several with the same host, the one with the same path counts.
+- **Template and refusals:** what a server refused counts more than the template. A model that no template names still works, because `learnFrom()` finds out. The template only saves those refused requests.
+- **Where it is:** `api/templates.json` in AutomCode's folder, read before each message. A changed file forgets what was learned, and counts from that message on. When it can't be read, AutomCode's own copy counts, and the chat says so once.
+- **New versions:** the file has a date. When AutomCode comes with a newer one, it takes the place of the user's, which is kept as `templates.<date>.json`. APIs that only the user's file has are taken over. AutomCode never downloads the file.
+- **What it can't do:** servers that are set up keep their address and key in VS Code, so another file can't send a chat somewhere else. A tool's change to it always asks, like everything in AutomCode's folder.
+
 ### Several servers and a model per mode (Phase 3b)
 Phase 3b connects several servers at once and lets each mode use its own model. It sits above the providers: the `Provider` interface, the adapters and the neutral message history are unchanged. One model answers at a time; this is not a step towards parallel agents (section 1).
 
@@ -258,9 +273,9 @@ Phase 3b connects several servers at once and lets each mode use its own model. 
 ]
 ```
 If the server wants an API key, the sidebar says so and offers **Set API key**. The command **AutomCode: Add LLM Server** writes the same entry:
-1. It asks for the URL and probes the server.
-2. It asks for the key when the server answers 401 or 403.
-3. It offers the server's models.
+1. It asks which API to add: one from the templates, with a question for each name in braces, or another address, whose URL the user types. Then it probes the server.
+2. It asks for the key when the server answers 401 or 403, and for a template of an online API before the first request.
+3. It offers the server's models. A name that isn't in the list can be typed.
 4. When other servers exist, it asks which modes should use the new one.
 
 Nothing is written before the last step. The key is stored right before the entry, so an Esc on the way leaves nothing behind, and a key the server refused is never stored. A server that doesn't answer can still be added with **Add Anyway**. A model or a model per mode is written where it counts: into the workspace settings when the workspace sets its own value, else into the user settings.
@@ -847,6 +862,7 @@ The pages of a scan are pictures, so there is no text to take out. A model that 
 │  ├─ <mode>/SKILL.md         the instructions of ask, plan, build and diag (section 22)
 │  ├─ <skill>/SKILL.md        the default skills and the user's own
 │  └─ .defaults.json          hashes of the default files as AutomCode wrote them
+├─ api/templates.json         the known APIs (section 8), and older versions of the file with their date
 ├─ projects/
 │  └─ <name>-<id>/            one per project: the name of its folder, and 6 hex digits from its path
 │     ├─ attached/            the files the user attached (section 14.4)
@@ -1006,6 +1022,7 @@ The pages of a scan are pictures, so there is no text to take out. A model that 
 - AutomCode: Select Model
 - AutomCode: Assign Models to Modes
 - AutomCode: Manage LLMs
+- AutomCode: Edit API Templates
 - AutomCode: Second Brains (connects them, and switches them on or off)
 - AutomCode: Find LLM Server
 - AutomCode: Add LLM Server
@@ -1413,7 +1430,7 @@ Drop overlay over the chat
     - The implicit allowlist, with https for public hosts.
     - Resolving the default and each mode's model, with the fallback notes.
   - Providers (Phase 3b): probes of full endpoint URLs, a `/api` prefix, a server that needs a key and one without a model list, and loopback discovery with several servers.
-  - Providers (Phase 4): the token counts in each API style, `include_usage` sent to OpenAI-style servers and dropped after one refusal, `max_model_len` read as the context size, and an answer without thinking, also from a server that refuses the field for it.
+  - Providers (Phase 4): the token counts in each API style, `include_usage` sent to OpenAI-style servers, `max_model_len` read as the context size, and an answer without thinking.
   - Providers (0.8.0): broken arguments go back as valid JSON, and a list without end is found with its beginning, in a script or a command but not in a file.
   - Providers (since 0.12.0): a picture in each API style, which servers say whether a model sees, the refusals of the servers, and the short answer between the result of a tool and a user message.
   - Hardening (Phase 5):
@@ -1466,6 +1483,8 @@ Drop overlay over the chat
   - The extension (`extension.test.ts`): activation registers every command, the chat page gets the state, a settings change searches again, only chooses the models anew or reaches the page at once, the picker for pins, the default files after the start, the files and the folder that `/skills` opens, the list of earlier chats with its trash can, the list of second brains with a new one, the question for a network server, the dialog and the messages for attached files, their rows in the Focus view, a file that can't be opened, and what a start cleans up. It works in a folder of its own, never in the user's.
   - The server commands (`serverCommands.test.ts`): Add LLM Server up to its last step and left before it, Add Anyway, a refused key, Set API Key, the model picker, and which settings file a choice is written to. From 0.7.0 also Assign Models to Modes, hiding a model, and removing a server, with the question for a replacement.
   - The settings (`settings.test.ts`): a fresh install reads the defaults of `package.json`, and values out of range never reach the session.
+- **Refused requests** (`refusals.test.ts`): in the words of real servers, what goes out again and what is remembered.
+- **API templates** (`templates.test.ts`): the file that comes with AutomCode, which server gets which template, a missing, broken, changed and older file, and a change that counts from the next message.
 - **The problem log** (`problems.test.ts`): what an entry looks like, which lines of a stack are AutomCode's own, which errors count, and the file: each problem once, the latest 200, two windows, the log of an earlier version, a file that the user changed or deleted, and one that can't be written. 3,000 random errors with private text in every field leave none of it in an entry. The session tests collect what is noted too: with servers that are off or fail, wrong keys, stopped replies and wrong calls of the model, that has to be nothing.
 - **The diagnostic mode** (`diagnostics.test.ts`): nothing is written without the setting, a turn is there from the message to the end, each step names a function in a file that exists, and secrets, the user's name in every spelling of a path, server addresses and notes that stay in the network stay out.
 - **Tools** (`tools.test.ts`): one call at a time, without a session: a file that changed while its card was open, Stop before a write, Undo of a delete, what a search leaves out, and a secret in the live output of a command. For second brains: the paths that models write, what needs no card, and what is held back.
