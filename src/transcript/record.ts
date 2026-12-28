@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { heldLine } from '../brains/gate';
 import { maskSecrets } from '../secrets/filter';
 import { plural } from '../shared/text';
 import { visibleText } from '../shared/think';
@@ -224,8 +225,8 @@ function assistantHeading(m: AssistantItem, at: Date): string {
   return `### ${clock(at)} · AutomCode${who}`;
 }
 
-/** The Markdown transcript of a chat (ARCHITECTURE.md, section 16), with every secret masked. */
-export function renderTranscript(record: SessionRecord, items: readonly ThreadItem[]): string {
+/** The Markdown transcript of a chat (ARCHITECTURE.md, section 16), with every secret masked. `localNotes`: the notes in it that stay in the user's network. */
+export function renderTranscript(record: SessionRecord, items: readonly ThreadItem[], localNotes: Iterable<string> = []): string {
   const m = record.meta;
   const lines: string[] = [
     `# AutomCode session · ${day(m.started)} ${clock(m.started)} · ${m.slug}`,
@@ -233,6 +234,7 @@ export function renderTranscript(record: SessionRecord, items: readonly ThreadIt
     '',
     '_Written by AutomCode as the chat goes on. Values that look like secrets are masked._',
     '',
+    ...heldLine(localNotes),
     '## Conversation',
   ];
   const blank = (): void => {

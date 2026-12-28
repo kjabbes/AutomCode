@@ -1,13 +1,38 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { test } from 'node:test';
-import { isSensitiveFile, MASK, maskKeyBlocks, maskSecrets, maskSecretsKeepingLines } from '../src/secrets/filter';
+import { isSensitiveFile, MASK, maskKeyBlocks, maskSecrets, maskSecretsKeepingLines, secretFilesForGit } from '../src/secrets/filter';
 
 test('files that typically hold secrets are recognized', () => {
-  for (const name of ['.env', '.env.local', 'config/.env.production', 'server.pem', 'tls.key', 'cert.pfx', 'id_rsa', 'id_ed25519.pub', 'credentials.json', 'secrets.yaml', '.npmrc', '.netrc', 'vault.kdbx', 'C:\\proj\\.git-credentials']) {
+  for (const name of ['.env', '.env.local', 'config/.env.production', 'server.pem', 'tls.key', 'cert.pfx', 'id_rsa', 'id_ed25519.pub', 'credentials.json', 'secrets.yaml', '.npmrc', '.netrc', 'vault.kdbx', 'C:\\proj\\.git-credentials', 'server.ppk', 'C:\\Users\\me\\.kube\\config', 'deploy/.docker/config.json', '.aws/config']) {
     assert.equal(isSensitiveFile(name), true, name);
   }
-  for (const name of ['.env.example', '.env.sample', '.env.template', 'app.ts', 'keyboard.ts', 'monkey.json', 'README.md', 'tokens.css', 'secret-santa.md']) {
+  for (const name of ['.env.example', '.env.sample', '.env.template', 'app.ts', 'keyboard.ts', 'monkey.json', 'README.md', 'tokens.css', 'secret-santa.md', '.git/config', 'kube/config', 'docker/config.json', '.docker/daemon.json']) {
     assert.equal(isSensitiveFile(name), false, name);
+  }
+});
+
+test('Git gets the same list, and reads it the same way, in small and large letters', async () => {
+  const names = [
+    ...['.env', '.env.local', 'config/.env.production', '.ENV', 'server.pem', 'TLS.KEY', 'a/cert.pfx', 'cert.p12', 'vault.kdbx', 'my.keystore', 'my.jks', 'login.ppk', 'id_rsa', 'a/b/id_ed25519.pub', 'id_ecdsa', 'id_dsa'],
+    ...['credentials', 'credentials.json', 'credentials-prod.json', 'secret.txt', 'Secrets.yaml', '.npmrc', '.netrc', '.pgpass', '.git-credentials', '.pypirc', '.my.cnf', '.dockercfg', '.aws/credentials', 'home/.aws/config', '.kube/config', 'a/b/.kube/Config', '.docker/config.json'],
+    // and what only looks like one
+    ...['.env.example', 'config/.env.local.sample', '.env.template', '.ENV.DIST', 'app.ts', 'env.ts', 'x.env', 'keyboard.ts', 'monkey.json', 'secrets', 'secret.', 'secret-santa.md', 'credentials.md', 'aws/config', 'kube/config', '.kube/config.md', 'a.kube/config', 'docker/config.json', 'config.json'],
+  ];
+  const dir = await mkdtemp(path.join(tmpdir(), 'automcode-list-'));
+  try {
+    execFileSync('git', ['init', '-q', dir]);
+    await writeFile(path.join(dir, 'list'), secretFilesForGit());
+    for (const ignorecase of [true, false]) {
+      const out = execFileSync('git', ['-C', dir, '-c', `core.attributesFile=${path.join(dir, 'list')}`, '-c', `core.ignorecase=${ignorecase}`, 'check-attr', 'diff', '--', ...names], { encoding: 'utf8' });
+      const held = [...out.matchAll(/^(.*): diff: unset$/gm)].map((m) => m[1]);
+      assert.deepEqual(held, names.filter(isSensitiveFile), `core.ignorecase=${ignorecase}`);
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true });
   }
 });
 
@@ -162,6 +187,10 @@ test('a password may hold quotes, brackets, commas, a # or a ;: it is masked who
     [`$password = "C:\\dir\\"`, `$password = "${MASK}"`],
     // JSON inside a JSON string, as in a log
     ['{"body": "{\\"password\\": \\"hunter22xy\\"}"}', `{"body": "{\\"password\\": \\"${MASK}\\"}"}`],
+    // a command inside a string, where each quote has a backslash: a tool call, a script of package.json
+    ['{"command": "$env:DB_PASSWORD=\\"it\'s-secret-1\\"; npm test"}', `{"command": "$env:DB_PASSWORD=\\"${MASK}\\"; npm test"}`],
+    ['{"args": "{\\"command\\": \\"API_TOKEN=\\\\\\"abcd1234\\\\\\" node x\\"}"}', `{"args": "{\\"command\\": \\"API_TOKEN=\\\\\\"${MASK}\\\\\\" node x\\"}"}`],
+    ['"Password=\\"hunter22xy\\";Server=db"', `"Password=\\"${MASK}\\";Server=db"`],
     // connection strings end a value at the ;
     ['Password=xY(7;Server=db', `Password=${MASK};Server=db`],
     ['"Password=xY(7;Server=db"', `"Password=${MASK};Server=db"`],
@@ -173,6 +202,7 @@ test('a password may hold quotes, brackets, commas, a # or a ;: it is masked who
     ['Environment=API_TOKEN=abcd1234', `Environment=API_TOKEN=${MASK}`],
     ['terraform apply -var password=hunter22xy', `terraform apply -var password=${MASK}`],
     [`write('.env', 'API_KEY=abcd1234\\nDEBUG=true\\n')`, `write('.env', 'API_KEY=${MASK}\\nDEBUG=true\\n')`],
+    [`write('.env', 'DEBUG=true\\nAPI_KEY=abcd1234\\n')`, `write('.env', 'DEBUG=true\\nAPI_KEY=${MASK}\\n')`],
   ];
   for (const [text, expected] of cases) assert.equal(masked(text), expected, text);
   assert.equal(maskSecrets('DB_PASSWORD=p@ss;word1').count, 1);
@@ -220,6 +250,9 @@ test('code that handles a password stays readable: a masked line could not be ed
     'WHERE password = @Password AND x = 1',
     'Password: 8+ characters, one digit',
     'PWD=/home/me/app',
+    // a string put together: the quotes with a backslash hold no password
+    'var where = "password=\\"" + password + "\\"";',
+    'string.Format("password=\\"{0}\\"", password)',
   ];
   for (const text of readable) assert.equal(masked(text), text, text);
   // a word without any sign of code can be the password

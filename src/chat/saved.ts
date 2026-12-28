@@ -5,7 +5,7 @@ import type { ConvMessage } from '../agent/loop';
 import { startOfFile } from '../context/tree';
 import { CHAT_ID } from '../diag/folder';
 import type { ToolCall } from '../providers/types';
-import { maskSecrets } from '../secrets/filter';
+import { maskSecrets, maskTexts } from '../secrets/filter';
 import type { RecordRoot } from '../transcript/location';
 import type { SavedRecord, SessionRecord } from '../transcript/record';
 import { type Mode, MODES, type ThreadItem } from '../ui/protocol';
@@ -64,8 +64,7 @@ export interface SavedChat {
 /** Ids, paths and small pictures have to stay as they are. */
 const NOT_MASKED = new Set(['id', 'itemId', 'callId', 'path', 'dir', 'transcript', 'thumb']);
 
-/** Masks each text by itself: a rule that takes the rest of a line would take the end of the JSON with it. */
-const masked = (key: string, value: unknown): unknown => (typeof value === 'string' && !NOT_MASKED.has(key) ? maskSecrets(value).text : value);
+const masked = (key: string, value: unknown): unknown => (NOT_MASKED.has(key) ? value : maskTexts(key, value));
 
 /** Masked before the cut, which could leave a part of a secret that no rule recognises. */
 function titleOf(text: string): string {

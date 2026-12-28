@@ -18,7 +18,7 @@ import type { LoadedLink } from '../link/classify';
 import { MAX_LINKS_PER_CHAT, pageAddress, readLink } from '../link/read';
 import { pageFind, pageOverview, pagePart, pageSection, pageTitle, partCount } from '../page/page';
 import type { LoadedPage } from '../page/page';
-import { canonical, displayPath, expandFolder, Focus, IS_WINDOWS, isInside, pathProblem, samePath } from '../context/paths';
+import { canonical, displayPath, expandFolder, Focus, IS_WINDOWS, isInside, pathProblem, realPathOrUndefined, samePath } from '../context/paths';
 import { kindOf } from '../context/kinds';
 import { isAllAttached, isAllBrains, isEverything, listed, Place } from '../context/place';
 import { unreadIn } from '../context/scans';
@@ -30,11 +30,12 @@ import { CheckpointStore, readIfExists } from '../edits/checkpoints';
 import { DiffSummary, summarizeDiff } from '../edits/diff';
 import { applyEdits } from '../edits/matcher';
 import { countLines, decodeText, encodeText, findMaskedLines, findPlaceholders, TextFormat, toLf } from '../edits/text';
-import { classifyCommand, classifyDiagCommand, CommandPolicy, PathCheck, tokenize, Verdict } from '../exec/policy';
+import { isToolSetting, onlyReading } from '../exec/git';
+import { classifyCommand, classifyDiagCommand, CommandPolicy, isGitView, PathCheck, tokenize, Verdict } from '../exec/policy';
 import { computerIn, connectionProblem, runThere, There, Via } from '../exec/remote';
 import { runCommand, RunResult, systemVariables } from '../exec/run';
 import { classifyHost, createGuardedFetch, isAllowlisted } from '../net/guard';
-import { isSensitiveFile, MASK, maskKeyBlocks, maskSecrets, maskSecretsKeepingLines } from '../secrets/filter';
+import { isSensitiveFile, MASK, maskKeyBlocks, maskSecrets, maskSecretsKeepingLines, maskTexts } from '../secrets/filter';
 import { escapeRegExp, plural } from '../shared/text';
 import { bodyForModel, escapeTags, loadSkill, MAX_FILE, parseSkill, SkillMeta } from '../skills/skills';
 import { type Approval, MAX_FILE_BYTES, type ToolItem } from '../ui/protocol';
@@ -174,9 +175,9 @@ const MAX_COMMAND_OUTPUT = 512 * 1024;
 export const fail = (content: string, meta = 'error'): ToolOutcome => ({ content: `Error: ${content}`, state: 'error', meta, details: content, failed: true });
 export const stopped = (): ToolOutcome => ({ content: 'Stopped: the user pressed Stop.', state: 'stopped', meta: 'stopped' });
 
-/** One line of what the model or the user typed, for a row's title. The row is on screen, so a secret in it is masked too. */
+/** One line of what the model or the user typed, for a row's title. A secret in it is masked too, and first: some show only at the start of their line. */
 export function titleText(text: string): string {
-  const t = maskSecrets(text.replace(/\s+/g, ' ')).text;
+  const t = maskSecrets(text).text.replace(/\s+/g, ' ');
   return t.length > 80 ? `${t.slice(0, 77)}…` : t;
 }
 
@@ -385,18 +386,14 @@ async function mayHoldSecrets(abs: string): Promise<boolean> {
   return isSensitiveFile(abs) || isSensitiveFile(await canonical(abs).catch(() => abs));
 }
 
-/** Auto never changes these files by itself: the ones that may hold secrets, and AutomCode's own, such as a mode's instructions. */
+/**
+ * Auto never changes these files by itself: the ones that may hold secrets, the settings of Git and VS Code, because they can
+ * name a program that then starts without a question, and AutomCode's own, such as a mode's instructions.
+ */
 export async function alwaysAsks(abs: string, env: ToolEnv): Promise<boolean> {
-  return (await mayHoldSecrets(abs)) || isInside(await canonical(abs), await canonical(env.home));
-}
-
-/** For command arguments: one quick lookup each, and most words aren't files at all. */
-function realPathOrUndefined(p: string): string | undefined {
-  try {
-    return realpathSync.native(p);
-  } catch {
-    return undefined;
-  }
+  const real = await canonical(abs);
+  const inProject = (p: string): string => path.relative(env.place.projectOf(p) ?? path.parse(p).root, p);
+  return (await mayHoldSecrets(abs)) || [abs, real].some((p) => isToolSetting(p, inProject(p))) || isInside(real, await canonical(env.home));
 }
 
 async function statOrUndefined(p: string): Promise<Stats | undefined> {
@@ -869,17 +866,19 @@ async function runCommandTool(args: ToolArgs['run_command'], env: ToolEnv): Prom
   if (guarded.length > 0) verdict = { safe: false, reason: `${verdict.safe ? 'Needs your OK: it' : `${verdict.reason} It`} can print notes that stay in your network, and the model runs outside it.` };
   const mayInAuto = (): boolean => env.autoScope === 'editsAndSafeCommands' && verdict.safe;
   env.trace?.('May this command run without a card?', () => `${env.auto && mayInAuto() ? 'Yes' : 'No'}. Auto is ${env.auto ? 'on' : 'off'}, automcode.auto.scope is ${env.autoScope}. ${verdict.reason}`);
-  const command = maskSecrets(args.command).text;
-  // the title cuts a long command, and with the answer the card is gone: then the opened row shows all of it
-  const inRow = (text: string): string => (inTitle(args.command) ? text : withOutput(command, text));
+  // the title is one masked line, cut when it is long, and with the answer the card is gone: then the opened row shows what ran
+  const all = titleText(args.command) === args.command ? undefined : args.command;
+  const inRow = (text: string): string => (all === undefined ? text : withOutput(all, text));
   if (!env.auto || !mayInAuto()) {
-    // the card shows the command with secrets masked; the user approves the command that runs
+    // not masked: the user approves what runs, and a part that looks like a secret could be the harmful one
+    const { command } = args;
     const purpose = args.purpose && maskSecrets(args.purpose).text;
     const d = await env.ask({ type: 'command', purpose, command, cwd: folder, reason: verdict.reason }, () => (mayInAuto() ? 'run' : undefined));
     if (d.choice === 'stop') return stopped();
-    if (d.choice !== 'run') return { content: "The user didn't run this command.", state: 'rejected', meta: 'not run', details: inTitle(args.command) ? undefined : command, endTurn: true };
+    if (d.choice !== 'run') return { content: "The user didn't run this command.", state: 'rejected', meta: 'not run', details: all, endTurn: true };
   }
   const live = liveOutput(env, inRow);
+  const reads = isGitView(args.command, where);
   env.update({ meta: 'running…' });
   const res = await runCommand(args.command, {
     cwd,
@@ -888,6 +887,7 @@ async function runCommandTool(args: ToolArgs['run_command'], env: ToolEnv): Prom
     signal: env.signal,
     maxChars: MAX_COMMAND_OUTPUT,
     readable: true,
+    env: reads ? await onlyReading(env.home) : undefined,
     onOutput: live.add,
   });
   live.end();
@@ -898,12 +898,16 @@ async function runCommandTool(args: ToolArgs['run_command'], env: ToolEnv): Prom
   const output = masked.text.slice(masked.text.length - room) || '(no output)';
   const details = inRow(masked.text.slice(-DETAIL_CHARS) || '(no output)');
   const note = res.truncated || masked.text.length > room ? ' (only the end of the output is shown)' : '';
+  const held = reads && /Binary files .+ differ$/m.test(output) ? `\n${HELD_BACK}` : '';
   if (res.stopped) return { content: `Stopped by the user. Output so far:\n${output}`, state: 'stopped', meta: 'stopped', details, masked: masked.count };
   if (res.timedOut) {
     return { content: `The command didn't finish within ${COMMAND_TIMEOUT_MS / 60000} minutes and was stopped. Output so far${note}:\n${output}`, state: 'error', meta: 'timed out', details, masked: masked.count };
   }
-  return { content: `Exit code ${res.exitCode ?? 'unknown'}${note}\n${output}`, state: 'done', meta: `exit ${res.exitCode ?? '?'}`, details, masked: masked.count };
+  return { content: `Exit code ${res.exitCode ?? 'unknown'}${note}\n${output}${held}`, state: 'done', meta: `exit ${res.exitCode ?? '?'}`, details, masked: masked.count };
 }
+
+/** For the model, which would tell the user that .env is a binary file. */
+const HELD_BACK = '[A file that may hold secrets counts as binary here. read_file asks the user before it shows one.]';
 
 /** Shows the end of a running command's output on its row, four times a second at most. */
 function liveOutput(env: ToolEnv, details: (output: string) => string): { add(text: string): void; end(): void } {
@@ -959,20 +963,23 @@ interface ScriptRun {
   timeoutMs: number;
   /** nobody approved it */
   alone?: boolean;
+  /** the check found that it only reads */
+  reads?: boolean;
 }
 
 /**
  * Runs a saved script as the user, on this PC or on another computer, and keeps its output next to it. The
  * output is masked first and cut later: no secret ends up half-masked in the file or in the result.
  */
-async function runScript(script: string, saved: SavedScript, { there, windows, cwd, timeoutMs, alone }: ScriptRun, scratch: ChatFolder, env: ToolEnv): Promise<{ res: RunResult; text: string; masked: number; empty: boolean }> {
+async function runScript(script: string, saved: SavedScript, { there, windows, cwd, timeoutMs, alone, reads }: ScriptRun, scratch: ChatFolder, env: ToolEnv): Promise<{ res: RunResult; text: string; masked: number; empty: boolean }> {
   const live = liveOutput(env, (output) => withOutput(script, output));
+  const variables = alone ? systemVariables() : undefined;
   const opts = { cwd, shell: env.shell, timeoutMs, signal: env.signal, maxChars: MAX_SCRIPT_OUTPUT, onOutput: live.add };
   const res = there
     ? await runThere(there, { script, file: saved.file, windows }, opts, env.ssh)
     : // Write-Host prints at once, while PowerShell holds a table back to measure its columns: without 6>&1,
       // which puts both into one stream, the headings would come before all tables
-      await runCommand(`${quoted(saved.file)}${IS_WINDOWS ? ' 6>&1' : ''}`, { ...opts, readable: true, env: alone ? systemVariables() : undefined });
+      await runCommand(`${quoted(saved.file)}${IS_WINDOWS ? ' 6>&1' : ''}`, { ...opts, readable: true, env: reads ? await onlyReading(env.home, variables) : variables });
   live.end();
   const printed = squeeze(res.output.trimEnd());
   const masked = maskSecrets(windows ? shortErrors(printed) : printed);
@@ -1077,9 +1084,16 @@ async function runDiagScriptTool({ purpose, script, computer }: ToolArgs['run_di
   const windows = target ? target.system.family === 'windows' : IS_WINDOWS;
   const cwd = command?.cwd ?? scratch.dir;
   // nothing is known about the files of another computer, so a path there is judged by its name alone
-  const paths: ScriptPlace = there ? { base: 'C:\\', realPath: () => undefined } : { base: cwd, realPath: realPathOrUndefined, guards: (p) => env.brains?.guards(p) === true };
-  // a command belongs to the project, so the focus counts for it. A script looks at the whole PC, and so does a command without a project
-  if (command && env.place.projects.length > 0) paths.inside = (p) => env.focus.containsLexically(p);
+  const paths: ScriptPlace = there
+    ? { base: 'C:\\', realPath: () => undefined }
+    : {
+        base: cwd,
+        realPath: realPathOrUndefined,
+        guards: (p) => env.brains?.guards(p) === true,
+        inside: (p) => env.focus.containsLexically(p) || isInside(p, scratch.dir),
+        // a command belongs to the project. A script looks at the whole PC, and so does a command without a project
+        everywhere: !command || env.place.projects.length === 0,
+      };
   const how = { shell: env.shell, signal: env.signal };
   const rating = windows ? await rateScript(script, paths, how) : UNCHECKED;
   if (env.signal.aborted) return { ...stopped(), details: script };
@@ -1121,13 +1135,13 @@ async function runDiagScriptTool({ purpose, script, computer }: ToolArgs['run_di
   const asks = there !== undefined || command?.foreign || notes || outside.length > 0 || env.denied.length > 0;
   const mayInAuto = (): boolean => !asks && env.autoScope === 'editsAndSafeCommands' && rating.verdict === 'readonly';
   let alone = env.auto && mayInAuto();
-  env.trace?.('May this script run without a card?', () => `${alone ? 'Yes' : 'No'}. Auto is ${env.auto ? 'on' : 'off'}, automcode.auto.scope is ${env.autoScope}. The check of the script (src/diag/rate.ts) says:\n\n${JSON.stringify({ ...rating, otherComputer: there !== undefined, outsideWorkspace: command?.foreign === true, notesThatStay: notes, deniedFolders: env.denied.length })}`);
+  env.trace?.('May this script run without a card?', () => `${alone ? 'Yes' : 'No'}. Auto is ${env.auto ? 'on' : 'off'}, automcode.auto.scope is ${env.autoScope}. The check of the script (src/diag/rate.ts) says:\n\n${JSON.stringify({ ...rating, otherComputer: there !== undefined, outsideWorkspace: command?.foreign === true, notesThatStay: notes, deniedFolders: env.denied.length }, maskTexts)}`);
   if (!alone) {
     // not masked: the user approves what runs, and a part that looks like a secret could be the harmful one
     const { changing, problem } = rating;
     const folder = command && (command.foreign ? `${command.folder} (outside the workspace)` : command.folder);
     const unknown = notes ? [...rating.unknown, `${folder ?? cwd}: notes there stay in your network`] : rating.unknown;
-    const d = await env.ask({ type: 'script', purpose, script, changing, unknown, problem, ...(there && { computer: there.name }), ...(folder && { folder, outside }) }, () => (mayInAuto() ? 'run' : undefined));
+    const d = await env.ask({ type: 'script', purpose, script, changing, unknown, problem, ...(there && { computer: there.name }), ...(folder && { folder }), ...(outside.length > 0 && { outside }) }, () => (mayInAuto() ? 'run' : undefined));
     if (d.choice === 'stop') return { ...stopped(), details: script };
     if (d.choice !== 'run') return { content: "The user didn't run this script.", state: 'rejected', meta: 'not run', details: script, endTurn: true };
     alone = d.auto === true;
@@ -1135,7 +1149,7 @@ async function runDiagScriptTool({ purpose, script, computer }: ToolArgs['run_di
 
   const saved = await scratch.save(purpose, script, windows);
   env.update({ meta: there ? `running on ${there.name}…` : 'running…', path: saved.file });
-  const { res, ...out } = await runScript(script, saved, { there, windows, cwd, timeoutMs: COMMAND_TIMEOUT_MS, alone }, scratch, env);
+  const { res, ...out } = await runScript(script, saved, { there, windows, cwd, timeoutMs: COMMAND_TIMEOUT_MS, alone, reads: rating.verdict === 'readonly' }, scratch, env);
   const ran = alone ? 'auto' : 'asked';
   const lost = there && !res.stopped && !res.timedOut ? connectionProblem(there, res) : undefined;
   if (lost) {

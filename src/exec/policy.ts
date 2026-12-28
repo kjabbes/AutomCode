@@ -1,6 +1,7 @@
 import path from 'node:path';
 import { IS_WINDOWS } from '../context/paths';
 import { isSensitiveFile } from '../secrets/filter';
+import { gitAsks, gitShows } from './git';
 
 /**
  * Which commands may run in Auto without asking (ARCHITECTURE.md, section 12).
@@ -218,6 +219,15 @@ export interface PathCheck {
   windows?: boolean;
 }
 
+/** Characters that don't show, or that turn the reading direction. */
+const INVISIBLE = /[\0-\x08\x0b\x0c\x0e-\x1f\x7f\u00ad\u061c\u180e\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff\ufff9-\ufffb]|[\u{e0000}-\u{e0fff}]/u;
+
+/** What a card says about a command or script with such a character. */
+export function hiddenIn(text: string): string | undefined {
+  const code = INVISIBLE.exec(text)?.[0].codePointAt(0);
+  return code === undefined ? undefined : `has a character that doesn't show (U+${code.toString(16).toUpperCase().padStart(4, '0')}), so it can look different from what runs.`;
+}
+
 /**
  * Safe means all of: no chaining or redirection, starts with an allowed entry, matches no
  * denied entry, and every path argument stays inside the focus. A denied entry wins over an
@@ -226,6 +236,8 @@ export interface PathCheck {
 export function classifyCommand(command: string, policy: CommandPolicy, opts: PathCheck): Verdict {
   const cmd = command.trim();
   if (!cmd) return { safe: false, reason: 'The command is empty.' };
+  const hidden = hiddenIn(cmd);
+  if (hidden) return { safe: false, reason: `Needs your OK: it ${hidden}` };
   const shape = SHAPE.exec(cmd);
   if (shape) {
     const what = shape[0] === '\n' || shape[0] === '\r' ? 'a line break' : `"${shape[0]}"`;
@@ -243,15 +255,8 @@ export function classifyCommand(command: string, policy: CommandPolicy, opts: Pa
   const tokens = tokenize(cmd);
   // git diff --output=x (and the like) writes a file: no command may do that without a card
   if (tokens.some((t) => /^--output(=|$)/.test(t))) return { safe: false, reason: 'Needs your OK: --output writes a file.' };
-  if (/^git$/i.test(tokens[0] ?? '')) {
-    // git -O<file> reads an order file, which can be outside the focus
-    if (tokens.some((t) => /^-O/.test(t))) return { safe: false, reason: 'Needs your OK: -O reads an order file.' };
-    // before git's own command, -c sets its configuration, which can name a program to run
-    let command = 1;
-    while (command < tokens.length && (tokens[command].startsWith('-') || tokens[command - 1].startsWith('-'))) command++;
-    const config = tokens.slice(1, command).find((t) => /^(?:-c$|--config-env|--exec-path)/.test(t));
-    if (config) return { safe: false, reason: `Needs your OK: git ${config} can name a program to run.` };
-  }
+  const git = gitAsks(tokens, opts.base);
+  if (git) return { safe: false, reason: `Needs your OK: ${git}` };
   const matched = policy.safe.map(words).filter((e) => startsWith(tokens, e));
   // a version check takes no other argument: `node --version --run script` would run a script
   const allowed = matched.filter((e) => !isVersionCheck(e) || tokens.length === e.length);
@@ -294,6 +299,9 @@ export function classifyCommand(command: string, policy: CommandPolicy, opts: Pa
   }
   return { safe: true, reason: 'Safe: on the list of commands Auto may run by itself.' };
 }
+
+/** True for a single command of Git that shows what is in files, whatever list it is on. It gets the environment of exec/git.ts, also after an OK. */
+export const isGitView = (command: string, opts: PathCheck): boolean => gitShows(tokenize(command)) && classifyCommand(command, { safe: ['git'], denied: [] }, opts).safe;
 
 /**
  * Diag mode: a command runs only if it is on DIAG_COMMANDS and passes the same checks as every other

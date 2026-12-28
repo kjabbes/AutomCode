@@ -5,7 +5,7 @@ import path from 'node:path';
 import { after, test } from 'node:test';
 import { Brain, brainNameFrom, BrainReader, hasTag, isBrainName, readHead, tagsFrom, withBreaks } from '../src/brains/brain';
 import { brokenHead, createBrain, repairHead } from '../src/brains/connect';
-import { BrainGate, FOUND } from '../src/brains/gate';
+import { BrainGate, FOUND, heldIn, heldLine } from '../src/brains/gate';
 import { countWords, WordSearch } from '../src/brains/search';
 import { walk } from '../src/context/tree';
 import { MASK } from '../src/secrets/filter';
@@ -106,6 +106,15 @@ test('a tag makes a note local in every form that YAML and Obsidian have for it'
     nested: '---\ntags: private/health\n---\n',
     unclosed: '---\ntags: [private]\n\nThe second line of dashes is missing.\n',
     windows: '\uFEFF---\r\ntags: [private]\r\n---\r\n',
+    spaced: '---\ntags : [private]\n---\n',
+    quotedKey: '---\n"tags": [private]\n---\n',
+    quotedKeys: "---\n'tags' :\n  - private\n---\n",
+    indented: '---\n  title: x\n  tags: private\n---\n',
+    braces: '---\n{title: x, tags: [private]}\n---\n',
+    bracesOnly: '---\n{tags: private}\n---\n',
+    json: '---\n{\n  "title": "x",\n  "tags": ["home", "private"]\n}\n---\n',
+    toml: '---\ntags = ["private"]\n---\n',
+    semicolon: '---\ntags: home;private\n---\n',
     inText: '# A page\n\nSome text #private.\n',
     inBrackets: 'Some text (#private/health)\n',
   };
@@ -114,6 +123,8 @@ test('a tag makes a note local in every form that YAML and Obsidian have for it'
     none: '---\ntags: []\ntitle: private\n---\n\nThis is private.\n',
     link: 'See [there](page.md#private), &#private; and a#private.\n',
     behind: '---\ntitle: x\n---\n\ntags: [private]\n',
+    otherKey: '---\nmytags: [private]\ntags_old: [private]\n---\n',
+    title: '---\ntitle: "tags: private"\n---\n',
   };
   const wiki = (notes: Record<string, string>): Record<string, string> => Object.fromEntries(Object.entries(notes).map(([name, text]) => [`wiki/${name}.md`, text]));
   const brain = await brainOf({ ...wiki(local), ...wiki(open) });
@@ -138,7 +149,14 @@ test('without local-only no note is local, and with several tags each of them co
   const localIn = async (line: string): Promise<string[]> => (await brainOf({ ...notes, 'BRAIN.md': `---\nname: x\ndescription: y\n${line}---\n` })).pages.filter((p) => p.local).map((p) => p.rel);
   assert.deepEqual(await localIn(''), []);
   assert.deepEqual(await localIn('# local-only: private\n'), [], 'a comment is none');
-  for (const line of ['local-only: [private, Health]\n', 'local-only:\n  - "#private"\n  - health\n', 'local_only: private, health\n']) assert.deepEqual(await localIn(line), ['a.md', 'b.md'], line);
+  const lines = ['local-only: [private, Health]\n', 'local-only:\n  - "#private"\n  - health\n', 'local_only: private, health\n', 'local-only : private, health\n', '"local-only": [private, health]\n', "  'local-only' : private health\n", 'local-only = ["private", "health"]\n'];
+  for (const line of lines) assert.deepEqual(await localIn(line), ['a.md', 'b.md'], line);
+  // without a tag behind it, nobody knows which notes are meant: such a brain says so, however the line is written
+  const dir = await folder({});
+  for (const line of ['local-only:\n', 'local-only : true\n', '"local-only":\n']) {
+    await writeFile(path.join(dir, 'BRAIN.md'), `---\nname: x\ndescription: y\n${line}---\n`);
+    assert.match(JSON.stringify(await readHead(dir)), /has a local-only without the name of a tag/, line);
+  }
 });
 
 test('a page that could not be read is local as soon as the brain has a tag for such notes', () => {
@@ -494,6 +512,25 @@ test('of a text with local notes, a server outside the network gets nothing, and
   // a file elsewhere is no note, whatever it says
   const { gate } = await gateOf(true);
   assert.equal(await gate.pass(path.join(tmpdir(), 'x.md'), '#private'), '#private');
+});
+
+test('a transcript or handoff brings the notes of its chat along: inside, the next chat has them too, and outside it gets the file only when it has them already', async () => {
+  const notes = ['brains/homelab/wiki/network/Logins.md', 'the names of notes in brains/homelab'];
+  const text = ['# A chat', '', ...heldLine(notes), 'What was said.'].join('\n');
+  assert.deepEqual([heldIn(text), heldIn(text.replaceAll('\n', '\r\n')), heldLine([])], [notes, notes, []]);
+  const file = path.join(tmpdir(), 'transcript.md');
+  const inside = await gateOf(false);
+  assert.deepEqual([await inside.gate.pass(file, text), [...inside.given]], [text, notes]);
+  const outside = await gateOf(true);
+  assert.deepEqual([await outside.gate.pass(file, text), [...outside.given]], [undefined, []]);
+  outside.given.add(notes[0]);
+  assert.equal(await outside.gate.pass(file, text), undefined, 'one of them is still missing');
+  outside.given.add(notes[1]);
+  assert.equal(await outside.gate.pass(file, text), text);
+
+  // only at the top: a chat can be about such a line, and a document can quote one
+  const quoted = ['# A chat', ...Array.from({ length: 12 }, () => ''), ...heldLine(notes)].join('\n');
+  assert.deepEqual([heldIn(quoted), heldIn(`> ${text}`.replace('\n_', '\n> _')), heldIn('x'.repeat(1_000_000))], [[], [], []]);
 });
 
 test('of a brain inside another one the tags of both count, whichever is connected first', async () => {

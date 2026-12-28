@@ -12,23 +12,29 @@
 
 export const MASK = '«masked»';
 
-function isSensitiveName(name: string): boolean {
-  if (/^\.env/i.test(name)) return !/\.(example|sample|template|dist)$/i.test(name);
-  return (
-    /\.(pem|key|pfx|p12|kdbx|keystore|jks)$/i.test(name) ||
-    /^id_(rsa|ed25519|ecdsa|dsa)/i.test(name) ||
-    /^credentials(.*\.json)?$/i.test(name) ||
-    /^secrets?\..+$/i.test(name) ||
-    /^\.(npmrc|netrc|pgpass|git-credentials|pypirc|my\.cnf|dockercfg)$/i.test(name)
-  );
-}
+/**
+ * The files that typically hold secrets, by name: `*` stands for any characters and `?` for one, and what has a folder
+ * in front counts only in that folder. Git gets the same list (secretFilesForGit), so a new name goes only in here.
+ */
+const SECRET_FILES = [
+  '.env*', '*.pem', '*.key', '*.pfx', '*.p12', '*.kdbx', '*.keystore', '*.jks', '*.ppk', 'id_rsa*', 'id_ed25519*', 'id_ecdsa*', 'id_dsa*',
+  'credentials', 'credentials*.json', 'secret.?*', 'secrets.?*', '.npmrc', '.netrc', '.pgpass', '.git-credentials', '.pypirc', '.my.cnf', '.dockercfg',
+  '.aws/credentials', '.aws/config', '.kube/config', '.docker/config.json',
+];
+/** Those of them that are only templates, without values. */
+const TEMPLATES = ['.env*.example', '.env*.sample', '.env*.template', '.env*.dist'];
+
+/** Fits "folder/name" for each name of a list. */
+const anyOf = (names: readonly string[]): RegExp =>
+  new RegExp(`(?:^|/)(?:${names.map((n) => n.replace(/\./g, '\\.').replace(/\*/g, '[^/]*').replace(/\?/g, '[^/]')).join('|')})$`, 'i');
+const SECRET_FILE = anyOf(SECRET_FILES);
+const TEMPLATE = anyOf(TEMPLATES);
 
 /**
- * Names of files that typically hold secrets. `.env.example` and `.env.sample` are fine.
+ * True for a file that may hold secrets, by its name.
  * Windows opens `key.pem.`, `key.pem ` and `key.pem::$DATA` as key.pem, so the name also counts
  * without a stream suffix and without trailing dots and spaces. git names a file of a commit
- * after a colon (`HEAD~1:.env`, `:.env`), so the part after the last colon counts too. The AWS
- * CLI keeps its keys in `.aws/credentials` and `.aws/config`, which have no extension. AutomCode's
+ * after a colon (`HEAD~1:.env`, `:.env`), so the part after the last colon counts too. AutomCode's
  * own copies for Undo hold whole files as they were, with their secrets (edits/checkpoints.ts).
  */
 export function isSensitiveFile(path: string): boolean {
@@ -36,9 +42,20 @@ export function isSensitiveFile(path: string): boolean {
   const parts = path.split(/[\\/]/);
   const name = parts.pop() ?? '';
   const afterColon = (s: string): string => s.slice(s.lastIndexOf(':') + 1);
+  const folder = afterColon(parts.pop() ?? '');
   const names = [name, name.replace(/:.*$/, ''), afterColon(name)].flatMap((n) => [n, n.replace(/[. ]+$/, '')]);
-  if (/^\.aws$/i.test(afterColon(parts[parts.length - 1] ?? '')) && names.some((n) => /^(credentials|config)$/i.test(n))) return true;
-  return names.some(isSensitiveName);
+  return names.some((n) => SECRET_FILE.test(`${folder}/${n}`) && !TEMPLATE.test(n));
+}
+
+/**
+ * The same files as attributes for Git (exec/git.ts): of these, `git diff`, `show` and `log` then say that they changed,
+ * and not how. On some systems Git tells .env from .ENV, so each letter stands there in both sizes, and a name with a folder
+ * fits only from the top of a repository, unless it has `**` in front.
+ */
+export function secretFilesForGit(): string {
+  const line = (name: string, attribute: string): string =>
+    `${name.includes('/') ? '**/' : ''}${name.replace(/[a-z]/g, (c) => `[${c}${c.toUpperCase()}]`)} ${attribute}\n`;
+  return [...SECRET_FILES.map((n) => line(n, '-diff')), ...TEMPLATES.map((n) => line(n, '!diff'))].join('');
 }
 
 /**
@@ -190,9 +207,10 @@ const VALUE_RULES: Rule[] = [
   // and of the header name below is limited: without it, one long line could take minutes
   [/(\b[a-z][a-z0-9+.-]{0,30}:\/\/[^\s/:@]*:)([^\s@/]+)(@)/gi, (_m, a, _p, b) => `${a}${MASK}${b}`],
   // Password=… and the other secret keys in connection strings, and in the middle of a line. After a ; or
-  // a quote it is a connection string. After $, this. or `const … = ` it is code, where a string has quotes
+  // a quote it is a connection string. After $, this. or `const … = ` it is code, where a string has quotes.
+  // A value in quotes has its own rule below, also when they have a backslash
   [
-    /([;"']\s*|\$|\b(?:const|let|var|val|string)\s+|\b(?:this|self)\.)?\b(Password|Pwd|Passwd|AccountKey|SharedAccessKey)(\s*=\s*)([^;"'\s][^;"'\r\n]*)(?=([^\r\n]{0,200}))/gi,
+    /([;"']\s*|\$|\b(?:const|let|var|val|string)\s+|\b(?:this|self)\.)?\b(Password|Pwd|Passwd|AccountKey|SharedAccessKey)(\s*=\s*)((?!\\{1,3}["'])[^;"'\s][^;"'\r\n]*)(?=([^\r\n]{0,200}))/gi,
     (m, before, key, sep, value, rest) => {
       const pair = /^[;"']/.test(before);
       // `-var password=x` on a command line declares nothing
@@ -218,10 +236,11 @@ const VALUE_RULES: Rule[] = [
     new RegExp(String.raw`(?<=(?:^[-+]?|[{,])[ \t]*)(\\{0,3}["'])([A-Za-z0-9_.-]*${KEY_END})\1(\s*:\s*)(\\{0,3}["'])${quotedValue('\\4')}`, 'gim'),
     (m, q, key, sep, q2, value) => (harmless(key, value) ? m : `${q}${key}${q}${sep}${q2}${MASK}${q2}`),
   ],
-  // key = "value" or key: 'value' in code and config
+  // key = "value" or key: 'value' in code and config. Inside another string, such as a command in JSON, each quote has
+  // a backslash, and one without it ends that string: "password=\"" + password
   [
-    new RegExp(String.raw`(?<![A-Za-z0-9_.-])([A-Za-z0-9_.-]*${KEY_END})(\s*[:=]\s*)(["'])${quotedValue('\\3')}`, 'gi'),
-    (m, key, sep, q, value) => (harmless(key, value) ? m : `${key}${sep}${q}${MASK}${q}`),
+    new RegExp(String.raw`(?<![A-Za-z0-9_.-])([A-Za-z0-9_.-]*${KEY_END})(\s*[:=]\s*)(\\{0,3}(["']))(?!\4)${quotedValue('\\3')}`, 'gi'),
+    (m, key, sep, q, _quote, value) => (harmless(key, value) ? m : `${key}${sep}${q}${MASK}${q}`),
   ],
   // set and export lines with a space in place of "=": set API_KEY abc123
   [
@@ -248,9 +267,9 @@ const VALUE_RULES: Rule[] = [
     },
   ],
   // KEY=value inside a line: docker run -e DB_PASSWORD=…, set "API_KEY=…", Environment=API_TOKEN=…
-  // In the source of a program the value ends at an escaped line break: 'API_KEY=…\nDEBUG=true'
+  // In the source of a program a line begins and ends at an escaped line break: 'DEBUG=true\nAPI_KEY=…\nPORT=80'
   [
-    new RegExp(String.raw`(?<=[\s"'=])([A-Za-z0-9_]*${LINE_KEY_END})=((?:[^\s"'\x60\\]|\\(?![nrt"'\x60]))+)(?=([^\r\n]{0,200}))`, 'gi'),
+    new RegExp(String.raw`(?<=[\s"'=]|\\[nrt])([A-Za-z0-9_]*${LINE_KEY_END})=((?:[^\s"'\x60\\]|\\(?![nrt"'\x60]))+)(?=([^\r\n]{0,200}))`, 'gi'),
     (m, key, value, rest) => {
       if (!isEnvLine(key, '=') || value.length < 4 || value.startsWith(MASK)) return m;
       if (harmless(key, value, '=') || isCode(key, '=', value, value + rest)) return m;
@@ -282,6 +301,9 @@ export function maskSecrets(text: string): { text: string; count: number } {
   const values = applyRules(tails.text, VALUE_RULES);
   return { text: values.text, count: blocks.count + tails.count + values.count };
 }
+
+/** For JSON.stringify: masks each text by itself. As JSON, a rule that takes the rest of a line would take the end of the JSON too. */
+export const maskTexts = (_key: string, value: unknown): unknown => (typeof value === 'string' ? maskSecrets(value).text : value);
 
 /** Masks the private keys of a whole file, line by line: an excerpt of it can begin in the middle of one. */
 export function maskKeyBlocks(text: string): string {

@@ -3969,6 +3969,22 @@ test('/remember can be the first request to a model without a system role, and a
   }
 });
 
+test('a card shows the whole command, and no record of the chat has the password in it', async () => {
+  const { session, asked } = await makeSession({ root: await project(), decide: () => 'reject' });
+  // the rule for this one needs the start of its line, and the records have the command in one line
+  const command = 'echo a\nset API_KEY hunter22xy\necho b';
+  await session.send(`run ${JSON.stringify({ purpose: 'Says a', command })}`, 'build');
+  const [card] = asked.map(cardOf);
+  assert.equal(card?.type === 'command' && card.command, command);
+  const [transcript, { file: handoff }] = [await session.transcriptFile(), await session.createHandoff()];
+  for (const file of [transcript, handoff]) {
+    // without what the user typed
+    const text = (await readFile(file ?? '', 'utf8')).replace(/^.*\{"purpose".*$/gm, '');
+    assert.match(text, /Run "echo a set API_KEY «masked» echo b"/);
+    assert.doesNotMatch(text, /hunter22xy/);
+  }
+});
+
 // ---------- second brains ----------
 
 /** A brain with one open and one private page. The word "walrus" stands only in what has to stay in the network. */
@@ -4153,6 +4169,71 @@ test('a chat from 0.9.0 still asks before its private note goes to a server outs
   await session.send('Make a plan', 'plan');
   assert.deepEqual(asked.map((a) => a.kind === 'card' && a.text), ['This chat can hold notes that stay in your network: brains/homelab/wiki/Logins.md. llm.example.com is outside it, and gets the whole chat if you continue.']);
   assert.equal(mockB.stats.bodies.length, from);
+});
+
+test('who goes on from the transcript or handoff of a chat with a private note is asked before a server outside gets it, also without the brain', async () => {
+  let answer = 'stop';
+  const { session, asked, settings, workspace } = await makeSession({ root: await project(), settings: twoServers({ brains: [await homelab()] }), decide: (item) => (cardOf(item)?.type === 'outside' ? 'once' : answer) });
+  await session.send('So the walrus has it\nread brains/homelab/wiki/Logins.md', 'ask');
+  const files = [(await session.transcriptFile()) ?? '', (await session.createHandoff()).file ?? ''];
+  assert.equal(asked.length, 0);
+  settings.brains = [];
+  const from = mockB.stats.bodies.length;
+  const sent = (): string => JSON.stringify(mockB.stats.bodies.slice(from));
+  const questions = (): (string | undefined)[] => asked.splice(0).map((a) => (a.kind === 'card' ? a.text : a.approval?.type));
+  const question = 'This chat can hold notes that stay in your network: brains/homelab/wiki/Logins.md. llm.example.com is outside it, and gets the whole chat if you continue.';
+  for (const file of files) {
+    assert.match(await readFile(file, 'utf8'), /walrus/);
+    session.newChat();
+    await session.useAsContext(file);
+    await session.send('Go on', 'plan');
+    session.removePin(file); // a new chat keeps the pins
+    session.newChat();
+    await session.attachFiles([file]);
+    await session.send('Go on', 'plan');
+    // without tools it is the same: an attached file goes along then too
+    workspace.trusted = false;
+    await session.retry('plan');
+    workspace.trusted = true;
+    assert.deepEqual([questions(), mockB.stats.bodies.length], [[question, question, question], from], file);
+  }
+
+  // a model that opens the file itself gets nothing of it
+  session.newChat();
+  await session.send([`read ${files[0]}`, `searchfile ${files[1]} walrus`].join('\n'), 'plan');
+  assert.deepEqual([toolRows(session).map((t) => t.meta), questions()], [['stays in your network', 'no matches'], ['outside', 'outside']]);
+  assert.doesNotMatch(sent(), /So the walrus has it/);
+
+  // after Stop, the chat goes on without the file and without a question
+  session.newChat();
+  await session.useAsContext(files[1]);
+  await session.send('Go on', 'plan');
+  session.removePin(files[1]);
+  await session.send('Go on without it', 'plan');
+  assert.deepEqual(questions(), [question]);
+  assert.match(sent(), /Go on without it/);
+  assert.doesNotMatch(sent(), /So the walrus has it/);
+
+  // and after Continue with it. The records of this chat then name the notes too
+  answer = 'continue';
+  session.newChat();
+  await session.useAsContext(files[1]);
+  await session.send('Go on', 'plan');
+  await session.send('And then?', 'plan');
+  assert.deepEqual(questions(), [question]);
+  assert.match(sent(), /So the walrus has it/);
+  assert.match(await readFile((await session.transcriptFile()) ?? '', 'utf8'), /\n_Notes in here stay in your network: `brains\/homelab\/wiki\/Logins\.md`\. /);
+
+  // a model inside gets it without a question, and has it from then on
+  session.removePin(files[1]);
+  session.newChat();
+  await session.useAsContext(files[0]);
+  await session.send('Go on', 'ask');
+  assert.match(bodyText(lastBody()), /So the walrus has it/);
+  session.removePin(files[0]);
+  assert.deepEqual(questions(), []);
+  await session.send('Make a plan', 'plan');
+  assert.deepEqual(questions(), [question]);
 });
 
 test('a line about a private note marks the chat too, and its summaries stay in the network', async () => {

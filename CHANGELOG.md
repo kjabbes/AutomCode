@@ -1,5 +1,25 @@
 # Changelog
 
+## Unreleased
+Cards show all that runs, Auto asks in more of the places that matter, and Git keeps files with secrets to itself.
+
+**Commands and Git**
+- **The card shows the whole command.** Before, something that looked like a password could hide what came behind it. Now the card shows the command exactly as it runs, and warns you about characters that don't show.
+- **Auto asks before it changes settings of Git and VS Code** in a project: `.git`, `.vscode`, `.gitattributes`, `.gitconfig` and workspace files. They can name a program, and the next `git status` would start it. Commands of Git in a repository without `.git` ask for the same reason.
+- **Git doesn't show what is in files with secrets.** Of a file such as `.env`, `git status`, `git diff`, `git log` and `git show` say only that it changed. They also run no hooks any more ([more](GUIDE.md#commands)).
+- **More files count as secret:** keys of PuTTY (`*.ppk`), `.kube/config` and `.docker/config.json`.
+- **A password in quotes is masked in a command inside other text too,** such as a script in `package.json`, and in the file of the diagnostic mode.
+
+**Private notes**
+- **Transcripts and handoffs name the private notes in them.** When you go on with such a file on a server outside your network, AutomCode asks first. Older files don't have this line ([more](GUIDE.md#second-brains)).
+- **The tag counts however you write it,** such as `tags : [private]` or `"tags": ["private"]`. The same goes for `local-only` in `BRAIN.md`.
+
+**Diag**
+- **A script asks before it reads a file outside the focus,** in Auto too. Names of files, services, event logs and disks don't ask, as before.
+
+**README**
+- **What you type or paste into a message goes to the model as it is.** The README said that passwords are masked there too. They are masked in everything AutomCode reads for the model, and in transcripts, handoffs and saved chats.
+
 ## 0.15.0
 A second brain that AutomCode can't use any more can be repaired with a click.
 

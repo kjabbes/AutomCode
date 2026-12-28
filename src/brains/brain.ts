@@ -78,16 +78,19 @@ function splitHead(text: string): { head: string; body: string } {
   return m ? { head: m[1], body: text.slice(m[0].length) } : { head: '', body: text };
 }
 
+/** A key at the start of a line, in any way that YAML, JSON and TOML have to write it: tags:, "tags" :, {tags: or tags = */
+const keyIn = (key: string): string => `^[^\\S\\n]*(?:\\{.*?)?["']?${key}["']?[^\\S\\n]*[:=]`;
+
 /**
  * The tags behind a key, in small letters, in any form YAML has for a list: [a, b], "a, b", or "- a" on lines of
  * their own. One too many does no harm, but one that is missed could let a note out of the user's network.
  */
 const tagsBehind = (key: string, text: string): string[] =>
-  [...text.matchAll(new RegExp(`^${key}:(.*(?:\\n(?!---|[\\w-]+:).*)*)`, 'gim'))].flatMap(([, value]) =>
+  [...text.matchAll(new RegExp(`${keyIn(key)}(.*(?:\\n(?!---|[\\w-]+:).*)*)`, 'gim'))].flatMap(([, value]) =>
     value
       .replace(/\n[ \t]*#[ \t].*/g, '') // comments
       .toLowerCase()
-      .split(/[\s,[\]"'#]+/)
+      .split(/[\s,;[\]{}"'#]+/)
       .filter((tag) => tag && tag !== '-'),
   );
 
@@ -380,7 +383,7 @@ export function headOf(text: string, dir: string): BrainHead | Fault {
   const { name = '', description = '' } = parsed.fields;
   if (name && !isBrainName(name)) return fault('has a name with other characters than letters, digits, - and _, or with more than 40');
   const localOnly = localOnlyIn(text);
-  if (new RegExp(`^${LOCAL_ONLY}:`, 'im').test(text) && (localOnly.length === 0 || localOnly.some((t) => NO_TAG.includes(t)))) return fault('has a local-only without the name of a tag, such as private');
+  if (new RegExp(keyIn(LOCAL_ONLY), 'im').test(text) && (localOnly.length === 0 || localOnly.some((t) => NO_TAG.includes(t)))) return fault('has a local-only without the name of a tag, such as private');
   return { name: name || brainNameFrom(dir), description: oneLine(description), localOnly };
 }
 

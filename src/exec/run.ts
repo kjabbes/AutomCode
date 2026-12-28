@@ -77,7 +77,8 @@ export function systemVariables(env: NodeJS.ProcessEnv = process.env): NodeJS.Pr
 
 const system32 = (...parts: string[]): string => path.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', ...parts);
 
-function isThere(file: string): boolean {
+/** Whether something has this name. A link counts as it is, also one that leads nowhere: Git takes such a HEAD too. */
+export function isThere(file: string): boolean {
   try {
     return Boolean(lstatSync(file)); // stat can't follow the link that the Microsoft Store puts there for pwsh
   } catch {

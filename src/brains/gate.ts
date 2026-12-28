@@ -26,6 +26,18 @@ const LEFT_OUT = `${MASK} (this line stays in the user's network)`;
 
 const sentence = (text: string): string => text.replace(/[^.!?…]$/, '$&.');
 
+const HELD = '_Notes in here stay in your network: ';
+
+/** The line at the top of a transcript or handoff that names the local notes of its chat, and an empty one. Nothing when it has none. */
+export const heldLine = (notes: Iterable<string>): string[] => {
+  const names = [...notes].map((n) => `\`${n}\``).join(', ');
+  return names ? [`${HELD}${names}. AutomCode asks before a model outside it gets this file._`, ''] : [];
+};
+
+/** The names in that line. Whoever goes on with such a file brings these notes into the next chat. */
+export const heldIn = (text: string): string[] =>
+  [...(new RegExp(`^(?:[^\\n]*\\n){1,12}?${HELD}(.*)`).exec(text)?.[1] ?? '').matchAll(/`([^`]+)`/g)].map((m) => m[1]);
+
 /** What isn't local of a file's text: all of it, the index without some lines, or nothing. `rel`: its path in the brain, in small letters. */
 function openText(brain: Brain, rel: string, text: string): string | undefined {
   if (rel !== `${WIKI}/${INDEX}`) return rel === `${WIKI}/${LOG}` || brain.isLocal(text) ? undefined : text;
@@ -252,9 +264,13 @@ export class BrainGate {
   /**
    * What the model may have of a file's text: all of it, an index without some lines, or nothing. Whoever gives a
    * model the text of a file asks here, also for files in the focus. The tags count as they are in the text now,
-   * and of a brain inside another one, those of both.
+   * and of a brain inside another one, those of both. A transcript or handoff counts with the notes it names at its top.
    */
   async pass(file: string, text: string): Promise<string | undefined> {
+    const held = heldIn(text);
+    // a server outside has them only after the user said yes to the chat
+    if (this.outside && held.some((n) => !this.given.has(n))) return undefined;
+    for (const n of held) this.given.add(n);
     let seen = text;
     for (const { brain, rel } of await this.around(file, this.guarded)) {
       const open = openText(brain, rel.toLowerCase(), seen);

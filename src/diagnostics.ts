@@ -6,7 +6,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { deleteOld, makeFolder } from './home';
 import type { ChatRequest, StreamEvent } from './providers/types';
-import { maskSecrets } from './secrets/filter';
+import { maskSecrets, maskTexts } from './secrets/filter';
 import { escapeRegExp } from './shared/text';
 import { slugify } from './transcript/slug';
 
@@ -42,7 +42,7 @@ export function shortened(text: string, max = MAX_TEXT): string {
 
 /** A named text in a code block, whose fence is longer than any in the text. */
 export function block(name: string, value: unknown, max?: number): string {
-  const text = shortened(typeof value === 'string' ? value : (JSON.stringify(value, null, 1) ?? 'undefined'), max);
+  const text = shortened(typeof value === 'string' ? value : (JSON.stringify(value, maskTexts, 1) ?? 'undefined'), max);
   if (!text) return `${name}: empty`;
   const fence = '`'.repeat(Math.max(3, ...[...text.matchAll(/`+/g)].map((m) => m[0].length + 1)));
   return `${name}:\n${fence}text\n${text}\n${fence}`;
@@ -209,7 +209,7 @@ export class Diagnostics {
       fresh.push(block(`Message ${i + 1}, ${m.role}${from}${pictures}${calls}`, m.content, m.role === 'user' ? undefined : MAX_AGAIN));
     });
     return [
-      `${about}, temperature ${req.temperature}, context ${req.contextWindow}${req.think === false ? ', without thinking' : ''}${Object.keys(req.fields ?? {}).length > 0 ? `, changed for this model: ${JSON.stringify(req.fields)}` : ''}`,
+      `${about}, temperature ${req.temperature}, context ${req.contextWindow}${req.think === false ? ', without thinking' : ''}${Object.keys(req.fields ?? {}).length > 0 ? `, changed for this model: ${JSON.stringify(req.fields, maskTexts)}` : ''}`,
       once('System prompt', req.system),
       !req.tools ? 'Tools: none in the request' : toolsAt ? `Tools: the same as in request ${toolsAt}` : block(`Tools (${req.tools.map((t) => t.name).join(', ')})`, tools),
       same > 0 ? `${same} of ${req.messages.length} messages were sent before.` : '',

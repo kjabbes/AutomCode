@@ -37,8 +37,10 @@ export interface ScriptPlace {
   base: string;
   /** the real path of an existing file: a link or a short name can lead to a file with secrets */
   realPath(p: string): string | undefined;
-  /** true when a path lies in the focus. Missing when none counts: a script looks at the whole PC */
+  /** true when a path lies in the focus. Missing when none counts */
   inside?(p: string): boolean;
+  /** outside the focus, only what is in a file counts, and not its name: a script looks at the whole PC */
+  everywhere?: boolean;
   /** true when there are notes that the model may not have */
   guards?(p: string): boolean;
 }
@@ -199,8 +201,8 @@ const PATH_COMMANDS: Record<string, readonly string[]> = {
   'select-string': ['context', 'culture', 'encoding', 'exclude', 'include', 'pattern'],
   'get-volume': ['driveletter', 'filesystemlabel'],
 };
-/** The two that show what is in a file. */
-const READS_CONTENT = new Set(['get-content', 'select-string']);
+/** These show what is in a file: the last three the text of a script, its help, and what the manifest of a module says. */
+const READS_CONTENT = new Set(['get-content', 'select-string', 'get-command', 'get-help', 'get-module']);
 /** These take names of commands and modules too. Only what has a folder or a drive in front is a path. */
 const TAKES_NAMES = new Set(['get-command', 'get-help', 'get-module']);
 /** Parameters that open a window or the browser, or run a part of the command that is asked about. */
@@ -558,7 +560,7 @@ class Check {
       if (TAKES_NAMES.has(command.toLowerCase()) && !/[\\/:]/.test(p)) continue;
       const why = this.pathProblem(p, content);
       if (why) this.ask(n, `${command} ${p}`, why);
-      else if (this.isOutside(p)) this.outside.add(p);
+      else if ((content || !this.place.everywhere) && this.isOutside(p)) this.outside.add(p);
     }
   }
 
@@ -591,14 +593,14 @@ class Check {
       if (value?.type !== 'HashtableAst') {
         // XML can name a file or another computer
         if (v.parameter && 'filterxml'.startsWith(v.parameter)) this.ask(n, 'Get-WinEvent -FilterXml');
-        else this.judgePath(n, 'Get-WinEvent', v.node, false);
+        else this.judgePath(n, 'Get-WinEvent', v.node, true);
         continue;
       }
       const pairs = this.all(value, 'KeyValuePairs');
       for (let i = 0; i < pairs.length; i += 2) {
         const key = this.constants(pairs[i])?.[0]?.toLowerCase();
         if (key === undefined) this.ask(n, `Get-WinEvent ${this.text(pairs[i])}`);
-        else if (key === 'path') this.judgePath(n, 'Get-WinEvent', pairs[i + 1], false);
+        else if (key === 'path') this.judgePath(n, 'Get-WinEvent', pairs[i + 1], true);
       }
     }
   }

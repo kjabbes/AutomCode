@@ -102,6 +102,19 @@ test('secrets, the name of the user and the address of a server stay out, also i
   assert.match(text, /^Message: http:\/\/\[server\] said no$/m);
 });
 
+test('a password stays out of a tool call and a card as well, which are there as JSON', async () => {
+  const d = new Diagnostics(await tempDir('logs'), () => true, 'v', () => [], assert.fail);
+  const call = { command: 'echo start\nDB_PASSWORD=hunter2hunter2\n$env:API_TOKEN = "it\'s-hunter2hunter2"; npm test' };
+  const answer = reply({ type: 'tool_call', call: { id: '1', name: 'run_command', args: JSON.stringify(call) } }, { type: 'done', reason: 'tool_calls' });
+  for await (const ev of d.request(CHAT, 'x', request('hi'), answer)) assert.ok(ev);
+  d.note(CHAT, 'Card: command', () => block('What it says', call));
+  d.note(CHAT, 'Tool write_file', () => block('Arguments', { path: 'app.yml', content: 'db:\n  user: kim\n  password: hunter2hunter2\n' }));
+  await d.flush();
+  const text = await readFile(d.fileOf('c'), 'utf8');
+  assert.equal(text.split('echo start').length - 1, 2, 'the call and the card');
+  assert.ok(!text.includes('hunter2'), text);
+});
+
 test('the name of the user goes from every spelling of their folder, and from their account', () => {
   const clean = nameTaker('C:\\Users\\Kim Example');
   for (const [text, expected] of [

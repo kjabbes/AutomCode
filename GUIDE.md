@@ -315,7 +315,7 @@ local-only: private
 ```
 
 A note with this tag, as `tags: [private]` at its top or as `#private` in its text, then never goes to a model outside your network: not its text, not its name, and not its line in the index with what is indented below it. Outside is every server for which the header of the chat says **Remote**. The chat tells you how many pages stayed in your network.
-- **A model on this PC or in your network** still gets these notes. When such a chat would go to a server outside, because you switch to another mode or model, a card asks first.
+- **A model on this PC or in your network** still gets these notes. When such a chat would go to a server outside, because you switch to another mode or model, a card asks first. The same goes for its transcript and its handoff, which name these notes in a line at the top: a card asks before you go on with one on a server outside, and a model there can't open it by itself. Files that AutomCode 0.15.0 or older wrote don't have this line.
 - **It counts for every brain in the list,** also for one that is off, and also when its folder is open or pinned.
 - **In `index.md`** the tag works for a single line, for a heading with all that stands below it, and at the top of the file for the whole index.
 - **Commands** in or around such a brain ask, even in Auto, when the model is outside. The card says that they can print such notes.
@@ -342,6 +342,7 @@ Choose **Diag** and name what to look at: a file, a folder, or a fault ("the log
 - The check takes the script apart with PowerShell's own parser and compares every part with a fixed list of harmless commands, such as `Get-Service`, `Get-WinEvent`, `Get-CimInstance`, `Where-Object` and `Format-List`.
 - Some programs that only show something are on it too, such as `ipconfig /all`, `whoami`, `netstat -ano`, `docker ps` and `git log`. Each is listed with what may stand behind its name, so `ipconfig /release` asks.
 - Everything else asks: commands that change something, other programs, network commands, other computers, environment variables, most .NET calls, files that may hold secrets.
+- **Files outside the focus:** a script can look up their names, sizes and dates, as it can with services, event logs and disks. Before it reads what is in one, it asks, and the card names the file. In a chat without a folder, that goes for every file.
 - After you denied access to a folder, every script asks until your next message, because it could read that folder too.
 - Outside Windows every script asks, because there is no such parser for `sh`. With `automcode.auto.scope` set to `edits` every script asks as well.
 - **The check can miss something.** It judges the text of a script and can't know what a command does in every case. Where that matters, stay in Manual and read the script before you run it.
@@ -405,6 +406,8 @@ Every new chat starts in **Manual**: each edit, delete, command and script waits
 - `git push`, `git reset`, installs, deletes, network and system commands (`automcode.auto.deniedCommands`)
 - commands that chain, redirect or use wildcards
 - changes outside the focus, and every command in a folder outside the workspace
+- changes of the settings that Git and VS Code read in a project: all of `.git` and `.vscode`, `.gitattributes`, `.gitconfig` and workspace files. They can name a program, and the next `git status` would start it
+- commands of Git in a repository without `.git`, such as one from `git init --bare`, because its settings are ordinary files
 - connecting to another computer, and every script for it
 - commands in or around a second brain with [notes that must not leave your network](#second-brains), when the model is outside it
 - more than one older note that `/remember` would replace
@@ -434,7 +437,9 @@ An edit shows a diff card with **Apply**, **Open diff** and **Reject**. **Open d
 ### Commands
 Commands run in PowerShell on Windows (`automcode.exec.shell`) and `/bin/sh` elsewhere. They start in the project's root folder, even if you pinned only a part of the project. With several projects in the focus, that is the one you pinned first, or the first open folder, unless the model names another. The card and the row say which.
 
-The card also says in one sentence what the command is for. After your answer, a click on the row shows that again, with the output, and with the whole command if the row had to cut it.
+The card shows the command exactly as it runs, also a password in it, and says in one sentence what it is for. After your answer, a click on the row shows that again, with the output, and with the whole command if the row had to cut or mask it.
+
+**Git and files with secrets.** Of a file such as `.env`, `git status`, `git diff`, `git log` and `git show` say only that it changed. They also run no hooks. With `-a`, `--text` or `--binary`, Git shows what is in such a file, so these ask. Two things of your own come before that rule: a diff program in your Git settings (`diff.external`), and a `.gitattributes` in the project that says `diff` for the file.
 
 **Stop** ends a command and the processes it started. A command that asks for input gets none, so it needs its answers as arguments.
 
@@ -466,7 +471,8 @@ All its files are in one folder, and none are in your projects. On Windows it is
 └─ cache\                     you can delete it at any time
    ├─ scripts\                Diag's scripts and what they printed
    ├─ checkpoints\            copies of changed files, for Undo
-   └─ logs\                  what broke inside AutomCode, and the files of the diagnostic mode
+   ├─ logs\                  what broke inside AutomCode, and the files of the diagnostic mode
+   └─ gitattributes          the names of files whose content Git doesn't show
 ```
 
 - **The cache** can go whenever you like: only Undo for earlier changes and the logs are lost. AutomCode cleans it up by itself too: each time it starts, it deletes what is older than two weeks. For another time, set `automcode.cache.keep` in your user settings to a number of days, weeks or months, such as `10D`, `2W` or `3M`. Two limits stay the same: the copies for Undo are only kept for the 20 latest chats, and the problem log holds 200 problems.
@@ -478,7 +484,7 @@ All its files are in one folder, and none are in your projects. On Windows it is
 - **No telemetry.** AutomCode has no analytics, crash reporting, update checks or cloud fallback. There is no such code, so there is nothing to switch off. Its own problems are only noted in a file on this PC, which you can read and [report](#report-a-problem) yourself.
 - **Network guard.** AutomCode connects only to `localhost`, to the servers you set up, to hosts in `automcode.network.allowedHosts`, and to a link you pass on in the chat after you allow its host. Redirects to another host are refused. Everything else is blocked.
 - **Other computers.** In Diag, AutomCode can start your system's own `ssh` or PowerShell remoting, only for a computer that you allowed on a card in this chat, and every script for it asks first.
-- **Secrets.** `.env` files, keys, certificates and credential files reach the model only after you say yes, also when they are named another way, such as by a Windows short name. Values that look like keys or passwords are masked in all text the model sees and in transcripts, handoff documents and saved chats. In a picture nothing can be masked, so a card asks before one goes to a server outside your network. That goes for the pages of a scan too.
+- **Secrets.** `.env` files, keys, certificates and credential files reach the model only after you say yes, also when they are named another way, such as by a Windows short name. [Git](#commands) says only that they changed. Values that look like keys or passwords are masked in everything AutomCode reads for the model, and in transcripts, handoff documents and saved chats. What you type or paste into a message goes as it is. In a picture nothing can be masked, so a card asks before one goes to a server outside your network. That goes for the pages of a scan too.
 - **Private notes.** In a [second brain](#second-brains), notes with a tag that you choose never go to a server outside your network.
 - **Folders on a network server.** Your system opens them, and signs in there with your account. AutomCode reads one only where you chose it, such as for a second brain, and on Windows only after you have allowed the server. If the model names a network path itself, its file tools refuse it, unless your project is on one.
 - **The chat view** loads nothing from the internet: no fonts, scripts or images.

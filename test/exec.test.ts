@@ -7,11 +7,11 @@ import { after, test } from 'node:test';
 import { Focus, isInside } from '../src/context/paths';
 import { Place } from '../src/context/place';
 import { CheckpointStore } from '../src/edits/checkpoints';
-import { classifyCommand, classifyDiagCommand, DEFAULT_DENIED_COMMANDS, DEFAULT_SAFE_COMMANDS, DIAG_COMMANDS, DIAG_SYSTEM_COMMANDS, tokenize } from '../src/exec/policy';
+import { classifyCommand, classifyDiagCommand, DEFAULT_DENIED_COMMANDS, DEFAULT_SAFE_COMMANDS, DIAG_COMMANDS, DIAG_SYSTEM_COMMANDS, isGitView, tokenize } from '../src/exec/policy';
 import type { ValidCall } from '../src/agent/validate';
 import { runCommand } from '../src/exec/run';
 import { MASK } from '../src/secrets/filter';
-import { executeTool, HostHooks, ToolEnv } from '../src/tools/execute';
+import { executeTool, HostHooks, ToolEnv, toolTitle } from '../src/tools/execute';
 import type { Approval } from '../src/ui/protocol';
 
 const base = path.resolve('/work/project');
@@ -216,6 +216,14 @@ test('curly quotes and dashes are refused: PowerShell reads them as quotes and p
   assert.equal(diag('type “notes.txt”').safe, false, 'Diag too');
 });
 
+test('a character that does not show is named first: the card would look different from what runs', () => {
+  for (const c of ['npm test \u202e hctap', 'npm\u200b test', 'echo a; echo \u2066b', 'dir \x07']) {
+    assert.equal(verdict(c).safe, false, c);
+    assert.match(verdict(c).reason, /doesn't show \(U\+(202E|200B|2066|0007)\), so it can look different from what runs/, c);
+  }
+  assert.doesNotMatch(verdict('type Übersicht.md').reason, /doesn't show/);
+});
+
 test('a version check takes no other argument, so node --version cannot run a script', () => {
   assert.equal(verdict('node --version').safe, true);
   assert.equal(verdict('node --version --run test').safe, false);
@@ -224,6 +232,31 @@ test('a version check takes no other argument, so node --version cannot run a sc
 
 test('git -O reads an order file, so it asks', () => {
   assert.match(verdict('git diff -O..\\outside\\order.txt').reason, /order file/);
+});
+
+test("git's own options in front of a command do not hide what it is", () => {
+  const all = { safe: ['git'], denied: DEFAULT_DENIED_COMMANDS };
+  const check = (c: string) => classifyCommand(c, all, { base, inside: (p) => isInside(p, base) });
+  for (const c of ['git --git-dir=notes status', 'git --git-dir notes status', 'git -C src --exec-path=tools log', 'git --config-env=core.pager=X log']) assert.match(check(c).reason, /can name a program to run/, c);
+  for (const c of ['git --no-pager show -a', 'git -C src diff -a', 'git --no-pager --work-tree src log --text', 'GIT DIFF -a']) assert.match(check(c).reason, /may hold secrets/, c);
+  for (const c of ['git --no-pager diff', 'git -C src log -p', 'git --no-optional-locks --work-tree src status']) assert.deepEqual([check(c).safe, isGitView(c, { base, inside: () => true })], [true, true], c);
+  // several commands in one, and one that does more than show, run as they are: their hooks have to run
+  for (const c of ['git commit -m diff', 'git -C src add .', 'git status ; git commit -m x', 'git status && git commit -m x', 'git diff | Out-String', 'git diff -a', 'git branch --list', 'gitk diff', 'npm test diff']) assert.equal(isGitView(c, { base, inside: () => true }), false, c);
+});
+
+test('options of git that show files with secrets again, or make a listing change branches, ask', () => {
+  for (const c of ['git diff --text', 'git diff -a', 'git log -p -a', 'git show -wa HEAD', 'git log -aU1 -p', 'git diff --binary']) {
+    assert.match(verdict(c).reason, /^Needs your OK: -\S+ also shows what is in files that may hold secrets\.$/, c);
+    assert.equal(diag(c).safe, false, c);
+  }
+  for (const c of ['git branch --list --no-list -D x', 'git branch --list --no-l --delete --force x']) assert.match(verdict(c).reason, /lets git branch change branches|always asks/, c);
+  assert.match(verdict('git branch --list --no-list --delete --force x').reason, /--no-list lets git branch change branches/);
+  // the same letter in another place, or in another command
+  for (const c of ['git status -uall', 'git branch --list -a', 'git log --all', 'git log -Sabc', 'git log -Gabc', 'git log -L1,2:a.ts', 'git log --author=ann', 'git diff --stat --name-only', 'git show -w']) {
+    const v = verdict(c);
+    assert.doesNotMatch(v.reason, /may hold secrets|change branches/, `${c}: ${v.reason}`);
+  }
+  for (const c of ['git status -uall', 'git branch --list -a', 'git log --all', 'git log -Sabc', 'git log --author=ann', 'git show -w']) assert.equal(verdict(c).safe, true, c);
 });
 
 test('the stop-parsing token and splatting ask, in Auto and in Diag: PowerShell expands what follows them', () => {
@@ -467,6 +500,21 @@ test('the result budget ends a read where the model can read on, and keeps the e
   assert.match(ran.content, /row 400$/);
   assert.doesNotMatch(ran.content, /row 1\r?\n/);
   assert.ok(ran.content.length < 1100, `${ran.content.length} characters`);
+});
+
+test('the card of a command shows all that would run, also what looks like a secret; the row and the model get it masked', async () => {
+  const cards: Approval[] = [];
+  const env: ToolEnv = { ...(await toolEnv()).env, auto: false, ask: async (card) => (cards.push(card), { choice: 'reject' }) };
+  // a rule masks to the end of the line or of the word, and what is behind the value would be gone with it
+  for (const command of ['$env:API_TOKEN=12345678;Remove-Item notes.txt', '$env:API_TOKEN=12345678; Remove-Item notes.txt', 'API_KEY=abc12345 npm run deploy', 'GITHUB_TOKEN=abcd1234efgh gh repo delete me/x --yes', 'echo a\nAPI_KEY=abc12345']) {
+    const call: ValidCall = { name: 'run_command', args: { command } };
+    const out = await executeTool(call, env);
+    const card = cards.pop();
+    assert.equal(card?.type === 'command' && card.command, command);
+    assert.equal(out.details, command, 'after the answer, the opened row still shows it');
+    for (const text of [out.content, toolTitle(call, env.place).title]) assert.doesNotMatch(text, /12345678|abc12345|abcd1234/, text);
+  }
+  assert.equal((await executeTool({ name: 'run_command', args: { command: 'git push' } }, env)).details, undefined, 'the title of the row says it already');
 });
 
 test('a command in Build returns its tables whole, without their padding, and its errors as text', windowsOnly, async () => {

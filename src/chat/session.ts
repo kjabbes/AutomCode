@@ -9,7 +9,7 @@ import { diagScriptIn, ParsedText, parseTextToolCalls, toTextConversation } from
 import { normalizeToolName, validateCall } from '../agent/validate';
 import { promptOutline } from '../api/render';
 import { BrainReader } from '../brains/brain';
-import { BrainGate, FOUND } from '../brains/gate';
+import { BrainGate, FOUND, heldIn } from '../brains/gate';
 import { linksIn, MAX_LINKS_PER_MESSAGE } from '../link/read';
 import { pagePromptText } from '../page/page';
 import { aboutOf, ATTACHED, attachedFolder, attachedIndex, cleanName, describeFile, documentNote, fileBlock, keepFile, keptFiles, KeptFile, limitsFor, MessageFile, noteFiles, pictureOf, readyPicture, startOf, THUMB, tooSmallToRead } from '../context/attached';
@@ -1530,10 +1530,13 @@ export class ChatSession {
 
   // ---------- second brains ----------
 
-  /** Reads the brains for a turn, as far as files changed. Why one can't be used is said once in a chat. */
+  /**
+   * Reads the brains for a turn, as far as files changed. Why one can't be used is said once in a chat. Without any brain, the
+   * gate still finds the notes in a transcript or handoff.
+   */
   private async openBrains(chat: Chat, mode: Mode, route: Route): Promise<BrainGate | undefined> {
     const { brains, brainsOff } = this.deps.settings();
-    if (brains.length + brainsOff.length === 0 || this.toolFormat(chat, mode, route) === 'none') return undefined;
+    if (this.toolFormat(chat, mode, route) === 'none') return undefined;
     const found = await this.brainReader.read(brains, brainsOff);
     for (const { dir, problem, repair } of found.problems) {
       const text = `The brain in ${dir} isn't used: ${problem}. Type /brains ${repair ? 'and click the brain to repair it' : 'to see your brains'}.`;
@@ -1561,11 +1564,24 @@ export class ChatSession {
     return kind === 'remote' && chat.localNotes.size > 0 && !chat.sharedWith.has(host);
   }
 
-  /** Asks before such a chat goes to that server, once for each. */
-  private async mayLeave(chat: Chat, route: Route, signal: AbortSignal): Promise<boolean> {
-    if (!this.holdsBack(chat, route)) return true;
-    const { host } = this.models.where(route.server);
-    const notes = [...chat.localNotes];
+  /** The notes of that kind that a pinned or attached transcript or handoff brings along with the latest message, and the chat doesn't have yet. */
+  private async notesComing(chat: Chat, mode: Mode, route: Route): Promise<string[]> {
+    const pinned = this.toolFormat(chat, mode, route) === 'none' ? [] : this.place(chat).files; // without tools, no pin goes along
+    const attached = chat.conversation.filter((m) => m.role === 'user' && m.request).at(-1)?.files ?? [];
+    const held = await Promise.all(
+      [...pinned, ...attached.map((f) => f.path)].map(async (file) => {
+        const kind = kindOf(await startOfFile(file, 65_536).catch(() => Buffer.alloc(0)), file);
+        return kind.sort === 'text' ? heldIn(kind.text) : [];
+      }),
+    );
+    return [...new Set(held.flat())].filter((n) => !chat.localNotes.has(n));
+  }
+
+  /** Asks before such a chat goes to that server, once for each, and again when more of such notes are `coming`. */
+  private async mayLeave(chat: Chat, route: Route, signal: AbortSignal, coming: readonly string[] = []): Promise<boolean> {
+    const { kind, host } = this.models.where(route.server);
+    if (!this.holdsBack(chat, route) && !(kind === 'remote' && coming.length > 0)) return true;
+    const notes = [...chat.localNotes, ...coming];
     const names = notes.slice(0, 3).join(', ') + (notes.length > 3 ? ` and ${notes.length - 3} more` : '');
     const text = `This chat can hold notes that stay in your network: ${names}. ${host} is outside it, and gets the whole chat if you continue.`;
     const yes = (await this.pause(chat, text, signal)) === 'continue';
@@ -1757,7 +1773,7 @@ export class ChatSession {
         `API template: ${this.models.templateOf(route)?.name ?? 'none'}`,
         `Tools: ${format}${format === 'native' ? '' : ` (${this.noteFor(chat, mode, route)})`}`,
         `Instructions of the mode: ${this.modeText ? "from skills/ in AutomCode's own folder, where the user can change them" : 'the ones in the code'}`,
-        `Skills: ${this.catalog.map((k) => k.name).join(', ') || 'none'}. Second brains: ${this.brains ? 'yes' : 'none'}`,
+        `Skills: ${this.catalog.map((k) => k.name).join(', ') || 'none'}. Second brains: ${this.brains?.brains.length ? 'yes' : 'none'}`,
       ].join('\n');
     });
   }
@@ -1786,7 +1802,9 @@ export class ChatSession {
     this.refused.clear();
     this.brains = await this.openBrains(chat, mode, route);
     this.noteRoute(chat, mode, route);
-    if (!(await this.mayLeave(chat, route, signal))) return undefined;
+    const coming = await this.notesComing(chat, mode, route);
+    if (!(await this.mayLeave(chat, route, signal, coming))) return undefined;
+    for (const n of coming) chat.localNotes.add(n);
     await this.checkSystem(chat, mode, route, signal);
     if (!signal.aborted) await this.readLinks(chat, mode, signal);
     if (signal.aborted) return route;
@@ -2486,7 +2504,7 @@ export class ChatSession {
         chat.recordPlace = fallback;
         return claimFile(transcriptsDir(fallback), stem);
       }),
-      () => renderTranscript(record, chat.items),
+      () => renderTranscript(record, chat.items, chat.localNotes),
       log,
     );
     chat.record = record;
@@ -2647,7 +2665,7 @@ export class ChatSession {
         const dir = handoffDir(root);
         const file = await claimFile(dir, `${fileStamp(written)}_${record.meta.slug}-handoff`);
         const transcriptLink = transcript ? path.relative(dir, transcript).split(path.sep).join('/') : undefined;
-        await writeAtomic(file, renderHandoff({ record, items, approach, written, focus: this.focusLabel(chat), transcriptLink }));
+        await writeAtomic(file, renderHandoff({ record, items, approach, written, focus: this.focusLabel(chat), transcriptLink, localNotes: chat.localNotes }));
         this.log(`Handoff: ${file}`);
         return { file };
       } catch (e) {
@@ -2789,7 +2807,8 @@ function describeDecision(a: Approval, d: Decision): string {
     case 'delete':
       return `Delete ${a.path} → ${word}`;
     case 'command':
-      return `Run "${oneLine(a.command)}" → ${word}`;
+      // masked before it is one line: some secrets show only at the start of theirs
+      return `Run "${oneLine(maskSecrets(a.command).text)}" → ${word}`;
     case 'script':
       return `Script${a.computer ? ` on ${a.computer}` : ''} "${oneLine(a.purpose)}" → ${word}`;
     case 'connect':

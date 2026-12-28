@@ -72,20 +72,22 @@ When something clearly follows from a reply, the empty text field shows it in gr
 The model writes the step at the end of its reply, so it takes no further request. Often there is none, such as after a plain fact or when the work is done. The guide has [the details](GUIDE.md#the-next-step), and how to switch it off.
 
 ### Manual and Auto
-Every new chat starts in **Manual**: each edit, delete, command and script waits for your OK, and the card of a command says what the command is for. The **Ⓐ** button next to Send turns on **Auto** for this chat. AutomCode then applies changes inside the [focus](#the-focus) and runs safe commands such as `git status` by itself. In Diag on Windows, it also runs scripts that only read; on macOS and Linux every script asks.
+Every new chat starts in **Manual**: each edit, delete, command and script waits for your OK. The card of a command shows it exactly as it runs, and says what it is for. The **Ⓐ** button next to Send turns on **Auto** for this chat. AutomCode then applies changes inside the [focus](#the-focus) and runs safe commands such as `git status` by itself. In Diag on Windows, it also runs scripts that only read; on macOS and Linux every script asks.
 
 Even in Auto, it asks before:
 - commands that run your project's own code, such as `npm test`, unless you [add them to the list](GUIDE.md#let-auto-run-more-or-less)
 - `git push`, installs, network and system commands
 - changes outside the focus, such as in a second brain, or in AutomCode's own folder
+- changes in `.git`, `.vscode` and other settings of Git and VS Code, because these can start programs
 - commands in a folder outside the workspace
+- reading a file outside the focus, in a script of Diag too
 - connecting to another computer, and every script for it
 - commands that could show [private notes](#private-notes) to a model outside your network
 - replacing more than one older note after `/remember`
-- anything with files that may hold secrets
+- reading or changing files that may hold secrets
 
 ### The focus
-The focus is where AutomCode works without asking for access: every open folder, until you pin one. Drag a folder or file onto the Focus view under the chat, or use **Add to Chat** in the Explorer. Anything outside needs your OK, except reading the pages of your second brains. A pinned file gives the model its text. A picture, a PDF or an Office file goes with your next message instead.
+The focus is where AutomCode works without asking for access: every open folder, until you pin one. Drag a folder or file onto the Focus view under the chat, or use **Add to Chat** in the Explorer. Anything outside needs your OK, except reading the pages of your second brains, and what Diag looks up about this PC, such as services and event logs. A pinned file gives the model its text. A picture, a PDF or an Office file goes with your next message instead.
 
 The guide has [more about the focus](GUIDE.md#focus), also with several projects open.
 
@@ -177,7 +179,7 @@ Some notes should never leave your network. Give them a tag. AutomCode asks for 
 local-only: private
 ```
 
-A page with this tag, as `tags: [private]` at its top or as `#private` in its text, never goes to a model outside your network: not its text, not its name and not its line in the index. A model on your PC or in your network still gets it.
+A page with this tag, as `tags: [private]` at its top or as `#private` in its text, never goes to a model outside your network: not its text, not its name and not its line in the index. A model on your PC or in your network still gets it. AutomCode asks before such a chat, its transcript or its handoff goes to a server outside.
 
 All other pages can go to the model you use, just like your code, even if they mention a private one. The guide has [more about second brains](GUIDE.md#second-brains).
 
@@ -230,8 +232,8 @@ Everything AutomCode writes for itself goes into one folder in your user profile
 - **No telemetry.** AutomCode has no analytics, crash reporting, update checks or cloud fallback. There is no such code, so there is nothing to switch off. Its own problems are only noted in a file on this PC, and only you can [hand it on](#report-a-problem).
 - **Network guard.** Every request goes through one guarded function. It lets AutomCode reach this PC, the servers you set up, the hosts you add to `automcode.network.allowedHosts`, and a link you paste, once you allow its host. Everything else is blocked. Public hosts need HTTPS, and while one is in use the header shows "Remote".
 - **No cloud models.** Some local servers also offer models that run in their provider's cloud. AutomCode refuses them. An online API gets your code only if you add it yourself.
-- **Secrets stay out.** `.env` files, keys and certificates reach the model only after you say yes. Values that look like keys or passwords are masked in all text the model sees, and in transcripts, handoffs and saved chats. In a picture nothing can be masked, so a card asks before one goes to a server outside your network.
-- **Private notes stay in your network.** Name a tag in a second brain, and [pages with this tag](#private-notes) never go to a server outside your network.
+- **Secrets stay out.** `.env` files, keys and certificates reach the model only after you say yes, and `git diff` says only that they changed. Values that look like keys or passwords are masked in everything AutomCode reads for the model, and in transcripts, handoffs and saved chats. What you type or paste into a message goes as it is. In a picture nothing can be masked, so a card asks before one goes to a server outside your network.
+- **Private notes stay in your network.** Name a tag in a second brain, and [pages with this tag](#private-notes) never go to a server outside your network, unless you say yes for a chat that had one.
 - **Other computers only after your OK.** For a computer you name in Diag, AutomCode starts your system's own `ssh` or PowerShell remoting. It never asks for a password, and shows you every script first.
 - **Isolated chat view.** The chat page has no network access at all: no CDNs, web fonts or remote scripts.
 

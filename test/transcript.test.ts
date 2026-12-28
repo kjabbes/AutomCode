@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promis
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
+import { heldIn } from '../src/brains/gate';
 import { projectFolder } from '../src/home';
 import { MASK } from '../src/secrets/filter';
 import { conversationText, renderHandoff } from '../src/transcript/handoff';
@@ -228,6 +229,21 @@ test('the transcript masks secrets, drops thinking and closes a cut-off code blo
   assert.ok(md.includes(`ghp_${MASK}`));
   assert.doesNotMatch(md, /plan it|<think>/);
   assert.equal(md.split('\n').filter((l) => l.startsWith('```')).length % 2, 0);
+});
+
+test('a transcript and a handoff name the notes in them that stay in the network, and say nothing without any', () => {
+  const record = newRecord();
+  const items = chat(record);
+  const handoff = (localNotes?: string[]): string => renderHandoff({ record, items, approach: { text: 'x' }, written: new Date(2026, 11, 23, 15, 0), focus: 'src/', localNotes });
+  const notes = ['brains/homelab/wiki/Logins.md', 'what a command printed in or around brains/homelab'];
+  for (const md of [renderTranscript(record, items, notes), handoff(notes)]) {
+    assert.match(md, /\n\n_Notes in here stay in your network: `brains\/homelab\/wiki\/Logins\.md`, `what a command printed in or around brains\/homelab`\. AutomCode asks before a model outside it gets this file\._\n\n## /);
+    assert.deepEqual(heldIn(md), notes);
+  }
+  for (const md of [renderTranscript(record, items), renderTranscript(record, items, []), handoff(), handoff([])]) {
+    assert.doesNotMatch(md, /stay in your network/);
+    assert.deepEqual(heldIn(md), []);
+  }
 });
 
 test('an open code block is closed with its own kind of fence', () => {

@@ -1,4 +1,4 @@
-import { realpath } from 'node:fs';
+import { realpath, realpathSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
@@ -63,6 +63,15 @@ export async function canonical(p: string): Promise<string> {
       rest.push(path.basename(current));
       current = parent;
     }
+  }
+}
+
+/** The same at once, for what exists: one quick lookup. */
+export function realPathOrUndefined(p: string): string | undefined {
+  try {
+    return realpathSync.native(p);
+  } catch {
+    return undefined;
   }
 }
 

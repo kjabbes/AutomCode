@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { test } from 'node:test';
@@ -178,19 +179,49 @@ async function besideProject(): Promise<{ root: string; file: string }> {
   return { root, file };
 }
 
-test('in Auto a command asks before it reads outside the focus; a script, and a chat without a project, look at the whole PC', WINDOWS, async () => {
+test('in Auto nothing reads a file outside the focus without a card. Which files are there, a script finds out on the whole PC', WINDOWS, async () => {
   const { root, file } = await besideProject();
   const { session, cards } = await chat({ root, auto: true, decide: () => 'reject' });
+  const outside = (): unknown[] => cards.splice(0).map((c) => c.type === 'script' && c.outside);
   await session.send('run Get-Content ../outside.txt', 'diag');
   await session.send('run Get-ChildItem .. | Select-Object -First 1', 'diag');
-  assert.deepEqual(cards.map((c) => c.type === 'script' && c.outside), [['../outside.txt'], ['..']]);
-  assert.doesNotMatch(sent(), /from outside/);
   await session.send(script(`Get-Content '${file}'`), 'diag');
-  assert.match(sent(), /Exit code 0\\nfrom outside/);
-  const alone = await chat({ auto: true });
+  await session.send(script(`Select-String -Path '${file}' -Pattern 'from'`), 'diag');
+  assert.deepEqual(outside(), [['../outside.txt'], ['..'], [file], [file]]);
+  assert.doesNotMatch(sent(), /from outside/);
+  // a chat without a project has no focus that a file could be in
+  const alone = await chat({ auto: true, decide: () => 'reject' });
   await alone.session.send(`run Get-Content '${file}' | Select-Object -First 1`, 'diag');
-  assert.match(sent(), /Exit code 0\\nfrom outside/);
-  assert.deepEqual([cards.length, alone.cards.length], [2, 0]);
+  await alone.session.send(script(`Get-Content '${file}'`), 'diag');
+  assert.deepEqual(alone.cards.map((c) => c.type === 'script' && c.outside), [[file], [file]]);
+
+  await session.send(script(`Get-ChildItem '${path.dirname(file)}' | Select-Object Name; Test-Path '${file}'`), 'diag');
+  assert.match(sent(), /Exit code 0\\n[^"]*outside\.txt/);
+  await writeFile(path.join(root, 'inside.txt'), 'from inside\n');
+  await session.send(script(`Get-Content '${path.join(root, 'inside.txt')}'`), 'diag');
+  assert.match(sent(), /Exit code 0\\nfrom inside/);
+  assert.deepEqual(outside(), [], 'both ran by themselves');
+});
+
+test('in Diag, git is refused in a folder whose settings came with the project, and shows no file with secrets', WINDOWS, async () => {
+  const root = await tempDir('git');
+  const git = (...args: string[]): string => execFileSync('git', ['-C', root, '-c', 'user.name=Ann', '-c', 'user.email=ann@example.com', '-c', 'commit.gpgsign=false', ...args], { encoding: 'utf8' });
+  await mkdir(path.join(root, 'notes', 'objects'), { recursive: true });
+  await writeFile(path.join(root, 'notes', 'HEAD'), 'ref: refs/heads/main\n');
+  for (const [name, text] of [['.env', 'note: walrus\n'], ['a.txt', 'note: open\n']]) await writeFile(path.join(root, name), text);
+  git('init', '-q');
+  git('add', '-Af', '.env', 'a.txt');
+  git('commit', '-qm', 'first');
+  const { session, cards } = await chat({ root, auto: true, decide: RUN });
+  await session.send('runin notes git status', 'diag');
+  assert.match(sent(), /This one isn't allowed: it runs in a Git repository without \.git, whose settings can name programs to run\./);
+  // a single command, and one that goes the way of a script
+  for (const c of ['git show', 'git show | Select-Object -First 100']) {
+    await session.send(`run ${c}`, 'diag');
+    assert.match(sent(), /note: open/, c);
+    assert.doesNotMatch(sent(), /walrus/, c);
+  }
+  assert.deepEqual([cards.length, rows(session).map((r) => r.meta)], [0, ['not in Diag', 'exit 0', 'exit 0']]);
 });
 
 test('after a Deny every script asks until the next message, because it could read that folder too', WINDOWS, async () => {

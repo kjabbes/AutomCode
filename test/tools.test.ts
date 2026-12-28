@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, rm, symlink, unlink, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, rm, symlink, unlink, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
@@ -12,6 +13,8 @@ import { Place } from '../src/context/place';
 import { unreadNote, withPages } from '../src/context/scans';
 import { readDocument } from '../src/documents/read';
 import { CheckpointStore } from '../src/edits/checkpoints';
+import { inBareRepository, onlyReading } from '../src/exec/git';
+import { DEFAULT_DENIED_COMMANDS, DEFAULT_SAFE_COMMANDS } from '../src/exec/policy';
 import { MASK } from '../src/secrets/filter';
 import { Decision, executeTool, ToolEnv } from '../src/tools/execute';
 import type { Approval } from '../src/ui/protocol';
@@ -737,4 +740,153 @@ test('a command that can print local notes asks when the model is outside the ne
   const near = await withBrain({ root: await project({}), answer, over: auto });
   await near.run(git(`git status "${path.relative(near.env.place.main, near.dir)}"`));
   assert.deepEqual([...near.given], marks);
+});
+
+// ---------- Git ----------
+
+/** Git for what a test sets up, without the settings of the person who runs it. */
+const git = (cwd: string, ...args: string[]): string =>
+  execFileSync('git', args, { cwd, encoding: 'utf8', env: { ...process.env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: path.join(tmpdir(), 'automcode-no-such-file') } });
+
+/** A repository with these files in its first commit. */
+async function repository(files: Record<string, string>): Promise<string> {
+  const root = await project(files);
+  git(root, 'init', '-q');
+  for (const [name, value] of [['user.name', 'Ann'], ['user.email', 'ann@example.com'], ['commit.gpgsign', 'false'], ['core.autocrlf', 'false']]) git(root, 'config', name, value);
+  git(root, 'add', '-Af');
+  git(root, 'commit', '-qm', 'first');
+  return root;
+}
+
+const AUTO: Partial<ToolEnv> = { auto: true, policy: { safe: DEFAULT_SAFE_COMMANDS, denied: DEFAULT_DENIED_COMMANDS } };
+const command = (text: string, folder?: string): ValidCall => ({ name: 'run_command', args: { command: text, folder } });
+
+test('in Auto, git says of a file that may hold secrets only that it changed, and shows every other one', async () => {
+  // no rule masks these words, so they only stay away when Git doesn't print them
+  const secret = ['.env', 'deploy/.ENV.prod', 'server/.kube/config', 'login.ppk'];
+  const open = ['.env.example', 'kube/config', 'app.ts'];
+  const text = (n: number): Record<string, string> => Object.fromEntries([...secret.map((f) => [f, `note: walrus ${n}\n`]), ...open.map((f) => [f, `note: ${f} ${n}\n`])]);
+  const root = await repository({ ...text(1), ...Object.fromEntries(['old', 'new'].flatMap((dir, i) => Object.entries(text(i)).map(([f, t]) => [`${dir}/${f}`, t]))) });
+  const change = (n: number) => Promise.all(Object.entries(text(n)).map(([f, t]) => writeFile(path.join(root, f), t)));
+  await change(2);
+  git(root, 'commit', '-qam', 'second');
+  await change(3);
+  git(root, 'add', '-A');
+  await change(4);
+
+  // a home folder with letters that a shell or Git could take for something else
+  const home = path.join(await project({}), "Zoë's own $HOME");
+  const { run, asked } = await toolEnv(root, () => 'reject', { ...AUTO, home });
+  const reads = ['git diff', 'git diff HEAD~1', 'git diff --cached', 'git diff --word-diff', 'git show', 'git log -p', 'git log --patch -1', 'git status -vv', 'git diff --no-index old new'];
+  const results = await Promise.all(reads.map((c) => run(command(c))));
+  results.forEach(({ content, state }, i) => {
+    assert.equal(state, 'done', `${reads[i]}: ${content}`);
+    assert.doesNotMatch(content, /walrus/, reads[i]);
+    for (const f of open) assert.match(content, new RegExp(`note: .*${f} `), `${reads[i]} shows ${f}`);
+    assert.match(content, /\n\[A file that may hold secrets counts as binary here\. read_file asks the user before it shows one\.\]$/, reads[i]);
+  });
+  assert.doesNotMatch((await run(command('git diff app.ts'))).content, /counts as binary/);
+  assert.deepEqual(asked, []);
+
+  // the same after an OK, unless the command says that it shows them
+  const manual = await toolEnv(root, () => 'run', { home });
+  for (const c of ['git diff', 'git --no-pager diff', 'git -C . diff']) assert.doesNotMatch((await manual.run(command(c))).content, /walrus/, c);
+  assert.match((await manual.run(command('git diff -a'))).content, /walrus 4/);
+  assert.equal(manual.asked.length, 4);
+});
+
+test('a command that only reads starts no hook of the repository, and one that the user approves does', async () => {
+  const hook = '#!/bin/sh\necho ran >> ran.txt\n';
+  const root = await repository({ 'a.txt': 'one\n', 'hooks/post-index-change': hook, 'hooks/pre-commit': hook });
+  await Promise.all(['post-index-change', 'pre-commit'].map((f) => chmod(path.join(root, 'hooks', f), 0o755)));
+  git(root, 'config', 'core.hooksPath', 'hooks');
+  /** Whether the hook ran. Git calls it when it writes its index anew, and that is when a file has another time. */
+  const ran = async (what: () => unknown): Promise<boolean> => {
+    await rm(path.join(root, 'ran.txt'), { force: true });
+    await utimes(path.join(root, 'a.txt'), new Date(), new Date(Date.now() - 100_000 * Math.random()));
+    await what();
+    return existsSync(path.join(root, 'ran.txt'));
+  };
+  assert.equal(await ran(() => git(root, 'status')), true, 'Git by itself runs it');
+  const { run, asked } = await toolEnv(root, () => 'run', AUTO);
+  for (const c of ['git status', 'git diff']) assert.equal(await ran(() => run(command(c))), false, c);
+  assert.deepEqual(asked, []);
+  await writeFile(path.join(root, 'a.txt'), 'two\n');
+  assert.equal(await ran(() => run(command('git commit -am second'))), true);
+  assert.deepEqual(asked, ['command']);
+});
+
+test('what git hands on in its own variable stays, and AutomCode adds to it', async () => {
+  const root = await project({});
+  const home = path.join(root, 'home');
+  const env = await onlyReading(home, { ...process.env, GIT_CONFIG_PARAMETERS: "'user.name=Bea'" });
+  const value = (name: string): string => execFileSync('git', ['config', name], { cwd: root, encoding: 'utf8', env }).trim();
+  assert.deepEqual([value('user.name'), value('core.hooksPath')], ['Bea', '/dev/null']);
+  const list = value('core.attributesFile');
+  assert.match(await readFile(list, 'utf8'), /^\.\[eE\]\[nN\]\[vV\]\* -diff\n/);
+  // the list of an older AutomCode is replaced
+  await writeFile(list, 'old');
+  await onlyReading(home);
+  assert.notEqual(await readFile(list, 'utf8'), 'old');
+});
+
+test('in a folder that Git takes for a repository without .git, every command asks', async () => {
+  const bare = { HEAD: 'ref: refs/heads/main\n', 'objects/x': '', 'refs/x': '' };
+  const inside = (dir: string, files: Record<string, string>) => Object.fromEntries(Object.entries(files).map(([f, t]) => [`${dir}/${f}`, t]));
+  const root = await repository({ 'a.txt': 'x', ...inside('notes', { ...bare, 'deep/er/b.txt': 'x' }), ...inside('linked', { HEAD: 'x', commondir: '../.git' }), ...inside('half', { HEAD: 'x', 'c.txt': 'x' }), 'dead/objects/x': '' });
+  // a HEAD that is a link counts for Git wherever it leads
+  await symlink(path.join(root, 'nowhere'), path.join(root, 'dead', 'HEAD'), 'junction');
+  assert.match(git(path.join(root, 'notes', 'deep', 'er'), 'rev-parse', '--absolute-git-dir'), /notes\s*$/, 'Git takes the settings of notes/');
+  assert.deepEqual(['', 'notes', 'notes/deep/er', 'linked', 'dead', 'half', 'nowhere'].map((d) => inBareRepository(path.join(root, d))), [false, true, true, true, true, false, false]);
+
+  const reasons: string[] = [];
+  const { run } = await toolEnv(root, (card) => (card.type === 'command' && reasons.push(`${card.cwd}: ${card.reason}`), 'reject'), AUTO);
+  for (const folder of [undefined, 'half']) assert.equal((await run(command('git status', folder))).meta, 'exit 0', folder);
+  assert.equal(reasons.length, 0);
+  await symlink(path.join(root, 'notes', 'deep'), path.join(root, 'half', 'link'), 'junction');
+  for (const folder of ['notes', 'notes/deep/er', 'linked', 'half/link']) assert.equal((await run(command('git status', folder))).meta, 'not run', folder);
+  assert.equal((await run(command('node --version', 'notes'))).meta, 'exit 0', 'what is no Git has nothing to do with its settings');
+  // from another folder, for a user who lets every command of Git run
+  const all = await toolEnv(root, (card) => (card.type === 'command' && reasons.push(card.reason), 'reject'), { auto: true, policy: { safe: ['git'], denied: [] } });
+  assert.equal((await all.run(command('git -C half status'))).meta, 'exit 0');
+  await symlink(path.join(root, 'half'), path.join(root, 'notes', 'link'), 'junction');
+  for (const c of ['git -C notes -C deep status', 'git -C notes/link status']) assert.equal((await all.run(command(c))).meta, 'not run', c);
+  assert.equal(reasons.length, 6);
+  for (const r of reasons) assert.match(r, /Needs your OK: it runs in a Git repository without \.git, whose settings can name programs to run\.$/);
+
+  // a bare repository that has its working trees inside is a usual layout, and each of them has a .git file
+  const trees = await project({});
+  git(trees, 'clone', '-q', '--bare', root, 'x.git');
+  git(path.join(trees, 'x.git'), 'worktree', 'add', '-q', 'work');
+  assert.deepEqual(['x.git', 'x.git/work', 'x.git/work/half'].map((d) => inBareRepository(path.join(trees, d))), [true, false, false]);
+});
+
+test('in Auto, a change of what can make Git or VS Code start a program asks', async (t) => {
+  const root = await project({ '.git/config': 'x', '.vscode/settings.json': '{}', 'notes/HEAD': 'x', 'tree/HEAD': 'x', 'store/objects/x': '' });
+  const { run, asked } = await toolEnv(root, () => 'reject', AUTO);
+  const asks = async (file: string): Promise<boolean> => {
+    await run({ name: 'write_file', args: { path: file, content: 'new\n' } });
+    return asked.splice(0).length > 0;
+  };
+  const settings = ['.git/config', '.git/hooks/pre-commit', '.GIT/config', 'sub/.git', 'sub/.git/config', '.vscode/tasks.json', 'sub/.vscode/settings.json', 'app.code-workspace', '.gitattributes', 'sub/.gitattributes', '.gitconfig', '.g\u200cit/config', '.v\u017fcode/tasks.json'];
+  // each of these makes a repository out of its folder, as Git sees it
+  const making = ['notes/objects/x', 'tree/commondir', 'store/HEAD'];
+  for (const file of [...settings, ...making]) assert.equal(await asks(file), true, file);
+  for (const file of ['a.ts', '.gitignore', '.github/workflows/x.yml', 'git/config', 'vscode/settings.json', 'notes/a.ts', 'store/a.ts', 'x.code-workspace.md']) assert.equal(await asks(file), false, file);
+  await run({ name: 'delete_file', args: { path: '.vscode/settings.json' } });
+  assert.deepEqual(asked.splice(0), ['delete']);
+
+  // the folder of a project can lie in such a folder itself, as an installed extension does
+  const inside = await project({ '.vscode/extensions/mine/a.ts': 'x\n' });
+  const own = await toolEnv(path.join(inside, '.vscode', 'extensions', 'mine'), () => 'reject', AUTO);
+  await own.run({ name: 'write_file', args: { path: 'b.ts', content: 'x\n' } });
+  assert.deepEqual(own.asked, []);
+
+  try {
+    await symlink(path.join(root, '.git'), path.join(root, 'link'), 'junction');
+    await symlink(path.join(root, 'store'), path.join(root, 'notes', '.vscode'), 'junction');
+  } catch {
+    return t.skip('no links here');
+  }
+  for (const file of ['link/config', 'notes/.vscode/tasks.json']) assert.equal(await asks(file), true, `${file}: by its real name, and by the one it has in the project`);
 });

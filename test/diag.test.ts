@@ -313,7 +313,8 @@ test('the commands that the model gets run in Auto without a card', WINDOWS, asy
   const examples = Object.values(COMMANDS.windows);
   const given = defaultModeText('diag').commands?.split('\n') ?? [];
   examples.forEach((example, i) => assert.ok(given[i].endsWith(`: ${example}`), example));
-  for (const r of await expectAll('readonly', examples)) assert.deepEqual(r.unset, []);
+  const nowhere: ScriptPlace = { base: 'C:\\work', realPath: () => undefined, inside: () => false, everywhere: true };
+  for (const r of await expectAll('readonly', examples, nowhere)) assert.deepEqual([r.unset, r.outside], [[], []]);
 });
 
 test('a variable that nothing sets is found, and no other one', WINDOWS, async () => {
@@ -343,9 +344,25 @@ test('the paths a command names outside the focus are listed, and nothing that o
     ['Get-Item link.txt', ['link.txt']],
   ];
   const where = { base: 'C:\\work', realPath: (p: string) => (p.endsWith('link.txt') ? 'C:\\other\\real.txt' : undefined) };
+  const inside = (p: string): boolean => isInside(p, 'C:\\work');
   const opts = { shell: 'powershell', signal: new AbortController().signal } as const;
-  const [ratings, free] = await Promise.all([{ ...where, inside: (p: string) => isInside(p, 'C:\\work') }, where].map((p) => rateScripts(scripts.map(([s]) => s), p, opts)));
+  const [ratings, free] = await Promise.all([{ ...where, inside }, where].map((p) => rateScripts(scripts.map(([s]) => s), p, opts)));
   scripts.forEach(([s, outside], i) => assert.deepEqual([ratings[i].verdict, ratings[i].outside, free[i].outside], ['readonly', outside, []], s));
+});
+
+test('a script may look anywhere for what is there. What is in a file outside the focus is listed, whichever command reads it', WINDOWS, async () => {
+  const scripts: [string, string[]][] = [
+    ['Get-ChildItem D:\\ -Recurse | Measure-Object Length -Sum; Test-Path C:\\other\\a.log; Get-Item ..\\notes.txt; Get-Acl C:\\other', []],
+    ["Get-Content C:\\other\\a.log -Tail 5; gc '..\\b.log'", ['C:\\other\\a.log', '..\\b.log']],
+    ["Select-String -Path C:\\other\\a.log -Pattern 'x'; sls 'x' ..\\b.log", ['C:\\other\\a.log', '..\\b.log']],
+    ["$log = 'C:\\other\\a.evtx'; Get-WinEvent -Path $log -MaxEvents 5", ['C:\\other\\a.evtx']],
+    ["Get-WinEvent -FilterHashtable @{ Path = 'C:\\other\\a.evtx'; ID = 1 } -MaxEvents 5", ['C:\\other\\a.evtx']],
+    ['Get-Command C:\\other\\x.ps1 | Format-List *; Get-Help ..\\y.ps1; Get-Module C:\\other\\z.psd1 -ListAvailable', ['C:\\other\\x.ps1', '..\\y.ps1', 'C:\\other\\z.psd1']],
+    ['Get-Content src\\a.ts; Get-WinEvent -LogName System -MaxEvents 5; Get-Service; Get-Command git', []],
+  ];
+  const place: ScriptPlace = { base: 'C:\\work', realPath: () => undefined, inside: (p) => isInside(p, 'C:\\work'), everywhere: true };
+  const ratings = await expectAll('readonly', scripts.map(([s]) => s), place);
+  scripts.forEach(([s, outside], i) => assert.deepEqual(ratings[i].outside, outside, s));
 });
 
 test('no answer from the parser means unknown', async () => {

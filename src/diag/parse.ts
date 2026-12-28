@@ -1,3 +1,4 @@
+import { hiddenIn } from '../exec/policy';
 import { runOwnPowerShell, type RunOptions } from '../exec/run';
 
 /**
@@ -112,16 +113,11 @@ const PARSE_TIMEOUT_MS = 30_000;
  * in a script, `configuration` can start any statement; a comment that begins with the word asks for nothing.
  */
 const LOADS = /(?:^|[;\r\n\u0085]|#>)[\s\u0085]*(using)(?![\w-])|(?:^|[;\r\n\u0085=({&|]|#>)[\s\u0085]*(configuration)(?![\w-])/im;
-/** Characters that don't show, or that turn the reading direction: the script could look different from what runs. */
-const INVISIBLE = /[\0-\x08\x0b\x0c\x0e-\x1f\x7f\u00ad\u061c\u180e\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff\ufff9-\ufffb]|[\u{e0000}-\u{e0fff}]/u;
 
 /** Why a script isn't given to the parser at all. */
 function notForParser(script: string): string | undefined {
-  const hidden = INVISIBLE.exec(script);
-  if (hidden) {
-    const code = (hidden[0].codePointAt(0) ?? 0).toString(16).toUpperCase().padStart(4, '0');
-    return `It has a character that doesn't show (U+${code}), so it can look different from what runs.`;
-  }
+  const hidden = hiddenIn(script);
+  if (hidden) return `It ${hidden}`;
   const loads = LOADS.exec(script);
   return loads ? `It uses "${(loads[1] ?? loads[2]).toLowerCase()}", which loads code from elsewhere.` : undefined;
 }

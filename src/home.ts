@@ -21,7 +21,7 @@ export const skillsFolder = (home: string): string => path.join(home, 'skills');
 /** The templates of the known APIs (providers/templates.ts). */
 export const apiFolder = (home: string): string => path.join(home, 'api');
 
-/** What is needed for a while, as long as the setting `cache.keep` says: `checkpoints` (edits/checkpoints.ts), `scripts` and `logs`. */
+/** What is needed for a while, as long as the setting `cache.keep` says: `checkpoints` (edits/checkpoints.ts), `scripts` and `logs`. And a list for Git (exec/git.ts). */
 export const cacheFolder = (home: string): string => path.join(home, 'cache');
 
 /** The only place for logs: AutomCode's own problems, and with the diagnostic mode a file for each chat (diagnostics.ts). */

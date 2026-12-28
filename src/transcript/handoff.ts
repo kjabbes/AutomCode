@@ -1,3 +1,4 @@
+import { heldLine } from '../brains/gate';
 import { maskSecrets } from '../secrets/filter';
 import { visibleText } from '../shared/think';
 import type { AssistantItem, CardItem, ThreadItem, ToolItem } from '../ui/protocol';
@@ -23,6 +24,8 @@ export interface HandoffInput {
   focus: string;
   /** a link to the transcript, relative to the handoff document */
   transcriptLink?: string;
+  /** the notes in the chat that stay in the user's network */
+  localNotes?: Iterable<string>;
 }
 
 /** The plan an approved or open plan card belongs to: the reply right before it. */
@@ -89,6 +92,7 @@ export function renderHandoff(h: HandoffInput): string {
     '',
     `Model: ${m.model} · Endpoint: ${m.endpoint}${h.transcriptLink ? ` · Transcript: [${h.transcriptLink.split('/').pop()}](${h.transcriptLink})` : ''}`,
     '',
+    ...heldLine(h.localNotes ?? []),
     '## Goal',
     '',
     ...(goal?.kind === 'user' ? quote(goal.text.trim()) : ['Not stated.']),
