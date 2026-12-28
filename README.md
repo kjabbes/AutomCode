@@ -9,7 +9,7 @@ AutomCode is a coding agent for VS Code that works with your own LLM server: on 
 ![On the left, a screenshot and a PDF go with a message, and the change waits for your OK. On the right, the menu behind "/" shows the modes, commands and skills.](media/screenshot.png)
 
 **Status:** the current version is 0.13.0, published on the [VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=visualgate.automcode).
-- **New in this version:** a list of [online APIs](GUIDE.md#online-apis) such as Claude, OpenAI and Gemini, where AutomCode only asks for your key and the model. When a provider changes something, you can adapt it yourself. The [changelog](CHANGELOG.md) lists every change.
+- **New in this version:** a list of [online APIs](GUIDE.md#online-apis) such as Claude, OpenAI and Gemini, where AutomCode only asks for your key and the model. When a provider changes something, you can adapt it yourself. Newer Claude models work now; in 0.12.0 every message to them failed. The [changelog](CHANGELOG.md) lists every change.
 - **More than 1,000 tests** cover the features below, against a test server and mostly on Windows.
 - **Few real models have been tried** so far: three over the OpenAI-compatible API, among them `google/gemma-4-e4b` in LM Studio, and Claude over Anthropic's own. The other online APIs are set up from their docs. Second brains, the next step and attached files have been tried with one of the first three, and a second brain in the network only with a share on a Windows PC. Ollama's own API has only been tried with the test server.
 
@@ -33,7 +33,7 @@ The [guide](GUIDE.md) explains each of these in detail.
 You need VS Code 1.106 or later.
 
 1. **Install it.** In the Extensions view of VS Code, search for **AutomCode** and click **Install**. Or run `code --install-extension visualgate.automcode`. VS Code keeps it up to date ([more](GUIDE.md#2-install)).
-2. **Connect a model.** Start Ollama, LM Studio or llama.cpp, and AutomCode finds it by itself. For any other server or an online API, run **AutomCode: Add LLM Server** and choose it from the list, or paste the URL from its docs. If it needs an API key, AutomCode asks for it. With an online API, your code leaves your PC.
+2. **Connect a model.** Start Ollama, LM Studio, llama.cpp, LocalAI, vLLM, Jan or KoboldCpp on this PC, and AutomCode finds it by itself. For any other server or an online API, run **AutomCode: Add LLM Server** and choose it from the list, or paste the URL from its docs. If it needs an API key, AutomCode asks for it. With an online API, your code leaves your PC.
 3. **Ask something.** Open a project. The chat is in the Secondary Side Bar on the right. Write a question, or type `/` to see what there is.
 
 - **The chat is hidden?** Click the AutomCode icon in the Activity Bar, or press **Ctrl+Alt+B** (**Cmd+Alt+B** on macOS). You can also [move it to the left](GUIDE.md#where-it-lives).
