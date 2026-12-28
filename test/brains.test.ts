@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
 import { Brain, brainNameFrom, BrainReader, hasTag, isBrainName, readHead, tagsFrom, withBreaks } from '../src/brains/brain';
-import { createBrain } from '../src/brains/connect';
+import { brokenHead, createBrain, repairHead } from '../src/brains/connect';
 import { BrainGate, FOUND } from '../src/brains/gate';
 import { countWords, WordSearch } from '../src/brains/search';
 import { walk } from '../src/context/tree';
@@ -48,7 +48,7 @@ const HOMELAB = {
   'inbox/later.md': 'Ask about the router.\n',
 };
 
-async function folder(files: Record<string, string>, name = 'brain'): Promise<string> {
+async function folder(files: Record<string, string | Buffer>, name = 'brain'): Promise<string> {
   const parent = await mkdtemp(path.join(tmpdir(), 'automcode-brains-'));
   temps.push(parent);
   const dir = path.join(parent, name);
@@ -218,22 +218,21 @@ test('a page is found by its place, else by its name when only one page has it',
 test("a folder that can't be used says why, and the others still work", async () => {
   const head = (text: string): Promise<string> => folder({ 'BRAIN.md': text });
   const good = await folder(HOMELAB);
-  const cases: [dir: string, problem: string | RegExp][] = [
+  const cases: [dir: string, problem: string][] = [
     [path.join(good, 'not-there'), "the folder isn't there"],
     [await folder({}), 'it has no BRAIN.md'],
-    [await head('# My notes\n'), /^BRAIN\.md: /],
-    [await head('---\nname: my brain/1\ndescription: x\n---\n'), 'BRAIN.md: the name "my brain/1" can only have letters, digits, - and _ (at most 40)'],
+    [await head('# My notes\n'), "BRAIN.md doesn't start with a header: the lines for its name and description, between two lines with ---"],
+    [await head('---\nname: my brain/1\ndescription: x\n---\n'), 'BRAIN.md has a name with other characters than letters, digits, - and _, or with more than 40'],
     [await folder(HOMELAB), 'another brain is called homelab too'],
   ];
   // with one of these, every page would look open
-  for (const value of ['', 'true', 'yes', '[]', '*', 'all']) cases.push([await head(`---\nname: x\ndescription: y\nlocal-only: ${value}\n---\n`), 'BRAIN.md: local-only needs the name of a tag, such as private']);
+  for (const value of ['', 'true', 'yes', '[]', '*', 'all']) cases.push([await head(`---\nname: x\ndescription: y\nlocal-only: ${value}\n---\n`), 'BRAIN.md has a local-only without the name of a tag, such as private']);
   const { brains, problems } = await new BrainReader().read([good, ...cases.map(([dir]) => dir)]);
   assert.deepEqual(brains.map((b) => b.dir), [good]);
   assert.deepEqual(problems.map((p) => p.dir), cases.map(([dir]) => dir));
-  for (const [i, [, problem]] of cases.entries()) {
-    if (typeof problem === 'string') assert.equal(problems[i].problem, problem);
-    else assert.match(problems[i].problem, problem);
-  }
+  assert.deepEqual(problems.map((p) => p.problem), cases.map(([, problem]) => problem));
+  // a new header helps with all of them but a folder that isn't there and a name that is taken
+  assert.deepEqual(problems.flatMap((p, i) => (p.repair ? [] : [i])), [0, 4]);
 });
 
 test('a brain on a server that VS Code blocks or that is out of reach says so, and the others still work', async (t) => {
@@ -393,7 +392,8 @@ test('the Main Brain names each brain with what it holds and its topics', async 
   const outside = await gateOf(true, home, kitchen);
   assert.equal(outside.gate.main(4000), [INTRO, '- brains/homelab: My servers and network at home. Topics: Network, Backups.', '- brains/kitchen: Recipes that worked!', OUTRO, "Some of these notes stay in the user's network, so you don't get them."].join('\n'));
   assert.equal((await gateOf(true, kitchen)).gate.main(4000)?.includes('stay in'), false, 'nothing is held back there');
-  assert.equal((await gateOf(false, path.join(home, 'raw'))).gate.main(4000), undefined);
+  assert.equal((await gateOf(false, path.join(home, 'raw'))).gate.main(4000), "The user's brains: their own notes, one folder per topic.\n- brains/raw can't be used right now, so you can't read it: it has no BRAIN.md. Only the user can repair it, by typing /brains into this chat and clicking the brain. Tell the user so when they ask about their brains.");
+  assert.equal(new BrainGate(await new BrainReader().read([], [home]), false, new Set()).main(4000), undefined, 'one that is off is not named');
   // in a small context the lines are short, but the paths stay whole
   assert.match(inside.gate.main(60) ?? '', /\n- brains\/homelab: My servers…\n- brains\/kitchen: Recipes tha…\n/);
   assert.deepEqual([[...inside.given], [...outside.given]], [[], []]);
@@ -533,7 +533,8 @@ test('the local notes of a brain that is off stay local, and so does all of one 
     assert.equal(await gate.isOpen(path.join(dir, 'wiki'), true), false, 'reading there asks, as in any other folder');
   }
   // chats don't look into them
-  assert.equal(gate.main(4000)?.split('\n').filter((l) => l.startsWith('- ')).join(), '- brains/homelab: x.');
+  const named = gate.main(4000)?.split('\n').filter((l) => l.startsWith('- ')) ?? [];
+  assert.deepEqual([named[0], named.slice(1).every((l) => l.startsWith("- brains/brain can't be used right now, so you can't read it: BRAIN.md "))], ['- brains/homelab: x.', true]);
   assert.deepEqual(gate.lookUp('How is the guest network of the router set up?', '', ''), {});
 });
 
@@ -743,4 +744,75 @@ test('a folder with notes keeps every file it has', async () => {
   assert.deepEqual(await createBrain(dir, { name: 'other', description: 'y', localOnly: ['private'] }), ['inbox/']);
   for (const [rel, text] of Object.entries(mine)) assert.equal(await readFile(path.join(dir, rel), 'utf8'), text);
   assert.equal((await stat(path.join(dir, 'inbox'))).isDirectory(), true);
+});
+
+// ---------- repair ----------
+
+const TOP = '---\nname: garden\ndescription: "What grows: where"\nlocal-only: secret\n---\n';
+const TEXT = '\n# Garden\n\nMy rules.\n\n---\n\n- All pages are in German\n';
+const GOOD = { name: 'garden', description: 'What grows: where', localOnly: ['secret'] };
+
+test('a broken BRAIN.md gets its header back from what it says, and keeps all other text', async () => {
+  const broken: Record<string, string | Buffer> = {
+    'an empty line at the top': `\n\n${TOP}${TEXT}`,
+    'a space behind ---': TOP.replace('---', '--- ') + TEXT,
+    'UTF-16, as PowerShell writes it': Buffer.from(`\uFEFF${TOP}${TEXT}`.replaceAll('\n', '\r\n'), 'utf16le'),
+    'UTF-16 without a mark': Buffer.from(TOP + TEXT, 'utf16le'),
+    'UTF-16 the other way round': Buffer.from(`\uFEFF${TOP}${TEXT}`, 'utf16le').swap16(),
+    'no last ---': TOP.replace(/---\n$/, '') + TEXT.replace('---\n', '***\n'),
+    'no first ---': TOP.replace('---\n', '') + TEXT,
+    'no --- at all': TOP.replaceAll('---\n', '') + TEXT,
+    'in a code block of its own': `\`\`\`yaml\n${TOP}\`\`\`\n${TEXT}`,
+    'all of it in a code block': `\`\`\`markdown\n${TOP}${TEXT}\`\`\`\n`,
+    'a bad name': TOP.replace('garden', '"garden!"') + TEXT,
+    'keys in capitals, below a line that is no key': TOP.replace('---\n', '\n---\n').replace('name', 'Name').replace('description', 'Description') + TEXT,
+  };
+  for (const [what, text] of Object.entries(broken)) {
+    const dir = await folder({ 'BRAIN.md': text });
+    const before = await readHead(dir);
+    assert.ok('problem' in before && before.repair, what);
+    const old = await brokenHead(dir);
+    assert.deepEqual(old, GOOD, what);
+    assert.equal(await repairHead(dir, old as typeof GOOD), undefined, what);
+    assert.deepEqual(await readHead(dir), GOOD, what);
+    const now = (await readFile(path.join(dir, 'BRAIN.md'), 'utf8')).replaceAll('\r\n', '\n');
+    assert.equal(now, `---\nname: garden\ndescription: "What grows: where"\n# Pages with this tag never go to a model outside your network:\nlocal-only: secret\n---\n${what === 'no last ---' ? TEXT.replace('---\n', '***\n') : TEXT}`, what);
+  }
+});
+
+test('a BRAIN.md without any header gets one, and nothing of its text is taken for one', async () => {
+  const texts = {
+    'title and text': ['# Garden\r\n\r\nWhat grows where.\r\nMore.\r\n', 'What grows where.'],
+    'an example further down': [`# Garden\n\nA page:\n\n\`\`\`\n---\nname: Beans\n---\n\`\`\`\n`, 'A page:'],
+    'a line that looks like a key': ['# Garden\n\nname: of the plant\n', 'name: of the plant'],
+    'an umlaut from an old editor': [Buffer.from('# G\u00e4rten\n\nK\u00fcche\n', 'latin1'), 'K\u00fcche'],
+  } as const;
+  for (const [what, [text, about]] of Object.entries(texts)) {
+    const dir = await folder({ 'BRAIN.md': text as string }, 'My garden');
+    assert.deepEqual(await brokenHead(dir), { name: 'My-garden', description: about, localOnly: [] }, what);
+    assert.equal(await repairHead(dir, { ...GOOD, localOnly: [] }), undefined);
+    const now = await readFile(path.join(dir, 'BRAIN.md'), 'utf8');
+    assert.ok(now.endsWith(text.toString('latin1' as never)), what);
+    assert.deepEqual([await readHead(dir), now.includes('\r\n')], [{ ...GOOD, localOnly: [] }, text.includes('\r\n')], what);
+  }
+  // the tag counts wherever it stands, but not the text below it
+  assert.deepEqual((await brokenHead(await folder({ 'BRAIN.md': '# Garden\n\nlocal-only: secret\n\nMore text\n' })))?.localOnly, ['secret']);
+  // an empty file gets the rules of a new brain, and a missing one is created elsewhere
+  const empty = await folder({ 'BRAIN.md': '\n' });
+  await repairHead(empty, GOOD);
+  assert.match(await readFile(path.join(empty, 'BRAIN.md'), 'utf8'), /\n---\n\n# garden\n\nWhat grows: where\n[^]*## Rules for the pages\n/);
+  assert.equal(await brokenHead(await folder({})), undefined);
+});
+
+test('what else stands in a header stays there, and a repair that would not help writes nothing', async () => {
+  const dir = await folder({ 'BRAIN.md': '\n---\ntags: [plants]\nname: garden\ndescription: >\n  What grows\n  where\nowner: me\nlocal-only:\n- secret\n- true\ncssclasses:\n  - wide\n---\nText\n' });
+  const old = await brokenHead(dir);
+  assert.deepEqual(old, { name: 'garden', description: 'What grows where', localOnly: ['secret'] });
+  await repairHead(dir, old as typeof GOOD);
+  assert.match(await readFile(path.join(dir, 'BRAIN.md'), 'utf8'), /\nlocal-only: secret\ntags: \[plants\]\nowner: me\ncssclasses:\n  - wide\n---\n\nText\n$/);
+
+  const text = '# Garden\n\nText\n\nlocal-only: true\n';
+  const stuck = await folder({ 'BRAIN.md': text });
+  assert.match(String(await repairHead(stuck, GOOD)), /^BRAIN\.md has a local-only without the name of a tag/);
+  assert.equal(await readFile(path.join(stuck, 'BRAIN.md'), 'utf8'), text);
 });

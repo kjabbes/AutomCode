@@ -4058,10 +4058,13 @@ test('a brain that cannot be used says so once in a chat and in the log, and the
   const { session, logs } = await makeSession({ root: await project(), settings: { brains: [other, blocked, await homelab()], brainsOff: [off] } });
   await session.send('hello', 'ask');
   await session.send('hello again', 'ask');
-  const why = [[other, 'it has no BRAIN.md'], [blocked, 'VS Code blocks the server session-blocked until you allow it']];
-  assert.deepEqual(notices(session).map((n) => n.text), why.map(([dir, problem]) => `The brain in ${dir} isn't used: ${problem}. Type /brains to see your brains.`));
+  const why = [[other, 'it has no BRAIN.md', 'and click the brain to repair it'], [blocked, 'VS Code blocks the server session-blocked until you allow it', 'to see your brains']];
+  assert.deepEqual(notices(session).map((n) => n.text), why.map(([dir, problem, way]) => `The brain in ${dir} isn't used: ${problem}. Type /brains ${way}.`));
   assert.deepEqual(logs.filter((l) => l.includes('brain')), why.map(([dir, problem]) => `The brain in ${dir} isn't used: ${problem}.`));
   assert.match(sentMessages()[0].content, /- brains\/homelab: /);
+  // the model knows of them too, but not the name of the server
+  assert.match(sentMessages()[0].content, /\n- brains\/other can't be used right now, so you can't read it: it has no BRAIN\.md\. Only the user can repair it, by typing \/brains into this chat and clicking the brain\. .+\n- brains\/garden can't be used right now, so you can't read it: VS Code blocks its server\. /);
+  assert.doesNotMatch(sentMessages()[0].content, /session-blocked/);
 });
 
 test('/brains opens the list of the brains, and is no message', async () => {

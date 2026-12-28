@@ -257,8 +257,8 @@ function aboutOthers(raw: string, { brains, place }: ToolEnv, creating: boolean)
   const own = state ? path.join('brains', name, HEAD_FILE) : 'brains';
   if (creating && (state === 'on' || place.projects.some((p) => existsSync(path.join(p, own))))) return undefined;
   if (state === 'off' || state === 'unusable') {
-    const why = state === 'off' ? ['is switched off', 'Only the user can switch it on'] : ["can't be used right now", 'Only the user can find out why'];
-    return `The brain ${name} ${why[0]}, so you can't read or change it. ${why[1]}, by typing /brains into this chat. That is no terminal command. Don't run anything and don't create a folder for it: tell the user now.`;
+    const why = state === 'off' ? "is switched off, so you can't read or change it. Only the user can switch it on, by typing /brains into this chat." : `can't be used right now, so you can't read or change it: ${brains.whyNot(name)}`;
+    return `The brain ${name} ${why} That is no terminal command. Don't run anything and don't create a folder for it: tell the user now.`;
   }
   if (brains.brains.length === 0) return undefined;
   const all = `The brains are ${listed(brains.brains.map((b) => `brains/${b.name}`))}. brains/<name>/wiki/index.md has one line for each page.`;

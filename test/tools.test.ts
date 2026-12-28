@@ -578,7 +578,7 @@ test('every tool says that a brain is off or cannot be used, and nothing is crea
   const rest = "That is no terminal command. Don't run anything and don't create a folder for it: tell the user now.";
   const said = {
     recipes: `The brain recipes is switched off, so you can't read or change it. Only the user can switch it on, by typing /brains into this chat. ${rest}`,
-    [path.basename(broken)]: `The brain ${path.basename(broken)} can't be used right now, so you can't read or change it. Only the user can find out why, by typing /brains into this chat. ${rest}`,
+    [path.basename(broken)]: `The brain ${path.basename(broken)} can't be used right now, so you can't read or change it: it has no BRAIN.md. Only the user can repair it, by typing /brains into this chat and clicking the brain. ${rest}`,
   };
   for (const [name, why] of Object.entries(said)) for (const call of calls(name)) assert.deepEqual(await run(call), error(why, 'not found'), `${call.name} ${name}`);
   assert.deepEqual([asked, isThere(root, 'brains')], [[], false]);

@@ -12,6 +12,8 @@ const SEEN = /^(?:- (brains\/.+?\.md) \(\d{4}-\d{2}\)|(brains\/.+?\.md) \(lines 
 
 /** The most characters about one brain in the system prompt. */
 const MAX_LINE = 600;
+/** So many brains that can't be used are named in there. */
+const MAX_BROKEN = 3;
 
 /** The first words of the lines in front of a message. */
 export const FOUND = "Pages of the user's brains that share words with this message.";
@@ -67,9 +69,25 @@ export class BrainGate {
     return shown ? system.replace(shown, () => this.mainFor(true) ?? '') : system;
   }
 
+  /** Why a brain can't be used, and what the user can do. The name of a server isn't for a model. */
+  whyNot(name: string): string | undefined {
+    const dir = this.set.others.find((b) => b.name.toLowerCase() === name.toLowerCase())?.dir;
+    const fault = this.set.problems.find((p) => p.dir === dir);
+    if (!fault) return undefined;
+    const way = fault.repair ? 'can repair it' : fault.blocked ? 'can allow it' : 'can find out more';
+    return maskSecrets(`${fault.blocked ? 'VS Code blocks its server' : fault.problem}. Only the user ${way}, by typing /brains into this chat${fault.repair || fault.blocked ? ' and clicking the brain' : ''}.`).text;
+  }
+
+  /** The brains that can't be used. A model that doesn't know of them looks for their folder elsewhere, or says that all is well. */
+  private unusable(): string[] {
+    const names = this.set.others.map((b) => b.name).filter((name) => this.stateOf(name) === 'unusable');
+    return names.slice(0, MAX_BROKEN).map((name) => `- brains/${name} can't be used right now, so you can't read it: ${this.whyNot(name)} Tell the user so when they ask about their brains.`);
+  }
+
   private mainFor(outside: boolean): string | undefined {
     const { brains, mainChars: maxChars } = this;
-    if (brains.length === 0) return undefined;
+    const broken = this.unusable();
+    if (brains.length === 0) return broken.length > 0 ? ["The user's brains: their own notes, one folder per topic.", ...broken].join('\n') : undefined;
     const each = Math.min(MAX_LINE, Math.floor(maxChars / brains.length));
     const lines = brains.map((b) => {
       const topics = b.topics(!outside).join(', ');
@@ -80,6 +98,7 @@ export class BrainGate {
       [
         "The user's brains: their own notes, one folder per topic. You may read them at any time with read_file, search_code and list_files, without asking. Write each path as it stands here.",
         ...lines,
+        ...broken,
         'When a question can be about one of these topics, look there before you answer: brains/<name>/wiki/index.md has one line for each page.',
         ...(outside && brains.some((b) => b.localOnly.length > 0) ? ["Some of these notes stay in the user's network, so you don't get them."] : []),
       ].join('\n'),

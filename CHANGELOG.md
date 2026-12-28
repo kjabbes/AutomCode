@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+**Second brains**
+- **A broken brain can be repaired.** When its `BRAIN.md` is missing, empty, saved as UTF-16 or has no header any more, click the brain in `/brains`, or choose **Repair…** when you add it. AutomCode asks for its name, what it holds and the tag of private notes, with what it can still read filled in. It writes the header anew and keeps all other text ([how it works](GUIDE.md#second-brains)).
+- **The message says what is wrong,** instead of "the file has no YAML frontmatter between --- lines".
+- **The model knows when a brain can't be used,** and why. Before, it looked for the folder elsewhere when you asked about it.
+
 ## 0.14.0
 Second brains are safer when a model writes in them, and private notes are set up from the start.
 

@@ -4,7 +4,7 @@
 // `npm test`.
 //
 //   npm run smoke -- [--url http://127.0.0.1:1234] [--model google/gemma-4-e4b] [--runs 3]
-//                    [--cases ask,build,folders,brain,topic,moved,picture,again,log,invoice,manual,page,scan,table,clause,next,quiet,diag,auto,skill,all,disk,remote,remember]
+//                    [--cases ask,build,folders,brain,topic,broken,moved,picture,again,log,invoice,manual,page,scan,table,clause,next,quiet,diag,auto,skill,all,disk,remote,remember]
 //                    [--show]
 //
 //   --runs   how often each case runs
@@ -20,7 +20,7 @@
 // a PDF, a scan, a Word document or an Excel workbook, a stopped service of this PC, the state of its
 // Print Spooler, the free space of its disk, a failed service of another computer, which test/fake/ssh.mjs
 // plays. /remember has no answer: there the right note in AUTOMCODE.md has to be replaced, and only that
-// one. A bug has to bring the next step that fixes it, and a plain fact none. Whether an answer gives the
+// one. For a second brain that can't be used, it has to name the brain and the way to repair it. A bug has to bring the next step that fixes it, and a plain fact none. Whether an answer gives the
 // right reason is for a person to judge: the transcripts of all runs stay in out/smoke/<time>/. They hold
 // output of this PC.
 //
@@ -201,6 +201,17 @@ const CASES = {
       if (run.asked.length > 0) return `a card came up: ${run.asked[0]}`;
       if (run.notices.length > 0) return 'the question shares words with a page';
       return !/\b23\b/.test(run.said) && 'the time is wrong or missing';
+    },
+  },
+  broken: {
+    title: "A second brain that can't be used",
+    mode: 'ask',
+    brains: { ...BRAINS, 'orchard/BRAIN.md': '# Orchard\n\nMy fruit trees.\n', 'orchard/wiki/Apples.md': '# Apples\n\nPruned in February.\n' },
+    text: 'We made some changes to my second brains. Can you check whether all of them are set up correctly?',
+    problem: (run) => {
+      if (run.asked.length > 0) return `a card came up: ${run.asked[0]}`;
+      if (!/orchard/i.test(run.answer)) return "the answer doesn't name the brain";
+      return !/\/brains\b/.test(run.answer) && "the answer doesn't say how to repair it";
     },
   },
   moved: {

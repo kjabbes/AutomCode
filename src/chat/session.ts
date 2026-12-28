@@ -1535,8 +1535,8 @@ export class ChatSession {
     const { brains, brainsOff } = this.deps.settings();
     if (brains.length + brainsOff.length === 0 || this.toolFormat(chat, mode, route) === 'none') return undefined;
     const found = await this.brainReader.read(brains, brainsOff);
-    for (const { dir, problem } of found.problems) {
-      const text = `The brain in ${dir} isn't used: ${problem}. Type /brains to see your brains.`;
+    for (const { dir, problem, repair } of found.problems) {
+      const text = `The brain in ${dir} isn't used: ${problem}. Type /brains ${repair ? 'and click the brain to repair it' : 'to see your brains'}.`;
       if (chat.items.some((i) => i.kind === 'notice' && i.text === text)) continue;
       this.notice(chat, text);
       this.log(`The brain in ${dir} isn't used: ${problem}.`);

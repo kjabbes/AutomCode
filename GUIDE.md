@@ -290,6 +290,18 @@ The pages are ordinary Markdown files. Write them in VS Code, Obsidian or any ot
 
 **The list behind `/brains`,** or **AutomCode: Second Brains**, shows all of them. A click switches one on or off. The buttons on the right open its `BRAIN.md` and disconnect it, which leaves the folder and its files as they are. If a brain isn't used, the list says why.
 
+**To repair a brain,** click it in this list. It works when its `BRAIN.md` is missing, is saved as UTF-16, or doesn't start with a header that AutomCode can read:
+
+```text
+---
+name: homelab
+description: "My servers and network at home"
+local-only: private
+---
+```
+
+AutomCode asks for the three answers again. What it can still read in the file is filled in. Then it writes the header anew and keeps all other text. **Add a brain…** offers the same with **Repair…** when you pick such a folder.
+
 - **A good index helps most.** The search goes by words, not by meaning. So give each page a line in `wiki/index.md` with the words you would use in a question. `/brains` says how many pages have none.
 - **New pages:** write them yourself, or ask for one in Build, for example "Add a page about the new router to brains/homelab". AutomCode shows each change and asks before it writes it. In Auto it asks too, unless the brain's folder is open or pinned. Read a page before you apply it: small models add details that nobody told them.
 - **Your rules for the pages** are in `BRAIN.md`. In Build the model reads them before it writes. So put in there what matters to you, for example "All pages are in German" or "The index is a table". A brain from before 0.14.0 also has a rule for `wiki/log.md` there. If you don't need the log, take that sentence out.
@@ -509,7 +521,7 @@ The **AutomCode** output channel (**View › Output**, then AutomCode) logs each
 | "The instructions of … in your skills folder can't be used" | The file of that mode is broken, for the reason in the message, so AutomCode takes its own text. Type `/skills` and click the mode to repair it, or delete the file to get the original back. |
 | "Saved, but not compared with the older notes. …" | The model couldn't be asked, for the reason in the message. The note is in `AUTOMCODE.md`. To compare it later, undo it and send it again. |
 | `/remember` shows an older note that is still right | Click **Keep both**, or untick that note. If it happens often, try a larger model for `summary` in `automcode.models`. |
-| "The brain in … isn't used: …" | The reason is in the message. Type `/brains` to see the folder, and open its `BRAIN.md` with the button on the right. If VS Code blocks its server, click the brain to allow it. |
+| "The brain in … isn't used: …" | The reason is in the message. Type `/brains` and click the brain: AutomCode then [repairs its `BRAIN.md`](#second-brains), or allows its server if VS Code blocks it. The button on the right opens the file. |
 | "UNC host '…' access is not allowed", or VS Code blocks the server of a skills folder | VS Code uses files on a network server only once you allow it. For a second brain, AutomCode asks you. For any other folder, add the server's name to the VS Code setting `security.allowedUNCHosts`, such as `["nas"]`. |
 | "VS Code opens files on … in an editor only after you restart it" | Close all windows of VS Code and start it again; **Reload Window** isn't enough. AutomCode reads and changes the files there without that. |
 | The model doesn't find a page of a second brain | Use a word that is on the page, or give the page a line in `wiki/index.md` with the words you use, below a heading for its topic. The page has to be in `wiki`. |

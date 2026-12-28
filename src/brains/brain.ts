@@ -360,18 +360,36 @@ async function readNote(root: string, { rel, stamp, changed }: NoteFile): Promis
 /** Without its BRAIN.md nobody knows which notes of a brain are local, so all of them are. */
 const headless = (dir: string): BrainHead => ({ name: brainNameFrom(dir), description: '', localOnly: [EVERY] });
 
-/** What BRAIN.md says, or why the folder can't be used. */
-export async function readHead(dir: string): Promise<BrainHead | { problem: string }> {
-  const text = await readText(path.join(dir, HEAD_FILE));
-  if (text === undefined) return { problem: (await stat(dir).catch(() => undefined))?.isDirectory() ? `it has no ${HEAD_FILE}` : "the folder isn't there" };
+/** Why a folder can't be used. It quotes nothing from the folder, because models get it too. `repair`: a new header in its BRAIN.md makes it a brain again (connect.ts). */
+interface Fault {
+  problem: string;
+  repair?: boolean;
+}
+
+const LOCAL_ONLY = 'local[-_ ]?only';
+/** What a BRAIN.md has behind local-only, wherever that stands. */
+export const localOnlyIn = (text: string): string[] => tagsBehind(LOCAL_ONLY, text);
+
+/** What the text of a BRAIN.md says, or what is wrong with it. */
+export function headOf(text: string, dir: string): BrainHead | Fault {
+  const fault = (problem: string): Fault => ({ problem: `${HEAD_FILE} ${problem}`, repair: true });
+  // Windows PowerShell's ">" and Out-File write UTF-16
+  if (text.includes('\0')) return fault('is UTF-16 text, and it has to be UTF-8');
   const parsed = parseSkill(text);
-  if ('error' in parsed) return { problem: `${HEAD_FILE}: ${parsed.error}` };
+  if ('error' in parsed) return fault("doesn't start with a header: the lines for its name and description, between two lines with ---");
   const { name = '', description = '' } = parsed.fields;
-  if (name && !isBrainName(name)) return { problem: `${HEAD_FILE}: the name "${cut(oneLine(name), 60)}" can only have letters, digits, - and _ (at most 40)` };
-  const key = 'local[-_ ]?only';
-  const localOnly = tagsBehind(key, text);
-  if (new RegExp(`^${key}:`, 'im').test(text) && (localOnly.length === 0 || localOnly.some((t) => NO_TAG.includes(t)))) return { problem: `${HEAD_FILE}: local-only needs the name of a tag, such as private` };
+  if (name && !isBrainName(name)) return fault('has a name with other characters than letters, digits, - and _, or with more than 40');
+  const localOnly = localOnlyIn(text);
+  if (new RegExp(`^${LOCAL_ONLY}:`, 'im').test(text) && (localOnly.length === 0 || localOnly.some((t) => NO_TAG.includes(t)))) return fault('has a local-only without the name of a tag, such as private');
   return { name: name || brainNameFrom(dir), description: oneLine(description), localOnly };
+}
+
+/** What BRAIN.md says, or why the folder can't be used. */
+export async function readHead(dir: string): Promise<BrainHead | Fault> {
+  const text = await readText(path.join(dir, HEAD_FILE));
+  if (text !== undefined) return headOf(text, dir);
+  const isThere = (await stat(dir).catch(() => undefined))?.isDirectory() === true;
+  return { problem: isThere ? `it has no ${HEAD_FILE}` : "the folder isn't there", repair: isThere };
 }
 
 /** The brains that are on, with one search over all their pages. */
@@ -381,7 +399,7 @@ export interface BrainSet {
   /** those that are off or can't be used: chats don't look into them, but their folder can be in the focus, and their local notes stay local */
   others: readonly Brain[];
   /** the folders that can't be used, and why. `blocked`: only because VS Code blocks their server */
-  problems: { dir: string; problem: string; blocked?: boolean }[];
+  problems: (Fault & { dir: string; blocked?: boolean })[];
 }
 
 /** Reads brains, and keeps what it read until a file changes. */
@@ -395,9 +413,9 @@ export class BrainReader {
     const problems: BrainSet['problems'] = [];
     for (const dir of folders) {
       const { brain, broken, blocked } = await this.brain(dir);
-      const problem = broken ?? (brains.some((b) => b.name.toLowerCase() === brain.name.toLowerCase()) ? `another brain is called ${brain.name} too` : undefined);
-      if (problem) problems.push({ dir, problem, blocked });
-      (problem ? others : brains).push(brain);
+      const fault = broken ?? (brains.some((b) => b.name.toLowerCase() === brain.name.toLowerCase()) ? { problem: `another brain is called ${brain.name} too` } : undefined);
+      if (fault) problems.push({ dir, ...fault, blocked });
+      (fault ? others : brains).push(brain);
     }
     for (const dir of off) others.push((await this.brain(dir)).brain);
     for (const dir of this.known.keys()) if (!folders.includes(dir) && !off.includes(dir)) this.known.delete(dir);
@@ -407,16 +425,16 @@ export class BrainReader {
   }
 
   /** One brain, and why it can't be used. Its files are listed each time, and only those that changed are read. */
-  private async brain(dir: string): Promise<{ brain: Brain; broken?: string; blocked?: boolean }> {
+  private async brain(dir: string): Promise<{ brain: Brain; broken?: Fault; blocked?: boolean }> {
     const before = this.known.get(dir);
     const away = await outOfReach(dir);
     if (away) {
       // none of its files is touched, because each one could take half a minute. What is known of its tags still counts
-      const broken = away === 'blocked' ? `VS Code blocks the server ${serverOf(dir)} until you allow it` : "the folder can't be reached";
+      const broken = { problem: away === 'blocked' ? `VS Code blocks the server ${serverOf(dir)} until you allow it` : "the folder can't be reached" };
       return { brain: before?.brain ?? new Brain(headless(dir), dir, dir, []), broken, blocked: away === 'blocked' };
     }
     const found = await readHead(dir);
-    const broken = 'problem' in found ? found.problem : undefined;
+    const broken = 'problem' in found ? found : undefined;
     const head = 'problem' in found ? headless(dir) : found;
     const wiki = path.join(dir, WIKI);
     const files = (await notesIn(wiki)).sort((a, b) => (a.rel < b.rel ? -1 : 1));

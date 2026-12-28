@@ -464,7 +464,7 @@ test('/brains lists the second brains: a click switches one on or off, and the l
   const [list] = quickPicks;
   const rows = () => list.items.map((i) => [i.label, i.description, i.detail]);
   const other = [
-    [`$(warning) ${path.basename(noBrain)}`, "isn't used: it has no BRAIN.md", noBrain],
+    [`$(warning) ${path.basename(noBrain)}`, 'click to repair it: it has no BRAIN.md', noBrain],
     ['$(add) Add a brain…', 'a folder with your own notes on one topic, new or existing', undefined],
   ];
   assert.deepEqual(rows(), [['$(pass-filled) homelab', 'on · 2 pages · 1 not in the index · 1 stays in your network', `My servers — ${homelab}`], ...other]);
@@ -524,13 +524,61 @@ test('"Add a brain" asks for the folder, its name and what it holds, and creates
   assert.match(await readFile(path.join(kitchen, 'BRAIN.md'), 'utf8'), /^---\nname: kitchen\ndescription: "Recipes: what worked"\n# [^\n]+\n# local-only: private\n---\n/);
   assert.equal(await readFile(path.join(kitchen, 'raw', 'soup.md'), 'utf8'), 'my soup\n');
 
-  // a BRAIN.md that can't be used is never written over
+  // a BRAIN.md that can't be used is only changed after a yes
   const broken = await folder({ 'BRAIN.md': '---\nname: x\ndescription: y\nlocal-only: true\n---\n' });
-  ui.button = (_message, [first]) => first;
+  ui.button = (_message, [, second]) => second;
   await add(broken);
   await until(() => opened().length > 0);
-  assert.deepEqual([ui.messages, opened()], [["This brain can't be used yet: BRAIN.md: local-only needs the name of a tag, such as private."], [path.join(broken, 'BRAIN.md')]]);
+  assert.deepEqual([ui.messages, opened()], [["This brain can't be used yet: BRAIN.md has a local-only without the name of a tag, such as private."], [path.join(broken, 'BRAIN.md')]]);
   assert.deepEqual([await readdir(broken), Object.keys(config.user['automcode.brains'] as object)], [['BRAIN.md'], [homelab, kitchen]]);
+});
+
+const HEADER = 'BRAIN.md doesn\'t start with a header: the lines for its name and description, between two lines with ---';
+
+test('a click on a brain with a broken BRAIN.md repairs it, with its old answers filled in', async () => {
+  const garden = await folder({ 'BRAIN.md': '# Garden\n\nWhat grows where.\n\n- All pages are in German\n', 'wiki/Beans.md': '#privat\n' });
+  const { run } = await start(await folder({}));
+  config.user['automcode.brains'] = { [garden]: true };
+  const asked: unknown[] = [];
+  const repair = async (answer: (o: Parameters<typeof ui.input>[0]) => string | undefined): Promise<void> => {
+    ui.input = (o) => (asked.push([o.title, o.value]), answer(o));
+    const shown = quickPicks.length;
+    await run('automcode.brains');
+    const [row] = quickPicks[shown].items;
+    assert.deepEqual([row.label, row.description], [`$(warning) ${path.basename(garden)}`, `click to repair it: ${HEADER}`]);
+    quickPicks[shown].accept(row.label);
+  };
+  // closing a question leaves the file as it is
+  await repair((o) => (o.title?.includes('3 of 3') ? undefined : String(o.value)));
+  await until(() => asked.length === 3);
+  await new Promise((r) => setTimeout(r, 50));
+  const title = 'AutomCode: Repair Brain';
+  assert.deepEqual(asked.splice(0), [[`${title} (1 of 3)`, path.basename(garden)], [`${title} (2 of 3)`, 'What grows where.'], [`${title} (3 of 3)`, 'privat']]);
+  assert.deepEqual([(await readFile(path.join(garden, 'BRAIN.md'), 'utf8')).slice(0, 8), await readdir(garden), ui.messages], ['# Garden', ['BRAIN.md', 'wiki'], []]);
+
+  await repair((o) => (o.title?.includes('1 of 3') ? 'garden' : String(o.value)));
+  await until(() => ui.messages.length === 1);
+  assert.equal(ui.messages.shift(), 'Connected the brain garden with 1 page. 1 stays in your network. BRAIN.md has a new header, and its other text is as it was. New in the folder: inbox/, raw/, wiki/index.md.');
+  assert.match(await readFile(path.join(garden, 'BRAIN.md'), 'utf8'), /^---\nname: garden\ndescription: "What grows where\."\n# [^\n]+\nlocal-only: privat\n---\n\n# Garden\n\nWhat grows where\.\n\n- All pages are in German\n$/);
+  assert.deepEqual(config.user['automcode.brains'], { [garden]: true });
+  await run('automcode.brains');
+  assert.equal(quickPicks.at(-1)?.items[0].label, '$(pass-filled) garden');
+});
+
+test('"Add a brain" offers the repair too, and says when it is not possible', async () => {
+  const { run } = await start(await folder({}));
+  ui.button = (message, [first]) => (message.startsWith("This brain can't") ? first : undefined);
+  const garden = await folder({ 'BRAIN.md': '' });
+  await addBrain(run, garden, 'garden', 'What grows where');
+  await until(() => ui.messages.length === 2);
+  assert.deepEqual(ui.messages.splice(0), [`This brain can't be used yet: ${HEADER}.`, 'Connected the brain garden. BRAIN.md has a new header, and its other text is as it was. New in the folder: inbox/, raw/, wiki/, wiki/index.md. It has no pages yet: chats read the Markdown files in its wiki folder.']);
+
+  const text = '# Attic\n\nSome text\n\nlocal-only: true\n';
+  const attic = await folder({ 'BRAIN.md': text });
+  await addBrain(run, attic, 'attic');
+  await until(() => ui.messages.length === 2);
+  assert.deepEqual(ui.messages.splice(1), ["AutomCode can't repair this brain, because its other text is in the way: BRAIN.md has a local-only without the name of a tag, such as private. Nothing was changed."]);
+  assert.deepEqual([await readdir(attic), await readFile(path.join(attic, 'BRAIN.md'), 'utf8'), Object.keys(config.user['automcode.brains'] as object)], [['BRAIN.md'], text, [garden]]);
 });
 
 /** Runs "Add a brain" on a folder, with these answers to the three questions. */

@@ -1,6 +1,9 @@
-import { mkdir, writeFile } from 'node:fs/promises';
+import { isUtf8 } from 'node:buffer';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { BrainHead, HEAD_FILE, INDEX, WIKI } from './brain';
+import { decodeText, encodeText, TextFile } from '../edits/text';
+import { parseSkill } from '../skills/skills';
+import { BrainHead, brainNameFrom, cut, HEAD_FILE, headOf, INDEX, localOnlyIn, tagsFrom, WIKI } from './brain';
 
 /**
  * The structure of a new brain: sources stay in raw/ as they came, wiki/ holds what was learned from them, and
@@ -9,12 +12,15 @@ import { BrainHead, HEAD_FILE, INDEX, WIKI } from './brain';
 
 const PRIVATE = '# Pages with this tag never go to a model outside your network';
 
-const headFile = ({ name, description, localOnly }: BrainHead): string => `---
+/** The top of a BRAIN.md. `more`: other lines that the user has in there. */
+const header = ({ name, description, localOnly }: BrainHead, more = ''): string => `---
 name: ${name}
 description: ${JSON.stringify(description)}
 ${localOnly.length > 0 ? `${PRIVATE}:\nlocal-only: ${localOnly.join(', ')}` : `${PRIVATE}. Take the "# " away to use it, or name another tag:\n# local-only: private`}
----
+${more}---
+`;
 
+const rules = ({ name, description }: BrainHead): string => `
 # ${name}
 
 ${description || 'What this brain is about.'}
@@ -52,7 +58,7 @@ export async function createBrain(dir: string, head: BrainHead): Promise<string[
   const made: string[] = [];
   for (const folder of ['inbox', 'raw', WIKI]) if (await mkdir(path.join(dir, folder), { recursive: true })) made.push(`${folder}/`);
   const files = [
-    [HEAD_FILE, headFile(head)],
+    [HEAD_FILE, header(head) + rules(head)],
     [`${WIKI}/${INDEX}`, INDEX_FILE],
   ];
   for (const [file, text] of files) {
@@ -64,4 +70,73 @@ export async function createBrain(dir: string, head: BrainHead): Promise<string[
     }
   }
   return made;
+}
+
+// ---------- repair ----------
+
+/** The lines of a header with its last "---", and of one without it: there, a "# " can be the title of the text. */
+const CLOSED = /^((?:\n*[\w-]+:.*\n|(?:[ \t]+\S|- |#).*\n)*)\n*---[ \t]*(?:\n|$)/;
+const OPEN = /^\n*((?:(?:[\w-]+:|[ \t]+\S|- |# (?:Pages with this tag|local-only)).*\n)*)/;
+/** What AutomCode writes into a header: a key with the lines that belong to its value, or a comment. */
+const OWN = /^(?:(?:name|description|local[-_ ]?only):.*\n(?:(?:[ \t]|- ).*\n|\n)*|# (?:Pages with this tag|local-only).*\n)/gim;
+
+/**
+ * The header of a BRAIN.md that can't be used, and all other text. Its lines can stand below an empty line or a title,
+ * have only one "---" or none, or be in a code block, as models write them.
+ */
+function takeApart(text: string): { head: string; body: string } {
+  for (const m of text.matchAll(/^(?:---[ \t]*\n)?/gm)) {
+    if (m.index > 0 && !m[0]) continue;
+    let before = text.slice(0, m.index);
+    // further down, it is an example or a part of the text
+    if (!before.split('\n').every((l) => /^(?:\s*$|#|```)/.test(l))) break;
+    const rest = text.slice(m.index + m[0].length);
+    const found = CLOSED.exec(rest) ?? OPEN.exec(rest);
+    if (!found || found[1].search(OWN) < 0) continue;
+    let after = rest.slice(found[0].length);
+    if (/(?:^|\n)```.*\n$/.test(before)) {
+      before = before.replace(/```.*\n$/, '');
+      after = after.startsWith('```') ? after.replace(/^.*\n?/, '') : after.replace(/\n```\s*$/, '\n');
+    }
+    return { head: found[1], body: before + after };
+  }
+  return { head: '', body: text };
+}
+
+/** BRAIN.md in any encoding that Windows writes. */
+async function readAny(dir: string): Promise<TextFile | undefined> {
+  const buf = await readFile(path.join(dir, HEAD_FILE)).catch((e: NodeJS.ErrnoException) => {
+    if (e.code !== 'ENOENT') throw e;
+  });
+  if (!buf) return undefined;
+  const encoding = buf[0] === 0xfe && buf[1] === 0xff ? 'utf-16be' : (buf[0] === 0xff && buf[1] === 0xfe) || buf[1] === 0 ? 'utf-16le' : isUtf8(buf) ? 'utf-8' : 'windows-1252';
+  const file = decodeText(Buffer.from(new TextDecoder(encoding).decode(buf)));
+  return file.ok ? { ...file, text: file.text.replace(/\n?$/, '\n') } : undefined;
+}
+
+/** What can still be read in a BRAIN.md that can't be used, so the user has less to type. Undefined without the file. */
+export async function brokenHead(dir: string): Promise<BrainHead | undefined> {
+  const file = await readAny(dir);
+  if (!file) return undefined;
+  const { head, body } = takeApart(file.text);
+  const parsed = parseSkill(`---\n${head.replace(/^(?:name|description):/gim, (key) => key.toLowerCase())}---\n`);
+  const { name = '', description = '' } = 'fields' in parsed ? parsed.fields : {};
+  // without a header, the first sentence that is no title often says what the brain is about
+  const about = head ? description : (body.split('\n').find((l) => /^[\p{L}\p{N}]/u.test(l)) ?? '');
+  // in a text without a header, the lines below it aren't tags
+  const tags = localOnlyIn(head || (/^local[-_ ]?only:.*/im.exec(body)?.[0] ?? ''));
+  return { name: brainNameFrom(name || dir), description: cut(about.replace(/\s+/g, ' ').trim(), 200), localOnly: tags.filter((t) => tagsFrom(t)?.length) };
+}
+
+/** Writes the header of a BRAIN.md anew, and keeps all other text of the file. Returns what is still wrong; then nothing is written. */
+export async function repairHead(dir: string, head: BrainHead): Promise<string | undefined> {
+  const file = await readAny(dir);
+  if (!file) return undefined;
+  const old = takeApart(file.text);
+  const body = old.body.trim() ? `\n${old.body.replace(/^\n+/, '')}` : rules(head);
+  const text = header(head, old.head.replace(OWN, '')) + body;
+  const now = headOf(text, dir);
+  if ('problem' in now) return now.problem;
+  await writeFile(path.join(dir, HEAD_FILE), encodeText(text, { ...file, bom: false }));
+  return undefined;
 }
