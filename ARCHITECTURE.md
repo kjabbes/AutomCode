@@ -2038,10 +2038,10 @@ The last of the three steps. How it works is in section 14.6, and what others ha
 - **The window showed what no test did:** in a side bar of 290 pixels, nobody could see how many pages were read. While a scan is read, the row has a line of its own for that now.
 - **Not tried yet:** smaller models. The checks are the same for all of them, but how many pages pass isn't.
 
-### Writing in second brains (after 0.13.0)
+### Writing in second brains (0.14.0)
 Asked for by the user, after every way in which a model can write a page had been tried with two models: a small one (`google/gemma-4-e4b` in LM Studio, with 8,192 tokens of context) and a large one on a server with a key. Section 14.2 describes how it works now. All notes were made up. Each case ran three times. The numbers of the small model with 0.13.0 come from an earlier script with the same tasks, which counted lost lines in six chats:
 
-  | | Small, 0.13.0 | Small, now | Large, 0.13.0 | Large, now |
+  | | Small, 0.13.0 | Small, 0.14.0 | Large, 0.13.0 | Large, 0.14.0 |
   |---|---|---|---|---|
   | New pages with a line of their own in the index | 1 of 14 | 20 of 21 | 21 of 21 | 21 of 21 |
   | Chats in which another page lost its line | 2 of 6 | 0 of 21 | 0 of 21 | 0 of 21 |
@@ -2060,7 +2060,7 @@ Asked for by the user, after every way in which a model can write a page had bee
 - **It doesn't always stop when the line is there.** In 2 of these 28 chats the small model went on and changed the index five and six times in all, with a card each time. In one of them its line stood there seven times in the end. In the 21 normal chats that never happened.
 - **Tried and left out, because it made no clear difference:** naming the missing line in the refusal already, saying in the result that the line is there now, and asking in the nudge to add it once and then end.
 - **Rules for the pages belong in `BRAIN.md`.** With notes that had theirs only in a `CLAUDE.md`, the large model copied the form of the other pages in 3 of 3 chats with 0.13.0, and in 2 of 3 now, because the standard rules of a new `BRAIN.md` say something else. The small one never did.
-- **`log.md` stayed empty.** The large model wrote nothing into it in 18 chats with 0.13.0. So new brains have none.
+- **`log.md` stayed empty.** The large model wrote nothing into it in 18 chats with 0.13.0. So new brains have none. Brains from before still have a rule for it in their `BRAIN.md`, and models read that now: the large one kept the log in 4 of 4 chats, with a third card, the small one in 0 of 3. With a tag for private notes the log stays in the network, and the large one did without it in 4 of 4.
 - **Renaming, moving and merging pages** worked with the large one in 8 of 9 chats (6 of 9 with 0.13.0). In the others it wanted to use a command, which the test script declined. When it changes the line first, that is refused, and it deletes the old page before it tries again. No line was dead, missing or there twice.
 - **Tried in a real window** of VS Code 1.151.1, with German notes: the three questions, the number of private pages that follows the typing, and one card for a new page in Build.
 
@@ -2102,7 +2102,7 @@ Asked for by the user, after every way in which a model can write a page had bee
 - **Saved chats and attached files add up.** They stay until the user deletes them, in the list of chats, in the Focus view or in the folder. Most chats are well under 1 MB, but an attached file can have 20 MB.
 - **A mode's file can make a mode worse.** A user who drops the rules about tools gets a model that uses them badly, and a changed file doesn't get the improvements of an update. Deleting it brings the current original back.
 - **The problem log doesn't see everything.** Some parts handle an error on their own, such as a search that skips a file it can't read, and that isn't noted. If AutomCode doesn't start at all, only VS Code says so. Two windows that write at the same moment can lose an entry. And without the text of an error, an entry shows where something broke, but not always why.
-- **Marketplace:** AutomCode is on the VS Code Marketplace: 0.6.0, 0.7.0 (the state of f0f147b), 0.8.0 (319b944), 0.8.1 (ec7f697), 0.9.0 (171eb08), 0.9.1 (357db9c), 0.10.0 (47a624b), 0.11.0 (8510cb8), 0.12.0 (bf17bfe) and 0.13.0. It takes a number only once. So what comes after a release goes under "Unreleased" in the changelog, and the next release needs a new number in `package.json`. The Marketplace shows the README of the package, so the README has to be right before the package is built, also what its Status says about features that aren't published yet. Open VSX is still open.
+- **Marketplace:** AutomCode is on the VS Code Marketplace: 0.6.0, 0.7.0 (the state of f0f147b), 0.8.0 (319b944), 0.8.1 (ec7f697), 0.9.0 (171eb08), 0.9.1 (357db9c), 0.10.0 (47a624b), 0.11.0 (8510cb8), 0.12.0 (bf17bfe), 0.13.0 (a509567) and 0.14.0. It takes a number only once. So what comes after a release goes under "Unreleased" in the changelog, and the next release needs a new number in `package.json`. The Marketplace shows the README of the package, so the README has to be right before the package is built, also what its Status says about features that aren't published yet. Open VSX is still open.
 - **Pages, descriptions and attached files can try to steer the model.** Their text is labelled as data in the system prompt, in messages and in tool results, but a model can still be influenced by what it reads, also in a picture. Take them from sources you trust, and keep Auto off for that chat if you don't.
 - **Hosts are classified by name.** The guard looks at the host name, not at the address it resolves to, so a public-looking name that resolves to a LAN address counts as public. This applies to every connection AutomCode makes, and it was true before links were added.
 - **Pages are read as text, not as a browser.** Scripts never run, so a page built with JavaScript shows little. Masking catches the patterns in section 15 in what the model receives, not every secret on a page.

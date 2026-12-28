@@ -22,7 +22,7 @@ AutomCode is a coding agent for VS Code that runs against an LLM server you cont
 - **Only to [build it yourself](#build-it-yourself):** Node.js 22 or later and git.
 
 ## 2. Install
-AutomCode is on the [VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=visualgate.automcode). The current version is 0.13.0.
+AutomCode is on the [VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=visualgate.automcode). The current version is 0.14.0.
 - **In VS Code:** open the Extensions view (**Ctrl+Shift+X**), search for **AutomCode** and click **Install**. The extension ID is `visualgate.automcode`.
 - **On the command line:** `code --install-extension visualgate.automcode`
 
@@ -291,8 +291,8 @@ The pages are ordinary Markdown files. Write them in VS Code, Obsidian or any ot
 **The list behind `/brains`,** or **AutomCode: Second Brains**, shows all of them. A click switches one on or off. The buttons on the right open its `BRAIN.md` and disconnect it, which leaves the folder and its files as they are. If a brain isn't used, the list says why.
 
 - **A good index helps most.** The search goes by words, not by meaning. So give each page a line in `wiki/index.md` with the words you would use in a question. `/brains` says how many pages have none.
-- **New pages:** write them yourself, or ask for one in Build, for example "Add a page about the new router to brains/homelab". AutomCode shows each change and asks before it writes it. In Auto it asks too, unless the brain's folder is open or pinned.
-- **Your rules for the pages** are in `BRAIN.md`. In Build the model reads them before it writes. So put in there what matters to you, for example "All pages are in German" or "The index is a table".
+- **New pages:** write them yourself, or ask for one in Build, for example "Add a page about the new router to brains/homelab". AutomCode shows each change and asks before it writes it. In Auto it asks too, unless the brain's folder is open or pinned. Read a page before you apply it: small models add details that nobody told them.
+- **Your rules for the pages** are in `BRAIN.md`. In Build the model reads them before it writes. So put in there what matters to you, for example "All pages are in German" or "The index is a table". A brain from before 0.14.0 also has a rule for `wiki/log.md` there. If you don't need the log, take that sentence out.
 - **AutomCode checks where a model writes.** A new page has to go into `wiki`, because chats look only in there. The model is told when the new page has no line in `index.md`. If it leaves the line out all the same, the list behind `/brains` shows how many pages are not in the index. And no change may take out the line of another page that is still there. If you want such a line gone, delete it yourself.
 - **While a brain is off,** the model can't open or change its pages. It tells you so when you ask for one.
 

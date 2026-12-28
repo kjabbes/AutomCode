@@ -8,9 +8,8 @@ AutomCode is a coding agent for VS Code that works with your own LLM server: on 
 
 ![On the left, a screenshot and a PDF go with a message, and the change waits for your OK. On the right, the menu behind "/" shows the modes, commands and skills.](media/screenshot.png)
 
-**Status:** the current version is 0.13.0, published on the [VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=visualgate.automcode).
-- **New in this version:** a list of [online APIs](GUIDE.md#online-apis) such as Claude, OpenAI and Gemini, where AutomCode only asks for your key and the model. When a provider changes something, you can adapt it yourself. Newer Claude models work now; in 0.12.0 every message to them failed. The [changelog](CHANGELOG.md) lists every change.
-- **Coming with the next version:** when a model writes in a [second brain](#second-brains), no page gets lost from its index. And adding one asks for the tag of your private notes.
+**Status:** the current version is 0.14.0, published on the [VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=visualgate.automcode).
+- **New in this version:** [second brains](#second-brains) are safer when a model writes in them. No page gets lost from the index, a new page lands where chats find it, and each change has one card instead of two. When you add a brain, AutomCode asks for the tag of your private notes. The [changelog](CHANGELOG.md) lists every change.
 - **More than 1,000 tests** cover the features below, against a test server and mostly on Windows.
 - **Few real models have been tried** so far: three over the OpenAI-compatible API, among them `google/gemma-4-e4b` in LM Studio, and Claude over Anthropic's own. The other online APIs are set up from their docs. Second brains have been tried with two of the first three, the next step and attached files with one, and a second brain in the network only with a share on a Windows PC. Ollama's own API has only been tried with the test server.
 

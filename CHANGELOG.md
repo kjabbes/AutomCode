@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.14.0
 Second brains are safer when a model writes in them, and private notes are set up from the start.
 
 **Second brains**
@@ -10,7 +10,7 @@ Second brains are safer when a model writes in them, and private notes are set u
 - **One card instead of two** when a model adds, changes or deletes a page.
 - **Private notes from the start:** when you add a brain, AutomCode asks for the tag of the notes that must not leave your network. If your notes have one already, it is filled in, with the number of pages that stay in your network.
 - **In Build the model reads the rules in `BRAIN.md`** before it writes a page. New brains have one more rule: what a model suggested is marked as a suggestion, not as your decision.
-- **New brains have no `log.md` any more.** Models hardly ever wrote in it. If your brain has one, it stays.
+- **New brains have no `log.md` any more.** Models hardly ever wrote in it. If your brain has one, it stays. A model can write in it more often now, with a card of its own, because the rules in your `BRAIN.md` ask for it. If you don't need the log, take that sentence out there.
 
 ## 0.13.0
 AutomCode knows the most common online APIs now, such as Claude, OpenAI and Gemini, and you can adapt it yourself when one of them changes. Newer Claude models answer again.
