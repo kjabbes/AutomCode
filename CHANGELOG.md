@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.13.0
+AutomCode knows the most common online APIs now, such as Claude, OpenAI and Gemini, and you can adapt it yourself when one of them changes. Newer Claude models answer again.
+
 **Any API**
 - **Add LLM Server has a list now:** choose Claude, OpenAI, Gemini, Mistral, OpenRouter, Microsoft Foundry, AWS Bedrock or one of six others, and AutomCode only asks for your key and the model. Any other address works as before ([how it works](GUIDE.md#online-apis)).
 - **When a provider changes something, you can adapt AutomCode yourself.** All APIs are in one file, with their address and what their models want otherwise. **AutomCode: Edit API Templates** opens it, and a saved change counts from your next message. You can also replace the file with a newer one. When an API refuses a message, **Edit template** next to **Retry** opens it.

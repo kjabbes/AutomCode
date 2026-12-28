@@ -1,6 +1,6 @@
 # AutomCode
 
-AutomCode is a coding agent for VS Code that works with your own LLM server: on your PC, in your network, or one you reach over HTTPS. It answers questions about your code, plans and makes changes, runs commands, and finds faults on your PC and on other computers. It also takes screenshots, PDFs and Office documents, and looks things up in your own notes.
+AutomCode is a coding agent for VS Code that works with your own LLM server: on your PC, in your network, or one you reach over HTTPS. If you prefer, it works with an online API such as Claude too. It answers questions about your code, plans and makes changes, runs commands, and finds faults on your PC and on other computers. It also takes screenshots, PDFs and Office documents, and looks things up in your own notes.
 
 - **You decide.** Every change, command and script waits for your OK unless you turn on [Auto](#manual-and-auto).
 - **It stays private.** There is no telemetry and no cloud fallback. AutomCode contacts only your PC, the servers you set up and the hosts you allow ([more](#privacy)).
@@ -8,10 +8,10 @@ AutomCode is a coding agent for VS Code that works with your own LLM server: on 
 
 ![On the left, a screenshot and a PDF go with a message, and the change waits for your OK. On the right, the menu behind "/" shows the modes, commands and skills.](media/screenshot.png)
 
-**Status:** the current version is 0.12.0, published on the [VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=visualgate.automcode).
-- **New in this version:** [screenshots, PDFs, scans, Office documents and other files](GUIDE.md#attach-files) can go with a message. The card of a command says what the command is for, and a [diagnostic mode](GUIDE.md#diagnostic-mode) helps to find out why a chat went wrong. The [changelog](CHANGELOG.md) lists every change.
+**Status:** the current version is 0.13.0, published on the [VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=visualgate.automcode).
+- **New in this version:** a list of [online APIs](GUIDE.md#online-apis) such as Claude, OpenAI and Gemini, where AutomCode only asks for your key and the model. When a provider changes something, you can adapt it yourself. The [changelog](CHANGELOG.md) lists every change.
 - **More than 1,000 tests** cover the features below, against a test server and mostly on Windows.
-- **Three real models have been tried** so far, all over the OpenAI-compatible API, among them `google/gemma-4-e4b` in LM Studio. Second brains, the next step and attached files have been tried with one of the three, and a second brain in the network only with a share on a Windows PC. Ollama's and Anthropic's own APIs have only been tried with the test server.
+- **Few real models have been tried** so far: three over the OpenAI-compatible API, among them `google/gemma-4-e4b` in LM Studio, and Claude over Anthropic's own. The other online APIs are set up from their docs. Second brains, the next step and attached files have been tried with one of the first three, and a second brain in the network only with a share on a Windows PC. Ollama's own API has only been tried with the test server.
 
 **On this page:** [What it does](#what-it-does) · [Get started](#get-started) · [Modes and commands](#modes-and-commands) · [Skills](#skills) · [Second brains](#second-brains) · [Settings](#settings) · [Files](#files) · [Privacy](#privacy) · [Report a problem](#report-a-problem) · [Documents](#documents)
 
@@ -23,7 +23,7 @@ AutomCode is a coding agent for VS Code that works with your own LLM server: on 
 - **Looks into your notes.** Connect folders with your own notes as [second brains](#second-brains), and every chat finds the pages that fit your message.
 - **Takes screenshots, PDFs and other files.** Paste a picture, or attach a log, a PDF, or a Word, Excel or PowerPoint file. The model reads the text, sees pictures and [scans](GUIDE.md#scans) if it can, and [opens them again](GUIDE.md#attach-files) when it needs them.
 - **Follows your instructions.** A [skill](#skills) holds the steps for one kind of task, and [`AUTOMCODE.md`](#project-notes) what the model should always know about a project.
-- **Uses your models.** Ollama, LM Studio, llama.cpp, vLLM and other servers with an OpenAI-compatible or Anthropic-compatible API. Each mode can have a model of its own.
+- **Uses your models.** Ollama, LM Studio, llama.cpp, vLLM and other servers with an OpenAI-compatible or Anthropic-compatible API, or an [online API](GUIDE.md#online-apis) with your own key. Each mode can have a model of its own.
 - **Reads links you paste:** web pages, text documents and API descriptions (OpenAPI or Swagger JSON). It asks before it contacts a new host, and never calls an API itself.
 - **Keeps your chats.** You can [go on with an earlier one](#chat-history) at any time. Each chat is also written to a Markdown transcript, and `/handoff` writes a document for the next session.
 
@@ -33,7 +33,7 @@ The [guide](GUIDE.md) explains each of these in detail.
 You need VS Code 1.106 or later.
 
 1. **Install it.** In the Extensions view of VS Code, search for **AutomCode** and click **Install**. Or run `code --install-extension visualgate.automcode`. VS Code keeps it up to date ([more](GUIDE.md#2-install)).
-2. **Connect a model.** Start Ollama, LM Studio or llama.cpp, and AutomCode finds it by itself. For any other server, run **AutomCode: Add LLM Server** and paste the URL from the server's docs. If it needs an API key, AutomCode asks for it.
+2. **Connect a model.** Start Ollama, LM Studio or llama.cpp, and AutomCode finds it by itself. For any other server or an online API, run **AutomCode: Add LLM Server** and choose it from the list, or paste the URL from its docs. If it needs an API key, AutomCode asks for it. With an online API, your code leaves your PC.
 3. **Ask something.** Open a project. The chat is in the Secondary Side Bar on the right. Write a question, or type `/` to see what there is.
 
 - **The chat is hidden?** Click the AutomCode icon in the Activity Bar, or press **Ctrl+Alt+B** (**Cmd+Alt+B** on macOS). You can also [move it to the left](GUIDE.md#where-it-lives).

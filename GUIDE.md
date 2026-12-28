@@ -22,7 +22,7 @@ AutomCode is a coding agent for VS Code that runs against an LLM server you cont
 - **Only to [build it yourself](#build-it-yourself):** Node.js 22 or later and git.
 
 ## 2. Install
-AutomCode is on the [VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=visualgate.automcode). The current version is 0.12.0.
+AutomCode is on the [VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=visualgate.automcode). The current version is 0.13.0.
 - **In VS Code:** open the Extensions view (**Ctrl+Shift+X**), search for **AutomCode** and click **Install**. The extension ID is `visualgate.automcode`.
 - **On the command line:** `code --install-extension visualgate.automcode`
 
@@ -68,7 +68,7 @@ Run **AutomCode: Add LLM Server** and choose one from the list: Claude, OpenAI, 
 - **Your code leaves this PC then,** and the provider charges for each message. AutomCode never adds an online API by itself.
 - **Some models get the tools described in text,** because their API wants something for tools that AutomCode doesn't send. That is so for Gemini, DeepSeek and the newer models of OpenAI.
 - **Not possible:** Google's Vertex AI, whose access ends after an hour. Use Gemini with an API key instead.
-- The addresses are from the providers' docs of December 2026. Not all of them have been tried with a real key, so please report one that doesn't work.
+- The addresses are from the providers' docs of December 2026. So far only Claude has been tried with a real key, so please report one that doesn't work.
 
 **When a provider changes something,** you don't have to wait for a new version. **AutomCode: Edit API Templates** opens the file with all APIs, and its first lines say how it works. Save it, and the change counts from your next message. When an API refuses a message, **Edit template** next to **Retry** opens the same file. You can also put a newer copy of the file in its place, or add an API of your own:
 
