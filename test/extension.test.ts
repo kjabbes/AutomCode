@@ -500,27 +500,28 @@ test('"Add a brain" asks for the folder, its name and what it holds, and creates
   // a folder that is a brain already is only connected
   await add(homelab);
   await until(() => ui.messages.length === 1);
-  assert.equal(ui.messages.shift(), 'Connected the brain homelab with 1 page. New in the folder: inbox/, raw/, wiki/index.md, wiki/log.md.');
+  assert.equal(ui.messages.shift(), 'Connected the brain homelab with 1 page. New in the folder: inbox/, raw/, wiki/index.md.');
 
   // closing a question leaves everything as it is
   await add(undefined);
   await add(kitchen);
-  await add(kitchen, (o) => (o.title?.includes('1 of 2') ? 'kitchen' : undefined));
+  for (const closed of ['2 of 3', '3 of 3']) await add(kitchen, (o) => (o.title?.includes(closed) ? undefined : 'kitchen'));
   await quiet();
   assert.deepEqual([config.user['automcode.brains'], await readdir(kitchen), ui.messages], [{ [homelab]: true }, ['raw'], []]);
 
   const problems: unknown[] = [];
   await add(kitchen, (o) => {
-    if (!o.title?.includes('1 of 2')) return 'Recipes: what worked';
+    if (o.title?.includes('2 of 3')) return 'Recipes: what worked';
+    if (o.title?.includes('3 of 3')) return '';
     const check = o.validateInput as (v: string) => string | undefined;
     problems.push(o.value, check('my kitchen'), check('HomeLab'), check('kitchen'));
     return ' kitchen ';
   });
   await until(() => ui.messages.length === 1);
   assert.deepEqual(problems, [path.basename(kitchen), 'Letters, digits, - and _, at most 40', 'Another brain has this name', undefined]);
-  assert.equal(ui.messages.shift(), 'Connected the brain kitchen. New in the folder: inbox/, wiki/, BRAIN.md, wiki/index.md, wiki/log.md. It has no pages yet: chats read the Markdown files in its wiki folder.');
+  assert.equal(ui.messages.shift(), 'Connected the brain kitchen. New in the folder: inbox/, wiki/, BRAIN.md, wiki/index.md. It has no pages yet: chats read the Markdown files in its wiki folder.');
   assert.deepEqual(config.user['automcode.brains'], { [homelab]: true, [kitchen]: true });
-  assert.match(await readFile(path.join(kitchen, 'BRAIN.md'), 'utf8'), /^---\nname: kitchen\ndescription: "Recipes: what worked"\n/);
+  assert.match(await readFile(path.join(kitchen, 'BRAIN.md'), 'utf8'), /^---\nname: kitchen\ndescription: "Recipes: what worked"\n# [^\n]+\n# local-only: private\n---\n/);
   assert.equal(await readFile(path.join(kitchen, 'raw', 'soup.md'), 'utf8'), 'my soup\n');
 
   // a BRAIN.md that can't be used is never written over
@@ -532,14 +533,47 @@ test('"Add a brain" asks for the folder, its name and what it holds, and creates
   assert.deepEqual([await readdir(broken), Object.keys(config.user['automcode.brains'] as object)], [['BRAIN.md'], [homelab, kitchen]]);
 });
 
-/** Runs "Add a brain" on a folder, with these answers to the two questions. */
-async function addBrain(run: (command: string) => Promise<unknown>, dir: string, name = 'kitchen', about = 'Recipes'): Promise<void> {
+/** Runs "Add a brain" on a folder, with these answers to the three questions. */
+async function addBrain(run: (command: string) => Promise<unknown>, dir: string, name = 'kitchen', about = 'Recipes', tag: typeof ui.input = () => ''): Promise<void> {
   ui.open = () => [Uri.file(dir)];
-  ui.input = (o) => (o.title?.includes('1 of 2') ? name : about);
+  ui.input = (o) => (o.title?.includes('1 of 3') ? name : o.title?.includes('2 of 3') ? about : tag(o));
   const shown = quickPicks.length;
   await run('automcode.brains');
   quickPicks[shown].accept('$(add) Add a brain…');
 }
+
+test('"Add a brain" asks for the tag of private notes, and says how many pages have it', async () => {
+  const notes = await folder({ 'wiki/Router.md': '# Router\n', 'wiki/Login.md': '---\ntags: [Privat]\n---\n', 'wiki/Doctor.md': 'At nine #privat/health\n', 'wiki/Dentist.md': '#health #privately\n' });
+  const { run } = await start(await folder({}));
+  const asked: Parameters<typeof ui.input>[0][] = [];
+  let answer: string | undefined;
+  const add = (dir = notes): Promise<void> => addBrain(run, dir, path.basename(dir), 'My notes', (o) => (asked.push(o), answer));
+
+  // a tag that sounds like it is only a start. Closing the question leaves everything as it is
+  await add();
+  await until(() => asked.length === 1);
+  await new Promise((r) => setTimeout(r, 50));
+  const never = 'Notes with this tag never go to a model outside your network.';
+  assert.deepEqual([asked[0].title, asked[0].value, asked[0].prompt], ['AutomCode: New Brain (3 of 3)', 'privat', `${never} 2 pages stay in your network.`]);
+  assert.deepEqual([await readdir(notes), config.user['automcode.brains'], ui.messages], [['wiki'], undefined, []]);
+
+  // the number follows what the user types, and what can't be a tag doesn't pass
+  const check = asked[0].validateInput as (v: string) => unknown;
+  const says = { privat: '2 pages stay in your network.', health: '1 page stays in your network.', '#privat, Health': '3 pages stay in your network.', private: 'No page has it yet.', '': 'Without a tag, every page can go to the model you use.' };
+  for (const [typed, message] of Object.entries(says)) assert.deepEqual(check(typed), { message, severity: 1 }, typed);
+  for (const typed of ['true', 'what?']) assert.equal(check(typed), 'The name of a tag, such as private. Several: private, health');
+
+  answer = '#privat, Health';
+  await add();
+  await until(() => ui.messages.length === 1);
+  assert.equal(ui.messages.shift(), `Connected the brain ${path.basename(notes)} with 4 pages. 3 stay in your network. New in the folder: inbox/, raw/, BRAIN.md, wiki/index.md.`);
+  assert.match(await readFile(path.join(notes, 'BRAIN.md'), 'utf8'), /\nlocal-only: privat, health\n---\n/);
+
+  // without such a tag nothing is put in
+  await add(await folder({ 'wiki/Soup.md': '#privately\n' }));
+  await until(() => ui.messages.length === 1);
+  assert.deepEqual([asked[2].value, asked[2].prompt], ['', `${never} ${says['']}`]);
+});
 
 test("a brain that can't be created is in the output channel with its reason, and in the problem log without its path", async () => {
   const dir = await folder({ inbox: 'a file where the folder has to go\n' });
@@ -576,7 +610,7 @@ test('"Add a brain" on a network share asks once whether to allow its server, an
   ui.button = (message, [first]) => (message === ASKS ? first : undefined);
   await addBrain(run, kitchen);
   await until(() => ui.messages.length === 2);
-  assert.deepEqual(state(), [[ASKS, 'Connected the brain kitchen. New in the folder: inbox/, wiki/, BRAIN.md, wiki/index.md, wiki/log.md. It has no pages yet: chats read the Markdown files in its wiki folder.'], ['Other', 'localhost'], [kitchen]]);
+  assert.deepEqual(state(), [[ASKS, 'Connected the brain kitchen. New in the folder: inbox/, wiki/, BRAIN.md, wiki/index.md. It has no pages yet: chats read the Markdown files in its wiki folder.'], ['Other', 'localhost'], [kitchen]]);
   assert.deepEqual([...allowed], ['other', 'localhost'], 'this process has it at once, without a restart');
   await addBrain(run, garden, 'garden');
   await until(() => ui.messages.length === 1);

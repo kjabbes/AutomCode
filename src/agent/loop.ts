@@ -48,6 +48,8 @@ export interface TurnHost {
   /** `again`: the model has got the same result twice in this turn, so it gets a hint instead */
   runTool(call: ToolCall, again: boolean): Promise<ToolRun>;
   remember(message: ConvMessage): void;
+  /** what is still missing when the model wants to end the turn, whatever it says about it */
+  leftToDo(): Promise<string | undefined>;
   /** a card with Continue / Stop here */
   pause(text: string): Promise<'continue' | 'stop'>;
   planCard(): void;
@@ -96,8 +98,8 @@ const firstLine = (s: string): string => s.replace(/^Error:\s*/, '').split('\n')
  * One user turn: model call, tools, model call… until the model answers without a tool call.
  * Guards: an iteration limit, at most 2 automatic retries after failed calls, a pause after
  * 3 identical calls in a row, a hint instead of the third identical read, a reminder to answer from the
- * third check of Diag on, and one nudge when a Build or Diag reply only announces work, or a Build reply
- * only shows code.
+ * third check of Diag on, and one nudge when a Build or Diag reply only announces work, a Build reply only
+ * shows code, or something is left to do.
  */
 export async function runTurn(h: TurnHost): Promise<void> {
   let calls = 0;
@@ -128,6 +130,7 @@ export async function runTurn(h: TurnHost): Promise<void> {
       if (empty) nudge = ANSWER_NUDGE;
       else if ((h.mode === 'build' || h.mode === 'diag') && announcesWork(reply.text)) nudge = NUDGE;
       else if (h.mode === 'build' && !toolRan && reply.text.includes('```')) nudge = APPLY_NUDGE;
+      else nudge = await h.leftToDo();
       if (nudge && (empty || h.toolsOn()) && !nudged) {
         nudged = true;
         h.remember({ role: 'user', content: nudge });

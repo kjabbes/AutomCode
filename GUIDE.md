@@ -264,7 +264,7 @@ When no older note is in the way, the new one is saved without a card. **Undo** 
 ### Second brains
 A second brain is a folder with your own notes on one topic, such as your network at home, your garden or a hobby. You can connect several. Every chat looks into the ones that are on, in every mode and whatever project is open.
 
-**To add one,** type `/brains`, choose **Add a brain…** and pick a folder, empty or with notes in it. AutomCode asks for a name and for one sentence about what it holds. Then it creates what is missing, and changes no file that is there:
+**To add one,** type `/brains`, choose **Add a brain…** and pick a folder, empty or with notes in it. AutomCode asks for a name, for one sentence about what it holds, and for the tag of the notes that must not leave your network. If your notes have a tag such as `private` already, AutomCode suggests it and says how many pages have it. You can also leave it empty. Then AutomCode creates what is missing, and changes no file that is there:
 
 ```text
 homelab\
@@ -272,8 +272,7 @@ homelab\
 ├─ inbox\          new notes and files that you haven't sorted yet
 ├─ raw\            sources as they came
 └─ wiki\           a page for each topic; chats look only in here
-   ├─ index.md     a line for each page, below a heading for its topic
-   └─ log.md       what was added or changed, and when
+   └─ index.md     a line for each page, below a heading for its topic
 ```
 
 The pages are ordinary Markdown files. Write them in VS Code, Obsidian or any other editor; a change counts from your next message on. AutomCode understands links such as `[[Backup]]`, tags and properties. Put notes that you already have into `wiki`. A page can link to a [PDF or Office file](#pdf-and-office-files) in `raw`, and the model can open it.
@@ -292,9 +291,12 @@ The pages are ordinary Markdown files. Write them in VS Code, Obsidian or any ot
 **The list behind `/brains`,** or **AutomCode: Second Brains**, shows all of them. A click switches one on or off. The buttons on the right open its `BRAIN.md` and disconnect it, which leaves the folder and its files as they are. If a brain isn't used, the list says why.
 
 - **A good index helps most.** The search goes by words, not by meaning. So give each page a line in `wiki/index.md` with the words you would use in a question. `/brains` says how many pages have none.
-- **New pages:** write them yourself, or ask for one in Build, for example "Add a page about the new router to brains/homelab". AutomCode asks before it writes there, and shows the change. In Auto it asks too, unless the brain's folder is open or pinned.
+- **New pages:** write them yourself, or ask for one in Build, for example "Add a page about the new router to brains/homelab". AutomCode shows each change and asks before it writes it. In Auto it asks too, unless the brain's folder is open or pinned.
+- **Your rules for the pages** are in `BRAIN.md`. In Build the model reads them before it writes. So put in there what matters to you, for example "All pages are in German" or "The index is a table".
+- **AutomCode checks where a model writes.** A new page has to go into `wiki`, because chats look only in there. The model is told when the new page has no line in `index.md`. If it leaves the line out all the same, the list behind `/brains` shows how many pages are not in the index. And no change may take out the line of another page that is still there. If you want such a line gone, delete it yourself.
+- **While a brain is off,** the model can't open or change its pages. It tells you so when you ask for one.
 
-**Notes that must not leave your network** get a tag. Name it in `BRAIN.md`, in the lines at the top:
+**Notes that must not leave your network** get a tag. AutomCode asks for it when you add a brain. It stands in `BRAIN.md`, in the lines at the top, and you can change it there:
 
 ```text
 local-only: private

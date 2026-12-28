@@ -1,7 +1,7 @@
 import { stat } from 'node:fs/promises';
 import path from 'node:path';
 import * as vscode from 'vscode';
-import { Brain, BrainHead, brainNameFrom, BrainReader, HEAD_FILE, isBrainName, readHead } from '../brains/brain';
+import { Brain, BrainHead, brainNameFrom, BrainReader, hasTag, HEAD_FILE, isBrainName, readHead, tagsFrom } from '../brains/brain';
 import { createBrain } from '../brains/connect';
 import { expandFolder, samePath } from '../context/paths';
 import { plural } from '../shared/text';
@@ -23,10 +23,13 @@ const write = async (brains: Record<string, unknown>): Promise<void> => void (aw
 const folderOf = (key: string): string => expandFolder(key) ?? key;
 const openHead = (dir: string): Promise<void> => showFile(path.join(dir, HEAD_FILE), `There is no ${HEAD_FILE} in ${dir}.`);
 
+const stay = (n: number, what = `${n}`): string => `${what} ${n === 1 ? 'stays' : 'stay'} in your network`;
+const localIn = (brain: Brain | undefined): number => brain?.pages.filter((p) => p.local).length ?? 0;
+
 function about(brain: Brain): string {
   const unlisted = brain.pages.filter((p) => !p.listed).length;
-  const local = brain.pages.filter((p) => p.local).length;
-  return [plural(brain.pages.length, 'page'), unlisted > 0 && `${unlisted} not in the index`, local > 0 && `${local} ${local === 1 ? 'stays' : 'stay'} in your network`].filter(Boolean).join(' · ');
+  const local = localIn(brain);
+  return [plural(brain.pages.length, 'page'), unlisted > 0 && `${unlisted} not in the index`, local > 0 && stay(local)].filter(Boolean).join(' · ');
 }
 
 /** The brains that are on come first when they are read: of two with the same name, the other one has the problem. */
@@ -111,29 +114,56 @@ async function addBrain(failed: Failed): Promise<void> {
 
   const [brain] = (await new BrainReader().read([dir])).brains;
   const count = brain?.pages.length ?? 0;
+  const local = localIn(brain);
   const say = [
     `Connected the brain ${head.name}${count > 0 ? ` with ${plural(count, 'page')}` : ''}.`,
+    local > 0 && `${stay(local)}.`,
     made.length > 0 && `New in the folder: ${made.join(', ')}.`,
     count === 0 && 'It has no pages yet: chats read the Markdown files in its wiki folder.',
   ];
   if (await vscode.window.showInformationMessage(say.filter(Boolean).join(' '), `Open ${HEAD_FILE}`)) await openHead(dir);
 }
 
-/** The name and the description of a folder that is no brain yet. Undefined when the user closes a question. */
-async function askHead(dir: string): Promise<Pick<BrainHead, 'name' | 'description'> | undefined> {
+/** What BRAIN.md gets in a folder that is no brain yet. Undefined when the user closes a question. */
+async function askHead(dir: string): Promise<BrainHead | undefined> {
+  // read while the user types: a folder in the network can take a while
+  const tags = new BrainReader().read([dir]).then(({ others }) => others.flatMap((b) => b.pages.map((p) => p.tags)), () => []);
   const taken = (await new BrainReader().read(Object.keys(connected()).map(folderOf))).brains.map((b) => b.name.toLowerCase());
   const title = 'AutomCode: New Brain';
   const name = await vscode.window.showInputBox({
-    title: `${title} (1 of 2)`,
+    title: `${title} (1 of 3)`,
     prompt: 'A short name. Models find its pages as brains/<name>/…',
     value: brainNameFrom(dir),
     validateInput: (v) => (!isBrainName(v.trim()) ? 'Letters, digits, - and _, at most 40' : taken.includes(v.trim().toLowerCase()) ? 'Another brain has this name' : undefined),
   });
   if (!name) return undefined;
   const description = await vscode.window.showInputBox({
-    title: `${title} (2 of 2)`,
+    title: `${title} (2 of 3)`,
     prompt: `What does it hold? One sentence, so a model knows when to look here. AutomCode then adds what is missing in the folder: ${HEAD_FILE}, inbox, raw and wiki.`,
     placeHolder: 'My servers and network at home',
   });
-  return description === undefined ? undefined : { name: name.trim(), description: description.trim() };
+  if (description === undefined) return undefined;
+  const localOnly = await askPrivate(`${title} (3 of 3)`, await tags);
+  return localOnly && { name: name.trim(), description: description.trim(), localOnly };
+}
+
+/** The tag of the notes that must not leave the network, and how many pages have it. `tags`: those of each page. */
+async function askPrivate(title: string, tags: readonly (readonly string[])[]): Promise<string[] | undefined> {
+  const tell = (wanted: readonly string[]): string => {
+    const n = tags.filter((t) => hasTag(wanted, t)).length;
+    return wanted.length === 0 ? 'Without a tag, every page can go to the model you use.' : n === 0 ? 'No page has it yet.' : `${stay(n, plural(n, 'page'))}.`;
+  };
+  // "private" in many languages, but not "privately". It is only a start: the user sees it and the number of pages
+  const likely = [...new Set(tags.flat().map((t) => t.split('/')[0]))].filter((t) => /^priv(?:at|ad|é)\p{L}{0,2}$/u.test(t));
+  const typed = await vscode.window.showInputBox({
+    title,
+    prompt: `Notes with this tag never go to a model outside your network. ${tell(likely)}`,
+    value: likely.join(', '),
+    placeHolder: 'private',
+    validateInput: (v) => {
+      const wanted = tagsFrom(v);
+      return wanted ? { message: tell(wanted), severity: vscode.InputBoxValidationSeverity.Info } : 'The name of a tag, such as private. Several: private, health';
+    },
+  });
+  return typed === undefined ? undefined : tagsFrom(typed);
 }

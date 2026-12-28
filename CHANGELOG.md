@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+Second brains are safer when a model writes in them, and private notes are set up from the start.
+
+**Second brains**
+- **No page gets lost from the index any more.** Small models sometimes put the line for a new page in the place of another one. Such a change of `index.md` is refused now, and the model gets the line that has to stay ([what AutomCode checks](GUIDE.md#second-brains)).
+- **A new page gets its line in the index.** While it is missing, or names another page, AutomCode tells the model.
+- **New pages land where chats find them.** When a brain is off, the model says so now. Before, it could write the page into a new folder `brains` in your project. A new page next to `wiki` is refused too.
+- **One card instead of two** when a model adds, changes or deletes a page.
+- **Private notes from the start:** when you add a brain, AutomCode asks for the tag of the notes that must not leave your network. If your notes have one already, it is filled in, with the number of pages that stay in your network.
+- **In Build the model reads the rules in `BRAIN.md`** before it writes a page. New brains have one more rule: what a model suggested is marked as a suggestion, not as your decision.
+- **New brains have no `log.md` any more.** Models hardly ever wrote in it. If your brain has one, it stays.
+
 ## 0.13.0
 AutomCode knows the most common online APIs now, such as Claude, OpenAI and Gemini, and you can adapt it yourself when one of them changes. Newer Claude models answer again.
 

@@ -11,7 +11,7 @@ import { countWords, WordSearch } from './search';
  *
  *   BRAIN.md        its name, what it holds in one sentence, and the rules for its pages
  *   inbox/, raw/    what is new, and the sources
- *   wiki/           a page for each topic, index.md with a line for each page, and log.md
+ *   wiki/           a page for each topic, and index.md with a line for each page
  *
  * This file reads them. What a model gets of them is decided in gate.ts, and only connect.ts writes in there.
  */
@@ -19,6 +19,7 @@ import { countWords, WordSearch } from './search';
 export const HEAD_FILE = 'BRAIN.md';
 export const WIKI = 'wiki';
 export const INDEX = 'index.md';
+/** What was changed, and when. AutomCode doesn't create it, but a folder that had notes before can have one, and it is no page. */
 export const LOG = 'log.md';
 
 /** What BRAIN.md says. */
@@ -43,6 +44,8 @@ export interface Page {
   listed: boolean;
   /** "2026-11": when it last changed */
   month: string;
+  /** in small letters; none of a page that couldn't be read */
+  tags: readonly string[];
   local: boolean;
   words: ReadonlyMap<string, number>;
 }
@@ -94,6 +97,18 @@ const tagsIn = (text: string): string[] => [
   ...[...text.matchAll(/(?<![\p{L}\p{N}_/&#])#([\p{L}\p{N}_/-]+)/gu)].map((m) => m[1].toLowerCase()),
 ];
 
+/** True when one of the tags is a wanted one or stands below it: private/health is private too. */
+export const hasTag = (wanted: readonly string[], tags: readonly string[]): boolean => wanted.some((want) => want === EVERY || tags.some((t) => t === want || t.startsWith(`${want}/`)));
+
+/** What local-only can't name. "true" looks like it covers every page, but no page has that tag, so all of them would go out. */
+const NO_TAG = ['true', 'yes', 'on', 'all', EVERY];
+
+/** The tags that a user types for local-only, as "private", "#private" or "private, health". Undefined when one of them can't be a tag. */
+export function tagsFrom(typed: string): string[] | undefined {
+  const tags = tagsBehind('typed', `typed: ${typed}`);
+  return tags.every((t) => /^[\p{L}\p{N}_/-]+$/u.test(t) && !NO_TAG.includes(t)) ? tags : undefined;
+}
+
 /** [[Page]], [[folder/Page#part|text]], [text](folder/page.md) and [text](<my page.md>) */
 const LINK = /\[\[([^\]|#\\]+)([^\]]*)\]\]|\[([^\]]*)\]\((?:<([^>]+)>[^)]*|((?:[^()]|\([^()]*\))+))\)/;
 const LINKS = new RegExp(LINK, 'g');
@@ -105,8 +120,38 @@ function linksIn(line: string): string[] {
     .filter((target) => target && !/^[a-z][a-z0-9+.-]*:/i.test(target));
 }
 
+/** Where a link or a path leads below wiki/, without the ending and in small letters: "network/router". */
+function placeOf(link: string): string {
+  let target = link;
+  try {
+    target = decodeURIComponent(link);
+  } catch {
+    // the name has a % of its own
+  }
+  return target.replaceAll('\\', '/').replace(/^(?:\.{0,2}\/)+/, '').replace(/^wiki\//i, '').replace(/\.md$/i, '').toLowerCase();
+}
+
 /** A page's line in the index is a list item or a table row. Other text can name a page too. */
 const isEntry = (line: string): boolean => /^\s*(?:[-*+]\s|\d+[.)]\s|\|)/.test(line);
+/** The link of such a line that says which page it is about. */
+const entryLink = (line: string): string | undefined => (isEntry(line) ? linksIn(line).at(0) : undefined);
+
+/**
+ * The new text of an index, where the line for a page never stands behind a line that was there before. Small models forget
+ * the line break between the two, or write it as the two characters \n, and then the new page has no line of its own.
+ */
+export function withBreaks(after: string, before: string): string {
+  const old = before.split('\n').filter((l) => l.trim());
+  const apart = (line: string): string => {
+    for (const start of old) {
+      // after a space it can be meant as a part of the line
+      const added = line.startsWith(start) && /^(?:(?:\s*\\n)+|(?=\S))(.+)/.exec(line.slice(start.length))?.[1];
+      if (added && entryLink(added)) return `${start}\n${added}`;
+    }
+    return line;
+  };
+  return after.split('\n').map(apart).join('\n');
+}
 
 /** How deep a line of the index stands: by its indent, and a heading above everything else, by its level. */
 function depthOf(line: string): number {
@@ -157,6 +202,7 @@ export class Brain {
       summary: '',
       listed: false,
       month,
+      tags: tags ?? [],
       // of a file that couldn't be read, nobody knows the tags
       local: tags ? this.hasLocalTag(tags) : head.localOnly.length > 0,
       words,
@@ -167,13 +213,12 @@ export class Brain {
       this.byPath.set(rel, page);
       this.byName.set(name, this.byName.has(name) ? undefined : page);
     }
-    this.localAt = this.localLines(index ?? []);
-    for (const [i, line] of (index ?? []).entries()) {
-      const page = isEntry(line) ? this.pageOf(linksIn(line)[0] ?? '') : undefined;
-      if (!page || page.listed) continue;
+    const lines = index ?? [];
+    this.localAt = this.localLines(lines);
+    for (const [page, i] of this.entriesIn(lines)) {
       page.listed = true;
       // a line that names a local note next to an open page says something about both
-      if (page.local || !this.localAt[i]) page.summary = summaryIn(line);
+      if (page.local || !this.localAt[i]) page.summary = summaryIn(lines[i]);
     }
     // what stands in the title, the file's name and the index counts more than the text
     for (const page of this.pages) {
@@ -183,7 +228,29 @@ export class Brain {
   }
 
   private hasLocalTag(tags: readonly string[]): boolean {
-    return this.localOnly.some((want) => want === EVERY || tags.some((t) => t === want || t.startsWith(`${want}/`)));
+    return hasTag(this.localOnly, tags);
+  }
+
+  /** Which line of an index is the one of a page, for each page that has one: the first that is about it. */
+  entriesIn(index: readonly string[]): Map<Page, number> {
+    const entries = new Map<Page, number>();
+    for (const [i, line] of index.entries()) {
+      const page = this.pageOf(entryLink(line) ?? '');
+      if (page && !entries.has(page)) entries.set(page, i);
+    }
+    return entries;
+  }
+
+  /** True when an index has a line for the page at this path below wiki/, which can be newer than what was read here. */
+  lists(rel: string, index: readonly string[]): boolean {
+    const place = placeOf(rel);
+    const name = path.posix.basename(place);
+    // as in pageOf(), the name alone is enough, unless another page has it too
+    const alone = !this.pages.some((p) => placeOf(p.rel) !== place && path.posix.basename(placeOf(p.rel)) === name);
+    return index.some((line) => {
+      const link = placeOf(entryLink(line) ?? '');
+      return link === place || (alone && path.posix.basename(link) === name);
+    });
   }
 
   /** True for the text of a note that stays in the user's network. */
@@ -220,13 +287,7 @@ export class Brain {
 
   /** The page behind a link or a path: by its place below wiki/, else by its name, when only one page has it. */
   pageOf(link: string): Page | undefined {
-    let target = link;
-    try {
-      target = decodeURIComponent(link);
-    } catch {
-      // the name has a % of its own
-    }
-    const rel = target.replaceAll('\\', '/').replace(/^(?:\.{0,2}\/)+/, '').replace(/^wiki\//i, '').replace(/\.md$/i, '').toLowerCase();
+    const rel = placeOf(link);
     return this.byPath.get(rel) ?? this.byName.get(path.posix.basename(rel));
   }
 
@@ -309,9 +370,7 @@ export async function readHead(dir: string): Promise<BrainHead | { problem: stri
   if (name && !isBrainName(name)) return { problem: `${HEAD_FILE}: the name "${cut(oneLine(name), 60)}" can only have letters, digits, - and _ (at most 40)` };
   const key = 'local[-_ ]?only';
   const localOnly = tagsBehind(key, text);
-  // "true" looks like it covers every page, but no page has that tag, so all of them would go out
-  const tag = localOnly.every((t) => !['true', 'yes', 'on', 'all', '*'].includes(t));
-  if (new RegExp(`^${key}:`, 'im').test(text) && (!tag || localOnly.length === 0)) return { problem: `${HEAD_FILE}: local-only needs the name of a tag, such as private` };
+  if (new RegExp(`^${key}:`, 'im').test(text) && (localOnly.length === 0 || localOnly.some((t) => NO_TAG.includes(t)))) return { problem: `${HEAD_FILE}: local-only needs the name of a tag, such as private` };
   return { name: name || brainNameFrom(dir), description: oneLine(description), localOnly };
 }
 

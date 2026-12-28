@@ -1,18 +1,18 @@
 import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { day } from '../transcript/slug';
-import { BrainHead, HEAD_FILE, INDEX, LOG, WIKI } from './brain';
+import { BrainHead, HEAD_FILE, INDEX, WIKI } from './brain';
 
 /**
  * The structure of a new brain: sources stay in raw/ as they came, wiki/ holds what was learned from them, and
- * the index and the log keep it easy to find. BRAIN.md has the rules, for people and for models that write in it.
+ * the index keeps it easy to find. BRAIN.md has the rules, for people and for models that write in it.
  */
 
-const headFile = (name: string, description: string): string => `---
+const PRIVATE = '# Pages with this tag never go to a model outside your network';
+
+const headFile = ({ name, description, localOnly }: BrainHead): string => `---
 name: ${name}
 description: ${JSON.stringify(description)}
-# Pages with this tag never go to a model outside your network. Take the "# " away to use it, or name another tag:
-# local-only: private
+${localOnly.length > 0 ? `${PRIVATE}:\nlocal-only: ${localOnly.join(', ')}` : `${PRIVATE}. Take the "# " away to use it, or name another tag:\n# local-only: private`}
 ---
 
 # ${name}
@@ -25,7 +25,6 @@ ${description || 'What this brain is about.'}
 | \`raw/\` | Sources as they came. They are never changed |
 | \`wiki/\` | What was learned from them: a page for each topic. Chats look only in here |
 | \`wiki/index.md\` | A line for each page, below a heading for its topic |
-| \`wiki/log.md\` | What was added or changed, and when |
 
 ## Rules for the pages
 
@@ -33,8 +32,9 @@ ${description || 'What this brain is about.'}
 - A page starts with \`# \` and its title, and then says in one sentence what it is about.
 - Related pages are linked: \`[[Name of the page]]\`.
 - A fact names its source: a file in \`raw/\`, a link, or who said it and when.
+- What a model suggested is marked as a suggestion, not as a decision of the user.
 - What turned out to be wrong is corrected where it stands.
-- A new page gets its line in \`wiki/index.md\`: \`- [[Name of the page]]: what it holds\`. Every change gets one in \`wiki/log.md\`.
+- A new page gets its line in \`wiki/index.md\`: \`- [[Name of the page]]: what it holds\`.
 `;
 
 const INDEX_FILE = `# Index
@@ -48,13 +48,12 @@ const INDEX_FILE = `# Index
 `;
 
 /** Creates what a folder needs to be a brain. What is there stays as it is. Returns what is new. */
-export async function createBrain(dir: string, { name, description }: Pick<BrainHead, 'name' | 'description'>): Promise<string[]> {
+export async function createBrain(dir: string, head: BrainHead): Promise<string[]> {
   const made: string[] = [];
   for (const folder of ['inbox', 'raw', WIKI]) if (await mkdir(path.join(dir, folder), { recursive: true })) made.push(`${folder}/`);
   const files = [
-    [HEAD_FILE, headFile(name, description)],
+    [HEAD_FILE, headFile(head)],
     [`${WIKI}/${INDEX}`, INDEX_FILE],
-    [`${WIKI}/${LOG}`, `# Log\n\n- ${day(new Date())}: created\n`],
   ];
   for (const [file, text] of files) {
     try {

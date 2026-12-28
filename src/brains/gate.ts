@@ -1,9 +1,11 @@
 import { existsSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { canonical, IS_WINDOWS, isInside } from '../context/paths';
 import type { WalkResult } from '../context/tree';
+import { toLf } from '../edits/text';
 import { MASK, maskSecrets } from '../secrets/filter';
-import { Brain, BrainSet, cut, INDEX, LOG, Page, WIKI } from './brain';
+import { Brain, BrainSet, cut, INDEX, LOG, Page, WIKI, withBreaks } from './brain';
 
 /** A page that the chat has already, by its line in front of a message or by the first line of read_file. */
 const SEEN = /^(?:- (brains\/.+?\.md) \(\d{4}-\d{2}\)|(brains\/.+?\.md) \(lines )/gm;
@@ -13,6 +15,9 @@ const MAX_LINE = 600;
 
 /** The first words of the lines in front of a message. */
 export const FOUND = "Pages of the user's brains that share words with this message.";
+
+/** So many lines of an index are quoted to a model that would have dropped them. */
+const MAX_QUOTED = 5;
 
 /** In place of a line that the model may not have. With this mark in it, no tool writes it back into the file. */
 const LEFT_OUT = `${MASK} (this line stays in the user's network)`;
@@ -35,6 +40,8 @@ function openText(brain: Brain, rel: string, text: string): string | undefined {
  */
 export class BrainGate {
   private mainChars = 0;
+  /** the pages that are new in this turn, by their path below wiki/ */
+  private readonly fresh = new Map<Brain, Set<string>>();
 
   constructor(
     private readonly set: BrainSet,
@@ -117,6 +124,86 @@ export class BrainGate {
   async isOpen(p: string, isFolder: boolean): Promise<boolean> {
     const found = (await this.around(p)).at(0);
     return found !== undefined && (isFolder ? /^(?:wiki(?:\/.*)?)?$/i : /^(?:BRAIN|wiki\/.*)\.md$/i).test(found.rel);
+  }
+
+  /** What stands behind the name in brains/<name>/: a brain that chats look into, one that is off, one that can't be used, or none. */
+  stateOf(name: string): 'on' | 'off' | 'unusable' | undefined {
+    const same = (b: Brain): boolean => b.name.toLowerCase() === name.toLowerCase();
+    if (this.brains.some(same)) return 'on';
+    const other = this.set.others.find(same);
+    return other && (this.set.problems.some((p) => p.dir === other.dir) ? 'unusable' : 'off');
+  }
+
+  /** Why a new page can't go there: chats would never find it. The user's own folders may get one, and so may the files that other programs look for. */
+  async outsideWiki(file: string): Promise<string | undefined> {
+    const { brain, rel } = (await this.around(file)).at(0) ?? {};
+    if (!brain || !rel || !/\.md$/i.test(rel)) return undefined;
+    const [top, ...below] = rel.split('/');
+    if (below.length === 0 ? /^(?:BRAIN|CLAUDE|AGENTS|README)\.md$/i.test(top) : /^(?:wiki|raw|inbox)$/i.test(top) || existsSync(path.join(brain.dir, top))) return undefined;
+    const wiki = `brains/${brain.name}/${WIKI}/`;
+    return `Chats find the pages of this brain only in ${wiki}, so nothing was written. Write it to ${wiki}${rel} instead.`;
+  }
+
+  /** The brain whose index this file is. */
+  private async indexOf(file: string): Promise<Brain | undefined> {
+    const { brain, rel } = (await this.around(file)).at(0) ?? {};
+    return rel?.toLowerCase() === `${WIKI}/${INDEX}` ? brain : undefined;
+  }
+
+  /** The text that a file gets: an index with each new line on a line of its own, and any other as it is. */
+  async mended(file: string, before: string, after: string): Promise<string> {
+    return (await this.indexOf(file)) ? withBreaks(after, before) : after;
+  }
+
+  /**
+   * Why an index can't be changed like that: the line of a page would go that is still there. Small models put their new
+   * line in its place, and the user would only notice it when no chat finds that page any more.
+   */
+  async droppedFrom(file: string, before: string, after: string): Promise<string | undefined> {
+    const brain = await this.indexOf(file);
+    if (!brain) return undefined;
+    const lines = before.split('\n');
+    const still = brain.entriesIn(after.split('\n'));
+    const gone = [...brain.entriesIn(lines)].filter(([page]) => !still.has(page) && existsSync(page.file)).map(([, i]) => i);
+    if (gone.length === 0) return undefined;
+    const local = this.outside ? brain.localLines(lines) : [];
+    const quoted = gone.filter((i) => !local[i]).slice(0, MAX_QUOTED).map((i) => `\n${lines[i]}`).join('');
+    const [what, them] = gone.length === 1 ? ['the line of a page that still exists', 'it'] : [`the lines of ${gone.length} pages that still exist`, 'them'];
+    return `Refused: this would take ${what} out of the index, so nothing was changed. Keep ${them}, and put a new line below ${them}${quoted ? `:${maskSecrets(quoted).text}` : '.'}`;
+  }
+
+  /**
+   * What is left to do after a new page or a change of the index: the lines of the pages that are new in this turn. It is
+   * said until they are there, because small models misspell the name or add it to the line of another page.
+   */
+  async missingLines(file: string, isNew: boolean): Promise<string | undefined> {
+    const { brain, rel = '' } = (await this.around(file)).at(0) ?? {};
+    const page = /^wiki\/(.+)\.md$/i.exec(rel)?.[1];
+    if (!brain || !page) return undefined;
+    if (`${page}.md`.toLowerCase() !== INDEX) {
+      if (!isNew || `${page}.md`.toLowerCase() === LOG) return undefined;
+      this.fresh.set(brain, (this.fresh.get(brain) ?? new Set()).add(page));
+    }
+    return this.missingIn(brain);
+  }
+
+  /** The same for all brains at the end of a turn: after a refused change, small models stop and say that they are done. */
+  async leftToDo(): Promise<string | undefined> {
+    const left = await Promise.all([...this.fresh.keys()].map((brain) => this.missingIn(brain)));
+    return left.filter(Boolean).join('\n') || undefined;
+  }
+
+  private async missingIn(brain: Brain): Promise<string | undefined> {
+    const wiki = path.join(brain.dir, WIKI);
+    const index = await readFile(path.join(wiki, INDEX), 'utf8').then(toLf, () => '');
+    // a model that may not have the index can't add a line to it either
+    if (this.outside && openText(brain, `${WIKI}/${INDEX}`, index) === undefined) return undefined;
+    const lines = index.split('\n');
+    const missing = [...(this.fresh.get(brain) ?? [])].filter((p) => !brain.lists(p, lines) && existsSync(path.join(wiki, `${p}.md`)));
+    if (missing.length === 0) return undefined;
+    const table = lines.some((l) => /^\s*\|.*\[/.test(l));
+    const like = missing.map((p) => (table ? `"| [[${p}]] | <what it holds> |"` : `"- [[${p}]]: <what it holds>"`)).join(' and ');
+    return `Still missing in brains/${brain.name}/${WIKI}/${INDEX}, on a line of its own below the heading of its topic: ${like}. Keep the lines that are there.`;
   }
 
   /** The pages in such a folder, with their path in it, for list_files and search_code. Undefined for any other folder. */

@@ -64,6 +64,9 @@ const CHANGE_RULES = [
   'run_command runs one command per call, in the shell named in <local_environment>.',
 ];
 
+/** Build, with a second brain: its rules are in a file of their own, and models didn't look there by themselves. */
+const BRAIN_RULES = 'Before you add or change a page of a brain, read its brains/<name>/BRAIN.md: it has the rules for the pages.';
+
 /** Diag: the model examines this PC and other computers itself. Short, as above. */
 const DIAG_RULES = [
   "You can examine this PC yourself: run_diag_script runs a script here as the user and gives you its output. Look before you ask, and ask only for what you can't find out, such as when it started or what changed. Never say that you have no access to this system, and never ask the user to run something on this PC.",
@@ -210,7 +213,7 @@ export function systemPrompt(ctx: PromptContext): string {
   if (ctx.host) parts.push(ctx.host);
   if (ctx.skillPlaces) parts.push(ctx.skillPlaces);
   if (ctx.skills) parts.push(ctx.skills);
-  if (ctx.brains) parts.push(ctx.brains);
+  if (ctx.brains) parts.push(ctx.mode === 'build' ? `${ctx.brains}\n${BRAIN_RULES}` : ctx.brains);
   if (ctx.attached) parts.push(ctx.attached);
   if (ctx.links) parts.push(ctx.links);
   if (ctx.place && ctx.format !== 'none') parts.push(placeText(ctx.place, ctx.tools));

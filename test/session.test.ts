@@ -4032,6 +4032,25 @@ test('with a brain, Ask and Plan work without a folder, and its pages are read w
   assert.deepEqual(Object.keys(session.toolsNotes()).sort(), ['ask', 'build', 'plan']);
 });
 
+test('in Build, a new page has one card and hears of the index, and for a brain that is off nothing lands in the project', async () => {
+  const [root, brain] = [await project(), await homelab()];
+  const { session, settings, asked } = await makeSession({ root, settings: { brains: [brain] }, decide: () => 'apply' });
+  await session.send('create brains/homelab/wiki/UPS.md', 'build');
+  assert.match(sentMessages()[0].content, /\nBefore you add or change a page of a brain, read its brains\/<name>\/BRAIN\.md: it has the rules for the pages\.\n/);
+  assert.deepEqual(asked.splice(0).map((a) => a.kind === 'tool' && a.approval?.type), ['edit']);
+  const left = /Still missing in brains\/homelab\/wiki\/index\.md, [^:]+: "- \[\[UPS\]\]: /;
+  assert.match(bodyText(lastBody()), new RegExp(`Created brains/homelab/wiki/UPS\\.md \\(1 line\\)\\.\\n${left.source}`));
+  // the model ended the turn without the line, so it was asked once more
+  const asks = sentMessages().filter((m) => m.role === 'user' && left.test(m.content));
+  assert.deepEqual([asks.length, sentMessages().at(-1)], [1, asks[0]]);
+  assert.equal(await exists(path.join(brain, 'wiki', 'UPS.md')), true);
+
+  Object.assign(settings, { brains: [], brainsOff: [brain] });
+  await session.send('create brains/homelab/wiki/NAS.md', 'build');
+  assert.match(bodyText(lastBody()), /The brain homelab is switched off, so you can't read or change it\. Only the user can switch it on, by typing \/brains into this chat\./);
+  assert.deepEqual([asked, await exists(path.join(root, 'brains')), await exists(path.join(brain, 'wiki', 'NAS.md'))], [[], false, false]);
+});
+
 test('a brain that cannot be used says so once in a chat and in the log, and the other one still works', async (t) => {
   const other = await project({ 'wiki/a.md': 'x' }, 'other');
   const [blocked, off] = ['\\\\session-blocked\\notes\\garden', '\\\\session-blocked\\notes\\kitchen'];

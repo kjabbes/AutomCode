@@ -1808,6 +1808,7 @@ export class ChatSession {
         if (m.role === 'user') this.diagnostics.note(chat, 'AutomCode asks the model again', () => block('It writes in the name of the user', m.content));
         this.remember(chat, m);
       },
+      leftToDo: async () => this.brains?.leftToDo(),
       pause: (text) => this.pause(chat, text, signal),
       planCard: () => this.planCard(chat),
     };

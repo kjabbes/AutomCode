@@ -222,6 +222,15 @@ test('the system prompt states the mode and the tool format', () => {
   assert.ok(native.length < 2500, `the prompt stays short (${native.length})`);
 });
 
+test('only Build hears where the rules for the pages of a brain are, and only when there is a brain', () => {
+  const prompt = (mode: Mode, brains?: string): string => systemPrompt({ mode, format: 'native', tools: toolsFor(mode), brains });
+  const rules = 'Before you add or change a page of a brain, read its brains/<name>/BRAIN.md: it has the rules for the pages.';
+  for (const mode of ['ask', 'plan', 'build', 'diag'] as const) {
+    assert.ok(prompt(mode, 'The brains: a, b').endsWith(mode === 'build' ? `\n\nThe brains: a, b\n${rules}` : '\n\nThe brains: a, b'), mode);
+    assert.doesNotMatch(prompt(mode), /brain/, mode);
+  }
+});
+
 test('announcements and plans are recognized', () => {
   assert.equal(announcesWork("I'll update the config now."), true);
   assert.equal(announcesWork('Let me check the tests:'), true);
@@ -303,6 +312,8 @@ interface Script {
   pause?: 'continue' | 'stop';
   mode?: Mode;
   maxIterations?: number;
+  /** what is left to do, each time the model would end the turn */
+  left?: string[];
 }
 
 async function loop(s: Script) {
@@ -325,6 +336,7 @@ async function loop(s: Script) {
       return { content: 'ok', summary: call.name, failed: false, endTurn: false, ...s.run?.(call) };
     },
     remember: (m) => remembered.push(m),
+    leftToDo: async () => s.left?.shift(),
     pause: async (text) => {
       pauses.push(text);
       return s.pause ?? 'stop';
@@ -453,6 +465,14 @@ test('one nudge when Build only announces work', async () => {
     r.remembered.filter((m) => m.role === 'user').map((m) => m.content),
     [NUDGE],
   );
+});
+
+test('one nudge when a turn would end with something left to do', async () => {
+  const left = 'Still missing: the line of the new page.';
+  const r = await loop({ replies: [reply('I added the page and its line.')], left: [left, left] });
+  assert.equal(r.modelCalls, 2, 'nudged once, not twice');
+  assert.deepEqual(r.remembered.map((m) => [m.role, m.content]), [['user', left]]);
+  assert.equal((await loop({ replies: [reply('Done.')], left: [] })).modelCalls, 1);
 });
 
 test('one nudge when a Build reply shows code but changed nothing', async () => {

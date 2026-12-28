@@ -10,8 +10,9 @@ AutomCode is a coding agent for VS Code that works with your own LLM server: on 
 
 **Status:** the current version is 0.13.0, published on the [VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=visualgate.automcode).
 - **New in this version:** a list of [online APIs](GUIDE.md#online-apis) such as Claude, OpenAI and Gemini, where AutomCode only asks for your key and the model. When a provider changes something, you can adapt it yourself. Newer Claude models work now; in 0.12.0 every message to them failed. The [changelog](CHANGELOG.md) lists every change.
+- **Coming with the next version:** when a model writes in a [second brain](#second-brains), no page gets lost from its index. And adding one asks for the tag of your private notes.
 - **More than 1,000 tests** cover the features below, against a test server and mostly on Windows.
-- **Few real models have been tried** so far: three over the OpenAI-compatible API, among them `google/gemma-4-e4b` in LM Studio, and Claude over Anthropic's own. The other online APIs are set up from their docs. Second brains, the next step and attached files have been tried with one of the first three, and a second brain in the network only with a share on a Windows PC. Ollama's own API has only been tried with the test server.
+- **Few real models have been tried** so far: three over the OpenAI-compatible API, among them `google/gemma-4-e4b` in LM Studio, and Claude over Anthropic's own. The other online APIs are set up from their docs. Second brains have been tried with two of the first three, the next step and attached files with one, and a second brain in the network only with a share on a Windows PC. Ollama's own API has only been tried with the test server.
 
 **On this page:** [What it does](#what-it-does) · [Get started](#get-started) · [Modes and commands](#modes-and-commands) · [Skills](#skills) · [Second brains](#second-brains) · [Settings](#settings) · [Files](#files) · [Privacy](#privacy) · [Report a problem](#report-a-problem) · [Documents](#documents)
 
@@ -147,7 +148,7 @@ A second brain is a folder with your own notes on one topic, such as your networ
 ![On the left, two pages of a second brain answer a question. On the right, a new page waits for your OK.](media/second-brains.png)
 
 ### Add a second brain
-Type `/brains`, choose **Add a brain…** and pick a folder, empty or with notes in it. AutomCode asks for a name and for one sentence about what it holds. Then it creates what is missing, and changes no file that is there:
+Type `/brains`, choose **Add a brain…** and pick a folder, empty or with notes in it. AutomCode asks for a name, for one sentence about what it holds, and for the tag of your [private notes](#private-notes). Then it creates what is missing, and changes no file that is there:
 
 ```text
 homelab\
@@ -155,14 +156,13 @@ homelab\
 ├─ inbox\          new notes and files that you haven't sorted yet
 ├─ raw\            sources as they came
 └─ wiki\           a page for each topic; chats look only in here
-   ├─ index.md     a line for each page, below a heading for its topic
-   └─ log.md       what was added or changed, and when
+   └─ index.md     a line for each page, below a heading for its topic
 ```
 
 - **The pages are Markdown files** in `wiki`. Write them in VS Code, Obsidian or any other editor. AutomCode understands links such as `[[Backup]]`, tags and properties.
 - **The folder can be in your network,** such as `\\nas\notes\homelab`. On Windows, VS Code blocks a server until you allow it, so AutomCode asks you once. While the server is off, chats go on without that brain and say so.
 - **`/brains` lists them all.** A click switches a brain on or off. The buttons next to it open its `BRAIN.md` or disconnect it, and the folder stays as it is.
-- **The model can write pages too.** In Build, ask for example "Add a page about the new router to brains/homelab". AutomCode shows the change and asks first.
+- **The model can write pages too.** In Build, ask for example "Add a page about the new router to brains/homelab". AutomCode shows each change and asks first. A change that would drop another page from `index.md` is refused.
 
 ### How a chat finds a page
 - **The Main Brain knows the topics.** It is built in and tells the model what each brain holds, so the model can find a page even when your question uses other words. AutomCode makes it anew for every message, from each `BRAIN.md` and the headings of each `index.md`.
@@ -171,7 +171,7 @@ homelab\
 The search goes by words, not by meaning. So give each page a line in `index.md` with the words you would use in a question.
 
 ### Private notes
-Some notes should never leave your network. Name a tag for them at the top of `BRAIN.md`:
+Some notes should never leave your network. Give them a tag. AutomCode asks for it when you add a brain, and it stands at the top of `BRAIN.md`, where you can change it:
 
 ```text
 local-only: private

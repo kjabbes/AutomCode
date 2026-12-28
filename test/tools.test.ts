@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, rm, symlink, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -193,6 +194,9 @@ test('attached files are read, listed and searched without a card; a change in t
     assert.deepEqual(asked.splice(0), ['outside'], call.name);
   }
   assert.equal(await readFile(path.join(kept, 'demo/report.txt'), 'utf8'), 'one\nneedle\n');
+  // a new file is one of the project
+  assert.equal((await run({ name: 'write_file', args: { path: 'attached/new.txt', content: 'x\n' } })).state, 'done');
+  assert.equal(await readFile(path.join(root, 'attached/new.txt'), 'utf8'), 'x\n');
 
   // a folder of the project with this name comes first
   const own = await project({ 'attached/own.txt': 'needle\n' });
@@ -444,11 +448,11 @@ const BRAIN = {
   'raw/invoice.md': 'The disk for the backups cost 120.\n',
 };
 
-/** A call in a project, or without one, with a brain that is switched on. Its folder isn't in the focus, unless it is the project itself. */
-async function withBrain({ outside = false, root, isProject = false, answer = () => 'deny', over = {} }: { outside?: boolean; root?: string; isProject?: boolean; answer?: (card: Approval) => string; over?: Partial<ToolEnv> } = {}) {
+/** A call in a project, or without one, with a brain that is switched on, and maybe others. Its folder isn't in the focus, unless it is the project itself. */
+async function withBrain({ outside = false, root, isProject = false, answer = () => 'deny', broken = [], off = [], over = {} }: { outside?: boolean; root?: string; isProject?: boolean; answer?: (card: Approval) => string; broken?: string[]; off?: string[]; over?: Partial<ToolEnv> } = {}) {
   const dir = await project(BRAIN);
   const given = new Set<string>();
-  const brains = new BrainGate(await new BrainReader().read([dir]), outside, given);
+  const brains = new BrainGate(await new BrainReader().read([dir, ...broken], off), outside, given);
   const roots = isProject ? [dir] : root ? [root] : [];
   const place = new Place({ pins: [], roots, brains: brains.brains });
   return { dir, given, ...(await toolEnv(dir, answer, { place, focus: await Focus.create(roots), brains, ...over })) };
@@ -464,23 +468,151 @@ test('the pages of a brain are read without a card, by the paths models use for 
     assert.match(await read('brains/homelab/BRAIN.md'), /A page has one topic/);
     assert.match(await read('brains/homelab/wiki/people/Logins.md'), /in the safe/, 'the model is inside the network');
     assert.equal(await read('brains/homelab/wiki/gone.md'), "Error: brains/homelab/wiki/gone.md doesn't exist. The brains are brains/homelab. brains/<name>/wiki/index.md has one line for each page.");
-    assert.equal(await read('brains/other/wiki/index.md'), "Error: brains/other/wiki/index.md doesn't exist. The brains are brains/homelab. brains/<name>/wiki/index.md has one line for each page.");
+    assert.equal(await read('brains/other/wiki/index.md'), 'Error: There is no brain called other. The brains are brains/homelab. brains/<name>/wiki/index.md has one line for each page.');
     assert.deepEqual(asked, []);
   }
 });
 
-test('the sources of a brain ask like any other file, and so does every change', async () => {
+/** The answers of a user who says yes to every card. */
+const yes = (card: Approval): string => ({ outside: 'once', edit: 'apply', delete: 'delete' })[card.type as string] ?? 'run';
+const write = (file: string, content: string): ValidCall => ({ name: 'write_file', args: { path: file, content } });
+const isThere = (...parts: string[]): boolean => existsSync(path.join(...parts));
+const error = (details: string, meta: string) => ({ content: `Error: ${details}`, state: 'error', meta, details, failed: true });
+
+test('the sources of a brain ask like any other file, and each change of a page has one card', async () => {
   const root = await project({});
-  const { run, asked, dir } = await withBrain({ root, answer: (card) => (card.type === 'outside' ? 'once' : card.type === 'edit' ? 'apply' : 'delete') });
+  const { run, asked, dir } = await withBrain({ root, answer: yes });
   assert.match((await run({ name: 'read_file', args: { path: 'brains/homelab/raw/invoice.md' } })).content, /cost 120/);
   assert.deepEqual(asked.splice(0), ['outside']);
   assert.equal((await run(edit('brains/homelab/wiki/Backups.md', '2:40', '3:10'))).content, 'Changed brains/homelab/wiki/Backups.md (+1 −1).');
-  assert.equal((await run({ name: 'write_file', args: { path: 'brains/homelab/wiki/New page.md', content: '# New page\n' } })).content, 'Created brains/homelab/wiki/New page.md (1 line).');
-  assert.equal((await run({ name: 'delete_file', args: { path: 'brains/homelab/raw/invoice.md' } })).content, 'Deleted brains/homelab/raw/invoice.md.');
-  assert.deepEqual(asked, ['outside', 'edit', 'outside', 'edit', 'outside', 'delete']);
+  assert.match((await run(write('brains/homelab/wiki/New page.md', '# New page\n'))).content, /^Created brains\/homelab\/wiki\/New page\.md \(1 line\)\.\n/);
+  assert.equal((await run(edit('brains/homelab/BRAIN.md', 'one topic', 'one topic only'))).state, 'done');
+  assert.equal((await run({ name: 'delete_file', args: { path: 'brains/homelab/wiki/New page.md' } })).content, 'Deleted brains/homelab/wiki/New page.md.');
+  assert.deepEqual(asked.splice(0), ['edit', 'edit', 'edit', 'delete']);
   assert.match(await readFile(path.join(dir, 'wiki', 'Backups.md'), 'utf8'), /3:10/);
+  // what isn't a page asks first, as everywhere outside the focus, and so does a command
+  await run(write('brains/homelab/inbox/idea.md', 'x\n'));
+  await run({ name: 'delete_file', args: { path: 'brains/homelab/raw/invoice.md' } });
+  await run({ name: 'run_command', args: { command: 'git status', folder: 'brains/homelab/wiki' } });
+  assert.deepEqual(asked.slice(0, 5), ['outside', 'edit', 'outside', 'delete', 'outside']);
   // only reading goes by the name alone: a change to the wrong page would be worse than a question back
   assert.match((await run(edit('brains/homelab/Backups', '3:10', '4:10'))).content, /^Error: brains\/homelab\/Backups doesn't exist/);
+
+  // Auto has no say outside the focus, and a card that is answered with no changes nothing
+  const auto = await withBrain({ root, answer: () => 'reject', over: { auto: true } });
+  const page = 'brains/homelab/wiki/Backups.md';
+  for (const call of [edit(page, '2:40', '3:10'), write(page, 'x'), { name: 'delete_file', args: { path: page } } as ValidCall, write('brains/homelab/wiki/New.md', 'x')]) assert.equal((await auto.run(call)).state, 'rejected');
+  assert.deepEqual(auto.asked, ['edit', 'edit', 'delete', 'edit']);
+  assert.deepEqual([await readFile(path.join(auto.dir, 'wiki', 'Backups.md'), 'utf8'), isThere(auto.dir, 'wiki', 'New.md')], [BRAIN['wiki/Backups.md'], false]);
+});
+
+test('a link in the wiki that leads out of it still asks before a change', async (t) => {
+  const { run, asked, dir } = await withBrain({ root: await project({}), answer: yes });
+  const elsewhere = await project({ 'page.md': 'x\n' });
+  try {
+    await symlink(elsewhere, path.join(dir, 'wiki', 'out'), 'junction');
+  } catch {
+    return t.skip('links are not allowed here');
+  }
+  await run(edit('brains/homelab/wiki/out/page.md', 'x', 'y'));
+  await run(write('brains/homelab/wiki/out/new.md', 'x'));
+  assert.deepEqual(asked, ['outside', 'edit', 'outside', 'edit']);
+});
+
+test('a new page only goes where chats find it', async () => {
+  const { run, asked, dir } = await withBrain({ root: await project({}), answer: yes });
+  for (const rel of ['UPS.md', 'power/UPS.md']) {
+    assert.deepEqual(await run(write(`brains/homelab/${rel}`, '# UPS\n')), error(`Chats find the pages of this brain only in brains/homelab/wiki/, so nothing was written. Write it to brains/homelab/wiki/${rel} instead.`, 'not in the wiki'));
+    assert.equal(isThere(dir, rel), false);
+  }
+  assert.deepEqual(asked, [], 'without a card');
+  // a file that is there can be changed, and the user's own project may have what it wants
+  await writeFile(path.join(dir, 'notes.md'), 'x\n');
+  assert.equal((await run(edit('brains/homelab/notes.md', 'x', 'y'))).state, 'done');
+  const own = await withBrain({ isProject: true, answer: yes });
+  assert.equal((await own.run(write('UPS.md', '# UPS\n'))).state, 'done');
+});
+
+test('the index keeps the lines of its pages, whatever tool or mode a change comes with, and hears of new pages', async () => {
+  const index = 'brains/homelab/wiki/index.md';
+  const refused = 'Refused: this would take the line of a page that still exists out of the index, so nothing was changed. Keep it, and put a new line below it:\n- [[Backups]]: when they run';
+  const reminder = '\nStill missing in brains/homelab/wiki/index.md, on a line of its own below the heading of its topic: "- [[UPS]]: <what it holds>". Keep the lines that are there.';
+  for (const over of [{ root: await project({}) }, { isProject: true, over: { auto: true } }]) {
+    const { run, asked, dir } = await withBrain({ ...over, answer: yes });
+    const text = (): Promise<string> => readFile(path.join(dir, 'wiki', 'index.md'), 'utf8');
+    const created = await run(write('brains/homelab/wiki/UPS.md', '# UPS\n'));
+    assert.ok(created.content.endsWith(`wiki/UPS.md (1 line).${reminder}`), created.content);
+    asked.length = 0;
+    const line = '- [[Backups]]: when they run';
+    const lost = [edit(index, line, '- [[UPS]]: the battery'), write(index, BRAIN['wiki/index.md'].replace(line, '- [[UPS]]: the battery'))];
+    for (const call of lost) assert.deepEqual(await run(call), error(refused, 'would drop lines'));
+    assert.deepEqual([asked, await text()], [[], BRAIN['wiki/index.md']], 'no card, and nothing is written');
+    // a wrong name isn't the page
+    const wrong = await run(edit(index, line, `${line}\n- [[USV]]: the battery`));
+    assert.ok(wrong.content.endsWith(`wiki/index.md (+1 −0).${reminder}`), wrong.content);
+    assert.match((await run(edit(index, '[[USV]]', '[[UPS]]'))).content, /^Changed \S+wiki\/index\.md \(\+1 −1\)\.$|^Changed wiki\/index\.md \(\+1 −1\)\.$/);
+    assert.equal(await text(), BRAIN['wiki/index.md'].replace(line, `${line}\n- [[UPS]]: the battery`));
+    // some models write a line break as two characters. The user can have written them on purpose
+    const own = '- [[Lists]]: "x\\n- [y]"\n';
+    await writeFile(path.join(dir, 'wiki', 'index.md'), (await text()) + own);
+    await run(edit(index, '- [[UPS]]: the battery', '- [[UPS]]: the battery\\n- [[Router]]: its ports'));
+    assert.equal(await text(), BRAIN['wiki/index.md'].replace(line, `${line}\n- [[UPS]]: the battery\n- [[Router]]: its ports`) + own);
+  }
+});
+
+test('every tool says that a brain is off or cannot be used, and nothing is created in its place', async () => {
+  const off = await project({ 'BRAIN.md': '---\nname: Recipes\ndescription: x\n---\n', 'wiki/Soup.md': 'x\n' });
+  const broken = await project({ 'wiki/a.md': 'x\n' });
+  const root = await project({ 'src/app.ts': 'x\n' });
+  const { run, asked, env } = await withBrain({ root, broken: [broken], off: [off], answer: yes });
+  const calls = (name: string): ValidCall[] => [
+    { name: 'read_file', args: { path: `brains/${name}/wiki/Soup.md` } },
+    { name: 'list_files', args: { path: `brains/${name}` } },
+    { name: 'search_code', args: { query: 'x', path: `../brains/${name}/wiki` } },
+    write(`brains/${name}/wiki/New.md`, '# New\n'),
+    write(`/brains/${name}/wiki/Soup.md`, '# Soup\n'),
+    edit(`brains/${name}/wiki/Soup.md`, 'x', 'y'),
+    { name: 'delete_file', args: { path: `brains/${name}/wiki/Soup.md` } },
+    { name: 'run_command', args: { command: 'git status', folder: `brains/${name}` } },
+  ];
+  const rest = "That is no terminal command. Don't run anything and don't create a folder for it: tell the user now.";
+  const said = {
+    recipes: `The brain recipes is switched off, so you can't read or change it. Only the user can switch it on, by typing /brains into this chat. ${rest}`,
+    [path.basename(broken)]: `The brain ${path.basename(broken)} can't be used right now, so you can't read or change it. Only the user can find out why, by typing /brains into this chat. ${rest}`,
+  };
+  for (const [name, why] of Object.entries(said)) for (const call of calls(name)) assert.deepEqual(await run(call), error(why, 'not found'), `${call.name} ${name}`);
+  assert.deepEqual([asked, isThere(root, 'brains')], [[], false]);
+
+  // also when it is the only one, and when an older version left such a folder in the project
+  const stray = await project({ 'brains/Recipes/wiki/Old.md': 'x\n' });
+  const brains = new BrainGate(await new BrainReader().read([], [off]), false, new Set());
+  const alone = await toolEnv(stray, yes, { brains });
+  assert.deepEqual(await alone.run(write('brains/recipes/wiki/New.md', '# New\n')), error(said.recipes, 'not found'));
+  assert.match((await alone.run({ name: 'read_file', args: { path: 'brains/Recipes/wiki/Old.md' } })).content, /x$/);
+  // with several projects, a path without a folder's name gets another answer otherwise
+  const two = await withBrain({ root, off: [off], over: { place: new Place({ pins: [], roots: [root, stray] }) } });
+  assert.deepEqual(await two.run(write('brains/recipes/wiki/New.md', '# New\n')), error(said.recipes, 'not found'));
+  // the project can hold the folder of the brain itself
+  const holds = await project({ 'brains/Recipes/BRAIN.md': '---\nname: Recipes\ndescription: x\n---\n' });
+  assert.equal((await (await toolEnv(holds, yes, { brains })).run(write('brains/Recipes/wiki/New.md', '# New\n'))).state, 'done');
+  assert.equal(env.denied.length, 0);
+});
+
+test('a new file for a brain that is not there is turned away, unless the project has a folder of that name', async () => {
+  const root = await project({});
+  const { run } = await withBrain({ root, answer: yes });
+  const file = write('brains/home-lab/wiki/UPS.md', '# UPS\n');
+  assert.deepEqual(await run(file), error('There is no brain called home-lab. The brains are brains/homelab. brains/<name>/wiki/index.md has one line for each page.', 'not found'));
+  assert.equal(isThere(root, 'brains'), false);
+  assert.equal((await run(write('src/brains/UPS.md', 'x\n'))).state, 'done', 'a folder further down is no brain');
+
+  const own = await project({ 'brains/notes.md': 'x\n' });
+  assert.equal((await (await withBrain({ root: own, answer: yes })).run(file)).state, 'done');
+  assert.equal(isThere(own, 'brains', 'home-lab', 'wiki', 'UPS.md'), true);
+  // without any brain, brains/ is a folder like any other
+  const none = new BrainGate(await new BrainReader().read([]), false, new Set());
+  const free = await project({});
+  assert.equal((await (await toolEnv(free, yes, { brains: none })).run(file)).state, 'done');
 });
 
 test('"brains" lists and searches all pages of all brains, and nothing else in their folders', async () => {

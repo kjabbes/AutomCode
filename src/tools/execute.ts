@@ -1,4 +1,4 @@
-import { realpathSync } from 'node:fs';
+import { existsSync, realpathSync } from 'node:fs';
 import type { Stats } from 'node:fs';
 import { mkdir, readFile, stat, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -11,6 +11,7 @@ import { commandsLike, commandsOf, Computer, knownComputer, parseSystem, systemC
 import { findOperation, findSchema, operationText, outlineText, schemaProblem, schemaText } from '../api/render';
 import { cut } from '../api/schema';
 import type { LoadedApi } from '../api/types';
+import { HEAD_FILE } from '../brains/brain';
 import type { BrainGate } from '../brains/gate';
 import { classifyLink } from '../link/classify';
 import type { LoadedLink } from '../link/classify';
@@ -243,11 +244,25 @@ function missing({ abs, rel }: Resolved, { place }: ToolEnv, hint = ''): ToolOut
   return fail(`${rel} doesn't exist${place.projects.length > 0 ? where : ''}.${hint}`, 'not found');
 }
 
-/** For a path that should lead to an attached file or into a brain, and doesn't. */
-function aboutOthers(raw: string, { brains, place }: ToolEnv): string | undefined {
-  if (place.attached.length > 0 && /^(?:\.{0,2}[\\/]+)*attached[\\/]/i.test(raw)) return `${raw} doesn't exist. list_files with the path "attached" shows the files the user attached.`;
-  if (!brains?.brains.length || !/^(?:\.{0,2}[\\/]+)*brains[\\/]/i.test(raw)) return undefined;
-  return `${raw} doesn't exist. The brains are ${listed(brains.brains.map((b) => `brains/${b.name}`))}. brains/<name>/wiki/index.md has one line for each page.`;
+/**
+ * For a path that should lead to an attached file or into a brain, and doesn't. A new file can go anywhere in the project,
+ * but not where a brain would be: chats would look there from then on, and no longer into the brains themselves.
+ */
+function aboutOthers(raw: string, { brains, place }: ToolEnv, creating: boolean): string | undefined {
+  if (!creating && place.attached.length > 0 && /^(?:\.{0,2}[\\/]+)*attached[\\/]/i.test(raw)) return `${raw} doesn't exist. list_files with the path "attached" shows the files the user attached.`;
+  const name = /^(?:\.{0,2}[\\/]+)*brains[\\/]+([^\\/]*)/i.exec(raw)?.[1];
+  if (!brains || name === undefined) return undefined;
+  const state = brains.stateOf(name);
+  // the project can have a folder brains/ of its own, or the folder of a brain in it
+  const own = state ? path.join('brains', name, HEAD_FILE) : 'brains';
+  if (creating && (state === 'on' || place.projects.some((p) => existsSync(path.join(p, own))))) return undefined;
+  if (state === 'off' || state === 'unusable') {
+    const why = state === 'off' ? ['is switched off', 'Only the user can switch it on'] : ["can't be used right now", 'Only the user can find out why'];
+    return `The brain ${name} ${why[0]}, so you can't read or change it. ${why[1]}, by typing /brains into this chat. That is no terminal command. Don't run anything and don't create a folder for it: tell the user now.`;
+  }
+  if (brains.brains.length === 0) return undefined;
+  const all = `The brains are ${listed(brains.brains.map((b) => `brains/${b.name}`))}. brains/<name>/wiki/index.md has one line for each page.`;
+  return state === 'on' || !name ? `${raw} doesn't exist. ${all}` : `There is no brain called ${name}. ${all}`;
 }
 
 /**
@@ -281,8 +296,8 @@ const brainPages = async (abs: string, env: ToolEnv): Promise<{ rel: string; fil
 
 /**
  * Checks a path from the model. What isn't there is an error at once, unless the call creates it, so nobody
- * is asked about it. What is outside the focus asks first, except to read a brain or an attached file. A denied
- * folder stays denied until the user's next message.
+ * is asked about it. What is outside the focus asks first, except to read a brain or an attached file, and to
+ * change a page of a brain, which has a card of its own. A denied folder stays denied until the user's next message.
  */
 async function resolvePath(raw: string, env: ToolEnv, use: 'read' | 'change' | 'create', hint?: string): Promise<Resolved | ToolOutcome> {
   const { place } = env;
@@ -291,7 +306,8 @@ async function resolvePath(raw: string, env: ToolEnv, use: 'read' | 'change' | '
   const meant = place.resolve(raw, use === 'create');
   const scratch = use === 'read' ? await inScratch(raw, 'abs' in meant ? meant.abs : undefined, env) : undefined;
   if (scratch) return scratch;
-  if ('problem' in meant) return fail(aboutOthers(raw, env) ?? meant.problem, 'not found');
+  const about = aboutOthers(raw, env, use === 'create');
+  if ('problem' in meant) return fail(about ?? meant.problem, 'not found');
   let { abs } = meant;
   let st = await statOrUndefined(abs);
   const page = !st && use === 'read' ? env.brains?.named(abs) : undefined;
@@ -301,13 +317,15 @@ async function resolvePath(raw: string, env: ToolEnv, use: 'read' | 'change' | '
     st = await statOrUndefined(abs);
   }
   const r = at(abs, place);
-  if (!st && use !== 'create') {
-    const about = aboutOthers(raw, env);
-    return about ? fail(about, 'not found') : missing(r, env, hint);
-  }
+  if (!st && about) return fail(about, 'not found');
+  if (!st && use !== 'create') return missing(r, env, hint);
   if (await env.focus.contains(abs)) return r;
   const isFolder = st?.isDirectory() === true;
-  if (use === 'read' && ((await isAttached(abs, env)) || (await env.brains?.isOpen(abs, isFolder)))) return r;
+  if (use === 'read' && (await isAttached(abs, env))) return r;
+  // the card that shows the change is enough: the user has read the path and the new text there
+  if ((use === 'read' || !isFolder) && (await env.brains?.isOpen(abs, isFolder))) return r;
+  const lost = !st && (await env.brains?.outsideWiki(abs));
+  if (lost) return fail(lost, 'not in the wiki');
 
   const { add, deny } = place.beyond(abs, isFolder);
   const denied = env.denied.find((d) => isInside(abs, d));
@@ -689,7 +707,8 @@ export function proposeChange(c: Change, env: ToolEnv): DiffSummary & { meta: st
  * Refuses new text that would lose what it stands for, then shows the diff card when needed and
  * writes the file.
  */
-async function applyChange(c: Change, env: ToolEnv): Promise<ToolOutcome> {
+async function applyChange(given: Change, env: ToolEnv): Promise<ToolOutcome> {
+  const c = { ...given, afterText: (await env.brains?.mended(given.abs, given.beforeText, given.afterText)) ?? given.afterText };
   const placeholder = findPlaceholders(c.afterText, c.beforeText)[0];
   if (placeholder) {
     return fail(`Refused: "${placeholder}" stands for code that was left out, and writing it would lose that code. Write the actual code. To change only part of a file, use replace_in_file: the lines outside its search text stay as they are.`, 'placeholder');
@@ -699,8 +718,10 @@ async function applyChange(c: Change, env: ToolEnv): Promise<ToolOutcome> {
   if (masked) {
     return fail(`Refused: "${masked}" contains ${MASK}, the mark for a secret value you weren't shown, and writing it would put the mark in place of the real value. Don't write lines with ${MASK}: change only the other lines with replace_in_file.`, 'masked');
   }
-  await env.brains?.pass(c.abs, c.afterText); // the chat has the new text by now, so it counts as read
   const isNew = c.before === undefined;
+  const dropped = isNew ? undefined : await env.brains?.droppedFrom(c.abs, c.beforeText, c.afterText);
+  if (dropped) return fail(dropped, 'would drop lines');
+  await env.brains?.pass(c.abs, c.afterText); // the chat has the new text by now, so it counts as read
   const sum = proposeChange(c, env);
 
   const inside = await env.focus.contains(c.abs);
@@ -717,6 +738,8 @@ async function applyChange(c: Change, env: ToolEnv): Promise<ToolOutcome> {
   if ('state' in written) return written;
 
   let content = isNew ? `Created ${c.rel} (${plural(countLines(c.afterText), 'line')}).` : `Changed ${c.rel} (+${sum.added} −${sum.removed}).`;
+  const left = await env.brains?.missingLines(c.abs, isNew);
+  if (left) content += `\n${left}`;
   if (env.hooks.errors) {
     const strip = (e: string): string => e.replace(/^line \d+: /, '');
     const errorsNow = await env.hooks.errors(c.abs, true).catch(() => []);
