@@ -83,7 +83,7 @@ test('when that is refused too, the chat shows what the server says, and nothing
   await on({ apis: ['openai'], refuses: () => 'Your credit balance is too low.' }, async (c, gw) => {
     for (const requests of [2, 4]) {
       await c.session.send('hello', 'ask');
-      assert.deepEqual([last(c)?.status, last(c)?.error], ['error', 'The server answered 400: Your credit balance is too low.']);
+      assert.deepEqual([last(c)?.status, last(c)?.error, last(c)?.refused], ['error', 'The server answered 400: Your credit balance is too low.', true]);
       assert.equal(gw.stats.bodies.length, requests, 'once as always, once with the least');
       assert.equal(replies(c.session).length, requests / 2, 'one reply for each message');
       assert.equal(c.session.toolsNote('ask'), undefined);

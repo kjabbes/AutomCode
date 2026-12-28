@@ -167,6 +167,23 @@ test('a file that can\'t be read: the chat says so once and goes on; a repaired 
   }
 });
 
+test('a refused message: with a repaired template, Retry goes through', async () => {
+  const why = (b: Record<string, unknown>): string | undefined => (b.region === 'eu' ? undefined : 'This account needs a region.');
+  const gw = await startMockServer({ port: 0, quiet: true, tokenDelayMs: 0, apis: ['openai'], models: ['m'], refuses: why });
+  try {
+    const at = `${gw.url}/v1/chat/completions`;
+    const home = await homeWith(file(date, { Here: { url: at } }));
+    const { session } = await chat({ home, settings: { servers: [{ url: at }] }, problems: [] });
+    await session.send('hello', 'ask');
+    assert.deepEqual(replies(session).map((r) => [r.status, r.error, r.refused]), [['error', 'The server answered 400: This account needs a region.', true]]);
+    await change(home, file(date, { Here: { url: at, request: { region: 'eu' } } }));
+    await session.retry('ask');
+    assert.deepEqual(replies(session).map((r) => [r.status, r.refused]), [['done', undefined]]);
+  } finally {
+    await gw.close();
+  }
+});
+
 test('with no server configured, the search looks at the addresses on this PC in the file', async () => {
   const home = await homeWith(file(date, { Here: { url: mock.url }, Same: { url: `${mock.url}/v1/models` }, Not: { url: 'http://127.0.0.1:1', search: false }, Outside: { url: 'https://llm.example.com/v1' } }));
   const { session } = await chat({ home, settings: { servers: [], serverUrl: '' } });

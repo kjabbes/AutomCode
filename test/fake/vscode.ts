@@ -139,7 +139,7 @@ type Options = { title?: string; placeHolder?: string; prompt?: string } & Recor
 
 /** Answers for the dialogs, and what they showed. Each answer defaults to closing the dialog. */
 export const ui = {
-  pick: (_items: Item[], _options: Options): Item | undefined => undefined,
+  pick: (_items: Item[], _options: Options): Item | Item[] | undefined => undefined,
   input: (_options: Options): string | undefined => undefined,
   /** what the dialog for files and folders returns */
   open: (_options: Options): Uri[] | undefined => undefined,

@@ -110,6 +110,8 @@ export interface AssistantItem {
   status: MessageStatus;
   mode: Mode;
   error?: string;
+  /** the server refused what the request holds, which the template of its API can change */
+  refused?: boolean;
   note?: string;
   /** the model that wrote it and its server */
   model?: string;
@@ -345,6 +347,8 @@ export type ViewToHost =
   | { type: 'addServer' }
   | { type: 'setApiKey' }
   | { type: 'openSettings' }
+  /** the file with the API templates */
+  | { type: 'editTemplates' }
   | { type: 'copy'; text: string }
   | { type: 'openLink'; url: string }
   | { type: 'decide'; id: string; choice: string; text?: string }

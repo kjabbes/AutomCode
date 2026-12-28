@@ -486,7 +486,7 @@
             },
             "additionalProperties": false
           },
-          "markdownDescription": "LLM servers to use, in order: the first one's model is the default. One entry is enough, for example `{ \"url\": \"https://llm.example.com/v1/chat/completions\", \"model\": \"my-model\" }`. **AutomCode: Add LLM Server** writes the entry for you, [AutomCode: Manage LLMs](command:automcode.manageLlms) removes one, and [AutomCode: Assign Models to Modes](command:automcode.assignModels) gives a mode a model of its own.\n\nServers listed here may be contacted without `#automcode.network.allowedHosts#`. Public hosts still need https and show a **Remote** marker. API keys stay in VS Code's secret storage: when a server asks for one, AutomCode offers to store it. While this list is empty, `#automcode.server.url#` is used, or AutomCode searches localhost."
+          "markdownDescription": "LLM servers to use, in order: the first one's model is the default. One entry is enough, for example `{ \"url\": \"https://llm.example.com/v1/chat/completions\", \"model\": \"my-model\" }`. **AutomCode: Add LLM Server** writes the entry for you, [AutomCode: Manage LLMs](command:automcode.manageLlms) changes or removes one, and [AutomCode: Assign Models to Modes](command:automcode.assignModels) gives a mode a model of its own.\n\nServers listed here may be contacted without `#automcode.network.allowedHosts#`. Public hosts still need https and show a **Remote** marker. API keys stay in VS Code's secret storage: when a server asks for one, AutomCode offers to store it. While this list is empty, `#automcode.server.url#` is used, or AutomCode searches localhost."
         },
         "automcode.models": {
           "type": "object",

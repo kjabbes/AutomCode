@@ -207,6 +207,7 @@ export function activate(context: vscode.ExtensionContext): void {
     addServer: () => addServer(servers),
     setApiKey: () => setApiKey(servers),
     openSettings,
+    editTemplates: () => editTemplates(servers),
     openLink,
     openDiff,
     openFile,

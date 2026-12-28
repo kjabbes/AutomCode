@@ -30,7 +30,7 @@ import { toLf } from '../edits/text';
 import { isOwnProblem, type Where } from '../problems';
 import { allowedHostsFor } from '../providers/servers';
 import { type Template, templatesFile } from '../providers/templates';
-import { ChatMessage, type ChatRequest, contextOverflow, endlessList, isNoPicturesError, joinUser, Picture, takeTurns, ToolCall } from '../providers/types';
+import { ChatMessage, type ChatRequest, contextOverflow, endlessList, isInvalid, isNoPicturesError, joinUser, Picture, takeTurns, ToolCall } from '../providers/types';
 import { isSensitiveFile, maskSecrets, maskSecretsKeepingLines } from '../secrets/filter';
 import { block, Diagnostics } from '../diagnostics';
 import { logsFolder, makeFolder, skillsFolder } from '../home';
@@ -1948,6 +1948,7 @@ export class ChatSession {
       this.check(`reply · ${provider.endpoint.flavor} · ${mode}`, cause);
       // the context line follows each message of the chat, and a refused prompt gets none
       if (contextOverflow(error)) this.emitContext(chat);
+      else if (isInvalid(cause)) item.refused = true;
     }
     if (status === 'done' && pictures.length > 0) this.models.saw(route, pictures);
 

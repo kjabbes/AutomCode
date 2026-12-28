@@ -266,7 +266,7 @@ test('Retry shows only on the last item of the thread', () => {
   const rule = cssRules(COMPONENTS_CSS).find((r) => r.selector === '.thread > :not(:nth-last-child(2)) .retry');
   assert.equal(rule?.body, 'display: none;');
   const thread = readFileSync('webview/components/thread.ts', 'utf8');
-  assert.match(thread, /class: 'text-btn retry'/);
+  assert.match(thread, /class: 'notice-actions retry' \},\s*m\.refused &&[^]*?'Edit template',[^]*?'Retry'\),/, 'Edit template goes with it');
   // the announcer goes in first, and every item goes in before it
   assert.deepEqual(thread.match(/this\.el\.(?:append|appendChild|prepend|insertBefore|replaceChildren)\([^)]*\)/g), [
     'this.el.append(this.announcer)',

@@ -171,7 +171,7 @@ test('a choice is written where it counts: in the workspace when that has a valu
   assert.equal(readSettings().models.plan, name);
 
   type(`${locked.url}/v1`, 'test-key-123');
-  choose('Decide later', 'Ask mode');
+  choose('No fixed model', 'Ask mode');
   await addServer(d);
   assert.deepEqual(Object.keys(config.workspace['automcode.models'] as object), ['plan'], 'the workspace says nothing about Ask');
   await d.session.findServer();
@@ -276,12 +276,17 @@ test('Set API Key asks for the server that needs one, and the chat connects', as
   assert.deepEqual(d.session.status.servers, { connected: 2, total: 2 });
 });
 
-/** Answers the pickers like `choose`, and notes what each one showed. */
-function pickers(...labels: string[]): { text: string; items: string[] }[] {
+/** Picks one label per picker, or ticks exactly those of a list, and notes what each picker showed. */
+function pickers(...labels: (string | string[])[]): { text: string; items: string[] }[] {
   const shown: { text: string; items: string[] }[] = [];
   ui.pick = (items, options) => {
-    shown.push({ text: `${options.title} | ${options.placeHolder}`, items: items.filter((i) => i.label).map((i) => (i.description ? `${i.label} | ${String(i.description)}` : i.label)) });
+    const tick = (i: (typeof items)[number]): string => (options.canPickMany ? (i.picked ? '[x] ' : '[ ] ') : '');
+    shown.push({ text: `${options.title} | ${options.placeHolder}`, items: items.filter((i) => i.label).map((i) => tick(i) + (i.description ? `${i.label} | ${String(i.description)}` : i.label)) });
     const label = labels.shift();
+    if (Array.isArray(label)) {
+      assert.ok(options.canPickMany);
+      return items.filter((i) => label.includes(i.label));
+    }
     const item = items.find((i) => i.label === label);
     assert.ok(item || label === undefined, `no "${label}" in ${items.map((i) => i.label).join(', ')}`);
     return item;
@@ -373,22 +378,105 @@ test('a model that two servers have is written as the name of the server whose m
   assert.deepEqual(config.user['automcode.models'], { diag: 'gpu' });
 });
 
-test('a hidden model leaves the pickers and is never chosen by itself; Show again brings it back', async () => {
+// ---------- Manage LLMs ----------
+
+const MODEL = '$(symbol-method) Change the model…';
+const SHOWN = '$(eye) Choose the models AutomCode shows…';
+const REMOVE = '$(trash) Remove the server…';
+
+test('Manage LLMs lists the servers with the models in use on them, and what can be changed about each', async () => {
+  config.user['automcode.servers'] = [...TWO(), { url: `${locked.url}/v1`, name: 'gateway' }, { url: 'http://127.0.0.1:9', name: 'off' }];
+  config.user['automcode.models'] = { plan: 'mock-small:3b', diag: 'big:70b' };
+  const d = await commands();
+  ui.pick = (items) => {
+    assert.deepEqual(items.map((i) => [i.label, i.description, i.detail]).slice(0, 2), [
+      ['home', 'mock-coder:7b (default), mock-small:3b (Plan)', `${new URL(mock.url).host} · 5 models`],
+      ['gpu', 'big:70b (Diag)', `${new URL(gpu.url).host} · 2 models`],
+    ]);
+    return undefined;
+  };
+  await manageLlms(d);
+  const shown = pickers('gpu');
+  await manageLlms(d);
+  assert.deepEqual(shown[0].items.slice(2), ['$(key) gateway | needs an API key', "$(warning) off | isn't connected", '$(add) Add LLM server…', '$(edit) Edit API templates | the file with the addresses and special fields of the known APIs']);
+  assert.deepEqual(shown[1].items, [`${MODEL} | none fixed: the first one the server lists`, `${SHOWN} | 2 models`, '$(key) Set the API key…', REMOVE]);
+  assert.equal(shown.length, 3, 'closing that leads back to the servers');
+
+  // the key of the server that was picked, without asking which one
+  const key = pickers('$(key) gateway', '$(key) Set the API key…');
+  type('test-key-123');
+  await manageLlms(d);
+  assert.deepEqual(key[1].items, [`${MODEL} | none fixed: the first one the server lists`, '$(key) Set the API key… | the server needs one', REMOVE], 'it has no models to show yet');
+  assert.deepEqual(d.session.serverList.map((s) => s.connected), [true, true, true, false]);
+
+  const { apis } = await d.session.readApis();
+  const add = pickers('$(add) Add LLM server…');
+  await manageLlms(d);
+  assert.equal(add[1].items.filter((i) => apis.some((t) => i.startsWith(t.name))).length, apis.length);
+  pickers('$(edit) Edit API templates');
+  await manageLlms(d);
+  assert.deepEqual(ui.ran.at(-1), ['showTextDocument', templatesFile(d.home)]);
+});
+
+test('another model for a server: what used the old one follows, a mode with another one of its models stays', async () => {
+  config.user['automcode.servers'] = [mock.url, { url: gpu.url, name: 'gpu', temperature: 0.5 }];
+  config.user['automcode.model'] = 'mock-coder:7b';
+  config.user['automcode.models'] = { plan: 'local', ask: 'mock-notools:1b', diag: 'gpu' };
+  const d = await commands();
+  const before = structuredClone(config);
+  const shown = pickers('local', MODEL);
+  await manageLlms(d);
+  assert.deepEqual(config, before, 'the question was closed');
+  assert.match(shown[2].text, /^AutomCode: Change the Model of local \| Which model should AutomCode use on local\?/);
+  assert.deepEqual(shown[2].items.slice(-3), ['mock-vision:4b | 4B · Q4_K_M', 'No fixed model | use the first one the server lists', "$(edit) Another name… | a model that isn't in the list"]);
+
+  const change = async (server: string, ...answers: string[]): Promise<string[]> => {
+    pickers(server, MODEL, ...answers);
+    await manageLlms(d);
+    await d.session.findServer();
+    const { routes } = d.session.status;
+    return [routes?.build?.model, routes?.plan?.model, routes?.ask?.model, routes?.diag?.model].map(String);
+  };
+  assert.deepEqual(await change('local', 'mock-small:3b'), ['mock-small:3b', 'mock-small:3b', 'mock-notools:1b', 'big:70b']);
+  assert.deepEqual(config.user['automcode.servers'], [{ url: mock.url, model: 'mock-small:3b', name: 'local' }, { url: gpu.url, name: 'gpu', temperature: 0.5 }]);
+  assert.equal(config.user['automcode.model'], 'local');
+  assert.equal(ui.messages.at(-1), 'local now uses mock-small:3b.');
+
+  type(' my-model ');
+  assert.deepEqual(await change('gpu', '$(edit) Another name…'), ['mock-small:3b', 'mock-small:3b', 'mock-notools:1b', 'my-model']);
+  assert.deepEqual((config.user['automcode.servers'] as unknown[])[1], { url: gpu.url, name: 'gpu', temperature: 0.5, model: 'my-model' });
+  assert.deepEqual(await change('local', 'No fixed model'), ['mock-coder:7b', 'mock-coder:7b', 'mock-notools:1b', 'my-model']);
+  assert.deepEqual((config.user['automcode.servers'] as unknown[])[0], { url: mock.url, name: 'local' });
+});
+
+test('a server that is off gets another model by its name, and the modes that named the old one keep their server', async () => {
+  config.user['automcode.servers'] = [{ url: mock.url, name: 'home' }, { url: 'http://127.0.0.1:9', name: 'off', model: 'old-model' }];
+  config.user['automcode.models'] = { plan: 'old-model', diag: 'off' };
+  const d = await commands();
+  pickers('$(warning) off', MODEL);
+  ui.input = (options) => {
+    assert.match(options.prompt ?? '', /^off isn't connected\. Enter the model name/);
+    assert.equal(options.value, 'old-model');
+    return 'my-model';
+  };
+  await manageLlms(d);
+  assert.deepEqual((config.user['automcode.servers'] as unknown[])[1], { url: 'http://127.0.0.1:9', name: 'off', model: 'my-model' });
+  assert.deepEqual(config.user['automcode.models'], { plan: 'off', diag: 'off' });
+});
+
+test('a hidden model leaves the pickers and is never chosen by itself; a tick brings it back', async () => {
   config.user['automcode.servers'] = [{ url: mock.url }];
   const d = await commands();
-  const shown = pickers('$(eye-closed) Hide mock-coder:7b', 'Let AutomCode choose', '$(eye-closed) Hide gpt-oss:120b-cloud');
+  const shown = pickers('local', SHOWN, ['mock-small:3b', 'mock-notools:1b', 'mock-vision:4b'], 'Let AutomCode choose', 'local');
   await manageLlms(d);
-  assert.deepEqual(shown[0].items, [
-    `local · ${new URL(mock.url).host}`,
-    '$(eye-closed) Hide mock-coder:7b | default', '$(eye-closed) Hide mock-small:3b | 3B · Q4_K_M', '$(eye-closed) Hide mock-notools:1b | 1B · Q4_K_M', '$(eye-closed) Hide mock-vision:4b | 4B · Q4_K_M', '$(eye-closed) Hide gpt-oss:120b-cloud | 116.8B',
-    '$(trash) Remove the server local…',
-  ]);
-  assert.match(shown[0].text, /AutomCode never deletes a model on the server/);
-  // the default uses it, so it is named first
-  assert.equal(shown[1].text, 'AutomCode: Hide mock-coder:7b | Default uses mock-coder:7b. Choose the model to use instead');
-  assert.deepEqual(shown[1].items, ['mock-small:3b | 3B · Q4_K_M', 'mock-notools:1b | 1B · Q4_K_M', 'mock-vision:4b | 4B · Q4_K_M', "Let AutomCode choose | the first server's model: mock-small:3b on local"]);
-  // the list comes back after each one
-  assert.deepEqual(shown[2].items.slice(1, 3), ['$(eye) Show again: mock-coder:7b | hidden', '$(eye-closed) Hide mock-small:3b | default']);
+  assert.deepEqual(shown[2].items, ['[x] mock-coder:7b | default', '[x] mock-small:3b | 3B · Q4_K_M', '[x] mock-notools:1b | 1B · Q4_K_M', '[x] mock-vision:4b | 4B · Q4_K_M', '[x] gpt-oss:120b-cloud | 116.8B']);
+  assert.match(shown[2].text, /^AutomCode: Models of local \| .*AutomCode never deletes a model on the server/);
+  // the default uses one of them, so it is named first
+  assert.equal(shown[3].text, 'AutomCode: Hide 2 models | Default uses a model you hide. Choose the model to use instead');
+  assert.deepEqual(shown[3].items, ['mock-small:3b | 3B · Q4_K_M', 'mock-notools:1b | 1B · Q4_K_M', 'mock-vision:4b | 4B · Q4_K_M', "Let AutomCode choose | the first server's model: mock-small:3b on local"]);
+  // the servers come back, up to date
+  assert.equal(shown[4].items[0], 'local | mock-small:3b (default)');
+  assert.equal(shown[5].items[1], `${SHOWN} | 5 models, 2 hidden`);
   assert.deepEqual(config.user['automcode.hiddenModels'], ['mock-coder:7b', 'gpt-oss:120b-cloud']);
   assert.equal(d.session.status.model, 'mock-small:3b');
 
@@ -401,11 +489,17 @@ test('a hidden model leaves the pickers and is never chosen by itself; Show agai
   await d.session.reroute();
   assert.deepEqual([d.session.status.routes?.diag?.model, d.session.status.routes?.diag?.note], ['mock-coder:7b', undefined]);
   delete config.user['automcode.models'];
+  await d.session.reroute();
 
-  pickers('$(eye) Show again: mock-coder:7b', '$(eye) Show again: gpt-oss:120b-cloud');
+  // one comes back while another goes, in one visit
+  const ticks = pickers('local', SHOWN, ['mock-coder:7b', 'mock-small:3b', 'mock-notools:1b', 'gpt-oss:120b-cloud']);
+  await manageLlms(d);
+  assert.deepEqual(ticks[2].items.slice(0, 2), ['[ ] mock-coder:7b | 7B · Q4_K_M', '[x] mock-small:3b | default']);
+  assert.deepEqual(config.user['automcode.hiddenModels'], ['mock-vision:4b']);
+  assert.equal(d.session.status.model, 'mock-coder:7b');
+  pickers('local', SHOWN, ['mock-coder:7b', 'mock-small:3b', 'mock-notools:1b', 'mock-vision:4b', 'gpt-oss:120b-cloud']);
   await manageLlms(d);
   assert.equal('automcode.hiddenModels' in config.user, false);
-  assert.equal(d.session.status.model, 'mock-coder:7b');
 });
 
 test('hiding a model asks what the modes use instead; closing that question changes nothing', async () => {
@@ -415,13 +509,13 @@ test('hiding a model asks what the modes use instead; closing that question chan
   config.workspace['automcode.models'] = { ask: 'big:70b' };
   const d = await commands();
   const before = structuredClone(config);
-  const shown = pickers('$(eye-closed) Hide big:70b');
+  const shown = pickers('gpu', SHOWN, ['mock-small:3b']);
   await manageLlms(d);
   assert.deepEqual(config, before);
   // Plan names the server, whose model it is
-  assert.equal(shown[1].text, 'AutomCode: Hide big:70b | Default, Ask, Plan and Summaries use big:70b. Choose the model to use instead');
+  assert.equal(shown[3].text, 'AutomCode: Hide big:70b | Default, Ask, Plan and Summaries use big:70b. Choose the model to use instead');
 
-  pickers('$(eye-closed) Hide big:70b', 'mock-notools:1b');
+  pickers('gpu', SHOWN, ['mock-small:3b'], 'mock-notools:1b');
   await manageLlms(d);
   assert.equal(config.user['automcode.model'], 'mock-notools:1b');
   assert.deepEqual(config.user['automcode.models'], { plan: 'mock-notools:1b', diag: 'mock-small:3b', summary: 'mock-notools:1b' });
@@ -432,12 +526,12 @@ test('hiding the only model asks once more, and the chat says how to get it back
   config.user['automcode.servers'] = [{ url: gpu.url }];
   config.user['automcode.hiddenModels'] = ['mock-small:3b'];
   const d = await commands();
-  pickers('$(eye-closed) Hide big:70b');
+  pickers('local', SHOWN, []);
   press();
   await manageLlms(d);
-  assert.match(ui.messages.at(-1) ?? '', /^Hide big:70b\?\nDefault uses it, and no other model is available now\. Manage LLMs shows it again\.$/);
+  assert.match(ui.messages.at(-1) ?? '', /^Hide big:70b\?\nDefault uses big:70b, and no other model is available now\. Manage LLMs can show it again\.$/);
   assert.deepEqual(config.user['automcode.hiddenModels'], ['mock-small:3b']);
-  pickers('$(eye-closed) Hide big:70b');
+  pickers('local', SHOWN, []);
   press('Hide');
   await manageLlms(d);
   assert.deepEqual(config.user['automcode.hiddenModels'], ['mock-small:3b', 'big:70b']);
@@ -454,7 +548,7 @@ test('removing a server takes the right entry, also behind a broken one, and the
   const d = await commands();
   const second = `local-${new URL(gpu.url).port}`;
   assert.deepEqual(d.session.serverList.map((s) => s.name), ['local', second, 'llm']);
-  pickers('$(trash) Remove the server local…', 'Let AutomCode choose');
+  pickers('local', REMOVE, 'Let AutomCode choose');
   press('Remove');
   await manageLlms(d);
   assert.deepEqual(config.user['automcode.servers'], [{ name: 'broken' }, { url: gpu.url, name: second }, { url: 'https://llm.example.com/v1', model: 'my-model', name: 'llm' }]);
@@ -470,15 +564,15 @@ test('removing a server replaces what names it or its model, in both places, and
   config.workspace['automcode.models'] = { diag: 'gpu', build: 'mock-coder:7b' };
   const d = await commands();
   const before = structuredClone(config);
-  pickers('$(trash) Remove the server gpu…', 'mock-notools:1b');
+  pickers('gpu', REMOVE, 'mock-notools:1b');
   press();
   await manageLlms(d);
   assert.deepEqual(config, before, 'the question was closed');
 
-  const shown = pickers('$(trash) Remove the server gpu…', 'mock-notools:1b');
+  const shown = pickers('gpu', REMOVE, 'mock-notools:1b');
   press('Remove');
   await manageLlms(d);
-  assert.equal(shown[1].text, 'AutomCode: Remove gpu | Default, Plan, Diag and Summaries use gpu. Choose the model to use instead');
+  assert.equal(shown[2].text, 'AutomCode: Remove gpu | Default, Plan, Diag and Summaries use gpu. Choose the model to use instead');
   assert.deepEqual(config.user, {
     'automcode.servers': [{ url: mock.url, name: 'home' }],
     'automcode.model': 'mock-notools:1b',
@@ -491,11 +585,10 @@ test('a server that is not connected can go too, with the modes that name it', a
   config.user['automcode.servers'] = [{ url: mock.url, name: 'home' }, { url: `${locked.url}/v1`, name: 'gateway', model: 'my-model' }];
   config.user['automcode.models'] = { plan: 'gateway', diag: 'my-model', ask: 'mock-small:3b' };
   const d = await commands();
-  const shown = pickers('$(trash) Remove the server gateway…', 'Use the default');
+  const shown = pickers('$(key) gateway', REMOVE, 'Use the default');
   press('Remove');
   await manageLlms(d);
-  assert.match(shown[0].items.at(-1) ?? '', /isn't connected$/);
-  assert.match(shown[1].text, /Plan and Diag use gateway\./);
+  assert.match(shown[2].text, /Plan and Diag use gateway\./);
   assert.deepEqual(config.user['automcode.models'], { ask: 'mock-small:3b' });
 });
 
@@ -507,7 +600,7 @@ test('the API key can go with the last server that uses it, and only then', asyn
   await d.session.findServer();
   const asked: string[][] = [];
   const remove = async (name: string, button: string): Promise<void> => {
-    pickers(`$(trash) Remove the server ${name}…`);
+    pickers(name, REMOVE);
     ui.button = (_message, buttons) => {
       if (buttons.length > 0) asked.push(buttons);
       return buttons.find((b) => b === button);
@@ -528,39 +621,39 @@ test('removing the last server says what AutomCode does then', async () => {
   config.user['automcode.servers'] = [{ url: mock.url, name: 'home' }];
   config.user['automcode.model'] = 'home';
   const d = await commands();
-  pickers('$(trash) Remove the server home…');
+  pickers('home', REMOVE);
   press();
   await manageLlms(d);
-  assert.match(ui.messages.at(-1) ?? '', /Default uses it, and no other model is available now\.\n\nIt is the last one on the list, so AutomCode then searches this PC again, and a server that runs here can reappear\.$/);
+  assert.match(ui.messages.at(-1) ?? '', /Default uses home, and no other model is available now\.\n\nIt is the last one on the list, so AutomCode then searches this PC again, and a server that runs here can reappear\.$/);
   config.user['automcode.server.url'] = gpu.url;
-  pickers('$(trash) Remove the server home…');
+  pickers('home', REMOVE);
   press('Remove');
   await manageLlms(d);
   assert.match(ui.messages.at(-2) ?? '', /so AutomCode then uses automcode\.server\.url \(http:\/\/127\.0\.0\.1:\d+\)\.$/);
   assert.deepEqual(config.user, { 'automcode.server.url': gpu.url });
   await d.session.findServer();
   assert.equal(d.session.status.model, 'big:70b');
-  const shown = pickers('$(gear) local is set in automcode.server.url');
+  const shown = pickers('local', '$(gear) Set in automcode.server.url');
   await manageLlms(d);
-  assert.equal(shown.length, 1, 'it opens the settings');
+  assert.equal(shown.length, 2, 'it opens the settings');
 });
 
-test('a server found by the search can only have its models hidden', async () => {
+test('a server found by the search has no entry to change or remove', async () => {
   const d = await commands([Number(new URL(gpu.url).port)]);
   assert.equal(d.session.serverSource, 'discover');
-  const shown = pickers('$(eye-closed) Hide mock-small:3b');
+  const shown = pickers('ollama', SHOWN, ['big:70b']);
   await manageLlms(d);
-  assert.deepEqual(shown[0].items.slice(1), ['$(eye-closed) Hide big:70b | default', '$(eye-closed) Hide mock-small:3b | ?B · Q4_K_M']);
+  assert.deepEqual(shown[1].items, [`${SHOWN} | 2 models`, '$(key) Set the API key…']);
   assert.deepEqual(config.user, { 'automcode.hiddenModels': ['mock-small:3b'] });
 
   // hidden, and its server is gone: it can still come back
   const nothing = await commands();
   const rest = pickers('$(eye) Show again: mock-small:3b');
-  press();
   await manageLlms(nothing);
-  assert.deepEqual(rest[0].items, ['hidden, and on no connected server', '$(eye) Show again: mock-small:3b | hidden']);
+  assert.deepEqual(rest[0].items.slice(0, 2), ['Hidden, and on no connected server', '$(eye) Show again: mock-small:3b']);
   assert.deepEqual(config.user, {});
-  assert.match(ui.messages.at(-1) ?? '', /nothing to manage yet/);
+  assert.match(rest[1].text, /No LLM server is connected or set up/);
+  assert.equal(rest[1].items.length, 2, 'only Add LLM server and Edit API templates are left');
 });
 
 test('the model picker leads to both commands', async () => {
@@ -572,6 +665,30 @@ test('the model picker leads to both commands', async () => {
   const manage = pickers('$(edit) Manage LLMs…');
   await selectModel(d);
   assert.match(manage[1].text, /^AutomCode: Manage LLMs/);
+});
+
+test('an API with hundreds of models shows those in use, and the rest behind one row', async (t) => {
+  const models = Array.from({ length: 40 }, (_, i) => `model-${i}`);
+  const big = await startMockServer({ port: 0, quiet: true, tokenDelayMs: 0, models });
+  t.after(() => big.close());
+  config.user['automcode.servers'] = [{ url: big.url, name: 'big' }, { url: gpu.url, name: 'gpu' }];
+  config.user['automcode.models'] = { plan: 'model-7' };
+  const d = await commands();
+  const ALL = '$(list-unordered) All 40 models of big…';
+  const shown = pickers(ALL, 'model-30');
+  await selectModel(d);
+  assert.deepEqual(shown[0].items.slice(0, 5), [`big · ${new URL(big.url).host}`, 'model-0 | default', 'model-7 | Plan', ALL, `gpu · ${new URL(gpu.url).host}`]);
+  assert.match(shown[1].text, /^AutomCode: Select Model \| The models of big: type a part of the name/);
+  assert.equal(shown[1].items.length, 40);
+  assert.equal(config.user['automcode.model'], 'model-30');
+
+  const assign = pickers('Diag', ALL, 'model-31');
+  await assignModels(d);
+  assert.equal(assign[1].items.at(-1)?.startsWith('Use the default'), true);
+  assert.deepEqual(config.user['automcode.models'], { plan: 'model-7', diag: 'model-31' });
+  pickers('Diag', ALL);
+  await assignModels(d);
+  assert.deepEqual(config.user['automcode.models'], { plan: 'model-7', diag: 'model-31' }, 'closing the long list changes nothing');
 });
 
 test('the model picker sets the default; a cloud model is refused', async () => {

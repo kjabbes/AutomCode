@@ -252,6 +252,7 @@ test('Retry replaces a failed reply', async () => {
   const { session } = await makeSession();
   await session.send('a flaky request', 'ask');
   assert.equal(replies(session)[0].status, 'error');
+  assert.equal(replies(session)[0].refused, undefined, 'the server had a bad moment: a template changes nothing');
   await session.retry('ask');
   assert.equal(session.items.length, 2);
   assert.equal(replies(session)[0].status, 'done');

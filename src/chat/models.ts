@@ -4,7 +4,7 @@ import { createProvider, discoverLocal, probeServer } from '../providers/discove
 import { type ApiLocation, isHidden, modelsOf, planRoutes, readServers, resolveRef, type RouteChoice, type RoutePlan, type ServerConfig, type ServerEntry, type ServerView } from '../providers/servers';
 import { LEAST_REPLY } from '../providers/anthropic';
 import { fieldsFor, readTemplates, type Template, templateFor } from '../providers/templates';
-import { contextOverflow, type Endpoint, isNoPicturesError, isNoSystemRoleError, isNoToolsError, type ModelInfo, optionalFields, type Provider, ProviderError, refusedField } from '../providers/types';
+import { contextOverflow, type Endpoint, isInvalid, isNoPicturesError, isNoSystemRoleError, isNoToolsError, type ModelInfo, optionalFields, type Provider, ProviderError, refusedField } from '../providers/types';
 import { messageOf } from '../shared/text';
 import { type EndpointKind, type Mode, type ModelRoute, MODES, type ServerStatus } from '../ui/protocol';
 
@@ -564,7 +564,7 @@ export class Models {
     const tooLong = contextOverflow(error);
     const named = tooLong?.limit && tooLong.limit < size ? tooLong.limit : undefined;
     const { status: code = 0, sent = [] } = cause instanceof ProviderError ? cause : {};
-    const invalid = code === 400 || code === 422;
+    const invalid = isInvalid(cause);
     // the Messages API can't do without a limit for the reply
     const without = (field: string): unknown => (field === 'max_tokens' && route.provider.endpoint.style === 'anthropic' ? LEAST_REPLY : null);
     const field = invalid && !named ? refusedField(error, sent) : undefined;

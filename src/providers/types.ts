@@ -164,6 +164,9 @@ export class ProviderError extends Error {
   }
 }
 
+/** True when the server refused what the request holds, rather than the key, the address or the moment. */
+export const isInvalid = (e: unknown): boolean => e instanceof ProviderError && (e.status === 400 || e.status === 422);
+
 /** Fields that a request can't do without. Tools are no field to leave out either: they go as text then. */
 const NEEDED = new Set(['model', 'messages', 'system', 'stream', 'tools', 'options']);
 /** What servers call a field when they don't use its name. */

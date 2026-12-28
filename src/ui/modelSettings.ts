@@ -56,9 +56,9 @@ export const setModel = (slot: Slot, value: string): Change => ({ slot, place: v
 /** No model of its own: the key goes in both places, because the other one would count then. */
 export const unsetModel = (slot: Slot): Change[] => PLACES.filter((place) => valueAt(slot, place) !== undefined).map((place) => ({ slot, place }));
 
-/** Puts a model on automcode.hiddenModels, or takes it off. */
-export async function writeHidden(model: string, hidden: boolean): Promise<void> {
-  const others = readSettings().hiddenModels.filter((m) => !sameModel(m, model));
-  const next = hidden ? [...others, model] : others;
+/** Puts models on automcode.hiddenModels, and takes others off. */
+export async function writeHidden(hide: readonly string[], show: readonly string[]): Promise<void> {
+  const others = readSettings().hiddenModels.filter((m) => ![...hide, ...show].some((x) => sameModel(m, x)));
+  const next = [...others, ...hide];
   await config().update('hiddenModels', next.length > 0 ? next : undefined, vscode.ConfigurationTarget.Global);
 }

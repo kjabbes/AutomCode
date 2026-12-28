@@ -8,6 +8,7 @@ import { fileCard } from './fileCard';
 
 export interface ThreadActions {
   onRetry(): void;
+  onEditTemplates(): void;
   onCopy(text: string): void;
   onLink(url: string): void;
   onDecide(id: string, choice: string, text?: string): void;
@@ -305,7 +306,17 @@ export class Thread {
           { class: 'notice danger', role: 'alert' },
           icon('alert'),
           h('span', { class: 'notice-text' }, m.error ?? 'Something went wrong.'),
-          h('button', { class: 'text-btn retry', type: 'button', onclick: () => this.actions.onRetry() }, 'Retry'),
+          h(
+            'span',
+            { class: 'notice-actions retry' },
+            m.refused &&
+              h(
+                'button',
+                { class: 'text-btn', type: 'button', title: 'Opens the file that says what AutomCode sends to each API. Change it, save it, then press Retry', onclick: () => this.actions.onEditTemplates() },
+                'Edit template',
+              ),
+            h('button', { class: 'text-btn', type: 'button', onclick: () => this.actions.onRetry() }, 'Retry'),
+          ),
         ),
       );
     }

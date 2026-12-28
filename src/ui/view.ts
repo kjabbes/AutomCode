@@ -14,6 +14,8 @@ export interface ViewActions {
   addServer(): Promise<void>;
   setApiKey(): Promise<void>;
   openSettings(): Promise<void>;
+  /** the file with the API templates, in an editor */
+  editTemplates(): Promise<void>;
   openLink(url: string): Promise<void>;
   openDiff(id: string): Promise<void>;
   openFile(path: string): Promise<void>;
@@ -169,6 +171,9 @@ export class ChatView implements vscode.WebviewViewProvider {
         break;
       case 'openSettings':
         void this.actions.openSettings();
+        break;
+      case 'editTemplates':
+        void this.actions.editTemplates();
         break;
       case 'copy':
         if (typeof m.text === 'string') void vscode.env.clipboard.writeText(m.text);

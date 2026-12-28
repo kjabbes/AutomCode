@@ -70,7 +70,7 @@ Run **AutomCode: Add LLM Server** and choose one from the list: Claude, OpenAI, 
 - **Not possible:** Google's Vertex AI, whose access ends after an hour. Use Gemini with an API key instead.
 - The addresses are from the providers' docs of December 2026. Not all of them have been tried with a real key, so please report one that doesn't work.
 
-**When a provider changes something,** you don't have to wait for a new version. **AutomCode: Edit API Templates** opens the file with all APIs, and its first lines say how it works. Save it, and the change counts from your next message. You can also put a newer copy of the file in its place, or add an API of your own:
+**When a provider changes something,** you don't have to wait for a new version. **AutomCode: Edit API Templates** opens the file with all APIs, and its first lines say how it works. Save it, and the change counts from your next message. When an API refuses a message, **Edit template** next to **Retry** opens the same file. You can also put a newer copy of the file in its place, or add an API of your own:
 
 ```json
 "My gateway": {
@@ -102,7 +102,10 @@ Run **AutomCode: Add LLM Server**, choose **Another address…** and paste the U
 - **The default model** is the entry's `model`, else the first model the server lists that can chat. Models that turn text into vectors (embedding models such as `nomic-embed-text`) are skipped; AutomCode tells them by their name. **AutomCode: Select Model**, or a click on the header, picks another.
 - **Cloud models are refused.** Ollama can serve models that actually run on ollama.com (names ending in `-cloud`). AutomCode never picks them and never sends them your code; the model picker marks them with a cloud.
 - **A model per mode:** run **AutomCode: Assign Models to Modes**, choose a mode, Default or Summaries, and then a model. **Use the default** takes it back. In `settings.json` the same looks like this: `"automcode.models": { "plan": "big-model", "build": "fast-model" }`. A value is a model name or the name of a server in `automcode.servers`. `"summary"` picks the model that writes compaction summaries.
-- **Hide models, remove servers:** run **AutomCode: Manage LLMs**. A hidden model is in no list and is never chosen by itself, but one that your settings name still works. The same command shows it again, and removes a server from `automcode.servers`. If a mode uses what you take away, AutomCode names the mode and asks for a replacement first. It never deletes a model on the server.
+- **Change, hide or remove:** run **AutomCode: Manage LLMs**. It lists your servers with the models in use. Choose a server to change its model or its API key, to choose which of its models AutomCode shows, or to remove it from `automcode.servers`.
+  - A hidden model is in no list and is never chosen by itself, but one that your settings name still works.
+  - If a mode uses what you take away, AutomCode names the mode and asks for a replacement first. It never deletes a model on the server.
+- **Long lists:** of an API with more than 30 models, the lists show the ones you use. The row **All … models** opens the rest, where you can type a part of the name.
 - Both commands are also at the end of the list that opens when you click the header.
 - **Where a choice goes:** picking a model writes your user settings. If the workspace sets its own `automcode.model`, the choice goes there, because that value counts.
 - **Context size:** the context is what the model can read at once, the conversation and your code. AutomCode asks Ollama for 32,768 tokens. With more, the model sees more of your code but needs more memory, for example with `"automcode.contextWindow": 65536`. Other servers set the size when they load the model: AutomCode uses the one that vLLM, LM Studio or llama.cpp reports, and this setting where a server doesn't say. Online APIs often take a million tokens. AutomCode uses up to 128,000 of them, because the whole conversation goes out with each message and you pay for it. For more, set `contextWindow` in the server's entry.
@@ -480,6 +483,7 @@ The **AutomCode** output channel (**View › Output**, then AutomCode) logs each
 | "… looks like an embedding model, which can't chat" | Load a chat model, or name one in `automcode.model`. |
 | A reply stops with "No reply from *host* for …" | A large model can take a while to load. Raise `automcode.timeoutSec`; the first piece may take three times as long. After five minutes of silence the connection ends in any case, so load the model on the server first if it needs longer. |
 | The model forgets the start of a long file or chat | The context is too small. Raise `automcode.contextWindow` (sent to Ollama as `num_ctx`) or the context in your server's settings, or use `/compact`. |
+| "The server answered 400: …" from an online API | The API refuses something in the request, and AutomCode has already tried again with less. The text says what is wrong, for example that your credit is used up. If it names a field, click **Edit template**, set that field to `null` for the API ([how](#online-apis)), save, and press **Retry**. |
 | "The file with the API templates can't be used …" | There is a mistake in it, and the message says where. **AutomCode: Edit API Templates** opens it. If you delete the file, AutomCode writes a new one. |
 | "*model* has no native tool support, so it calls the tools in text form" | Nothing to do. If the model gets the text form wrong often, pick a model with tool calls. |
 | "Not run: your reply hit the output limit …" | The model wrote more than the server lets it in one reply, or the context was full. It usually retries with less; a larger output limit or context in the server's settings helps. |

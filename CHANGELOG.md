@@ -3,7 +3,9 @@
 ## Unreleased
 **Any API**
 - **Add LLM Server has a list now:** choose Claude, OpenAI, Gemini, Mistral, OpenRouter, Microsoft Foundry, AWS Bedrock or one of six others, and AutomCode only asks for your key and the model. Any other address works as before ([how it works](GUIDE.md#online-apis)).
-- **When a provider changes something, you can adapt AutomCode yourself.** All APIs are in one file, with their address and what their models want otherwise. **AutomCode: Edit API Templates** opens it, and a saved change counts from your next message. You can also replace the file with a newer one.
+- **When a provider changes something, you can adapt AutomCode yourself.** All APIs are in one file, with their address and what their models want otherwise. **AutomCode: Edit API Templates** opens it, and a saved change counts from your next message. You can also replace the file with a newer one. When an API refuses a message, **Edit template** next to **Retry** opens it.
+- **Manage LLMs starts with your servers.** Choose one to change its model or its key, to tick the models you want to see, or to remove it. Before, it was one long list of models.
+- **APIs with hundreds of models** no longer fill the model list: it shows the ones you use, and one row opens the rest.
 - **AutomCode finds more servers on your PC by itself:** vLLM, Jan and KoboldCpp too.
 - **Newer Claude models answer now.** They refuse the temperature that AutomCode sends, and the chat showed "`temperature` is deprecated for this model". When a server refuses a setting, AutomCode now asks again without it, and leaves it out from then on.
 - **When a server doesn't say what is wrong,** AutomCode asks once more with only what a request needs, and describes the tools in text. This way models can work whose API wants something special for tools.

@@ -300,9 +300,9 @@ test('the look, and whether the next step may show, reach an open chat page at o
 test('a model given to Diag and a hidden model reach the header at once', async () => {
   const { last, run } = await start(await folder({}));
   const pick = (...labels: string[]): void => {
-    ui.pick = (items) => {
+    ui.pick = (items, options) => {
       const label = labels.shift();
-      return items.find((i) => i.label === label);
+      return options.canPickMany ? items.filter((i) => i.label !== label) : items.find((i) => i.label === label);
     };
   };
   pick('Diag', 'mock-small:3b');
@@ -310,10 +310,17 @@ test('a model given to Diag and a hidden model reach the header at once', async 
   await until(() => last('status')?.status.routes?.diag?.model === 'mock-small:3b');
   assert.deepEqual([last('status')?.status.routes?.diag?.routed, last('status')?.status.routes?.build?.model], [true, 'mock-coder:7b']);
 
-  pick('$(eye-closed) Hide mock-coder:7b', 'Let AutomCode choose');
+  pick('local', '$(eye) Choose the models AutomCode shows…', 'mock-coder:7b', 'Let AutomCode choose');
   await run('automcode.manageLlms');
   await until(() => last('status')?.status.model === 'mock-small:3b');
   assert.deepEqual(config.user['automcode.hiddenModels'], ['mock-coder:7b']);
+});
+
+test('"Edit template" at a failed reply opens the file with the API templates', async () => {
+  const { page } = await start(await folder({}));
+  page.receive({ type: 'editTemplates' });
+  await until(() => ui.ran.some(([command]) => command === 'showTextDocument'));
+  assert.match(String(ui.ran.at(-1)?.[1]), /\.automcode[\\/]api[\\/]templates\.json$/);
 });
 
 test('pins get their size once the workspace is trusted', async () => {

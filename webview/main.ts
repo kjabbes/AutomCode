@@ -104,6 +104,7 @@ const composer = new Composer({
 
 const thread = new Thread({
   onRetry: () => post({ type: 'retry', mode: ui.mode }),
+  onEditTemplates: () => post({ type: 'editTemplates' }),
   onCopy: (text) => post({ type: 'copy', text }),
   onLink: (url) => post({ type: 'openLink', url }),
   onDecide: (id, choice, text) => post({ type: 'decide', id, choice, text }),

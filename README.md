@@ -189,7 +189,7 @@ With a server on this PC, AutomCode needs no settings. For the most common chang
 | Connect another server, or an online API such as Claude | **AutomCode: Add LLM Server** |
 | Change or remove an API key | **AutomCode: Set API Key** or **AutomCode: Clear API Key** |
 | Give a mode a model of its own | **AutomCode: Assign Models to Modes** |
-| Hide models, or remove a server | **AutomCode: Manage LLMs** |
+| Change or remove a server, or hide models | **AutomCode: Manage LLMs** |
 | Adapt to a change of an online API | **AutomCode: Edit API Templates** |
 | Give a model in Ollama more context | `automcode.contextWindow` |
 | Let Auto run more commands, or none | `automcode.auto.safeCommands`, `automcode.auto.scope` |
