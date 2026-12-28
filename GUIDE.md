@@ -85,13 +85,14 @@ Run **AutomCode: Add LLM Server** and paste the URL from the server's docs. It c
 - **Hide models, remove servers:** run **AutomCode: Manage LLMs**. A hidden model is in no list and is never chosen by itself, but one that your settings name still works. The same command shows it again, and removes a server from `automcode.servers`. If a mode uses what you take away, AutomCode names the mode and asks for a replacement first. It never deletes a model on the server.
 - Both commands are also at the end of the list that opens when you click the header.
 - **Where a choice goes:** picking a model writes your user settings. If the workspace sets its own `automcode.model`, the choice goes there, because that value counts.
-- **Context size:** the context is what the model can read at once, the conversation and your code. AutomCode asks Ollama for 32,768 tokens. With more, the model sees more of your code but needs more memory, for example with `"automcode.contextWindow": 65536`. Other servers set the size when they load the model: AutomCode uses the one that vLLM, LM Studio or llama.cpp reports, and this setting where a server doesn't say.
+- **Context size:** the context is what the model can read at once, the conversation and your code. AutomCode asks Ollama for 32,768 tokens. With more, the model sees more of your code but needs more memory, for example with `"automcode.contextWindow": 65536`. Other servers set the size when they load the model: AutomCode uses the one that vLLM, LM Studio or llama.cpp reports, and this setting where a server doesn't say. Online APIs often take a million tokens. AutomCode uses up to 128,000 of them, because the whole conversation goes out with each message and you pay for it. For more, set `contextWindow` in the server's entry.
 - **Per server:** an entry can set its own `contextWindow` and `temperature`, for a model that needs them. Summaries use that temperature too.
 
 ### Models without tool calls
 Some models have no native tool calls, or their server's chat template has none. AutomCode notices this from the server, or from the server's refusal, and from then on describes the tools in the system prompt. The model answers with a `tool` block, and AutomCode also reads `json` blocks, `<tool_call>` tags and plain JSON. The call then shows as a normal tool row. Nothing needs to be set; the composer says which form a model uses.
 
 Other model quirks AutomCode handles by itself:
+- A model that refuses a setting, such as the temperature: AutomCode asks again without it, and leaves it out from then on. If the server's answer doesn't say what is wrong, it tries once more with only what a request needs. The chat shows an error only if that is refused too.
 - A chat template without a system role: the instructions go into the first user message.
 - A thinking model: `<think>` blocks and reasoning fields are hidden from the reply and the history.
 - A server that ignores streaming: the reply is read in one piece.

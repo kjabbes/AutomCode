@@ -46,6 +46,8 @@ export interface ModelInfo {
    * llama.cpp's n_ctx, or the context LM Studio loaded the model with
    */
   contextLength?: number;
+  /** the longest reply the model can write, in tokens, where the list says so */
+  maxReply?: number;
   /** whether it sees pictures, where the list says so: LM Studio and llama.cpp */
   vision?: boolean;
 }
@@ -110,12 +112,21 @@ export interface ChatRequest {
   temperature: number;
   /** requested context size in tokens (sent as num_ctx to Ollama) */
   contextWindow: number;
+  /** the longest reply in tokens, for the API that wants a number (Anthropic) */
+  maxReply?: number;
   /** give up when no data arrives for this long, or for three times as long before the first piece */
   idleMs: number;
   /** native tool definitions; left out when the model gets no tools or uses the text format */
   tools?: ToolSpec[];
   /** false: answer at once, without thinking first. Not every server and model can do that. */
   think?: false;
+  /** what this model wants otherwise in the body of the request: a value adds or replaces a field, null leaves it out */
+  fields?: Readonly<Record<string, unknown>>;
+}
+
+/** The body of a request with what its model wants otherwise. */
+export function bodyFor(req: ChatRequest, body: Record<string, unknown>): Record<string, unknown> {
+  return Object.fromEntries(Object.entries({ ...body, ...req.fields }).filter(([, value]) => value !== null && value !== undefined));
 }
 
 export type DoneReason = 'stop' | 'length' | 'tool_calls' | 'aborted' | 'error';
@@ -145,10 +156,27 @@ export class ProviderError extends Error {
     message: string,
     readonly code: ProviderErrorCode,
     readonly status?: number,
+    /** the names of the fields in the request that was refused */
+    readonly sent: readonly string[] = [],
   ) {
     super(message);
     this.name = 'ProviderError';
   }
+}
+
+/** Fields that a request can't do without. Tools are no field to leave out either: they go as text then. */
+const NEEDED = new Set(['model', 'messages', 'system', 'stream', 'tools', 'options']);
+/** What servers call a field when they don't use its name. */
+const ALSO_CALLED: Record<string, RegExp> = { stream_options: /include_usage/i, reasoning_effort: /reasoning|effort/i };
+
+/** The fields of a refused request that it can do without. */
+export const optionalFields = (sent: readonly string[]): string[] => sent.filter((field) => !NEEDED.has(field));
+
+/** The optional field that a refusal is about, such as "`temperature` is deprecated for this model." */
+export function refusedField(message: string | undefined, sent: readonly string[]): string | undefined {
+  const words = new Set(message?.toLowerCase().match(/[\w-]+/g));
+  const fields = optionalFields(sent);
+  return fields.find((field) => words.has(field.toLowerCase())) ?? fields.find((field) => ALSO_CALLED[field]?.test(message ?? ''));
 }
 
 /** A chat template without a system role (Gemma 2, early Mistral templates on vLLM, TGI or llama-server). */

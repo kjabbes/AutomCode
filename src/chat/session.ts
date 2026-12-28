@@ -1876,8 +1876,10 @@ export class ChatSession {
         ...this.systemFor(route, system, messages),
         temperature: route.server.entry.temperature ?? s.temperature,
         contextWindow: this.models.contextWindowOf(route),
+        maxReply: this.models.replySizeOf(route, used()),
         idleMs: s.timeoutSec * 1000,
         tools,
+        fields: this.models.fieldsOf(route),
       };
       // the diagnostics are there to be handed on, so of the brains they get what a server outside would
       const forFile = { ...request, ...this.systemFor(route, this.brains?.asOutside(system) ?? system, messages) };
@@ -1923,6 +1925,10 @@ export class ChatSession {
       this.refreshToolsNotes();
       if (again.shorten) await this.compactIfFull(chat, mode, route, await this.buildSystemPrompt(chat, mode, format, route, place), tools, signal, true);
       const reply = await this.callModel(chat, mode, route, signal, mayRetry && !again.shorten);
+      if (again.undo && reply.status !== 'done') {
+        again.undo();
+        this.refreshToolsNotes();
+      }
       if (again.suspect && this.models.judgeRefusal(route, again.suspect, reply.status === 'done')) {
         this.refreshToolsNotes();
         this.notice(chat, `The server refused two different pictures, so from now on ${model} gets only the names of pictures. To try again, run "AutomCode: Find LLM Server".`);
@@ -2274,7 +2280,16 @@ export class ChatSession {
     let failed: Error | undefined;
     const message: ChatMessage = { role: 'user', content: user, ...(more.picture ? { pictures: [more.picture] } : {}) };
     // the same requested context as the chat, so Ollama doesn't load the model again for it
-    const request: ChatRequest = { model: route.model, ...this.systemFor(route, system, [message]), temperature: route.server.entry.temperature ?? more.temperature ?? 0.2, contextWindow: this.models.contextWindowOf(route), idleMs: s.timeoutSec * 1000, think: more.think };
+    const request: ChatRequest = {
+      model: route.model,
+      ...this.systemFor(route, system, [message]),
+      temperature: route.server.entry.temperature ?? more.temperature ?? 0.2,
+      contextWindow: this.models.contextWindowOf(route),
+      maxReply: this.models.replySizeOf(route, this.meter.tokens(this.models.keyOf(route), promptChars(system, [message]))),
+      idleMs: s.timeoutSec * 1000,
+      think: more.think,
+      fields: this.models.fieldsOf(route),
+    };
     const events = this.diagnostics.request(this.chat, 'Beside the chat, such as for a summary, a note or a scan', request, route.provider.chat(request, signal));
     for await (const ev of events) {
       if (ev.type === 'text') {
@@ -2284,7 +2299,13 @@ export class ChatSession {
       else if (ev.type === 'done' && ev.reason === 'error') failed = ev.cause instanceof Error ? ev.cause : new Error(ev.message ?? 'The request failed.');
     }
     // a request before the first message can be the one that finds this out
-    if (failed && this.models.learnFrom(route, { error: failed.message })) return this.request(route, system, user, signal, more);
+    const again = failed && this.models.learnFrom(route, { error: failed.message, cause: failed });
+    if (again) {
+      return this.request(route, system, user, signal, more).catch((e: unknown) => {
+        again.undo?.();
+        throw e;
+      });
+    }
     if (failed) throw failed;
     return visibleText(raw).text.trim();
   }

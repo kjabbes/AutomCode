@@ -4,6 +4,7 @@ import { eventJson, notStreamed, readSse } from './stream';
 import {
   apiUrl,
   argsObject,
+  bodyFor,
   boolOf,
   ChatMessage,
   ChatRequest,
@@ -72,6 +73,12 @@ function toOpenAiMessages(messages: ChatMessage[]): unknown[] {
   });
 }
 
+/**
+ * The chat goes to the server whole with every message, and online each token costs money: of a model that can take a
+ * million of them, AutomCode uses this many, unless the server's entry has a contextWindow.
+ */
+const MOST_CONTEXT = 128_000;
+
 /** What LM Studio's /api/v1/models says about a model: whether it sees pictures, and the context of its loaded instance. */
 function inLmStudio(list: unknown, id: string): { contextLength?: number; vision?: boolean } {
   for (const item of listOf(objectOf(list)?.models)) {
@@ -89,10 +96,13 @@ function inLmStudio(list: unknown, id: string): { contextLength?: number; vision
  * it sees pictures, where the server says so: vLLM's max_model_len in the list, llama.cpp's n_ctx and
  * modalities in /props, LM Studio's loaded context and capabilities in /api/v1/models. Those two are asked of
  * any server and fail quietly where they don't exist, since a URL that names the API leaves the flavor unknown.
+ * The lists of the online APIs name the most that a model can take, and its longest reply.
  */
 export async function listApiModels(net: NetFetch, endpoint: Endpoint, headers: Record<string, string>, signal?: AbortSignal): Promise<ModelInfo[]> {
   const extra = (path: string): Promise<unknown> => requestJson<unknown>(net, joinUrl(endpoint.baseUrl, path), { headers, signal }).catch(() => undefined);
   const [list, props, lmStudio] = await Promise.all([requestJson<unknown>(net, apiUrl(endpoint, '/models'), { headers, signal }), extra('/props'), extra('/api/v1/models')]);
+  /** the first of these fields that has a number */
+  const first = (item: unknown, ...names: string[]): number | undefined => names.map((name) => countOf(objectOf(item)?.[name])).find(Boolean);
   // llama-server gives each request one slot; default_generation_settings.n_ctx is the context of one
   const slot = countOf(objectOf(objectOf(props)?.default_generation_settings)?.n_ctx);
   const sees = boolOf(objectOf(objectOf(props)?.modalities)?.vision);
@@ -102,8 +112,11 @@ export async function listApiModels(net: NetFetch, endpoint: Endpoint, headers: 
     // Ollama's OpenAI API lists its cloud models too
     const info: ModelInfo = { id, remote: isCloudModelName(id) };
     const studio = inLmStudio(lmStudio, id);
-    const size = countOf(objectOf(item)?.max_model_len) || studio.contextLength || slot;
+    const most = first(item, 'context_length', 'context_window', 'max_context_length', 'max_input_tokens');
+    const size = first(item, 'max_model_len') || studio.contextLength || slot || (most && Math.min(most, MOST_CONTEXT));
     if (size) info.contextLength = size;
+    const reply = first(item, 'max_output_tokens', 'max_completion_tokens', 'max_tokens') || first(objectOf(item)?.top_provider, 'max_completion_tokens');
+    if (reply) info.maxReply = reply;
     const vision = studio.vision ?? sees;
     if (vision !== undefined) info.vision = vision;
     // LM Studio lists its embedding models here too, such as text-embedding-nomic-embed-text-v1.5
@@ -198,47 +211,22 @@ export class OpenAiProvider implements Provider {
     return finish(this.stream(req, signal), signal);
   }
 
-  /** Asks for token counts in the stream; off for good once a server refuses the field. */
-  private askUsage = true;
-  /** models that refused to answer without thinking first */
-  private readonly alwaysThink = new Set<string>();
-
   private async *stream(req: ChatRequest, signal: AbortSignal): AsyncGenerator<StreamEvent> {
-    for (;;) {
-      const usage = this.askUsage;
-      const atOnce = req.think === false && !this.alwaysThink.has(req.model);
-      let started = false;
-      try {
-        for await (const ev of this.read(req, signal, usage, atOnce)) {
-          started = true;
-          yield ev;
-        }
-        return;
-      } catch (e) {
-        // a strict server may refuse a field it doesn't know: ask once more without it, before anything arrived
-        const refused = (field: RegExp): boolean => !started && e instanceof ProviderError && (e.status === 400 || e.status === 422) && field.test(e.message);
-        if (usage && refused(/stream_options|include_usage/i)) this.askUsage = false;
-        else if (atOnce && refused(/reasoning|effort/i)) this.alwaysThink.add(req.model);
-        else throw e;
-      }
-    }
-  }
-
-  private async *read(req: ChatRequest, signal: AbortSignal, usage: boolean, atOnce: boolean): AsyncGenerator<StreamEvent> {
     const lines = streamLines(this.net, {
       url: apiUrl(this.endpoint, '/chat/completions'),
       headers: this.headers(),
       signal,
       idleMs: req.idleMs,
-      body: {
+      body: bodyFor(req, {
         model: req.model,
         stream: true,
-        ...(usage ? { stream_options: { include_usage: true } } : {}),
-        ...(atOnce ? { reasoning_effort: 'none' } : {}),
+        // asks for the token counts
+        stream_options: { include_usage: true },
+        ...(req.think === false ? { reasoning_effort: 'none' } : {}),
         temperature: req.temperature,
         messages: [...(req.system ? [{ role: 'system', content: req.system }] : []), ...toOpenAiMessages(req.messages)],
         ...(req.tools?.length ? { tools: req.tools.map((t) => ({ type: 'function', function: t })) } : {}),
-      },
+      }),
     });
     let reason: 'stop' | 'length' = 'stop';
     const calls = new ToolCallCollector();

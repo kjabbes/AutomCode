@@ -548,15 +548,17 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 /**
  * @param {{ port?: number, host?: string, tokenDelayMs?: number, slowDelayMs?: number, quiet?: boolean,
  *   models?: string[], apis?: ('ollama' | 'openai' | 'anthropic')[], prefixes?: string[], apiKey?: string, listModels?: boolean,
- *   tokenRatio?: number, contextLength?: number, contextFrom?: 'vllm' | 'llamacpp' | 'lmstudio' | 'error' | 'unnamed', strictFields?: boolean }} [options]
+ *   tokenRatio?: number, contextLength?: number, contextFrom?: 'vllm' | 'llamacpp' | 'lmstudio' | 'error' | 'unnamed',
+ *   listed?: Record<string, unknown>, refuses?: (body: Record<string, any>) => string | undefined }} [options]
  *   models: names to offer instead of MOCK_MODELS; apis: which APIs to serve; prefixes: paths of the
  *   OpenAI and Anthropic routes (default /v1); apiKey: required on every request; listModels: false
  *   answers 404 on the model list; tokenRatio: scales the prompt token counts; contextLength: the
  *   context the server reports, where contextFrom says: as max_model_len in the OpenAI model list
  *   (vllm, the default), as n_ctx in /props (llamacpp), or in /api/v1/models for a model that a
  *   request has loaded, which then refuses a longer request with HTTP 400 (lmstudio), or only in that
- *   refusal, worded as vLLM words it (error), or nowhere, not even in the refusal (unnamed); strictFields:
- *   refuses stream_options and reasoning_effort with HTTP 400, as strict servers do.
+ *   refusal, worded as vLLM words it (error), or nowhere, not even in the refusal (unnamed); listed: more
+ *   fields for each model in the OpenAI model list; refuses: gets the body of each chat request, and what it
+ *   returns is the answer, with HTTP 400, as from a server that doesn't take a field or the tools.
  */
 export async function startMockServer({
   port = 11434,
@@ -572,7 +574,8 @@ export async function startMockServer({
   tokenRatio = 1,
   contextLength,
   contextFrom = 'vllm',
-  strictFields = false,
+  listed = {},
+  refuses,
 } = {}) {
   const log = quiet ? () => {} : (msg) => console.log(`mock-llm: ${msg}`);
   /** every request body, so tests can check what the model was sent */
@@ -658,6 +661,11 @@ export async function startMockServer({
   function plan(res, body, style, system, messages) {
     stats.chatRequests++;
     stats.bodies.push(body);
+    const refusal = refuses?.(body);
+    if (refusal) {
+      sendJson(res, 400, errorBody(style, refusal));
+      return undefined;
+    }
     if (rejectModel(res, body.model, style)) return undefined;
     if (hasNoTools(body.model) && Array.isArray(body.tools) && body.tools.length) {
       sendJson(res, 400, errorBody(style, `registry.ollama.ai/library/${body.model} does not support tools`));
@@ -749,7 +757,7 @@ export async function startMockServer({
     }
     if ((serves('openai') || serves('anthropic')) && listModels && req.method === 'GET' && api('/models')) {
       const size = contextLength && contextFrom === 'vllm' ? { max_model_len: contextLength } : {};
-      return sendJson(res, 200, { object: 'list', data: [...offered].map((m) => ({ id: m.name, object: 'model', ...size })) });
+      return sendJson(res, 200, { object: 'list', data: [...offered].map((m) => ({ id: m.name, object: 'model', ...size, ...listed })) });
     }
     if (contextFrom === 'llamacpp' && req.method === 'GET' && path === '/props') {
       const modalities = { vision: sees(offered[0]?.name), audio: false };
@@ -790,11 +798,6 @@ export async function startMockServer({
 
     if (serves('openai') && req.method === 'POST' && api('/chat/completions')) {
       const body = await readBody(req);
-      const unknown = strictFields && ['stream_options', 'reasoning_effort'].find((field) => body[field] !== undefined);
-      if (unknown) {
-        stats.bodies.push(body);
-        return sendJson(res, 400, { error: { message: `Unrecognized request argument supplied: ${unknown}` } });
-      }
       const messages = body.messages ?? [];
       if (messages.some((m) => m.tool_calls?.some((c) => !isJson(c.function?.arguments)))) {
         // LM Studio crashes on a call in the conversation whose arguments aren't JSON

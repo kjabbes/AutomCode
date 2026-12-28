@@ -48,6 +48,8 @@ export interface ChatOptions {
   settings?: Partial<SessionSettings>;
   /** AutomCode's own folder; a new one when missing */
   home?: string;
+  /** gets the problems of AutomCode itself; without it, one ends the test */
+  problems?: string[];
   /** starts in place of ssh */
   ssh?: readonly string[];
   /** answers the cards; undefined leaves one open */
@@ -70,7 +72,8 @@ export async function chat(o: ChatOptions = {}) {
     apiKeys: async () => ({}),
     log: () => undefined,
     problem: (where, e) => {
-      throw new Error(`${where}: ${String(e)}`);
+      if (!o.problems) throw new Error(`${where}: ${String(e)}`);
+      o.problems.push(`${where}: ${String(e)}`);
     },
     workspace: () => workspace,
     home,

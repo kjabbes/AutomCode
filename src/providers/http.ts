@@ -76,7 +76,8 @@ function errorText(body: string): string {
   return body.trim().slice(0, 300);
 }
 
-export async function httpError(res: Response): Promise<ProviderError> {
+/** `sent`: the fields of the request that the server refused. */
+export async function httpError(res: Response, sent?: readonly string[]): Promise<ProviderError> {
   const body = await res.text().catch(() => '');
   const detail = errorText(body);
   const status = res.status;
@@ -88,7 +89,7 @@ export async function httpError(res: Response): Promise<ProviderError> {
     );
   }
   const suffix = detail ? `: ${detail}` : '';
-  return new ProviderError(`The server answered ${status}${suffix}`, 'http', status);
+  return new ProviderError(`The server answered ${status}${suffix}`, 'http', status, sent);
 }
 
 export interface JsonRequest {
@@ -121,7 +122,7 @@ export async function requestJson<T>(net: NetFetch, url: string, req: JsonReques
 export interface StreamRequest {
   url: string;
   headers: Record<string, string>;
-  body: unknown;
+  body: Record<string, unknown>;
   signal: AbortSignal;
   idleMs: number;
 }
@@ -155,7 +156,7 @@ export async function* streamLines(net: NetFetch, req: StreamRequest): AsyncGene
     } catch (e) {
       throw fail(e);
     }
-    if (!res.ok) throw await httpError(res);
+    if (!res.ok) throw await httpError(res, Object.keys(req.body));
     if (!res.body) throw new ProviderError('The server sent an empty reply.', 'protocol');
     try {
       for await (const line of readLines(res.body)) {

@@ -7,7 +7,7 @@ import { createGuardedFetch } from '../src/net/guard';
 import { createProvider, discoverLocal, probeServer, ProbeTarget } from '../src/providers/discovery';
 import { ApiStyleSetting, parseServerUrl } from '../src/providers/servers';
 import { TOOL_SPECS } from '../src/agent/tools';
-import { ApiStyle, ChatMessage, ChatRequest, contextOverflow, endlessList, Endpoint, isNoPicturesError, isNoToolsError, StreamEvent, ToolCall } from '../src/providers/types';
+import { ApiStyle, ChatMessage, ChatRequest, contextOverflow, endlessList, Endpoint, isNoPicturesError, isNoToolsError, refusedField, StreamEvent, ToolCall } from '../src/providers/types';
 import { stripThinking } from '../src/shared/think';
 import { pngOf } from './pictures';
 
@@ -471,26 +471,6 @@ test('OpenAI streams ask for the token counts', async () => {
   assert.deepEqual(mock.stats.bodies.at(-1)?.stream_options, { include_usage: true });
 });
 
-test('a server that refuses stream_options gets the request again without it, and from then on', async () => {
-  await withMock({ apis: ['openai'], strictFields: true }, async (gw) => {
-    const provider = createProvider({ baseUrl: gw.url, style: 'openai', flavor: 'openai' }, net);
-    const chat = async (): Promise<string> => {
-      let text = '';
-      for await (const ev of provider.chat(request('What does readConfig do?'), new AbortController().signal)) {
-        if (ev.type === 'text') text += ev.delta;
-        if (ev.type === 'done' && ev.reason === 'error') throw new Error(ev.message);
-      }
-      return text;
-    };
-    assert.match(await chat(), /mock reply/);
-    assert.match(await chat(), /mock reply/);
-    assert.deepEqual(
-      gw.stats.bodies.map((b) => b.stream_options !== undefined),
-      [true, false, false],
-    );
-  });
-});
-
 test('think: false switches thinking off where the API can do that, and nothing is sent without it', async () => {
   await withMock({ tokenDelayMs: 0 }, async (m) => {
     const sent = async (style: ApiStyle, think?: false): Promise<Record<string, unknown>> => {
@@ -506,24 +486,46 @@ test('think: false switches thinking off where the API can do that, and nothing 
   });
 });
 
-test('a server that refuses both fields gets the request a third time, and from then on without them', async () => {
-  await withMock({ apis: ['openai'], strictFields: true, tokenDelayMs: 0 }, async (gw) => {
-    const provider = createProvider({ baseUrl: gw.url, style: 'openai', flavor: 'openai' }, net);
-    const chat = async (): Promise<string> => {
-      let text = '';
-      for await (const ev of provider.chat({ ...request('What does readConfig do?'), think: false }, new AbortController().signal)) {
-        if (ev.type === 'text') text += ev.delta;
-        if (ev.type === 'done' && ev.reason === 'error') throw new Error(ev.message);
-      }
-      return text;
-    };
-    assert.match(await chat(), /mock reply/);
-    assert.match(await chat(), /mock reply/);
-    assert.deepEqual(
-      gw.stats.bodies.map((b) => [b.stream_options !== undefined, b.reasoning_effort !== undefined]),
-      [[true, true], [false, true], [false, false], [false, false]],
-    );
-  });
+test('a request takes the fields its model wants otherwise, and leaves out the ones it refuses', async () => {
+  for (const style of ['openai', 'anthropic', 'ollama'] as const) {
+    await run(style, request('hello', { fields: { temperature: null, stream_options: null, options: { num_ctx: 1 }, extra: { a: 1 }, off: false } }));
+    const { messages, system, ...body } = mock.stats.bodies.at(-1) ?? {};
+    assert.ok(messages.length > 0);
+    assert.deepEqual(body, { model: 'mock-coder:7b', stream: true, options: { num_ctx: 1 }, extra: { a: 1 }, off: false, ...(style === 'anthropic' ? { max_tokens: 4096 } : {}) }, style);
+  }
+});
+
+test('the refusal of a server names the field it is about', () => {
+  const sent = ['model', 'stream', 'stream_options', 'reasoning_effort', 'temperature', 'messages', 'tools', 'top_p'];
+  for (const [message, field] of [
+    ['The server answered 400: `temperature` is deprecated for this model.', 'temperature'],
+    ["Unsupported value: 'temperature' does not support 0.2 with this model. Only the default (1) value is supported.", 'temperature'],
+    ['body.stream_options: Extra inputs are not permitted', 'stream_options'],
+    ['unknown option include_usage', 'stream_options'],
+    ['This model always thinks: reasoning can\'t be switched off', 'reasoning_effort'],
+    ['Unrecognized request argument supplied: top_p', 'top_p'],
+    // these can't be left out, or say nothing about a field
+    ['messages.1.content: Input should be a valid string', undefined],
+    ['model not found', undefined],
+    ['The stream was closed', undefined],
+    [undefined, undefined],
+  ] as const) assert.equal(refusedField(message, sent), field, message);
+  assert.equal(refusedField('`temperature` is deprecated for this model.', ['model', 'messages']), undefined, 'it was not in the request');
+});
+
+test('the model lists of online APIs name the context and the longest reply; AutomCode uses at most 128,000 tokens of it', async () => {
+  const sizes = async (listed: Record<string, unknown>, more: Parameters<typeof startMockServer>[0] = {}) =>
+    withMock({ apis: ['openai'], models: ['m'], listed, ...more }, async (gw) => {
+      const [m] = await createProvider({ baseUrl: gw.url, style: 'openai', flavor: 'openai' }, net).listModels();
+      return [m.contextLength, m.maxReply];
+    });
+  assert.deepEqual(await sizes({ max_input_tokens: 1_000_000, max_tokens: 64_000 }), [128_000, 64_000]); // Claude
+  assert.deepEqual(await sizes({ max_input_tokens: null, max_tokens: null }), [undefined, undefined]);
+  assert.deepEqual(await sizes({ context_window: 1_048_576, max_output_tokens: 393_216 }), [128_000, 393_216]); // DeepSeek
+  assert.deepEqual(await sizes({ context_length: 65_536, top_provider: { max_completion_tokens: 8192 } }), [65_536, 8192]); // OpenRouter
+  assert.deepEqual(await sizes({ max_context_length: 32_768 }), [32_768, undefined]); // Mistral
+  // what the server runs the model with counts more, and stays whole
+  assert.deepEqual(await sizes({ context_length: 65_536 }, { contextLength: 200_000 }), [200_000, undefined]);
 });
 
 test("vLLM's max_model_len becomes the model's context size", async () => {

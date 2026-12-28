@@ -208,7 +208,7 @@ export class Diagnostics {
       fresh.push(block(`Message ${i + 1}, ${m.role}${from}${pictures}${calls}`, m.content, m.role === 'user' ? undefined : MAX_AGAIN));
     });
     return [
-      `${about}, temperature ${req.temperature}, context ${req.contextWindow}${req.think === false ? ', without thinking' : ''}`,
+      `${about}, temperature ${req.temperature}, context ${req.contextWindow}${req.think === false ? ', without thinking' : ''}${Object.keys(req.fields ?? {}).length > 0 ? `, changed for this model: ${JSON.stringify(req.fields)}` : ''}`,
       once('System prompt', req.system),
       !req.tools ? 'Tools: none in the request' : toolsAt ? `Tools: the same as in request ${toolsAt}` : block(`Tools (${req.tools.map((t) => t.name).join(', ')})`, tools),
       same > 0 ? `${same} of ${req.messages.length} messages were sent before.` : '',

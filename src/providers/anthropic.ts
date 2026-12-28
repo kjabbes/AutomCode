@@ -5,6 +5,7 @@ import { eventJson, notStreamed, readSse } from './stream';
 import {
   apiUrl,
   argsObject,
+  bodyFor,
   ChatMessage,
   ChatRequest,
   countOf,
@@ -22,7 +23,8 @@ import {
 } from './types';
 
 export const API_VERSION = '2023-06-01';
-const MAX_TOKENS = 4096;
+/** The API wants a limit for each reply. Every model can write this much. */
+export const LEAST_REPLY = 4096;
 
 interface MessagesEvent {
   type?: string;
@@ -123,10 +125,10 @@ export class AnthropicProvider implements Provider {
       headers: this.headers(),
       signal,
       idleMs: req.idleMs,
-      body: {
+      body: bodyFor(req, {
         model: req.model,
         stream: true,
-        max_tokens: MAX_TOKENS,
+        max_tokens: req.maxReply ?? LEAST_REPLY,
         // the Messages API takes 0 to 1; the settings allow up to 2
         temperature: Math.min(1, req.temperature),
         system: req.system || undefined,
@@ -134,7 +136,7 @@ export class AnthropicProvider implements Provider {
         ...(req.tools?.length
           ? { tools: req.tools.map((t) => ({ name: t.name, description: t.description, input_schema: t.parameters })) }
           : {}),
-      },
+      }),
     });
     let reason: 'stop' | 'length' | 'tool_calls' = 'stop';
     let input: number | undefined;

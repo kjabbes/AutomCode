@@ -2,7 +2,8 @@ import { classifyHost, type NetFetch } from '../net/guard';
 import type { Where } from '../problems';
 import { createProvider, discoverLocal, probeServer } from '../providers/discovery';
 import { isHidden, modelsOf, planRoutes, readServers, resolveRef, type RouteChoice, type RoutePlan, type ServerConfig, type ServerEntry, type ServerView } from '../providers/servers';
-import { contextOverflow, type Endpoint, isNoPicturesError, isNoSystemRoleError, isNoToolsError, type ModelInfo, type Provider, ProviderError } from '../providers/types';
+import { LEAST_REPLY } from '../providers/anthropic';
+import { contextOverflow, type Endpoint, isNoPicturesError, isNoSystemRoleError, isNoToolsError, type ModelInfo, optionalFields, type Provider, ProviderError, refusedField } from '../providers/types';
 import { messageOf } from '../shared/text';
 import { type EndpointKind, type Mode, type ModelRoute, MODES, type ServerStatus } from '../ui/protocol';
 
@@ -82,6 +83,8 @@ interface Learned {
   refused: Map<string, number>;
   /** its chat template has no system role: the instructions go into the first user message */
   noSystemRole?: boolean;
+  /** the fields of a request that it refused: null leaves one out */
+  fields: Record<string, unknown>;
   /** the context sizes that the server was asked about after a reply */
   checked: Set<number>;
   load?: Load;
@@ -111,7 +114,12 @@ export interface Again {
   suspect?: string;
   /** the prompt has to get shorter first */
   shorten?: true;
+  /** this form was a guess: takes back what was learned, when the request fails in that form too */
+  undo?: () => void;
 }
+
+/** The longest reply to ask for, where the API wants a number, and the least: the room beside a long prompt is only an estimate. */
+const [MOST_REPLY, LEAST_ROOM] = [16_000, 1024];
 
 /** With a server down, a message looks for it again at most this often (ms), so typing doesn't wait on a probe each time. */
 const REPROBE_MS = 30_000;
@@ -447,7 +455,7 @@ export class Models {
   learnedOf(on: ModelOn): Learned {
     const key = this.keyOf(on);
     let known = this.learned.get(key);
-    if (!known) this.learned.set(key, (known = { refused: new Map(), checked: new Set() }));
+    if (!known) this.learned.set(key, (known = { refused: new Map(), fields: {}, checked: new Set() }));
     return known;
   }
 
@@ -514,9 +522,20 @@ export class Models {
       known.sees = false;
       return { why: `Asking ${model} again without the pictures.`, say: `${model} can't see pictures on this server, so it gets only their names.` };
     }
+    const size = this.contextSizeOf(route);
     const tooLong = contextOverflow(error);
+    const named = tooLong?.limit && tooLong.limit < size ? tooLong.limit : undefined;
+    const { status: code = 0, sent = [] } = cause instanceof ProviderError ? cause : {};
+    const invalid = code === 400 || code === 422;
+    // the Messages API can't do without a limit for the reply
+    const without = (field: string): unknown => (field === 'max_tokens' && route.provider.endpoint.style === 'anthropic' ? LEAST_REPLY : null);
+    const field = invalid && !named ? refusedField(error, sent) : undefined;
+    // that limit can also be what makes a request too long
+    if (field && !(field in known.fields) && (!tooLong || field === 'max_tokens')) {
+      known.fields[field] = without(field);
+      return { why: `${model} refused the field "${field}", so AutomCode ${known.fields[field] === null ? 'leaves it out' : `sends ${LEAST_REPLY}`} from now on.` };
+    }
     // the server may not have liked the picture, which it doesn't always say
-    const code = (cause instanceof ProviderError && cause.status) || 0;
     if (pictures.length > 0 && !tooLong && [400, 413, 415, 422].includes(code)) {
       const last = pictures[pictures.length - 1];
       // several can be too many for the server, so the last one gets a try of its own
@@ -526,15 +545,27 @@ export class Models {
     }
     // Count with the size the server names, else with a quarter less, and no more than the refused prompt had. A prompt that
     // AutomCode counted as too long itself is as short as it gets: without a new size, its refusal says nothing, however often the user tries.
-    const size = this.contextSizeOf(route);
-    const named = tooLong?.limit && tooLong.limit < size ? tooLong.limit : undefined;
     if (tooLong && counted !== undefined && (named || counted < size)) {
       const limit = named ?? Math.min(counted, Math.floor(size * 0.75));
       const why = `${model} refused a prompt as too long for its context, so AutomCode counts with ${limit.toLocaleString('en-US')} tokens.`;
       known.load = { requested: this.contextWindowOf(route), contextLength: limit, notes: [...(this.loadOf(route)?.notes ?? []), why] };
       return { why, shorten: true };
     }
+    // Any other words: the request goes once more with only what it needs, the tools as text. That stays if it works.
+    const rest = optionalFields(sent).filter((name) => !(name in known.fields));
+    if (invalid && !tooLong && (tools || rest.length > 0)) {
+      const before = { tools: known.tools, fields: known.fields };
+      if (tools) known.tools = false;
+      known.fields = { ...known.fields, ...Object.fromEntries(rest.map((name) => [name, without(name)])) };
+      known.refused.clear(); // a picture that was left out for the same words wasn't the reason
+      return { why: `${model} refused the request, and AutomCode doesn't know why. It asks again with only what a request needs${tools ? ', and the tools as text' : ''}.`, undo: () => void Object.assign(known, before) };
+    }
     return undefined;
+  }
+
+  /** What the model wants otherwise in the body of a request. */
+  fieldsOf(route: Route): Record<string, unknown> {
+    return this.learnedOf(route).fields;
   }
 
   /**
@@ -567,6 +598,12 @@ export class Models {
     const size = route.server.entry.contextWindow ?? reported ?? this.deps.settings().contextWindow;
     const loaded = this.loadOf(route)?.contextLength;
     return loaded && loaded < size ? loaded : size;
+  }
+
+  /** The longest reply to ask for after a prompt of so many tokens: what the list of models says, else what has room beside the prompt. */
+  replySizeOf(route: Route, prompt: number): number {
+    const listed = route.server.models.find((m) => m.id === route.model)?.maxReply;
+    return Math.min(MOST_REPLY, listed ?? Math.max(LEAST_ROOM, Math.floor(this.contextSizeOf(route) - prompt * 1.1)));
   }
 
   /** What was learned about the loaded model, unless another context size is requested by now. */

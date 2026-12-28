@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+**Any API**
+- **Newer Claude models answer now.** They refuse the temperature that AutomCode sends, and the chat showed "`temperature` is deprecated for this model". When a server refuses a setting, AutomCode now asks again without it, and leaves it out from then on.
+- **When a server doesn't say what is wrong,** AutomCode asks once more with only what a request needs, and describes the tools in text. This way models can work whose API wants something special for tools.
+- **The real sizes of online models:** the context comes from the server's model list, up to 128,000 tokens ([why not more](GUIDE.md#models)). Replies of Claude can be up to 16,000 tokens long. Before, they ended after 4,096.
+
 ## 0.12.0
 You can show the model a screenshot now, or give it a PDF, a scan, an Office document or any other file with your message. The card of a command says what the command is for. And a diagnostic mode helps to find out why a chat went wrong.
 
