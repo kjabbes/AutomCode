@@ -8,8 +8,8 @@ AutomCode is a coding agent for VS Code that works with your own LLM server: on 
 
 ![On the left, a screenshot and a PDF go with a message, and the change waits for your OK. On the right, the menu behind "/" shows the modes, commands and skills.](media/screenshot.png)
 
-**Status:** the current version is 0.14.0, published on the [VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=visualgate.automcode).
-- **New in this version:** [second brains](#second-brains) are safer when a model writes in them. No page gets lost from the index, a new page lands where chats find it, and each change has one card instead of two. When you add a brain, AutomCode asks for the tag of your private notes. The [changelog](CHANGELOG.md) lists every change.
+**Status:** the current version is 0.15.0, published on the [VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=visualgate.automcode).
+- **New in this version:** a [second brain](#second-brains) that AutomCode can't use any more, for example because its `BRAIN.md` lost its header, can be repaired with a click. AutomCode keeps the rest of the file, and the model knows about the problem too. The [changelog](CHANGELOG.md) lists every change.
 - **More than 1,000 tests** cover the features below, against a test server and mostly on Windows.
 - **Few real models have been tried** so far: three over the OpenAI-compatible API, among them `google/gemma-4-e4b` in LM Studio, and Claude over Anthropic's own. The other online APIs are set up from their docs. Second brains have been tried with two of the first three, the next step and attached files with one, and a second brain in the network only with a share on a Windows PC. Ollama's own API has only been tried with the test server.
 
@@ -161,6 +161,7 @@ homelab\
 - **The pages are Markdown files** in `wiki`. Write them in VS Code, Obsidian or any other editor. AutomCode understands links such as `[[Backup]]`, tags and properties.
 - **The folder can be in your network,** such as `\\nas\notes\homelab`. On Windows, VS Code blocks a server until you allow it, so AutomCode asks you once. While the server is off, chats go on without that brain and say so.
 - **`/brains` lists them all.** A click switches a brain on or off. The buttons next to it open its `BRAIN.md` or disconnect it, and the folder stays as it is.
+- **A broken brain can be repaired:** click it in that list. AutomCode writes the lines at the top of its `BRAIN.md` anew and keeps the rest.
 - **The model can write pages too.** In Build, ask for example "Add a page about the new router to brains/homelab". AutomCode shows each change and asks first. A change that would drop another page from `index.md` is refused.
 
 ### How a chat finds a page
