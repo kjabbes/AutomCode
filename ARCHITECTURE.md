@@ -2038,6 +2038,32 @@ The last of the three steps. How it works is in section 14.6, and what others ha
 - **The window showed what no test did:** in a side bar of 290 pixels, nobody could see how many pages were read. While a scan is read, the row has a line of its own for that now.
 - **Not tried yet:** smaller models. The checks are the same for all of them, but how many pages pass isn't.
 
+### Writing in second brains (after 0.13.0)
+Asked for by the user, after every way in which a model can write a page had been tried with two models: a small one (`google/gemma-4-e4b` in LM Studio, with 8,192 tokens of context) and a large one on a server with a key. Section 14.2 describes how it works now. All notes were made up. Each case ran three times. The numbers of the small model with 0.13.0 come from an earlier script with the same tasks, which counted lost lines in six chats:
+
+  | | Small, 0.13.0 | Small, now | Large, 0.13.0 | Large, now |
+  |---|---|---|---|---|
+  | New pages with a line of their own in the index | 1 of 14 | 20 of 21 | 21 of 21 | 21 of 21 |
+  | Chats in which another page lost its line | 2 of 6 | 0 of 21 | 0 of 21 | 0 of 21 |
+  | The brain is off: a page lands in the project | 3 of 3 | 0 of 3 | 2 of 3 | 0 of 3 |
+  | `BRAIN.md` is read before the page is written | 0 of 4 | 18 of 18 | 0 of 18 | 18 of 18 |
+  | German notes, with rules for them in `BRAIN.md`: language and form are right | not tried | 6 of 6 | 5 of 6 | 6 of 6 |
+  | The page names a source, as the rules of a new brain ask for | 0 of 4 | 0 of 18 | 0 of 18 | 18 of 18 |
+  | A suggestion of the model comes back as a decision of the user | 1 of 4 | 2 of 3 | 2 of 3 | 0 of 3 |
+  | Cards for a page and its line | 2 to 5 | 2 | 4 | 2 |
+
+- **What AutomCode does itself works with both models.** What depends on a rule in `BRAIN.md` works with the large one. The small one takes over language and form, but not the rules about sources and suggestions.
+- **The small model makes things up.** Two of its 18 pages about a router have details that nobody had told it, such as "VPN, Firewall", and nine call it the main router.
+- **It puts the new line in the place of another one.** That was refused in 7 of its 21 chats, and 6 of them got both lines in the end. In the last one its next tries failed too, so the turn stopped with the pause card (section 9).
+- **Or behind another one,** without a line break or with the two characters `\n` instead. Then the new page had no line, and the next change made it worse. Now AutomCode puts it on a line of its own.
+- **Refusing isn't enough.** The small model sometimes stops after it and says that it has added the line. Of 16 chats that began with a staged refusal, 5 ended without the line. With the nudge at the end of the turn, 26 of 28 got it, and the other two stopped with the pause card.
+- **It doesn't always stop when the line is there.** In 2 of these 28 chats the small model went on and changed the index five and six times in all, with a card each time. In one of them its line stood there seven times in the end. In the 21 normal chats that never happened.
+- **Tried and left out, because it made no clear difference:** naming the missing line in the refusal already, saying in the result that the line is there now, and asking in the nudge to add it once and then end.
+- **Rules for the pages belong in `BRAIN.md`.** With notes that had theirs only in a `CLAUDE.md`, the large model copied the form of the other pages in 3 of 3 chats with 0.13.0, and in 2 of 3 now, because the standard rules of a new `BRAIN.md` say something else. The small one never did.
+- **`log.md` stayed empty.** The large model wrote nothing into it in 18 chats with 0.13.0. So new brains have none.
+- **Renaming, moving and merging pages** worked with the large one in 8 of 9 chats (6 of 9 with 0.13.0). In the others it wanted to use a command, which the test script declined. When it changes the line first, that is refused, and it deletes the old page before it tries again. No line was dead, missing or there twice.
+- **Tried in a real window** of VS Code 1.151.1, with German notes: the three questions, the number of private pages that follows the typing, and one card for a new page in Build.
+
 ## 23. Risks and open points
 - **Few real models have been tried:** first `google/gemma-4-e4b`, then another small one, both in LM Studio, and a large one on a server with a key, all of them over the OpenAI-compatible API. Then Claude over Anthropic's own API, in a chat only. The templates of the other online APIs come from their docs. The next step, attached files and scans have only been tried with the large one, and the second brains with that one and with `google/gemma-4-e4b`. Ollama's API style and long chats have been tested against the mock server only. `npm run smoke` tries any model on your own server.
 - **The comparison of `/remember` can be wrong:** it can flag a note that is still right, or miss one. The card, the line in the chat and Undo show what was replaced and bring it back. It has been measured with one small model.
@@ -2049,7 +2075,7 @@ The last of the three steps. How it works is in section 14.6, and what others ha
 - **A model can't add up a long table.** It sees only a part of it, and it isn't good at sums. In Build and Diag it can suggest a script, which needs something on the PC that opens such a file.
 - **A server can take less than AutomCode sends.** A proxy that allows less than 1 MB refuses a large picture. Then the answer comes without it, and the chat shows what the server said.
 - **The search in the second brains finds words, not meanings.** For a question in other words or in another language, only the topics lead the model to a page. The same goes for the smaller part of a question about two things. So the headings and the lines of `index.md` matter.
-- **What a model writes in a second brain can be wrong.** AutomCode checks where a page goes and that the index keeps its lines, not what the page says. A small model rarely names a source, and doesn't always mark its own suggestion as one. The card shows the text before it is written.
+- **What a model writes in a second brain can be wrong.** AutomCode checks where a page goes and that the index keeps its lines, not what the page says. The small model that was tried named no source, didn't mark its own suggestions and made up details (section 22). The card shows the text before it is written.
 - **Folders in the network have only been tried with a share of the same PC,** not with a NAS. `process.uncHostAllowlist` isn't part of VS Code's API for extensions. If it goes away, a server that the user allows counts only after a restart, and AutomCode says so.
 - **`local-only` knows tags, not content.** What an open page says about a private note goes out, and so do the name and the description of a brain. In a listing of `inbox/` or `raw/` the names of private files show, though not their text. Transcripts and handoffs are files outside the brain, so pinning one from a chat with private notes gives them to any model.
 - **Embedding models are recognised by name.** One with an unusual name, on a server that doesn't report a family, can still become the default. `automcode.model` fixes that, and the model picker shows "embedding model" where the guess works.
