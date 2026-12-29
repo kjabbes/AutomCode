@@ -67,6 +67,9 @@ export const DIAG_SYSTEM_COMMANDS: readonly string[] = [
  */
 export const DIAG_COMMANDS: readonly string[] = [...DEFAULT_SAFE_COMMANDS, ...DIAG_SYSTEM_COMMANDS];
 
+/** Those of them that PowerShell runs itself: an entry of one word is no program. */
+const CMDLETS = new Set(DIAG_COMMANDS.filter((c) => !c.includes(' ')).map((c) => c.toLowerCase()));
+
 /** The parameters, with their aliases, that send a command to another computer or sign in as someone else. */
 const REMOTE_PARAMETERS = ['computername', 'cn', 'cimsession', 'session', 'pssession', 'credential', 'pscomputername', 'servername', '__server', 'ipaddress', 'storagefileserver', 'policystore'];
 
@@ -203,6 +206,39 @@ const SHAPE = /[;|<>`&$\r\n{}(),]|--%|(?<![^\s"'])@/;
 /** Anything outside tab and printable ASCII. */
 const NON_ASCII = /[^\t\x20-\x7E]/;
 
+/**
+ * A word that PowerShell reads as tokenize() does: bare, in quotes, or with its end in quotes (HEAD:"my file.ts"). Of others it
+ * makes more words. It ends one at the closing quote it began with ('-1'--output=x), and -Path.env and ."x" at the dot.
+ */
+const PLAIN_WORD = /(?<!\S)(?!-[a-z_][^\s"':]*(?:\.|:-)|(?:-[a-z_][^\s"':]*:)?\.["'])[^\s"']*(?:"[^"]+"|'[^']+')?/gi;
+
+/**
+ * Why PowerShell, or the program it starts, can read other words in a command than the rules do, which go by tokenize().
+ * With /bin/sh they are the same: there, a backslash asks.
+ */
+function otherWords(cmd: string): string | undefined {
+  // what is left behind a closing quote doesn't begin a word, so it stays
+  if (cmd.replace(PLAIN_WORD, '').trim()) return 'because of its quotes or a dot, PowerShell can read other words in it than the ones shown.';
+  const tokens = tokenize(cmd);
+  const [name] = tokens;
+  if (CMDLETS.has(name.toLowerCase())) return undefined;
+  // Windows hands a program all its words as one line, in which 'a" --output=x "b' and "a b\" end elsewhere
+  if (tokens.some((t) => /"|\s.*\\$/.test(t))) return `because of a quote in a word or a "\\" at its end, ${name} can get other words than the ones shown.`;
+  // npm and many others are .cmd files: there, Windows puts in the value of %NAME% and takes each ^ away
+  const sign = /^git$/i.test(name) ? undefined : /[%^]/.exec(cmd)?.[0];
+  return sign && `contains "${sign}", which Windows replaces when ${name} is a .cmd file.`;
+}
+
+/**
+ * The files a word can name. Git has the name of one in a commit behind a colon (HEAD:./.kube/config), and a range can have
+ * one on each side.
+ */
+const filesIn = (word: string, base: string): string[] =>
+  [word, ...word.split(/\.{2,}/)]
+    .flatMap((part) => part.split(':').map((_, i, all) => all.slice(i).join(':')))
+    .filter(Boolean)
+    .map((name) => path.resolve(base, name));
+
 /** `node --version` and the like: such an entry matches only the whole command. */
 const isVersionCheck = (entry: string[]): boolean => /^(--version|-V)$/.test(entry[entry.length - 1] ?? '');
 
@@ -231,8 +267,15 @@ export function hiddenIn(text: string): string | undefined {
  * Safe means all of: no chaining or redirection, starts with an allowed entry, matches no
  * denied entry, and every path argument stays inside the focus. A denied entry wins over an
  * allowed one, unless the allowed one extends it (`npx tsc --noEmit` against `npx`).
+ * And the words these rules go by have to be the ones that run.
  */
 export function classifyCommand(command: string, policy: CommandPolicy, opts: PathCheck): Verdict {
+  const verdict = classifyWords(command, policy, opts);
+  const why = verdict.safe && (opts.windows ?? IS_WINDOWS) ? otherWords(command.trim()) : undefined;
+  return why ? { safe: false, reason: `Needs your OK: ${why}` } : verdict;
+}
+
+function classifyWords(command: string, policy: CommandPolicy, opts: PathCheck): Verdict {
   const cmd = command.trim();
   if (!cmd) return { safe: false, reason: 'The command is empty.' };
   const hidden = hiddenIn(cmd);
@@ -284,7 +327,7 @@ export function classifyCommand(command: string, policy: CommandPolicy, opts: Pa
     if (looksLikePath && !opts.inside(path.resolve(opts.base, value))) {
       return { safe: false, reason: `Needs your OK: ${value} is outside the focus.` };
     }
-    if (isSensitiveFile(value)) return { safe: false, reason: `Needs your OK: ${value} may contain secrets.` };
+    if (filesIn(value, opts.base).some((f) => isSensitiveFile(f))) return { safe: false, reason: `Needs your OK: ${value} may contain secrets.` };
     // The checks above see the name as typed. An argument that names an existing file or folder is
     // judged by its real place on disk too: a short name (CREDEN~1.JSO), a link, or a bare name
     // such as notes.txt that sits outside a narrower focus
@@ -301,7 +344,7 @@ export function classifyCommand(command: string, policy: CommandPolicy, opts: Pa
 }
 
 /** True for a single command of Git that shows what is in files, whatever list it is on. It gets the environment of exec/git.ts, also after an OK. */
-export const isGitView = (command: string, opts: PathCheck): boolean => gitShows(tokenize(command)) && classifyCommand(command, { safe: ['git'], denied: [] }, opts).safe;
+export const isGitView = (command: string, opts: PathCheck): boolean => gitShows(tokenize(command)) && classifyWords(command, { safe: ['git'], denied: [] }, opts).safe;
 
 /**
  * Diag mode: a command runs only if it is on DIAG_COMMANDS and passes the same checks as every other

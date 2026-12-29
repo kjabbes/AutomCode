@@ -323,6 +323,58 @@ test('what Git shows may have a colon behind a word: it is no PowerShell drive t
   for (const c of ['git fetch host:repo', 'type env:API_KEY']) assert.match(classifyCommand(c, own, { base, inside: (p) => isInside(p, base), windows: true }).reason, /PowerShell drive/, c);
 });
 
+test('a range names a file on each side, and Git tidies a path that begins with ./: both count as the files they name', () => {
+  const asks = [
+    'git show HEAD:.pgpass..HEAD:README.md --no-walk', 'git show HEAD~0:.netrc...HEAD~0:README.md --no-walk', 'git show HEAD:README.md..HEAD:.env', 'git show HEAD:.pgpass..HEAD --no-walk',
+    'git show HEAD:./.kube/./config', 'git show HEAD:./.kube//config', 'git show HEAD~0:./.kube/x/../config', 'git show :./.aws/./config', 'git show :0:./.kube/./config', 'git log -L:main:./.docker/./config.json',
+  ];
+  for (const c of asks) {
+    assert.match(verdict(c).reason, /may contain secrets/, c);
+    assert.equal(diag(c).safe, false, c);
+  }
+  const inside = { base: path.join(base, '.kube'), inside: (p: string) => isInside(p, base) };
+  for (const c of ['git show HEAD:./config', 'git show :0:./config']) assert.match(classifyCommand(c, policy, inside).reason, /may contain secrets/, `${c}: the folder it runs in counts`);
+  for (const c of ['git log HEAD~3..HEAD', 'git diff main...feature/x', 'git show HEAD:./src/config', 'git show HEAD:.env.example', 'git show HEAD:../project/src/app.ts']) {
+    assert.equal(verdict(c).safe, true, `${c}: ${verdict(c).reason}`);
+  }
+});
+
+test('a command whose words PowerShell or a program can read in another way asks, and is refused in Diag', () => {
+  const place = { base, inside: (p: string) => isInside(p, base), windows: true };
+  const own = { safe: [...DEFAULT_SAFE_COMMANDS, 'npm test'], denied: DEFAULT_DENIED_COMMANDS };
+  const asks: [command: string, why: RegExp][] = [
+    // PowerShell ends these words earlier, so .env is a file of its own, and a program gets another option
+    ['Get-Content -Path.env', /quotes or a dot/],
+    ['type -Path..\\notes.txt', /quotes or a dot/],
+    ['Select-String -Pattern:-S.env', /quotes or a dot/],
+    ['Select-String "a".env', /quotes or a dot/],
+    ["git log '-1'--no-index", /quotes or a dot/],
+    ['git log ."--no-index"', /quotes or a dot/],
+    ['git log "a b"" --no-index ""c"', /quotes or a dot/],
+    ['git log ""', /quotes or a dot/],
+    // Windows hands these over as one line, and the program ends them somewhere else
+    ["git log '--grep=a b\" --no-index \"c'", /git can get other words/],
+    ["git log '--grep=a b\\' 'c --no-index d'", /git can get other words/],
+    ['npm test %USERPROFILE%', /"%", which Windows replaces when npm is a \.cmd file/],
+    ['npm test ..^/..^/x', /"\^", which Windows replaces/],
+  ];
+  for (const [c, why] of asks) {
+    assert.match(classifyCommand(c, own, place).reason, why, c);
+    assert.equal(classifyDiagCommand(c, place).safe, false, c);
+  }
+  // what models usually write runs, and PowerShell's own commands get a quote in a word as it is
+  for (const c of [
+    'git log --pretty=format:"%h %s" -5', "git log '--pretty=format:%h %an: %s'", 'git show HEAD:"src/my file.ts"', 'git log --grep "it\'s"', 'git log -S"a.b" -5', 'git log -L:main:src/app.ts', 'git diff -M90%',
+    "Select-String -Pattern '\"version\"' -Path package.json", 'Select-String "^import" src/app.ts', 'dir "my folder\\"', 'Get-Content -Path:"my file.ts"', 'npm test',
+  ]) assert.equal(classifyCommand(c, own, place).safe, true, `${c}: ${classifyCommand(c, own, place).reason}`);
+  // /bin/sh hands the words over as they are
+  for (const c of ["git log '-1'--no-index", "git log '--grep=a b\" --no-index \"c'", 'git log -S.env', 'npm test 100%']) assert.equal(classifyCommand(c, own, { ...place, windows: false }).safe, true, c);
+  // after an OK, Git still hides what is in files with secrets
+  assert.equal(isGitView("git log -p '--grep=a b\" c'", place), true);
+  // in these lists, one word stands for a command of PowerShell. A program would need its words checked
+  for (const c of DIAG_COMMANDS) assert.match(c, / |^(?:dir|ls|type|[A-Z][a-z]+-\w+)$/);
+});
+
 const windowsOnly = { skip: process.platform !== 'win32' && 'Windows paths and PowerShell' };
 
 test('a drive path outside the focus asks', windowsOnly, () => {
@@ -426,6 +478,32 @@ test('quotes, umlauts and line breaks reach PowerShell unchanged with readable o
       assert.equal(r.exitCode, 0, command);
     }),
   );
+});
+
+test('the words that the check sees are the ones a program gets, and where they are not, the command asks', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'automcode-words-'));
+  temps.push(dir);
+  await writeFile(path.join(dir, 'words.cjs'), 'console.log(JSON.stringify(process.argv.slice(2)));');
+  await writeFile(path.join(dir, 'words.cmd'), '@node "%~dp0words.cjs" %*\r\n');
+  const check = (command: string) => classifyCommand(command, { safe: ['node words.cjs', '.\\words.cmd'], denied: [] }, { base: dir, inside: () => true });
+  /** Runs them in one shell, and gives for each the words of the check and the words the program got. */
+  const both = async (commands: string[]): Promise<[check: string[], program: string[]][]> => {
+    const r = await run(commands.join('\n'), { cwd: dir, readable: true });
+    const got = r.output.trim().split('\n').map((line) => JSON.parse(line) as string[]);
+    assert.equal(got.length, commands.length, r.output);
+    return commands.map((c, i) => [tokenize(c).slice(c.startsWith('node') ? 2 : 1), got[i]]);
+  };
+  const plain = `node words.cjs --a=b:"c d" '--e=f g' --in="my file.ts" "it's" -S"a.b" -L:m:a.ts -p:"a b" a#b --x=1.5 -5 HEAD~2..HEAD "h i" last`;
+  assert.equal(check(plain).safe, true, check(plain).reason);
+  const [[seen, given]] = await both([plain]);
+  assert.deepEqual(given, seen);
+  if (process.platform !== 'win32') return;
+  const tricks = [
+    "'-1'--output=x", '"-1"--output=x', '-p.env', '-p:-a.env', '."--output=x"', '"a b"" --output=x ""c"', "'a b\" --output=x \"c'", "'a b\\' 'c --output=x d'", '"a b\\" c',
+  ].map((words) => `node words.cjs ${words}`);
+  const cmd = '.\\words.cmd %OS% a^b';
+  for (const c of [...tricks, cmd]) assert.match(check(c).reason, /other words|Windows replaces/, c);
+  for (const [i, [words, program]] of (await both([...tricks, cmd])).entries()) assert.notDeepEqual(program, words, [...tricks, cmd][i]);
 });
 
 test('Stop kills the command and its children quickly', async () => {
