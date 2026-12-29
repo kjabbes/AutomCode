@@ -225,6 +225,10 @@ test('remote parameters, drives, network paths and files with secrets are unknow
     'Get-WinEvent -LogName System -Credential $c',
     '$p = @{ ComputerName = "srv1" }; Get-Service @p',
     '$PSDefaultParameterValues = @{ "*:ComputerName" = "srv1" }; Get-Service',
+    // $variable:x is $x
+    '$variable:PSDefaultParameterValues = @{ "*:Path" = "C:\\x" }; Get-ChildItem',
+    '$x = "C:\\work\\a.log"; $variable:x = "C:\\" + "x"; Get-Content $x',
+    '$x = "C:\\work\\a.log"; $Variable:Script:X = "C:\\" + "x"; Get-Content $x',
     '"srv1" | Get-Service',
     // drives other than disks
     'Get-ChildItem Env:',
@@ -311,6 +315,7 @@ test('remote parameters, drives, network paths and files with secrets are unknow
     "$x = '\\\\server\\c'; $p -match $x; Get-Item $x",
     "$x = '\\\\server\\c'; $p -replace $x, $x",
     "$x = '\\\\server\\c'; $p -match 'c'",
+    "$x = 'C:\\work\\a.log'; $variable:x = '\\\\server\\c'; $p -match $variable:x; Get-Content $x",
   ];
   for (const { unknown } of await expectAll('unknown', besidePatterns)) assert.match(unknown.join(), /\\\\server\\c'? \(a network path\)/);
   // a link or a short name leads to the file with the secrets
@@ -373,7 +378,7 @@ test('a variable that nothing sets is found, and no other one', WINDOWS, async (
     ['$limit = 5; "$limt of $limit"', ['limt']],
     // every way to set one, and those that PowerShell has
     ['$a, $b = 1, 2; [int]$c = 3; $d += 4; $e++; foreach ($f in 1..3) { $f }; for ($g = 0; $g -lt 3; $g++) { $g }; "$a $b $c $d $e"', []],
-    ['$script:h = 1; $h; 1..3 | ForEach-Object { $sum += $_ }; $SUM', []],
+    ['$script:h = 1; $h; $variable:i = 1; $i; 1..3 | ForEach-Object { $sum += $_ }; $SUM', []],
     ['$ErrorActionPreference = "Stop"; $WarningPreference; $PSVersionTable; $PID; $IsWindows; $?; $null; $true; $Error; $HOME; $OFS', []],
     ['try { 1 } catch { $_; $PSItem }; "x" -match "x"; $Matches; \'$notOne\'; "^a$|b"', []],
     // it asks anyway

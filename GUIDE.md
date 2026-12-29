@@ -344,7 +344,7 @@ Choose **Diag** and name what to look at: a file, a folder, or a fault ("the log
 **Scripts in Auto.** A script runs without a card only when the check rates it as reading only:
 - The check takes the script apart with PowerShell's own parser and compares every part with a fixed list of harmless commands, such as `Get-Service`, `Get-WinEvent`, `Get-CimInstance`, `Where-Object` and `Format-List`.
 - Some programs that only show something are on it too, such as `ipconfig /all`, `whoami`, `netstat -ano`, `docker ps` and `git log`. Each is listed with what may stand behind its name, so `ipconfig /release` asks.
-- Everything else asks: commands that change something, other programs, network commands, other computers, environment variables, most .NET calls, files that may hold secrets.
+- Everything else asks: commands that change something, other programs, network commands, other computers, network paths such as `\\nas\notes`, environment variables, most .NET calls, files that may hold secrets.
 - **Files outside the focus:** a script can look up their names, sizes and dates, as it can with services, event logs and disks. Before it reads what is in one, it asks, and the card names the file. In a chat without a folder, that goes for every file.
 - After you denied access to a folder, every script asks until your next message, because it could read that folder too.
 - Outside Windows every script asks, because there is no such parser for `sh`. With `automcode.auto.scope` set to `edits` every script asks as well.

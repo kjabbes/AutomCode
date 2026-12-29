@@ -332,8 +332,9 @@ class Check {
 
   // ---------- the value of an expression, when the script states it ----------
 
+  /** The name alone: $variable:x is $x, and $script:x can be it. */
   private static variableName(n: ScriptNode): string {
-    return fold(n.props.Variable ?? '').replace(/^(?:script|global|local|private):/, '');
+    return fold(n.props.Variable ?? '').replace(/^(?:variable:)?(?:(?:script|global|local|private):)?/, '');
   }
 
   private collectWrites(n: ScriptNode): void {
