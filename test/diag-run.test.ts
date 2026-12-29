@@ -160,9 +160,17 @@ test('a pipe runs where a command would: in the pinned project, and outside the 
   await session.send(`runin other ${pipe}`, 'diag');
   assert.deepEqual([rows(session)[1].title, folders()], [`Run ${pipe} in other`, [`${other} (outside the workspace)`]], 'also in Auto');
   assert.match(sent(), /Exit code 0\\nfrom other/);
+  // Git isn't asked what a word stands for before the answer on the card. In the workspace it is, and there such a command is refused
+  for (const folder of [shop, other]) execFileSync('git', ['init', '-q', folder]);
+  const id = execFileSync('git', ['hash-object', '-w', '--stdin'], { cwd: other, input: 'x', encoding: 'utf8' }).trim();
+  await session.send(`runin other git show ${id} | Select-Object -First 1`, 'diag');
+  assert.match(sent(), /Exit code 0\\nx/);
+  await session.send(`runin shop git show ${id} | Select-Object -First 1`, 'diag');
+  assert.match(sent(), /This one isn't allowed/);
+  assert.deepEqual(folders(), Array(2).fill(`${other} (outside the workspace)`));
   session.setAuto(false);
   await session.send(`run ${pipe}`, 'diag');
-  assert.equal(folders()[1], 'shop', 'the card names the folder');
+  assert.equal(folders()[2], 'shop', 'the card names the folder');
 
   const alone = await chat({ decide: RUN });
   await alone.session.send('run Get-ChildItem | Select-Object -First 1', 'diag');
@@ -222,6 +230,15 @@ test('in Diag, git is refused in a folder whose settings came with the project, 
     assert.doesNotMatch(sent(), /walrus/, c);
   }
   assert.deepEqual([cards.length, rows(session).map((r) => r.meta)], [0, ['not in Diag', 'exit 0', 'exit 0']]);
+  // the ID of what is in .env doesn't name it, so both ways are closed. With the ID of a commit they are open
+  const id = git('rev-parse', 'HEAD:.env').slice(0, 9);
+  await session.send(`run git show ${id}`, 'diag');
+  assert.match(sent(), new RegExp(`This one isn't allowed: ${id} can show a file without its name`));
+  await session.send(`run git show ${id} | Select-Object -First 100`, 'diag');
+  assert.match(sent(), /This one isn't allowed: contains \\"\|\\"/);
+  await session.send(`run git show ${git('rev-parse', 'HEAD').slice(0, 9)} | Select-Object -First 100`, 'diag');
+  assert.match(sent(), /note: open/);
+  assert.equal(cards.length, 0);
 });
 
 test('after a Deny every script asks until the next message, because it could read that folder too', WINDOWS, async () => {

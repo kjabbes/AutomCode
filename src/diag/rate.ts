@@ -1,7 +1,7 @@
 import os from 'node:os';
 import path from 'node:path';
 import { IS_WINDOWS, isInside, pathProblem } from '../context/paths';
-import { classifyDiagCommand, DIAG_SYSTEM_COMMANDS, isRemoteParameter } from '../exec/policy';
+import { classifyDiagCommand, DIAG_SYSTEM_COMMANDS, isRemoteParameter, PathCheck } from '../exec/policy';
 import type { RunOptions } from '../exec/run';
 import { isSensitiveFile } from '../secrets/filter';
 import { Parsed, parsePowerShell, ScriptNode } from './parse';
@@ -37,6 +37,8 @@ export interface ScriptPlace {
   base: string;
   /** the real path of an existing file: a link or a short name can lead to a file with secrets */
   realPath(p: string): string | undefined;
+  /** what a word of Git stands for: its ID can lead there too */
+  namelessContent?: PathCheck['namelessContent'];
   /** true when a path lies in the focus. Missing when none counts */
   inside?(p: string): boolean;
   /** outside the focus, only what is in a file counts, and not its name: a script looks at the whole PC */
@@ -558,9 +560,9 @@ class Check {
   private onlyShows(n: ScriptNode, harmless: RegExp, name: string): boolean {
     const rest = this.all(n, 'CommandElements').slice(1).map((e) => this.script.slice(e.start, e.end)).join(' ');
     if (harmless.test(rest)) return true;
-    const { base, inside, realPath } = this.place;
+    const { base, inside, realPath, namelessContent } = this.place;
     const here = (p: string): boolean => isInside(p, base) && (inside?.(p) ?? true);
-    return programOf(name) === 'git' && classifyDiagCommand(`git ${rest}`, { base, inside: here, realPath, windows: true }).safe;
+    return programOf(name) === 'git' && classifyDiagCommand(`git ${rest}`, { base, inside: here, realPath, namelessContent, windows: true }).safe;
   }
 
   /**

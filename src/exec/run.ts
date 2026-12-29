@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { lstatSync } from 'node:fs';
 import path from 'node:path';
 import { IS_WINDOWS } from '../context/paths';
@@ -157,6 +157,19 @@ export function runOwnPowerShell(code: string, input: string, opts: Pick<RunOpti
     child.on('close', (exit) => finish(exit === 0 ? out : undefined));
     child.stdin.end(input);
   });
+}
+
+/**
+ * Asks Git something for AutomCode itself, over stdin, and returns what it prints: nothing outside a repository, where Git
+ * gives up with 128, and undefined when it doesn't answer in time. It reaches no server for that: a clone that isn't complete
+ * would fetch what is missing.
+ */
+export function askGit(args: readonly string[], question: string, cwd: string): string | undefined {
+  const exe = onPath(process.env, IS_WINDOWS ? 'git.exe' : 'git');
+  if (!exe) return undefined;
+  const env = { ...process.env, GIT_ALLOW_PROTOCOL: 'none' };
+  const { status, stdout } = spawnSync(exe, args, { cwd, input: question, env, encoding: 'utf8', timeout: 3000, windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'] });
+  return status === 0 || status === 128 ? stdout : undefined;
 }
 
 /** A result for what couldn't even start. */

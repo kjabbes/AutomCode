@@ -84,6 +84,8 @@ test('a program runs in Auto only with what is known to show something', WINDOWS
     'git push', 'git fetch', 'git -c core.fsmonitor=calc status', 'git --exec-path=. status', 'git log --output=x', 'git -C ..\\other status', 'git diff C:\\other\\a.txt', 'git show HEAD:.env', 'git $x', 'git log > x.txt',
     // nor with words that PowerShell or git read in another way, or a secret file that a range or ./ hides
     "git log '-1'--output=x", "git log '--grep=a b\" --output=x \"c'", "git log '--grep=a b\\' 'c --output=x d'", 'git diff --no-index -p.env a.txt', 'git show HEAD:.pgpass..HEAD:a.ts --no-walk', 'git show HEAD:./.kube/./config',
+    // or with files that no word names
+    'git show --all', '"HEAD:.env" | git show --stdin', 'git show --end-of-options HEAD', 'git diff HEAD~1:.kube HEAD:.kube',
     'git diff --no-index --% %USERPROFILE%\\x.txt a.txt', 'git diff --no-index --"%" %USERPROFILE%\\x.txt a.txt',
     // the program itself has to be the one on the path
     '& git status', '.\\git.exe --version', 'C:\\work\\whoami.exe', 'function whoami { calc }; whoami', '"a.txt" | git status --stdin $x',
@@ -94,6 +96,12 @@ test('a program runs in Auto only with what is known to show something', WINDOWS
   assert.deepEqual(ratings[1].unknown, ['ipconfig /release'], 'the card says what it is about');
   // a change stays one, also behind a program
   await expectAll('changing', ['Set-Alias git Stop-Service; git Spooler', 'git status; net stop Spooler', 'docker ps | ForEach-Object { Stop-Service $_ }']);
+  // what a word stands for is looked up in the folder where the script runs
+  const lookedUp: string[] = [];
+  const place: ScriptPlace = { base: 'C:\\work', realPath: () => undefined, namelessContent: (tokens, base) => (lookedUp.push(`${base}: ${tokens.join(' ')}`), tokens.includes('1a2b3c4') ? 'why' : undefined) };
+  await expectAll('unknown', ['git show 1a2b3c4 | Select-Object -First 5'], place);
+  await expectAll('readonly', ['git show 1a2b3c5 | Select-Object -First 5'], place);
+  assert.deepEqual(lookedUp, ['C:\\work: git show 1a2b3c4', 'C:\\work: git show 1a2b3c5']);
 });
 
 test('what a look at commands, modules and rights can reach beyond this PC, or start, asks', WINDOWS, async () => {

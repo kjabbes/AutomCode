@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+A gap in the check of Git commands is closed.
+
+**Commands**
+- **Git can't show a file with secrets without its name any more.** Git also finds a committed file by the ID of its content. While **Auto** was on, `git show` with that ID showed a `.env` without a card. So did a tag on the content, and options that stand for many things at once, such as `--all`. And a diff of two folders could show `.kube/config`, `.docker/config.json` or `.aws/config`, because Git leaves the folder out of the name there. Now all of these ask, and Diag refuses them. With a commit, a branch or a tag on a commit, `git show` and `git diff` run as before. All versions up to 0.18.1 have this gap.
+
 ## 0.18.1
 A gap in the check of commands on Windows is closed, and Git formats in quotes no longer ask.
 

@@ -4,12 +4,12 @@ import { isInside, realPathOrUndefined } from '../context/paths';
 import { cacheFolder, makeFolder } from '../home';
 import { secretFilesForGit } from '../secrets/filter';
 import { writeAtomic } from '../transcript/writer';
-import { isThere } from './run';
+import { askGit, isThere } from './run';
 
 /**
  * What Git does on top of its command (ARCHITECTURE.md, section 12). Even `git status` starts the programs that the settings
  * of a repository name, and `git diff` shows the lines of every file, also of one with secrets. So changes of such settings
- * ask, a few options ask, and a command that only reads gets the environment below.
+ * ask, a few options and names ask, and a command that only reads gets the environment below.
  */
 
 /** The options of Git itself that have their value in the next word. */
@@ -28,15 +28,17 @@ export const gitShows = (tokens: readonly string[]): boolean => /^(?:status|diff
 
 /**
  * The words of a command that can name a file. A format of git log, show or branch can't, so a [ or * in it is no wildcard:
- * --format="* %s [%h]". It is one only up to the first -- or --end-of-options, where the options of Git end. Behind that,
- * --format=x/../.env names a file, and so does --format=x-1-g<commit>:.env, because x-1-g<commit> is a commit.
+ * --format="* %s [%h]". Behind a --, where the options of Git end, --format=x/../.env does name one.
  */
 export function canNameFiles(tokens: readonly string[]): readonly string[] {
   const git = partsOf(tokens);
   if (!git || !/^(?:log|show|branch)$/.test(git.name)) return tokens.slice(1);
-  const end = git.rest.findIndex((t) => /^--(?:end-of-options)?$/.test(t));
+  const end = git.rest.indexOf('--');
   return [...git.own, ...git.rest.filter((t, i) => (end >= 0 && i > end) || !/^--(?:pretty|format|date)=/.test(t))];
 }
+
+/** What a card says of a word that shows a file, and the rules, which go by names, can't see which one. */
+const nameless = (word: string): string => `${word} can show a file without its name, and it may be one with secrets.`;
 
 /** Why a command of Git asks, although it is one that only reads. `base`: the folder it runs in. */
 export function gitAsks(tokens: readonly string[], base: string): string | undefined {
@@ -51,12 +53,40 @@ export function gitAsks(tokens: readonly string[], base: string): string | undef
   if ([dir, realPathOrUndefined(dir) ?? dir].some((d) => inBareRepository(d))) return 'it runs in a Git repository without .git, whose settings can name programs to run.';
   // -O<file> reads an order file, which can be outside the focus
   if (rest.some((t) => /^-O/.test(t))) return '-O reads an order file.';
+  // behind --end-of-options or --default, a word such as --format=… is a name, and --stdin takes names from a pipe
+  const names = rest.find((t) => /^--(?:default|end-of-options|stdin)$/.test(t));
+  if (names) return `with ${names}, Git reads other names than the check does.`;
+  // a tag can be on the content of a file, and the index has the content of every file
+  const many = /^(?:diff|show)$/.test(name) && rest.find((t) => /^--(?:all|alternate-refs|glob|indexed-objects|reflog|remotes|tags)(?:=|$)/.test(t));
+  if (many) return nameless(many);
   // after `git branch --list`, --no-list and its short forms make -D or -m count again
   const change = name === 'branch' && rest.find((t) => /^--no-l/.test(t));
   if (change) return `${change} lets git branch change branches.`;
   // -a can stand between other letters: -wa. Behind -S, -G and -L comes a text to look for
   const all = gitShows(tokens) && name !== 'status' && rest.find((t) => /^(?:--text|--binary|-(?![SGL])\w*a\w*)$/.test(t));
   return all ? `${all} also shows what is in files that may hold secrets.` : undefined;
+}
+
+/** These show nothing of a file that they don't name, whatever their words stand for. */
+const ONLY_NAMED = /^(?:branch|log|rev-parse|status)$/;
+
+/**
+ * Why a command of Git asks because of what a word in it stands for: `git show 1a2b3c4` prints the .env of an old commit if
+ * that is the ID of its content, and a tag can stand for the same. With the ID of a folder, a diff gives only the names in it.
+ * No rule by name sees that, so Git itself is asked, and only what it takes for a commit, or for nothing, passes.
+ */
+export function namelessContent(tokens: readonly string[], base: string): string | undefined {
+  const git = partsOf(tokens);
+  if (!git || ONLY_NAMED.test(git.name)) return undefined;
+  // each side of a..b, what follows a ^ or stands before a colon, and the ID in v1-2-g1a2b3c4, which git describe writes
+  const parts = git.rest.filter((t) => !t.startsWith('-')).flatMap((t) => t.split(/^\^|\.{2,}|:/));
+  const words = [...new Set(parts.flatMap((p) => [p, p.replace(/^.*-g(?=[\da-f]+$)/i, '')]))].filter(Boolean);
+  if (words.length === 0) return undefined;
+  const types = askGit([...git.own, 'cat-file', '--batch-check=%(objecttype)'], words.map((w) => `${w}^{}\n`).join(''), base)?.split('\n');
+  // what is missing under its whole ID can still come from the server when the command runs
+  const passes = (word: string, type = ''): boolean => type === 'commit' || (/^$| missing$/.test(type) && !/^[\da-f]{40,64}$/i.test(word));
+  const word = types ? words.find((w, i) => !passes(w, types[i])) : words[0];
+  return word && nameless(word);
 }
 
 /**

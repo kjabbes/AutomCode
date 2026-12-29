@@ -30,7 +30,7 @@ import { CheckpointStore, readIfExists } from '../edits/checkpoints';
 import { DiffSummary, summarizeDiff } from '../edits/diff';
 import { applyEdits } from '../edits/matcher';
 import { countLines, decodeText, encodeText, findMaskedLines, findPlaceholders, TextFormat, toLf } from '../edits/text';
-import { isToolSetting, onlyReading } from '../exec/git';
+import { isToolSetting, namelessContent, onlyReading } from '../exec/git';
 import { classifyCommand, classifyDiagCommand, CommandPolicy, isGitView, PathCheck, tokenize, Verdict } from '../exec/policy';
 import { computerIn, connectionProblem, runThere, There, Via } from '../exec/remote';
 import { runCommand, RunResult, systemVariables } from '../exec/run';
@@ -849,7 +849,8 @@ async function runCommandTool(args: ToolArgs['run_command'], env: ToolEnv): Prom
   // VS Code's trust is for the workspace. Elsewhere, even git status can start a program that the folder's own settings name
   const foreign = !temporary && !place.inWorkspace(cwd);
   const folder = temporary ? "this chat's temporary folder" : foreign ? cwd : place.name(cwd);
-  const where: PathCheck = { base: cwd, inside: (p) => env.focus.containsLexically(p), realPath: realPathOrUndefined };
+  // there, it asks anyway, and Git doesn't start before the answer
+  const where: PathCheck = { base: cwd, inside: (p) => env.focus.containsLexically(p), realPath: realPathOrUndefined, namelessContent: foreign ? undefined : namelessContent };
   let verdict: Verdict;
   if (env.readOnly) {
     verdict = classifyDiagCommand(args.command, where);
@@ -1091,6 +1092,7 @@ async function runDiagScriptTool({ purpose, script, computer }: ToolArgs['run_di
     : {
         base: cwd,
         realPath: realPathOrUndefined,
+        namelessContent: command?.foreign ? undefined : namelessContent,
         guards: (p) => env.brains?.guards(p) === true,
         inside: (p) => env.focus.containsLexically(p) || isInside(p, scratch.dir),
         // a command belongs to the project. A script looks at the whole PC, and so does a command without a project

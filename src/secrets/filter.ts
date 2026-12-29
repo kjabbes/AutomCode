@@ -29,6 +29,7 @@ const anyOf = (names: readonly string[]): RegExp =>
   new RegExp(`(?:^|/)(?:${names.map((n) => n.replace(/\./g, '\\.').replace(/\*/g, '[^/]*').replace(/\?/g, '[^/]')).join('|')})$`, 'i');
 const SECRET_FILE = anyOf(SECRET_FILES);
 const TEMPLATE = anyOf(TEMPLATES);
+const SECRET_FOLDER = anyOf(SECRET_FILES.filter((n) => n.includes('/')).map((n) => n.slice(0, n.indexOf('/'))));
 
 /**
  * True for a file that may hold secrets, by its name.
@@ -46,6 +47,9 @@ export function isSensitiveFile(path: string): boolean {
   const names = [name, name.replace(/:.*$/, ''), afterColon(name)].flatMap((n) => [n, n.replace(/[. ]+$/, '')]);
   return names.some((n) => SECRET_FILE.test(`${folder}/${n}`) && !TEMPLATE.test(n));
 }
+
+/** True for a folder that makes a file in it one with secrets: config is one only in .kube or .aws. */
+export const isSecretFolder = (path: string): boolean => SECRET_FOLDER.test(path.replace(/\\/g, '/'));
 
 /**
  * The same files as attributes for Git (exec/git.ts): of these, `git diff`, `show` and `log` then say that they changed,

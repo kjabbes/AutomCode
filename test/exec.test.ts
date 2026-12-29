@@ -408,8 +408,7 @@ test('for Git, a sign such as | in quotes is text, so the formats that models wr
       ['npm test "a|b"', /contains "\|"/], ['Select-String "a|b" src/app.ts', /contains "\|"/], ['gitk "a|b"', /contains "\|"/],
       // only a format is no path, and only where Git prints with one
       ['git log -- "src/*.ts"', /wildcard/], ['git log --grep="[a]"', /wildcard/], ['git diff "--format=[a]"', /wildcard/], ['git log --stat "--output=a|b"', /writes a file/],
-      // behind -- and --end-of-options, a word like a format is no option: Git takes it for a file, or for one in a commit
-      ['git show --end-of-options --format=x-1-g1a2b3c4:.env', /may contain secrets/], ['git show HEAD --end-of-options "--pretty=x-1-g1a2b3c4:sub/.env"', /may contain secrets/], ['git log --end-of-options --date=../x.ts', /outside the focus/],
+      // behind --, a word like a format is no option: Git takes it for a file
       ['git log -p -- --format=x/../.env', /may contain secrets/], ['git show HEAD -- a.ts --date=../../x.ts', /outside the focus/], ['git log --format="[%h]" -- "--pretty=[a]"', /wildcard/],
       ['git log -p -- ":(top).env"', /may contain secrets/], ['git log -p -- ":(top,icase)sub/.ENV"', /may contain secrets/], ['git log -L "1,5:.env"', /may contain secrets/], ['git show "HEAD:a (1)/.env"', /may contain secrets/],
     ] as [string, RegExp][]) for (const v of both(c, windows)) assert.match(v.reason, why, c);
@@ -419,6 +418,26 @@ test('for Git, a sign such as | in quotes is text, so the formats that models wr
   assert.equal(isGitView('git log -p --format="%h | %an" | Out-String', place), false);
   // the folder behind -C is no format, even if it looks like one
   assert.equal(isGitView('git -C --format=../../outside log -p --format="[%h]"', place), false);
+});
+
+test('git asks where it could show a file without its name, or with only a part of it', () => {
+  const reason = (c: string): string => (assert.equal(diag(c).safe, verdict(c).safe, c), verdict(c).reason);
+  // these take names that the command doesn't show, or a word such as --format=… for one
+  for (const c of ['git show --end-of-options --format=x-1-g1a2b3c4:.env', 'git log -5 --end-of-options main', 'git show --stdin', 'git log -p --stdin', 'git show --default -x-1-g1a2b3c4']) assert.match(reason(c), /with --(?:default|end-of-options|stdin), Git reads other names/, c);
+  const many = ['--all', '--alternate-refs', '--glob=tags', '--glob tags', '--indexed-objects', '--reflog', '--remotes', '--tags', '--tags=v1'].flatMap((o) => [`git show ${o}`, `git diff --stat ${o}`]);
+  for (const c of many) assert.match(reason(c), /--[a-z-]+(?:=\w+)? can show a file without its name, and it may be one with secrets/, c);
+  // log shows only commits with them
+  for (const c of ['git log --all --oneline', 'git log --tags -p', 'git log --branches --remotes', 'git show --stat --no-walk HEAD', 'git diff --stat', 'git log --glob=tags']) assert.equal(reason(c), 'Safe: on the list of commands Auto may run by itself.', c);
+
+  // of .kube in a commit, a diff gives config, and only .kube/config is a name that may hold secrets
+  for (const c of ['git diff HEAD~1:.kube HEAD:.kube', 'git diff HEAD~1:server/.docker/ HEAD:server/.docker/', 'git diff main:.aws..dev:.aws', 'git diff main:./src/../.kube dev:src', 'git diff "HEAD:my app/.kube" HEAD:src']) assert.match(reason(c), /\.(?:kube|docker|aws)\/?(?:\.\.dev:\.aws)? may contain secrets/, c);
+  for (const c of ['git diff HEAD~1:src HEAD:src', 'git diff -- .docker', 'git log -p -- server/.kube', 'git status .docker', 'git diff --relative=.docker', 'git diff main:.docker/Dockerfile dev:.docker/Dockerfile', 'dir .kube']) assert.equal(verdict(c).safe, true, `${c}: ${verdict(c).reason}`);
+  // the same for a folder that leads there under another name, and in that folder itself
+  const place = { base, inside: (p: string) => isInside(p, base), realPath: (p: string) => (/^(?:linked|KUBE~1|\.kube)$/.test(path.basename(p)) ? path.join(base, '.kube') : undefined) };
+  for (const c of ['git diff --no-index linked empty', 'git diff --no-index KUBE~1 empty']) assert.match(classifyCommand(c, policy, place).reason, /may contain secrets/, c);
+  for (const c of ['git diff --no-index .kube empty', 'dir linked']) assert.equal(classifyCommand(c, policy, place).safe, true, c);
+  const there = { ...place, base: path.join(base, '.kube') };
+  for (const c of ['git diff --no-index . ../empty', 'git diff HEAD~1:./ HEAD:./']) assert.match(classifyCommand(c, policy, there).reason, /may contain secrets/, c);
 });
 
 test('where git is a batch file, Windows reads the words once more, so a format asks', async () => {

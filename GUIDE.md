@@ -448,7 +448,7 @@ Commands run in PowerShell on Windows (`automcode.exec.shell`) and `/bin/sh` els
 
 The card shows the command exactly as it runs, also a password in it, and says in one sentence what it is for. After your answer, a click on the row shows that again, with the output, and with the whole command if the row had to cut or mask it.
 
-**Git and files with secrets.** Of a file such as `.env`, `git status`, `git diff`, `git log` and `git show` say only that it changed. They also run no hooks. With `-a`, `--text` or `--binary`, Git shows what is in such a file, so these ask. Two things of your own come before that rule: a diff program in your Git settings (`diff.external`), and a `.gitattributes` in the project that says `diff` for the file.
+**Git and files with secrets.** Of a file such as `.env`, `git status`, `git diff`, `git log` and `git show` say only that it changed. They also run no hooks. With `-a`, `--text` or `--binary`, Git shows what is in such a file, so these ask. So does a command that names no file but only the ID of its content, such as `git show 1a2b3c4`, because nobody can see there which file it is. With the ID of a commit it runs by itself. Two things of your own come before that rule: a diff program in your Git settings (`diff.external`), and a `.gitattributes` in the project that says `diff` for the file.
 
 **Stop** ends a command and the processes it started. A command that asks for input gets none, so it needs its answers as arguments.
 

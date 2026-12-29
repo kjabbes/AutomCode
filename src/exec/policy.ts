@@ -1,6 +1,6 @@
 import path from 'node:path';
 import { IS_WINDOWS } from '../context/paths';
-import { isSensitiveFile } from '../secrets/filter';
+import { isSecretFolder, isSensitiveFile } from '../secrets/filter';
 import { canNameFiles, gitAsks, gitShows } from './git';
 import { startsScript } from './run';
 
@@ -262,6 +262,8 @@ export interface PathCheck {
   inside(p: string): boolean;
   /** the real path of an existing file or folder, with links, junctions and 8.3 short names resolved; undefined when it doesn't exist */
   realPath?(p: string): string | undefined;
+  /** namelessContent of exec/git.ts, which asks Git what the words stand for. Missing where Git may not run yet */
+  namelessContent?(tokens: readonly string[], base: string): string | undefined;
   /** the shell's rules: PowerShell on Windows, /bin/sh elsewhere (default: this system) */
   windows?: boolean;
 }
@@ -279,11 +281,12 @@ export function hiddenIn(text: string): string | undefined {
  * Safe means all of: no chaining or redirection, starts with an allowed entry, matches no
  * denied entry, and every path argument stays inside the focus. A denied entry wins over an
  * allowed one, unless the allowed one extends it (`npx tsc --noEmit` against `npx`).
- * And the words these rules go by have to be the ones that run.
+ * And the words these rules go by have to be the ones that run, and must not stand for a file they don't name.
  */
 export function classifyCommand(command: string, policy: CommandPolicy, opts: PathCheck): Verdict {
   const verdict = classifyWords(command, policy, opts);
-  const why = verdict.safe && (opts.windows ?? IS_WINDOWS) ? otherWords(command.trim()) : undefined;
+  if (!verdict.safe) return verdict;
+  const why = ((opts.windows ?? IS_WINDOWS) ? otherWords(command.trim()) : undefined) ?? opts.namelessContent?.(tokenize(command), opts.base);
   return why ? { safe: false, reason: `Needs your OK: ${why}` } : verdict;
 }
 
@@ -339,12 +342,15 @@ function classifyWords(command: string, policy: CommandPolicy, opts: PathCheck):
     if (looksLikePath && !opts.inside(path.resolve(opts.base, value))) {
       return { safe: false, reason: `Needs your OK: ${value} is outside the focus.` };
     }
-    if (filesIn(value, opts.base).some((f) => isSensitiveFile(f))) return { safe: false, reason: `Needs your OK: ${value} may contain secrets.` };
+    const named = filesIn(value, opts.base);
     // The checks above see the name as typed. An argument that names an existing file or folder is
     // judged by its real place on disk too: a short name (CREDEN~1.JSO), a link, or a bare name
     // such as notes.txt that sits outside a narrower focus
     const abs = path.resolve(opts.base, value);
     const real = opts.realPath?.(abs);
+    // in a diff of main:.kube, or of a folder that leads to .kube under another name, .kube/config is only config for Git
+    const withoutFolder = gitShows(tokens) && [...named, real ?? abs].some(isSecretFolder) && (value.includes(':') || !isSecretFolder(value));
+    if (withoutFolder || named.some((f) => isSensitiveFile(f))) return { safe: false, reason: `Needs your OK: ${value} may contain secrets.` };
     if (!real) continue;
     if (!opts.inside(real)) {
       const leads = path.relative(abs, real) !== '' ? ` leads to ${real}` : '';
