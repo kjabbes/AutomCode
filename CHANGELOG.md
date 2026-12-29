@@ -3,6 +3,8 @@
 ## Unreleased
 **Commands**
 - **On Windows, `--"%"` can't lead a command past the check any more.** For PowerShell it is the same as `--%`: it puts in the value of each `%NAME%` that follows. While **Auto** was on, `git diff --no-index --"%" %USERPROFILE%\notes.txt README.md` could show a file outside the focus without a card. Now it asks, and Diag refuses it. All versions up to 0.18.0 have this gap.
+- **Git formats in quotes run by themselves in Auto,** such as `git log --pretty=format:"%h | %an <%ae>"`. So does other text in the quotes of a Git command, such as `--grep="feat(ui)"`. Before, a `|`, `<`, `(` or `,` in the quotes brought up a card, and Diag refused the command, so the model tried other spellings. A pipe outside the quotes still asks.
+- **If your `git` is a batch file,** as some tools for developers install it, a command with such characters still asks. Windows reads them there as its own: `"%h&calc"` would start the calculator.
 
 ## 0.18.0
 Two gaps in the check of commands are closed, Undo all takes back everything that a request changed, and a busy server no longer ends the reply.

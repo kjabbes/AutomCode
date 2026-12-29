@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict';
 import { realpathSync } from 'node:fs';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
 import { Focus, isInside } from '../src/context/paths';
 import { Place } from '../src/context/place';
 import { CheckpointStore } from '../src/edits/checkpoints';
-import { classifyCommand, classifyDiagCommand, DEFAULT_DENIED_COMMANDS, DEFAULT_SAFE_COMMANDS, DIAG_COMMANDS, DIAG_SYSTEM_COMMANDS, isGitView, tokenize } from '../src/exec/policy';
+import { classifyCommand, classifyDiagCommand, DEFAULT_DENIED_COMMANDS, DEFAULT_SAFE_COMMANDS, DIAG_COMMANDS, DIAG_SYSTEM_COMMANDS, isGitView, tokenize, Verdict } from '../src/exec/policy';
 import type { ValidCall } from '../src/agent/validate';
 import { runCommand } from '../src/exec/run';
 import { MASK } from '../src/secrets/filter';
@@ -319,7 +319,7 @@ test('what Git shows may have a colon behind a word: it is no PowerShell drive t
     assert.equal(diag(c).safe, false, c);
   }
   // what a shell or a .cmd file can read as its own still asks, and so does a provider
-  for (const c of ['git log --pretty=format:"%h|%s"', 'git log --pretty=format:"%h (%an)"', 'git log --pretty=format:[%h]', 'git show FileSystem::C:/x.txt', 'git show HEAD:https://example.com/x']) {
+  for (const c of ['git log --pretty=format:%h|%s', 'git log --pretty=format:%h(%an)', 'git show FileSystem::C:/x.txt', 'git show HEAD:https://example.com/x']) {
     assert.equal(verdict(c).safe, false, c);
     assert.equal(diag(c).safe, false, c);
   }
@@ -360,8 +360,8 @@ test('a command whose words PowerShell or a program can read in another way asks
     // Windows hands these over as one line, and the program ends them somewhere else
     ["git log '--grep=a b\" --no-index \"c'", /git can get other words/],
     ["git log '--grep=a b\\' 'c --no-index d'", /git can get other words/],
-    ['npm test %USERPROFILE%', /"%", which Windows replaces when npm is a \.cmd file/],
-    ['npm test ..^/..^/x', /"\^", which Windows replaces/],
+    ['npm test %USERPROFILE%', /"%", which Windows reads in its own way when npm is a batch file/],
+    ['npm test ..^/..^/x', /"\^", which Windows reads in its own way/],
   ];
   for (const [c, why] of asks) {
     assert.match(classifyCommand(c, own, place).reason, why, c);
@@ -378,6 +378,69 @@ test('a command whose words PowerShell or a program can read in another way asks
   assert.equal(isGitView("git log -p '--grep=a b\" c'", place), true);
   // in these lists, one word stands for a command of PowerShell. A program would need its words checked
   for (const c of DIAG_COMMANDS) assert.match(c, / |^(?:dir|ls|type|[A-Z][a-z]+-\w+)$/);
+});
+
+test('for Git, a sign such as | in quotes is text, so the formats that models write run in Auto and in Diag', () => {
+  const place = { base, inside: (p: string) => isInside(p, base) };
+  const both = (c: string, windows: boolean): Verdict[] => [classifyCommand(c, policy, { ...place, windows }), classifyDiagCommand(c, { ...place, windows })];
+  for (const windows of [true, false]) {
+    for (const c of [
+      'git log -10 --pretty=format:"%h | %an | %s"', 'git log -1 --pretty=format:"%an <%ae>"', 'git log --pretty=format:"- %s (%h)"', 'git log --pretty=format:"%H,%an,%ad,%s" --date=iso',
+      "git log --pretty=format:'%h|%an|%ad|%s' --date=short --shortstat", 'git log --all --graph --pretty=format:"%C(yellow)%h%C(reset) %C(bold blue)%d%C(reset) %s"',
+      'git log -1 --format="%ad" --date=format:"%d.%m.%Y, %H:%M"', 'git log "--format=%h & %an; %s" -3', "git log --format='%<(20)%an %s'", "git branch --list --format='%(refname:short) %(objectname:short)'",
+      // a [ or * in a format is no wildcard, and what looks like an address or a path leads nowhere
+      'git log --pretty=format:"* %s [%h]" -20', 'git log -3 --pretty=format:"%h [%an] %s" --name-only', 'git show --format="https://example.com/%h ~ ../%s" --stat', "git branch --list --format='%(if)%(HEAD)%(then)* %(end)%(refname)'",
+      'git log --date=format:"[%H:%M]" -5', 'git log --format="%h [%an]" -- src/app.ts',
+      // what Git looks for, and a path that it leaves out
+      'git log --oneline --grep="feat(ui)" --grep="fix" --all', 'git log --oneline -S "listen(port)" --all', 'git log --author="Ann <ann@example.com>"', 'git diff HEAD~2 HEAD -- . ":(exclude)README.md"', 'git log -L "1,2:src/server.js"',
+    ]) for (const v of both(c, windows)) assert.equal(v.safe, true, `${c}: ${v.reason}`);
+
+    for (const [c, why] of [
+      // outside the quotes they are signs of the shell, whatever stands in the quotes
+      ['git log --format="%h | %s" | Out-File x.txt', /contains "\|"/], ['git log --format="%h"; git push', /contains ";"/], ['git log --format="%h" > x.txt', /contains ">"/], ['git log --grep="a"&calc', /contains "&"/],
+      ['git log --format=%h,%an', /contains ","/], ["git log --grep=\"it's\" | findstr 'x'", /contains "\|"/], ["git log --grep='say \"x' | calc '\"'", /contains "\|"/], ['git log --format="%h | %an', /contains "\|"/],
+      // in double quotes, these two still put something in. In single ones they ask as well
+      ['git log --format="%h | $(calc)"', /contains "\$"/], ['git log --format="%h | `calc`"', /contains "`"/], ["git log --grep=\"it's $HOME\" --grep='x'", /contains "\$"/],
+      // some builds of Git take these apart themselves
+      ['git log "{--output=x,--stat}"', /contains "{"/], ['git log "@list.txt"', /contains "@"/],
+      ['git log --grep="a | b\ngit push"', /contains a line break/],
+      // another program can be a batch file, and what a command of PowerShell makes of its text isn't looked at
+      ['npm test "a|b"', /contains "\|"/], ['Select-String "a|b" src/app.ts', /contains "\|"/], ['gitk "a|b"', /contains "\|"/],
+      // only a format is no path, and only where Git prints with one
+      ['git log -- "src/*.ts"', /wildcard/], ['git log --grep="[a]"', /wildcard/], ['git diff "--format=[a]"', /wildcard/], ['git log --stat "--output=a|b"', /writes a file/],
+      // behind a --, Git takes a word like a format for a file too
+      ['git log -p -- --format=x/../.env', /may contain secrets/], ['git show HEAD -- a.ts --date=../../x.ts', /outside the focus/], ['git log --format="[%h]" -- "--pretty=[a]"', /wildcard/],
+      ['git log -p -- ":(top).env"', /may contain secrets/], ['git log -p -- ":(top,icase)sub/.ENV"', /may contain secrets/], ['git log -L "1,5:.env"', /may contain secrets/], ['git show "HEAD:a (1)/.env"', /may contain secrets/],
+    ] as [string, RegExp][]) for (const v of both(c, windows)) assert.match(v.reason, why, c);
+  }
+  // after an OK, Git hides what is in files with secrets here too
+  for (const c of ['git log -p --format="%h | %an"', 'git diff -- . ":(exclude)a.ts"']) assert.equal(isGitView(c, place), true, c);
+  assert.equal(isGitView('git log -p --format="%h | %an" | Out-String', place), false);
+  // the folder behind -C is no format, even if it looks like one
+  assert.equal(isGitView('git -C --format=../../outside log -p --format="[%h]"', place), false);
+});
+
+test('where git is a batch file, Windows reads the words once more, so a format asks', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'automcode-git-'));
+  const before = process.env.PATH;
+  try {
+    for (const name of ['batch', 'cmd', 'script', 'program', 'both']) await mkdir(path.join(dir, name));
+    for (const file of ['batch/git.bat', 'cmd/git.cmd', 'script/git.ps1', 'script/git.exe', 'program/git.exe', 'both/git.exe', 'both/git.cmd']) await writeFile(path.join(dir, file), '');
+    const check = (c: string, windows: boolean, ...folders: string[]): Verdict => {
+      process.env.PATH = folders.map((f) => path.join(dir, f)).join(path.delimiter);
+      return classifyCommand(c, policy, { base, inside: (p) => isInside(p, base), windows });
+    };
+    for (const c of ['git log --format="%h&calc"', 'git log --format="%h | %an"', 'git log --format=%h', 'git diff --no-index %USERPROFILE%/x.txt a.txt', ...[...'%^;|<>&(),'].map((sign) => `git log --grep="a${sign}b"`)]) {
+      for (const first of ['batch', 'cmd', 'script']) assert.match(check(c, true, first, 'program').reason, /which Windows reads in its own way when git is a batch file/, `${c} with ${first}`);
+      // the first folder of PATH counts. In one folder, PowerShell takes a .ps1 first, then the program
+      for (const folders of [['program', 'batch'], ['both'], []]) assert.equal(check(c, true, ...folders).safe, true, `${c} with ${folders}`);
+      assert.equal(check(c, false, 'batch').safe, true, 'elsewhere, such a file means nothing');
+    }
+    assert.equal(check('git log --oneline -5', true, 'batch').safe, true, 'words without such signs arrive as they are');
+  } finally {
+    process.env.PATH = before;
+    await rm(dir, { recursive: true, force: true });
+  }
 });
 
 const windowsOnly = { skip: process.platform !== 'win32' && 'Windows paths and PowerShell' };
@@ -500,15 +563,16 @@ test('the words that the check sees are the ones a program gets, and where they 
   };
   const plain = `node words.cjs --a=b:"c d" '--e=f g' --in="my file.ts" "it's" -S"a.b" -L:m:a.ts -p:"a b" a#b --x=1.5 -5 HEAD~2..HEAD "h i" last`;
   assert.equal(check(plain).safe, true, check(plain).reason);
-  const [[seen, given]] = await both([plain]);
-  assert.deepEqual(given, seen);
+  // signs in quotes arrive as text, and that is what the check takes them for in a command of Git
+  const signs = `node words.cjs --format="%h | %an <%ae>" '--grep=a;b&c(d),e' -S"x|y" ":(top)a.ts"`;
+  for (const [seen, given] of await both([plain, signs])) assert.deepEqual(given, seen);
   if (process.platform !== 'win32') return;
   const tricks = [
     "'-1'--output=x", '"-1"--output=x', '-p.env', '-p:-a.env', '."--output=x"', '"a b"" --output=x ""c"', "'a b\" --output=x \"c'", "'a b\\' 'c --output=x d'", '"a b\\" c',
   ].map((words) => `node words.cjs ${words}`);
-  const cmd = '.\\words.cmd %OS% a^b';
-  for (const c of [...tricks, cmd]) assert.match(check(c).reason, /other words|Windows replaces/, c);
-  for (const [i, [words, program]] of (await both([...tricks, cmd])).entries()) assert.notDeepEqual(program, words, [...tricks, cmd][i]);
+  const asks = [...tricks, 'node words.cjs --"%" %OS%', '.\\words.cmd %OS% a^b', '.\\words.cmd "a&rem"'];
+  for (const c of asks) assert.match(check(c).reason, /other words|in its own way|contains "(?:--%|&)"/, c);
+  for (const [i, [words, program]] of (await both(asks)).entries()) assert.notDeepEqual(program, words, asks[i]);
 });
 
 test('Stop kills the command and its children quickly', async () => {

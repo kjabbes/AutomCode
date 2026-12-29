@@ -407,7 +407,7 @@ Every new chat starts in **Manual**: each edit, delete, command and script waits
 
 **Auto**, the **Ⓐ** button next to Send, lets AutomCode apply edits inside the focus and run safe commands by itself, such as `git status` (see `automcode.auto.safeCommands`). Build and test commands such as `npm test` ask in Auto too, because they run the project's own code; you can [let Auto run them](#let-auto-run-more-or-less). If a card is open when you switch Auto on, and Auto needs none for that step, the step runs right away. If you have made the focus smaller in the meantime, the card waits for you. In Diag, Auto also runs scripts that only read (see [Diag](#diag-find-problems)). These always ask, even in Auto:
 - `git push`, `git reset`, installs, deletes, network and system commands (`automcode.auto.deniedCommands`)
-- commands that chain, redirect, use wildcards or have quotes in unusual places
+- commands that chain, redirect, use wildcards or have quotes in unusual places. What a Git command has in quotes is only text, so `git log --format="%h | %an"` needs no card
 - changes outside the focus, and every command in a folder outside the workspace
 - changes of the settings that Git and VS Code read in a project: all of `.git` and `.vscode`, `.gitattributes`, `.gitconfig` and workspace files. They can name a program, and the next `git status` would start it
 - commands of Git in a repository without `.git`, such as one from `git init --bare`, because its settings are ordinary files

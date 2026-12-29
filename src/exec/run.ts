@@ -86,29 +86,36 @@ export function isThere(file: string): boolean {
   }
 }
 
-/** The first file of this name in a folder of PATH. */
-function onPath(name: string, env: NodeJS.ProcessEnv): string | undefined {
+/** The first file with one of these names in a folder of PATH. */
+function onPath(env: NodeJS.ProcessEnv, ...names: string[]): string | undefined {
   return (env.PATH ?? env.Path ?? '')
     .split(path.delimiter)
     .map((d) => d.replace(/^"|"$/g, ''))
     .filter((d) => path.isAbsolute(d))
-    .map((d) => path.join(d, name))
+    .flatMap((d) => names.map((name) => path.join(d, name)))
     .find(isThere);
 }
+
+/**
+ * Whether PowerShell finds a script for this name before a program. For a batch file, cmd.exe reads the words once more: it
+ * puts in the value of %NAME%, and & starts a command. Some tools for developers bring a git.bat along.
+ */
+export const startsScript = (name: string, env: NodeJS.ProcessEnv = process.env): boolean =>
+  /\.(?:ps1|bat|cmd)$/.test(onPath(env, ...['ps1', 'com', 'exe', 'bat', 'cmd'].map((end) => `${name}.${end}`)) ?? '');
 
 /**
  * The shell with its full path. For a bare name Windows looks into the working folder first, so a
  * powershell.exe in a project would run in place of the real one.
  */
 export function shellPath(shell: RunOptions['shell'], env: NodeJS.ProcessEnv = process.env): string | undefined {
-  return shell === 'powershell' ? system32('WindowsPowerShell', 'v1.0', 'powershell.exe') : onPath('pwsh.exe', env);
+  return shell === 'powershell' ? system32('WindowsPowerShell', 'v1.0', 'powershell.exe') : onPath(env, 'pwsh.exe');
 }
 
 /** The ssh program: on Windows the one that comes with it and knows the user's agent, else the first in PATH. */
 export function sshPath(env: NodeJS.ProcessEnv = process.env): string | undefined {
-  if (!IS_WINDOWS) return onPath('ssh', env);
+  if (!IS_WINDOWS) return onPath(env, 'ssh');
   const own = system32('OpenSSH', 'ssh.exe');
-  return isThere(own) ? own : onPath('ssh.exe', env);
+  return isThere(own) ? own : onPath(env, 'ssh.exe');
 }
 
 function killTree(pid: number): void {

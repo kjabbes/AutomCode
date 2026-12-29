@@ -1,7 +1,8 @@
 import path from 'node:path';
 import { IS_WINDOWS } from '../context/paths';
 import { isSensitiveFile } from '../secrets/filter';
-import { gitAsks, gitShows } from './git';
+import { canNameFiles, gitAsks, gitShows } from './git';
+import { startsScript } from './run';
 
 /**
  * Which commands may run in Auto without asking (ARCHITECTURE.md, section 12).
@@ -203,6 +204,12 @@ function containsDenied(tokens: string[], entry: string[]): boolean {
 const SHAPE = /[;|<>`&$\r\n{}(),]|(?<![^\s"'])@/;
 
 /**
+ * A command of Git without the signs that are only text in its quotes: --format="%h | %an <%ae>". The others keep their
+ * meaning there. Double quotes leave it to $ and `, and a Git from MSYS2 or Cygwin takes {a,b} and @file apart itself.
+ */
+const withoutText = (cmd: string): string => cmd.replace(/"[^"]*"|'[^']*'/g, (quoted) => quoted.replace(/[;|<>&(),]/g, '_'));
+
+/**
  * PowerShell doesn't take the text behind this word apart, and puts in the value of %VAR% there. The word counts, not how it is
  * written: --"%" does the same.
  */
@@ -229,18 +236,18 @@ function otherWords(cmd: string): string | undefined {
   if (CMDLETS.has(name.toLowerCase())) return undefined;
   // Windows hands a program all its words as one line, in which 'a" --output=x "b' and "a b\" end elsewhere
   if (tokens.some((t) => /"|\s.*\\$/.test(t))) return `because of a quote in a word or a "\\" at its end, ${name} can get other words than the ones shown.`;
-  // npm and many others are .cmd files: there, Windows puts in the value of %NAME% and takes each ^ away
-  const sign = /^git$/i.test(name) ? undefined : /[%^]/.exec(cmd)?.[0];
-  return sign && `contains "${sign}", which Windows replaces when ${name} is a .cmd file.`;
+  // npm and many others are batch files: there, Windows puts in the value of %NAME%, takes each ^ away and reads & and | as its own
+  const sign = /^git$/i.test(name) && !startsScript(name) ? undefined : /[%^;|<>&(),]/.exec(cmd)?.[0];
+  return sign && `contains "${sign}", which Windows reads in its own way when ${name} is a batch file.`;
 }
 
 /**
- * The files a word can name. Git has the name of one in a commit behind a colon (HEAD:./.kube/config), and a range can have
- * one on each side.
+ * The files a word can name. Git has the name of one in a commit behind a colon (HEAD:./.kube/config), or behind what it says
+ * about a path in brackets (:(top).env), and a range can have one on each side.
  */
 const filesIn = (word: string, base: string): string[] =>
   [word, ...word.split(/\.{2,}/)]
-    .flatMap((part) => part.split(':').map((_, i, all) => all.slice(i).join(':')))
+    .flatMap((part) => [part, ...[...part.matchAll(/[:)]/g)].map((sign) => part.slice(sign.index + 1))])
     .filter(Boolean)
     .map((name) => path.resolve(base, name));
 
@@ -286,7 +293,7 @@ function classifyWords(command: string, policy: CommandPolicy, opts: PathCheck):
   const hidden = hiddenIn(cmd);
   if (hidden) return { safe: false, reason: `Needs your OK: it ${hidden}` };
   const tokens = tokenize(cmd);
-  const sign = SHAPE.exec(cmd)?.[0] ?? tokens.find((t) => t === STOP_PARSING);
+  const sign = SHAPE.exec(/^git\s/i.test(cmd) ? withoutText(cmd) : cmd)?.[0] ?? tokens.find((t) => t === STOP_PARSING);
   if (sign) {
     const what = /[\r\n]/.test(sign) ? 'a line break' : `"${sign}"`;
     return { safe: false, reason: `Needs your OK: contains ${what}, which can chain, redirect or expand commands.` };
@@ -316,7 +323,7 @@ function classifyWords(command: string, policy: CommandPolicy, opts: PathCheck):
     if (!extended) return { safe: false, reason: `Needs your OK: "${deny.join(' ')}" always asks.` };
   }
   if (allowed.length === 0) return { safe: false, reason: `Needs your OK: "${tokens[0]}" isn't on the list of safe commands.` };
-  for (const t of tokens.slice(1)) {
+  for (const t of canNameFiles(tokens)) {
     // --output=x and PowerShell's -Path:x carry a path after the separator
     const value = /^--?[\w-]+[=:]/.test(t) ? t.slice(t.search(/[=:]/) + 1) : t;
     // A wildcard picks files by name, and the name check below sees only the pattern: `type .en*` reads .env
