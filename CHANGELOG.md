@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.16.0
 Cards show all that runs, Auto asks in more of the places that matter, and Git keeps files with secrets to itself.
 
 **Commands and Git**
