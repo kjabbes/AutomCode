@@ -8,8 +8,8 @@ AutomCode is a coding agent for VS Code that works with your own LLM server: on 
 
 ![On the left, a screenshot and a PDF go with a message, and the change waits for your OK. On the right, the menu behind "/" shows the modes, commands and skills.](media/screenshot.png)
 
-**Status:** the current version is 0.16.0, published on the [VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=visualgate.automcode).
-- **New in this version:** the card of a command shows all that runs, and [Auto](#manual-and-auto) asks before it changes settings of Git and VS Code, because these can start programs. `git diff` says only that a file with secrets changed, not what is in it. AutomCode also asks before a transcript or handoff with [private notes](#private-notes) goes to a server outside your network. The [changelog](CHANGELOG.md) lists every change.
+**Status:** the current version is 0.17.0, published on the [VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=visualgate.automcode).
+- **New in this version:** below a reply there is **Copy**, and also **Retry** if you stopped it. **Waiting for you ↓** leads to a card that is out of view. Long runs with Claude cost less. A project can have an [`AGENTS.md`](#project-notes) instead of an `AUTOMCODE.md`. Commands on cards can be read in VS Code's light high-contrast theme too. The [changelog](CHANGELOG.md) lists every change.
 - **More than 1,000 tests** cover the features below, against a test server and mostly on Windows.
 - **Few real models have been tried** so far: three over the OpenAI-compatible API, among them `google/gemma-4-e4b` in LM Studio, and Claude over Anthropic's own. The other online APIs are set up from their docs. Second brains have been tried with two of the first three, the next step and attached files with one, and a second brain in the network only with a share on a Windows PC. Ollama's own API has only been tried with the test server.
 

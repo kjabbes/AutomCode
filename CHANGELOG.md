@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.17.0
 The chat has Retry, Copy and a sign for a waiting card where they were missing, long runs with Claude cost less, and AutomCode reads `AGENTS.md` too.
 
 **Chat**
