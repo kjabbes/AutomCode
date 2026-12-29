@@ -851,7 +851,7 @@ async function inTurn(answers: ((res: ServerResponse) => void | Promise<void>)[]
   await withServer((res) => answers[Math.min(asked++, answers.length - 1)](res), (url) => run(url, () => asked));
 }
 const busyWith =
-  (status: number, headers: Record<string, string> = { 'retry-after': '0' }, message = 'Too much to do.') =>
+  (status: number, headers: Record<string, string> = { 'retry-after': '0.01' }, message = 'Too much to do.') =>
   (res: ServerResponse): void =>
     void res.writeHead(status, { 'content-type': 'application/json', ...headers }).end(JSON.stringify({ error: { message } }));
 const REPLY = {
@@ -862,13 +862,15 @@ const REPLY = {
 
 test('a busy server gets the same request again, and in between the chat hears why and when', async () => {
   for (const style of ['ollama', 'openai', 'anthropic'] as const) {
-    await inTurn([busyWith(429), busyWith(503, { 'retry-after': '1' }, 'Loading model'), busyWith(529), REPLY[style]], async (url, asked) => {
+    await inTurn([busyWith(429), busyWith(503, { 'retry-after': '1.1' }, 'Loading model'), busyWith(529), REPLY[style]], async (url, asked) => {
+      const started = Date.now();
       const { events, text, last } = await run(style, request('hi'), undefined, url);
       assert.deepEqual([asked(), text, last], [4, 'Here.', { type: 'done', reason: 'stop' }], style);
+      assert.ok(Date.now() - started >= 1100, `${style}: as long as the server says`);
       assert.deepEqual(events.filter((e) => e.type === 'waiting').map((e) => e.message), [
-        'The server answered 429: Too much to do. AutomCode asks again in 0 s.', undefined,
-        'The server answered 503: Loading model. AutomCode asks again in 1 s.', undefined,
-        'The server answered 529: Too much to do. AutomCode asks again in 0 s.', undefined,
+        'The server answered 429: Too much to do. AutomCode asks again in 1 s.', undefined,
+        'The server answered 503: Loading model. AutomCode asks again in 2 s.', undefined,
+        'The server answered 529: Too much to do. AutomCode asks again in 1 s.', undefined,
       ], style);
     });
   }
@@ -887,18 +889,19 @@ test('a server that stays busy is asked five times in all, and another trouble o
 test('how long AutomCode waits for a busy server: as long as it says, up to a minute, and else longer each time', () => {
   const busy = (retryAfter?: number, status = 429): ProviderError => new ProviderError('Busy.', 'http', status, [], retryAfter);
   assert.deepEqual([0, 1, 2, 3, 4].map((asked) => pauseFor(busy(), asked)), [2, 5, 15, 30, undefined]);
-  assert.deepEqual([0, 7, 60, 61, Infinity].map((seconds) => pauseFor(busy(seconds), 1)), [0, 7, 60, undefined, undefined]);
+  assert.deepEqual([0.2, 7, 60, 61, Infinity].map((seconds) => pauseFor(busy(seconds), 1)), [0.2, 7, 60, undefined, undefined]);
   assert.deepEqual([pauseFor(busy(7, 500), 0), pauseFor(new Error('Busy.'), 0)], [undefined, undefined]);
 });
 
-test('when to ask again: a number, a date, or a server that says it is no use', async () => {
-  const soon = new Date(Date.now() + 40_000).toUTCString();
+test('when to ask again: a number, a date, or a server that says it is no use. At once is no answer', async () => {
+  const at = (seconds: number): string => new Date(Date.now() + seconds * 1000).toUTCString();
   for (const [headers, wanted] of [
     [{ 'retry-after': '12' }, /asks again in 12 s\.$/],
-    [{ 'retry-after': '1.2' }, /asks again in 2 s\.$/],
-    [{ 'retry-after': soon }, /asks again in (?:3[6-9]|40) s\.$/],
-    [{ 'retry-after': 'soon' }, /asks again in 2 s\.$/],
+    [{ 'retry-after': '2.2' }, /asks again in 3 s\.$/],
+    [{ 'retry-after': at(40) }, /asks again in (?:3[6-9]|40) s\.$/],
+    // its own first pause, else the four tries would be over in a moment
     [{}, /asks again in 2 s\.$/],
+    ...['soon', '0', '0.0', '-5', '1.2.3', at(0), at(-3600)].map((said) => [{ 'retry-after': said }, /asks again in 2 s\.$/]),
     [{ 'retry-after': '3600' }, undefined],
     [{ 'retry-after': '1', 'x-should-retry': 'false' }, undefined],
   ] as [Record<string, string>, RegExp | undefined][]) {

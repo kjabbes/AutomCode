@@ -43,7 +43,7 @@ const noted = (): string[] => problems.splice(0).map(({ where, error }) => `${wh
 
 // replies stream without pauses: a pause per word costs a timer tick on Windows (Stop tests use "slow")
 before(async () => {
-  mock = await startMockServer({ port: 0, quiet: true, tokenDelayMs: 0, slowDelayMs: 40, busySeconds: 0 });
+  mock = await startMockServer({ port: 0, quiet: true, tokenDelayMs: 0, slowDelayMs: 40, busySeconds: 0.01 });
   mockB = await startMockServer({ port: 0, quiet: true, tokenDelayMs: 0, models: ['big-coder:30b', 'mock-planner:14b'] });
 });
 after(async () => {
@@ -183,6 +183,8 @@ async function makeSession(opts: Options = {}) {
   return { session, statuses, deltas, asked, modes, events, logs, settings, workspace, home };
 }
 
+/** What the chat says while the mock server is busy. */
+const BUSY = 'The server answered 529: mock: overloaded. AutomCode asks again in 1 s.';
 const toolRows = (s: ChatSession): ToolItem[] => s.items.filter((i): i is ToolItem => i.kind === 'tool');
 const replies = (s: ChatSession): AssistantItem[] => s.items.filter((i): i is AssistantItem => i.kind === 'assistant');
 const lastReply = (s: ChatSession): string => replies(s).at(-1)?.text ?? '';
@@ -262,11 +264,36 @@ test('a busy server is asked again, and the reply says so only while it waits', 
   const { session, events, logs } = await makeSession();
   await session.send('a busy moment', 'ask');
   const notes = events.flatMap((e) => (e.type === 'itemUpdate' && e.item.kind === 'assistant' ? [[e.item.status, e.item.note]] : []));
-  const wait = ['streaming', 'The server answered 529: mock: overloaded. AutomCode asks again in 0 s.'];
+  const wait = ['streaming', BUSY];
   assert.deepEqual(notes, [wait, ['streaming', undefined], wait, ['streaming', undefined], ['done', undefined]]);
   assert.match(lastReply(session), /mock reply/);
   assert.equal(session.items.length, 2, 'no notice stays in the chat');
-  assert.equal(logs.filter((line) => line.includes('AutomCode asks again in 0 s.')).length, 2);
+  assert.equal(logs.filter((line) => line.endsWith(BUSY)).length, 2);
+});
+
+test('for a request beside the chat, a line says it while the server is busy, and Stop takes it away too', async () => {
+  const root = await project({ 'AUTOMCODE.md': NOTES });
+  const { session, events, logs } = await makeSession({ root });
+  await session.send('/remember The server is busy on Mondays', 'ask');
+  const lines = events.flatMap((e): (NoticeItem | string)[] => (e.type === 'itemAdd' && e.item.kind === 'notice' ? [e.item] : e.type === 'itemRemove' ? [e.id] : []));
+  const [first, , second] = lines as NoticeItem[];
+  assert.deepEqual([first.text, second.text, first.passing], [BUSY, BUSY, true]);
+  assert.deepEqual(lines, [first, first.id, second, second.id], 'each goes away when the request goes out again');
+  assert.equal(logs.filter((line) => line.endsWith(BUSY)).length, 2);
+  assert.deepEqual([toolRows(session).map((t) => t.state), session.items.length], [['done'], 1]);
+
+  const long = await startMockServer({ port: 0, quiet: true, tokenDelayMs: 0, busySeconds: 30 });
+  try {
+    const { session: other } = await makeSession({ root, settings: { serverUrl: long.url } });
+    const running = other.send('/remember The server is busy on Fridays', 'ask');
+    await waitFor(() => lastNotice(other) !== '');
+    assert.equal(lastNotice(other), BUSY.replace('1 s', '30 s'));
+    other.stop();
+    await running;
+    assert.deepEqual([toolRows(other).map((t) => t.state), lastNotice(other), other.items.length], [['stopped'], '', 1]);
+  } finally {
+    await long.close();
+  }
 });
 
 test('thinking is not sent back to the model', async () => {
@@ -4023,6 +4050,17 @@ test('/remember saves the note also when nothing could be compared, and says so'
   }
 });
 
+test('/remember gives the comparison 90 seconds, and then saves the note without it', async (t) => {
+  const real = AbortSignal.timeout.bind(AbortSignal);
+  t.mock.method(AbortSignal, 'timeout', (ms: number) => real(ms === 90_000 ? 50 : ms));
+  const root = await project({ 'AUTOMCODE.md': NOTES });
+  const { session } = await makeSession({ root });
+  await session.send('/remember The build can stall', 'ask');
+  assert.equal(await notesOf(root), `${NOTES}\n## Remembered\n\n- The build can stall\n`);
+  // the server may have been busy, so it doesn't say that the model was slow
+  assert.match(lastNotice(session), /^Saved, but not compared with the older notes\. mock-coder:7b didn't answer within 90 seconds\.$/);
+});
+
 test('Stop and New chat during the comparison write nothing', async () => {
   const root = await project({ 'AUTOMCODE.md': NOTES });
   const { session, events } = await makeSession({ root });
@@ -4495,7 +4533,7 @@ test("a request the server calls malformed is noted, and an answer AutomCode can
   const server = createHttpServer((req, res) => {
     if (req.url === '/v1/models') return void res.end(JSON.stringify({ data: [{ id: 'my-model' }] }));
     if (!answer) return void res.destroy();
-    res.writeHead(answer[0], { 'content-type': 'text/plain', 'retry-after': '0' });
+    res.writeHead(answer[0], { 'content-type': 'text/plain', 'retry-after': '0.01' });
     res.end(answer[1]);
   });
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));

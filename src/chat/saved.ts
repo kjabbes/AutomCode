@@ -159,7 +159,8 @@ export async function readChat(file: string): Promise<SavedChat> {
   }
   const whole = chat && CHAT_ID.test(chat.id) && [chat.items, chat.conversation, chat.notes, chat.pins, chat.worked ?? [], chat.checkpoints, chat.skills, chat.scripts, chat.localNotes ?? []].every(Array.isArray);
   if (!chat || !whole) throw new Error('its file is damaged.');
-  return { ...chat, items: chat.items.map(atRest), conversation: withResults(chat.conversation) };
+  const items = chat.items.filter((i) => i.kind !== 'notice' || !i.passing).map(atRest);
+  return { ...chat, items, conversation: withResults(chat.conversation) };
 }
 
 export const newChatFile = (dir: string): string => path.join(dir, `${randomUUID()}.json`);

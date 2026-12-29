@@ -1203,7 +1203,7 @@ export class ChatSession {
           const made = await this.documents.picture(data, { page, halves, limits }, signal);
           return 'shots' in made ? made.shots : undefined;
         },
-        (shot) => this.request(route, WRITE_DOWN.system, WRITE_DOWN.user, signal, { think: false, temperature: 0, picture: pictureOf('image/png', Buffer.from(shot.png), shot.width, shot.height), until: isStuck }),
+        (shot) => this.request(chat, route, WRITE_DOWN.system, WRITE_DOWN.user, signal, { think: false, temperature: 0, picture: pictureOf('image/png', Buffer.from(shot.png), shot.width, shot.height), until: isStuck }),
       );
       if (signal.aborted) return false;
       if ('text' in read) {
@@ -1422,11 +1422,11 @@ export class ChatSession {
     const limit = AbortSignal.timeout(COMPARE_MS);
     let reply: string;
     try {
-      reply = await this.complete(route, COMPARE_SYSTEM, text, AbortSignal.any([signal, limit]), false);
+      reply = await this.complete(chat, route, COMPARE_SYSTEM, text, AbortSignal.any([signal, limit]), false);
     } catch (e) {
       if (signal.aborted) return { flagged: [] };
       this.check('compare notes', e);
-      return failed(limit.aborted ? `${route.model} took longer than ${COMPARE_MS / 1000} seconds.` : messageOf(e).replace(/[^.?!]$/, '$&.'));
+      return failed(limit.aborted ? `${route.model} didn't answer within ${COMPARE_MS / 1000} seconds.` : messageOf(e).replace(/[^.?!]$/, '$&.'));
     }
     const flagged = flaggedIn(reply, old.slice(0, asked));
     if (!flagged) return failed(`The answer of ${route.model} wasn't clear.`);
@@ -2361,8 +2361,11 @@ export class ChatSession {
     return { system: '', messages: out };
   }
 
-  /** One request without tools and without a thread item. Throws when it fails. `until`: ends the reply once that is true for it. */
-  private async request(route: Route, system: string, user: string, signal: AbortSignal, more: { think?: false; temperature?: number; picture?: Picture; until?: (text: string) => boolean } = {}): Promise<string> {
+  /**
+   * One request without tools and without a reply in the thread. Throws when it fails. `until`: ends the reply once that is
+   * true for it. While a busy server isn't asked again yet, a line in the chat says so: nothing else there would.
+   */
+  private async request(chat: Chat, route: Route, system: string, user: string, signal: AbortSignal, more: { think?: false; temperature?: number; picture?: Picture; until?: (text: string) => boolean } = {}): Promise<string> {
     const s = this.deps.settings();
     let raw = '';
     let failed: Error | undefined;
@@ -2378,19 +2381,25 @@ export class ChatSession {
       think: more.think,
       fields: this.models.fieldsOf(route),
     };
-    const events = this.diagnostics.request(this.chat, 'Beside the chat, such as for a summary, a note or a scan', request, route.provider.chat(request, signal));
+    const events = this.diagnostics.request(chat, 'Beside the chat, such as for a summary, a note or a scan', request, route.provider.chat(request, signal));
+    let wait: NoticeItem | undefined;
     for await (const ev of events) {
+      if (wait) this.remove(chat, wait.id); // whatever comes next, the wait is over
+      wait = undefined;
       if (ev.type === 'text') {
         raw += ev.delta;
         if (more.until?.(raw)) break; // that ends the request, too
-      } else if (ev.type === 'waiting' && ev.message) this.log(ev.message);
-      else if (ev.type === 'done' && ev.reason === 'aborted') failed = new Error('Stopped.');
+      } else if (ev.type === 'waiting' && ev.message) {
+        this.log(ev.message);
+        wait = { kind: 'notice', id: randomUUID(), text: ev.message, passing: true };
+        this.add(chat, wait);
+      } else if (ev.type === 'done' && ev.reason === 'aborted') failed = new Error('Stopped.');
       else if (ev.type === 'done' && ev.reason === 'error') failed = ev.cause instanceof Error ? ev.cause : new Error(ev.message ?? 'The request failed.');
     }
     // a request before the first message can be the one that finds this out
     const again = failed && this.models.learnFrom(route, { error: failed.message, cause: failed });
     if (again) {
-      return this.request(route, system, user, signal, more).catch((e: unknown) => {
+      return this.request(chat, route, system, user, signal, more).catch((e: unknown) => {
         again.undo?.();
         throw e;
       });
@@ -2400,8 +2409,8 @@ export class ChatSession {
   }
 
   /** The same for summaries and notes, which can't be empty. */
-  private async complete(route: Route, system: string, user: string, signal: AbortSignal, think?: false): Promise<string> {
-    const text = await this.request(route, system, user, signal, { think });
+  private async complete(chat: Chat, route: Route, system: string, user: string, signal: AbortSignal, think?: false): Promise<string> {
+    const text = await this.request(chat, route, system, user, signal, { think });
     if (!text) throw new Error('The model sent an empty reply.');
     return text;
   }
@@ -2480,7 +2489,7 @@ export class ChatSession {
     const budget = Math.max(4000, Math.floor(this.models.contextSizeOf(route) * 4 * 0.6));
     let summary: string;
     try {
-      summary = maskSecrets(await this.complete(route, SUMMARY_SYSTEM, `The conversation so far:\n\n${summaryInput(older, budget)}\n\n${SUMMARY_END}`, signal)).text;
+      summary = maskSecrets(await this.complete(chat, route, SUMMARY_SYSTEM, `The conversation so far:\n\n${summaryInput(older, budget)}\n\n${SUMMARY_END}`, signal)).text;
     } catch (e) {
       if (signal.aborted) {
         this.notice(chat, 'Stopped the compaction. The context is as it was.');
@@ -2738,7 +2747,7 @@ export class ChatSession {
     const budget = Math.max(4000, Math.min(60_000, Math.floor(this.models.contextSizeOf(route) * 4 * 0.5)));
     const input = `The conversation:\n\n${conversationText(record, items, budget)}`;
     try {
-      const text = await this.complete(route, HANDOFF_SYSTEM, input, signal);
+      const text = await this.complete(chat, route, HANDOFF_SYSTEM, input, signal);
       return { text: maskSecrets(text).text };
     } catch (e) {
       const why = messageOf(e).replace(/[.\s]+$/, '');

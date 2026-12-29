@@ -77,13 +77,15 @@ function errorText(body: string): string {
   return body.trim().slice(0, 300);
 }
 
-/** What the answer of a busy server says about asking again: a number of seconds or a date. OpenAI and Anthropic also say when that can't help. */
+/**
+ * What the answer of a busy server says about asking again: a number of seconds or a date. OpenAI and Anthropic also say
+ * when that can't help. A 0 or a date that is over is no word about it: asked at once, the server is as busy as before.
+ */
 function retryAfter(headers: Headers): number | undefined {
   if (headers.get('x-should-retry') === 'false') return Infinity;
-  const said = headers.get('retry-after')?.trim();
-  if (!said) return undefined;
-  const seconds = /^[\d.]+$/.test(said) ? Number(said) : (Date.parse(said) - Date.now()) / 1000;
-  return Number.isNaN(seconds) ? undefined : Math.max(0, Math.ceil(seconds));
+  const said = headers.get('retry-after')?.trim() ?? '';
+  const seconds = /^[\d.]+$/.test(said) ? Number(said) : Math.ceil((Date.parse(said) - Date.now()) / 1000);
+  return seconds > 0 ? seconds : undefined;
 }
 
 /** `sent`: the fields of the request that the server refused. */
@@ -214,7 +216,7 @@ export async function* finish(ask: () => AsyncGenerator<StreamEvent>, signal: Ab
       const message = e instanceof Error ? e.message : String(e);
       const seconds = begun || signal.aborted ? undefined : pauseFor(e, asked);
       if (seconds !== undefined) {
-        yield { type: 'waiting', message: `${message.replace(/[.\s]+$/, '')}. AutomCode asks again in ${seconds} s.` };
+        yield { type: 'waiting', message: `${message.replace(/[.\s]+$/, '')}. AutomCode asks again in ${Math.ceil(seconds)} s.` };
         await pause(seconds * 1000, undefined, { signal }).catch(() => undefined); // Stop ends it
         if (!signal.aborted) {
           yield { type: 'waiting' };

@@ -135,6 +135,7 @@ export class Thread {
 
   add(item: ThreadItem): void {
     this.append(item);
+    if (item.kind === 'notice' && item.passing) this.announcer.textContent = item.text; // later there is nothing left to read
     this.actions.onRendered();
   }
 

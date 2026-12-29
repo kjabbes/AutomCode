@@ -189,6 +189,13 @@ async function checkReplies(): Promise<void> {
   chat(reply('', { status: 'streaming' }));
   check('while the server is busy, the reply says when it is asked again', waits.map((more) => (tell({ type: 'itemUpdate', item: reply('', { status: 'streaming', ...more }) }), below())), [WAIT, '', 'Thinking…']);
 
+  const read = (): string => all('.sr-only[aria-live]').map((el) => el.textContent).join();
+  const line = (id: string, text: string, passing?: true): ThreadItem => ({ kind: 'notice', id, text, passing });
+  const reads = [line('a', 'A line that stays.'), line('b', WAIT.replace('5 s', '15 s'), true)].map((item) => (tell({ type: 'itemAdd', item }), read()));
+  check('a line that goes away again is read out at once', reads, [WAIT, WAIT.replace('5 s', '15 s')]);
+  tell({ type: 'itemRemove', id: 'b' });
+  check('and then it is gone', all('.notice-line').map((el) => el.textContent), ['A line that stays.']);
+
   chat(reply('Half an ans', { status: 'stopped' }));
   check('a stopped reply can be tried again and copied', buttons(), ['Retry', 'Copy']);
   press('Retry');

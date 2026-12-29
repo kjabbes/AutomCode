@@ -8,10 +8,10 @@
 - **A long chat opens faster from the history.** One with about 1,000 messages and steps took over two seconds, and now it takes a fraction of one.
 
 **Servers**
-- **A busy server no longer ends the reply.** When a server is at its limit, overloaded or still loading the model (HTTP 429, 503 and 529), AutomCode waits and asks again, up to four times. The chat says why and in how many seconds, and Stop ends the wait. Before, you had to press Retry.
+- **A busy server no longer ends the reply.** When a server is at its limit, overloaded or still loading the model (HTTP 429, 503 and 529), AutomCode waits and asks again, up to four times. The chat says why and in how many seconds, also during `/compact`, `/remember`, a handoff or a scan, and Stop ends the wait. Before, you had to press Retry.
 
 **Commands**
-- **On Windows, a command can't hide words from the check any more.** PowerShell reads `-Path.env` as `-Path .env`, and quotes in unusual places can hide an option such as `--output`. So a command written like that could show a file with secrets or one outside the focus, or write a file, without asking you first, in Auto and in Diag. All versions up to 0.17.3 have this gap. Now Auto asks for such a command, and Diag refuses it.
+- **On Windows, a command can't hide words from the check any more.** PowerShell reads `-Path.env` as `-Path .env`, and quotes in unusual places can hide an option such as `--output`. While **Auto** was on, a command written like that could show a file with secrets or one outside the focus, or write a file, without a card. In Manual there was a card, but it called the command safe. All versions up to 0.17.3 have this gap. Now Auto asks too, the card gives the reason, and Diag refuses such a command.
 - **A secret file asks in every spelling that Git knows.** In `git show HEAD:.env..HEAD:README.md` and `git show HEAD:./.kube/./config`, the check missed the name of the file, on all systems.
 - **`git log --pretty=format:"%h %s"` runs by itself in Auto,** and so do `git show HEAD:src/app.ts` and `git log --grep=fix:`. AutomCode took the word in front of the colon for a PowerShell drive, so a card came up, and Diag refused the command. A file that may hold secrets still asks, such as in `git show HEAD:.env`.
 

@@ -228,6 +228,8 @@ export interface NoticeItem {
   entries?: NoticeEntry[];
   /** a button that shows AutomCode's skills folder */
   action?: 'openSkillsFolder';
+  /** it goes away again by itself, such as when a busy server is asked once more */
+  passing?: true;
 }
 
 export type ThreadItem = UserItem | AssistantItem | ToolItem | CardItem | NoticeItem;

@@ -63,7 +63,7 @@ test('it says that the server was busy, and that the same request went out once 
   await session.send('a busy moment', 'ask');
   const all = steps(await read(session)).filter(([what]) => /^(?:Request|Reply)/.test(what));
   assert.deepEqual(all.map(([what]) => what.replace(/ (?:to|after) .*/, '')), ['Request 1', 'Reply 1: the server is busy', 'Request 1 once more', 'Reply 1: the server is busy', 'Request 1 once more', 'Reply 1: stop']);
-  assert.match(all[1][2], /\nThe server answered 529: mock: overloaded\. AutomCode asks again in 0 s\./);
+  assert.match(all[1][2], /\nThe server answered 529: mock: overloaded\. AutomCode asks again in 1 s\./);
 });
 
 test('of a script it has the whole verdict', WINDOWS, async () => {

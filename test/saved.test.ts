@@ -172,6 +172,7 @@ test('what was cut off is settled: nothing runs or waits, and every call has a r
           { kind: 'tool', id: 't3', tool: 'replace_in_file', title: 'Edit c', state: 'done', diff: true, undo: 'available' },
           { kind: 'card', id: 'c1', card: 'pause', state: 'open', text: 'Paused.' },
           { kind: 'card', id: 'c2', card: 'plan', state: 'open' },
+          { kind: 'notice', id: 'n1', text: 'AutomCode asks again in 5 s.', passing: true },
         ],
         conversation: [
           { role: 'user', content: 'one' },
