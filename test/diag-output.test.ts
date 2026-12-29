@@ -51,6 +51,11 @@ test("of a PowerShell error, the message and the line stay; only errors about so
   for (const same of ['', 'a\nb', 'At C:\\x.ps1:1 char:1\n+ only a part', '+ a\n+ b']) assert.equal(shortErrors(same), same);
   assert.deepEqual([missing, `${missing}\n\n${missing}\n`, '', '\n\n'].map(foundNothing), [true, true, true, true]);
   assert.deepEqual([denied, command, `found\n${missing}`, `${missing}\n\nfound`, 'found'].map(foundNothing), [false, false, false, false, false]);
+
+  // PowerShell 7: no indent, and the next error or output comes right behind
+  const [missing7, denied7] = [missing, denied].map((e) => e.replace(/\n {4}\+/g, '\n+'));
+  assert.equal(shortErrors(`one\n${missing7}\n${denied7}\ntwo`), 'one\nGet-Thing : No such thing. (line 12)\nGet-Thing : Zugriff verweigert (line 3)\ntwo');
+  assert.deepEqual([missing7, `${missing7}\n${missing7}\n`, `${missing7}\n${denied7}`, `${missing7}\nfound`, `found\n${missing7}`].map(foundNothing), [true, true, false, false, false]);
 });
 
 test('objects in place of values are pointed out to the model, so it does not make the values up', WINDOWS, async () => {

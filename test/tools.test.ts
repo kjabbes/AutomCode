@@ -445,6 +445,18 @@ test('the live view of a running command masks a secret before it cuts the outpu
   for (const text of [...shown, res.content, res.details ?? '']) assert.doesNotMatch(text, /\d{4}|fghij/, text.slice(0, 80));
 });
 
+test('a colour between the name of a secret and its value hides it from no rule, in the live view neither', async () => {
+  const script = `process.stdout.write('DB_PASSWORD\x1b[3'); setTimeout(() => console.log('6m=\x1b[33mhunter2-very-secret\x1b[0m\\nend'), 100); setTimeout(() => undefined, 900);`;
+  const root = await project({ 'out.js': script });
+  const shown: string[] = [];
+  const t = await toolEnv(root, () => 'run', { update: (patch) => void (patch.details !== undefined && shown.push(patch.details)) });
+  const res = await t.run({ name: 'run_command', args: { command: 'node out.js' } });
+  assert.equal(res.masked, 1, res.content);
+  assert.match(res.content, /^Exit code 0\nDB_PASSWORD=\S*«masked»\S*\nend$/);
+  assert.ok(shown.some((text) => text.includes('end')), JSON.stringify(shown));
+  for (const text of [...shown, res.content, res.details ?? '']) assert.doesNotMatch(text, /hunter2/, text);
+});
+
 test('pins that overlap give each hit once', async () => {
   const root = await project({ 'src/a.ts': 'needle\n', 'b.ts': 'needle\n' });
   const { run } = await toolEnv(root, () => 'stop', { focus: await Focus.create([root, path.join(root, 'src'), path.join(root, 'src', 'a.ts')]) });

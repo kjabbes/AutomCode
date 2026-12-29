@@ -58,14 +58,18 @@ export function unshown(text: string): string | undefined {
   return /\b(?:(?:CIM|MSFT|Win32)_\w+(?=(?:: [^\n(]{1,80})? \(\w+ = )|System\.(?:\w+\.)*\w+\[\]|System\.Collections\.(?:Hashtable|DictionaryEntry)|Microsoft\.Management\.Infrastructure\.CimInstance)/.exec(text)?.[0];
 }
 
-/** What PowerShell adds to an error: the place in the script, the code there, and two lines of categories. In every language. */
-const PLACE = String.raw`\n([^\n]*):(\d+) [^\s:]+:\d+(?:\n\+ [^\n]*){1,2}\n {4}\+ CategoryInfo +: `;
-const ERROR = new RegExp(String.raw`${PLACE}[^\n]*\n {4}\+ FullyQualifiedErrorId : [^\n]*`, 'g');
-const NO_SUCH_THING = new RegExp(String.raw`^[^\n]*${PLACE}ObjectNotFound: (?![^\n]*CommandNotFoundException)`);
+/**
+ * What PowerShell adds to an error: the place in the script, the code there, and two lines of categories. In every language.
+ * PowerShell 7 writes these two without an indent, and no empty line behind the error.
+ */
+const PLACE = String.raw`\n([^\n]*):(\d+) [^\s:]+:\d+(?:\n\+ [^\n]*){1,2}\n {0,4}\+ CategoryInfo +: `;
+const REST = String.raw`[^\n]*\n {0,4}\+ FullyQualifiedErrorId : [^\n]*`;
+const ERROR = new RegExp(PLACE + REST, 'g');
+const NO_SUCH_THING = new RegExp(String.raw`^[^\n]*${PLACE}ObjectNotFound: (?![^\n]*CommandNotFoundException)${REST}`, 'gm');
 
 /** An error takes PowerShell six lines, and only the first says what is wrong: of the others, "(line 3)" stays. */
 export const shortErrors = (text: string): string =>
   text.replace(ERROR, (_, file: string, line: string) => (file.endsWith('.ps1') ? ` (line ${line})` : ''));
 
 /** True when a script printed nothing, or only errors which say that something doesn't exist, such as an event. */
-export const foundNothing = (output: string): boolean => output.split(/\n{2,}/).every((block) => !block.trim() || NO_SUCH_THING.test(block));
+export const foundNothing = (output: string): boolean => !output.replace(NO_SUCH_THING, '').trim();

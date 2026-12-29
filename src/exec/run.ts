@@ -1,6 +1,7 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { lstatSync } from 'node:fs';
 import path from 'node:path';
+import { stripVTControlCharacters } from 'node:util';
 import { IS_WINDOWS } from '../context/paths';
 
 /** How one program runs. */
@@ -14,6 +15,7 @@ export interface ProgramOptions {
   env?: NodeJS.ProcessEnv;
   /** what it reads from stdin; nothing when missing */
   input?: string;
+  /** each piece as it comes. Two of them can share a code for a colour, so `plainText` reads all that is kept */
   onOutput?(text: string): void;
 }
 
@@ -41,6 +43,8 @@ export interface RunResult {
 
 /** PowerShell leaves out the columns of a table that don't fit its window: 120 characters, unless it is told more. */
 const WIDE = 'try { $Host.UI.RawUI.BufferSize = New-Object System.Management.Automation.Host.Size 400, 3000 } catch { }';
+/** PowerShell 7 draws a frame around an error. Like this it prints one as 5.1 does, and diag/output.ts can shorten it. */
+const PLAIN_ERRORS = '$ErrorView = "NormalView"';
 
 /**
  * The script PowerShell runs: UTF-8 output, then the command, then the command's own exit code
@@ -51,7 +55,7 @@ function powershellScript(command: string, readable = false): string {
     '$ProgressPreference = "SilentlyContinue"',
     '[Console]::OutputEncoding = [System.Text.Encoding]::UTF8',
     '$OutputEncoding = [System.Text.Encoding]::UTF8',
-    ...(readable ? [WIDE] : []),
+    ...(readable ? [WIDE, PLAIN_ERRORS] : []),
     '$global:LASTEXITCODE = $null',
     command,
     '$__automcodeOk = $?',
@@ -189,6 +193,12 @@ export async function runCommand(command: string, opts: RunOptions): Promise<Run
   return runProgram(exe, ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'RemoteSigned', ...how], opts);
 }
 
+/**
+ * What a program prints, without the codes for colours: they can stand between the name of a secret and its value, and
+ * no rule would mask it. PowerShell 7 writes them for errors and tables, also where nobody sees a colour.
+ */
+export const plainText = (output: string): string => stripVTControlCharacters(output).replace(/\r\n/g, '\n');
+
 /** Runs a program, given by its full path, and waits for its end. */
 export function runProgram(exe: string, args: readonly string[], opts: ProgramOptions): Promise<RunResult> {
   const maxChars = opts.maxChars ?? 64 * 1024;
@@ -213,15 +223,14 @@ export function runProgram(exe: string, args: readonly string[], opts: ProgramOp
       clearTimeout(timer);
       clearTimeout(afterExit);
       opts.signal.removeEventListener('abort', onAbort);
-      // a CRLF split across two chunks survives the per-chunk replace
-      resolve({ output: output.replace(/\r\n/g, '\n'), truncated, timedOut, stopped, ...result });
+      resolve({ output: plainText(output), truncated, timedOut, stopped, ...result });
     };
 
     /** One decoder per stream: a character split across chunks must not mix with the other stream. */
     const reader = (): ((chunk: Buffer) => void) => {
       const decoder = new TextDecoder('utf-8');
       return (chunk) => {
-        const text = decoder.decode(chunk, { stream: true }).replace(/\r\n/g, '\n');
+        const text = decoder.decode(chunk, { stream: true });
         output += text;
         if (output.length > maxChars) {
           output = output.slice(output.length - maxChars);

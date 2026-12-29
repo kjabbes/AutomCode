@@ -9,7 +9,7 @@ import { Place } from '../src/context/place';
 import { CheckpointStore } from '../src/edits/checkpoints';
 import { classifyCommand, classifyDiagCommand, DEFAULT_DENIED_COMMANDS, DEFAULT_SAFE_COMMANDS, DIAG_COMMANDS, DIAG_SYSTEM_COMMANDS, isGitView, tokenize, Verdict } from '../src/exec/policy';
 import type { ValidCall } from '../src/agent/validate';
-import { runCommand } from '../src/exec/run';
+import { plainText, runCommand, runProgram } from '../src/exec/run';
 import { MASK } from '../src/secrets/filter';
 import { executeTool, HostHooks, ToolEnv, toolTitle } from '../src/tools/execute';
 import type { Approval } from '../src/ui/protocol';
@@ -620,7 +620,17 @@ test('only the end of long output is kept', async () => {
 test('live output arrives while the command runs', async () => {
   const chunks: string[] = [];
   await run('node -e "console.log(\'first\'); setTimeout(() => console.log(\'second\'), 300)"', { onOutput: (t) => chunks.push(t) });
-  assert.match(chunks.join(''), /first\nsecond/);
+  assert.match(plainText(chunks.join('')), /first\nsecond/);
+});
+
+test('the output has no codes for colours, also where one comes in two pieces, and a link keeps its text', async () => {
+  // printed by the program itself and not through PowerShell, which would hold a line back until it is complete
+  const script = "process.stdout.write('\x1b[31mred\x1b[0m \\u2713 \x1b[3'); setTimeout(() => process.stdout.write('6mcyan\x1b[39m \x1b]8;;https://example.com\x1b\\\\link\x1b]8;;\x1b\\\\ [31m\\r\\nend'), 300)";
+  const pieces: string[] = [];
+  const opts = { cwd: process.cwd(), timeoutMs: 60_000, signal: new AbortController().signal, onOutput: (t: string) => void pieces.push(t) };
+  const { output } = await runProgram(process.execPath, ['-e', script], opts);
+  assert.equal(output, 'red ✓ cyan link [31m\nend', 'without its first character it is no code, but text');
+  assert.ok(pieces.length > 1 && pieces[0].endsWith('\x1b[3'), JSON.stringify(pieces));
 });
 
 test('a command gets no input, so one that waits for some ends at once instead of at the timeout', async () => {

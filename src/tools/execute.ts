@@ -33,7 +33,7 @@ import { countLines, decodeText, encodeText, findMaskedLines, findPlaceholders, 
 import { isToolSetting, namelessContent, onlyReading } from '../exec/git';
 import { classifyCommand, classifyDiagCommand, CommandPolicy, isGitView, PathCheck, tokenize, Verdict } from '../exec/policy';
 import { computerIn, connectionProblem, runThere, There, Via } from '../exec/remote';
-import { runCommand, RunResult, systemVariables } from '../exec/run';
+import { plainText, runCommand, RunResult, systemVariables } from '../exec/run';
 import { classifyHost, createGuardedFetch, isAllowlisted } from '../net/guard';
 import { isSensitiveFile, MASK, maskKeyBlocks, maskSecrets, maskSecretsKeepingLines, maskTexts } from '../secrets/filter';
 import { escapeRegExp, plural } from '../shared/text';
@@ -920,7 +920,7 @@ function liveOutput(env: ToolEnv, details: (output: string) => string): { add(te
   const flush = (): void => {
     timer = undefined;
     // masked first, then cut: of a secret cut in two, the second half would show
-    env.update({ details: details(maskSecrets(live).text.slice(-LIVE_CHARS)) });
+    env.update({ details: details(maskSecrets(plainText(live)).text.slice(-LIVE_CHARS)) });
   };
   return {
     add: (text) => {
