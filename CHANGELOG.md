@@ -1,6 +1,12 @@
 # Changelog
 
-## Unreleased
+## 0.18.0
+Two gaps in the check of commands are closed, Undo all takes back everything that a request changed, and a busy server no longer ends the reply.
+
+**Commands**
+- **On Windows, a command can't hide words from the check any more.** PowerShell reads `-Path.env` as `-Path .env`, and quotes in unusual places can hide an option such as `--output`. While **Auto** was on, a command written like that could show a file with secrets or one outside the focus, or write a file, without a card. In Manual there was a card, but it called the command safe. Now Auto asks too, the card gives the reason, and Diag refuses such a command.
+- **A range in Git can't hide a file with secrets any more, on any system.** While Auto was on, `git show HEAD~1:.env..HEAD~1:README.md --no-walk` showed the `.env` of an earlier commit without a card. Now it asks, and Diag refuses it. All versions up to 0.17.3 have these two gaps.
+- **`git log --pretty=format:"%h %s"` runs by itself in Auto,** and so do `git show HEAD:src/app.ts` and `git log --grep=fix:`. AutomCode took the word in front of the colon for a PowerShell drive, so a card came up, and Diag refused the command. A file that may hold secrets still asks, such as in `git show HEAD:.env`.
 
 **Chat**
 - **Undo all takes back everything that a request changed.** After two or more changes, a line below the reply counts them, with the button next to it. It puts the files back the way they were before your latest message, and asks once before. Files that only a command changed stay as they are.
@@ -9,11 +15,6 @@
 
 **Servers**
 - **A busy server no longer ends the reply.** When a server is at its limit, overloaded or still loading the model (HTTP 429, 503 and 529), AutomCode waits and asks again, up to four times. The chat says why and in how many seconds, also during `/compact`, `/remember`, a handoff or a scan, and Stop ends the wait. Before, you had to press Retry.
-
-**Commands**
-- **On Windows, a command can't hide words from the check any more.** PowerShell reads `-Path.env` as `-Path .env`, and quotes in unusual places can hide an option such as `--output`. While **Auto** was on, a command written like that could show a file with secrets or one outside the focus, or write a file, without a card. In Manual there was a card, but it called the command safe. All versions up to 0.17.3 have this gap. Now Auto asks too, the card gives the reason, and Diag refuses such a command.
-- **A secret file asks in every spelling that Git knows.** In `git show HEAD:.env..HEAD:README.md` and `git show HEAD:./.kube/./config`, the check missed the name of the file, on all systems.
-- **`git log --pretty=format:"%h %s"` runs by itself in Auto,** and so do `git show HEAD:src/app.ts` and `git log --grep=fix:`. AutomCode took the word in front of the colon for a PowerShell drive, so a card came up, and Diag refused the command. A file that may hold secrets still asks, such as in `git show HEAD:.env`.
 
 **Settings**
 - **The settings have groups now:** LLM servers, Chat, Auto and shell, Skills and brains, and Files and logs. Before, VS Code showed all 24 in one list. Their names and values stay as they are. The [guide](GUIDE.md#9-settings) has the same groups.
