@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { DEFAULT_SAFE_COMMANDS } from '../src/exec/policy';
@@ -10,6 +12,11 @@ const read = (file: string): string => readFileSync(file, 'utf8').replace(/\r\n/
 const manifest = JSON.parse(read('package.json'));
 const settings: Record<string, { type: string }> = manifest.contributes.configuration.properties;
 const commands: { command: string; category?: string; title: string }[] = manifest.contributes.commands;
+/** GitHub's anchor of each heading. */
+const anchors = (file: string): Set<string> => {
+  const headings = [...read(file).replace(/^```[\s\S]*?^```/gm, '').matchAll(/^#+ (.+)$/gm)];
+  return new Set(headings.map((m) => m[1].toLowerCase().replace(/[^\p{L}\p{N}\s_-]/gu, '').replace(/\s/g, '-')));
+};
 
 test('every default skill can be used and is in the .vsix', async () => {
   const { skills, problems } = await scanSkills(path.resolve('examples/skills'));
@@ -21,12 +28,32 @@ test('every default skill can be used and is in the .vsix', async () => {
   assert.match(read('src/extension.ts'), /defaultSkills: vscode\.Uri\.joinPath\(context\.extensionUri, 'examples', 'skills'\)\.fsPath/);
 });
 
-test('the example skill loads, and the README shows it as it is', async () => {
-  const dir = path.resolve('examples/skills');
-  const skill = await loadSkill(path.join(dir, 'windows-service-check'), 'windows-service-check');
+test('the skill that comes with AutomCode loads, and so does the one that the README shows', async () => {
+  const skill = await loadSkill(path.resolve('examples/skills/windows-service-check'), 'windows-service-check');
   assert.ok('name' in skill, JSON.stringify(skill));
   assert.match(skill.description, /^Find out why a Windows service stopped or doesn't start\. Use when /);
-  assert.ok(read('README.md').includes('```markdown\n' + read('examples/skills/windows-service-check/SKILL.md') + '```\n'));
+  const dir = await mkdtemp(path.join(tmpdir(), 'automcode-docs-'));
+  try {
+    await writeFile(path.join(dir, 'SKILL.md'), /^```markdown\n([\s\S]*?)^```$/m.exec(read('README.md'))?.[1] ?? '');
+    const shown = await loadSkill(dir, 'code-review');
+    assert.ok('name' in shown, JSON.stringify(shown));
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('the index of the README has every section, and every feature says how to set it up', () => {
+  const text = read('README.md');
+  const index = text.split('\n## Index\n')[1].split('\n## ')[0];
+  const listed = [...index.matchAll(/\]\(#([^)]+)\)/g)].map((m) => m[1]);
+  assert.deepEqual(listed.sort(), [...anchors('README.md')].filter((a) => a !== 'automcode' && a !== 'index').sort());
+  // GitHub, the Marketplace and VS Code make the same anchor only of plain words
+  for (const [, heading] of text.replace(/^```[\s\S]*?^```/gm, '').matchAll(/^#+ (.+)$/gm)) assert.match(heading, /^[\w -]+$/);
+  // the last part, Help, has no features; a section with parts of its own says it in each of them
+  const sections = text.split('\n## Help\n')[0].split(/^### /m).slice(1).map((s) => s.split(/^#### /m));
+  const features = sections.flatMap((parts) => (parts.length > 1 ? parts.slice(1) : parts));
+  assert.ok(features.length > 20);
+  for (const feature of features) assert.match(feature, /^\*\*Set up/m, feature.split('\n')[0]);
 });
 
 test('every setting and command that the documents name exists', () => {
@@ -69,11 +96,6 @@ test('the settings in the README and the guide can be pasted as they are', () =>
 });
 
 test('links between the documents lead to a file and a heading that exist', () => {
-  // GitHub's anchor of a heading
-  const anchors = (file: string): Set<string> => {
-    const headings = [...read(file).replace(/^```[\s\S]*?^```/gm, '').matchAll(/^#+ (.+)$/gm)];
-    return new Set(headings.map((m) => m[1].toLowerCase().replace(/[^\p{L}\p{N}\s_-]/gu, '').replace(/\s/g, '-')));
-  };
   for (const file of ['README.md', 'GUIDE.md', 'DEVELOPMENT.md', 'ARCHITECTURE.md', 'CHANGELOG.md']) {
     for (const [, target] of read(file).matchAll(/\]\((?!https?:)([^)\s]+)\)/g)) {
       const [to, anchor] = target.split('#');

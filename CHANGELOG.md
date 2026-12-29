@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+The README has an index, and says for every feature how to set it up.
+
+**README**
+- **An index** leads to every section, also on the Marketplace, where there is no outline.
+- **Every feature has a line that starts with "Set up".** New are the steps for a model in Ollama, LM Studio, llama.cpp and Jan, for a server in your network, and for the other computers that Diag examines.
+- **The pictures** show the chat as it is since 0.17.0.
+
 ## 0.17.0
 The chat has Retry, Copy and a sign for a waiting card where they were missing, long runs with Claude cost less, and AutomCode reads `AGENTS.md` too.
 

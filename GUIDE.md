@@ -467,7 +467,7 @@ All its files are in one folder, and none are in your projects. On Windows it is
 │  ├─ ask\ plan\ build\ diag\  the instructions of the modes
 │  ├─ windows-service-check\   a default skill
 │  └─ …                        your own skills
-├─ api\                       the known APIs, which you can change (section 2)
+├─ api\                       the known APIs, which you can change (section 3)
 ├─ projects\                  one folder per project
 │  └─ web-3f9a1c\             its name, and a code for its path
 │     ├─ attached\            the files that you attached
