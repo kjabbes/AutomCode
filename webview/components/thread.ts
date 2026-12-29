@@ -376,7 +376,15 @@ export class Thread {
     if (actionsKey !== p.actionsKey) {
       p.actionsKey = actionsKey;
       p.actions.replaceChildren();
-      if (t.enough) p.actions.append(h('button', { class: 'text-btn in-row', type: 'button', title: 'Answer with the pages that are read by now', onclick: () => this.actions.onDecide(t.id, 'enough') }, 'Answer now'));
+      if (t.enough) {
+        const answer = h('button', { class: 'text-btn in-row', type: 'button', title: 'Answer with the pages that are read by now' }, 'Answer now');
+        // like the buttons of a card, it takes one click
+        answer.addEventListener('click', () => {
+          answer.disabled = true;
+          this.actions.onDecide(t.id, 'enough');
+        });
+        p.actions.append(answer);
+      }
       if (file) p.actions.append(this.rowButton('file', OPEN_LABEL[t.tool] ?? `Open ${t.title.replace(/^\S+\s/, '')}`, () => this.actions.onOpenFile(file)));
       if (diff) p.actions.append(this.rowButton('diff', 'Open diff', () => this.actions.onOpenDiff(t.id)));
       if (t.undo === 'available') {

@@ -1,7 +1,14 @@
 # Changelog
 
 ## Unreleased
-The README has an index, and says for every feature how to set it up.
+The README has an index, and says for every feature how to set it up. Small text is easier to read when the chat follows your VS Code theme.
+
+**Chat**
+- **Small gray text is readable when the chat follows your VS Code theme** (`automcode.appearance.theme`). It had the colour that VS Code gives to things that are switched off, which was too pale in light themes and in Dark 2026.
+- **Answer now takes one click.** While AutomCode reads a scan, the button switches off when you click it, as those on a card do. Before, a double click sent your answer twice.
+
+**Diag**
+- **The card for a script with `cscript` gives the right reason.** It took options such as `//nologo` for a network path. It still asks, because AutomCode can't know what `cscript` runs.
 
 **README**
 - **An index** leads to every section, also on the Marketplace, where there is no outline.

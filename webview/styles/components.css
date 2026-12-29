@@ -704,7 +704,7 @@
 }
 
 .composer textarea::placeholder {
-  color: var(--text-faint);
+  color: var(--text-placeholder);
 }
 
 /* the next step that a reply suggests: text to read, unlike the mode's hint */
@@ -824,7 +824,7 @@
 .send:disabled {
   opacity: 1;
   background: var(--surface-hover);
-  color: var(--text-faint);
+  color: var(--text-placeholder);
 }
 
 .send .svg-icon {
@@ -1327,7 +1327,7 @@
 }
 
 .q-input::placeholder {
-  color: var(--text-faint);
+  color: var(--text-placeholder);
 }
 
 .q-send .svg-icon {
@@ -1637,7 +1637,7 @@ button.file-open:hover {
 
 /* the high-contrast themes can have one colour for borders and buttons: the track and its fill would look the same */
 .vscode-high-contrast .ctx-bar {
-  background: var(--text-faint);
+  background: var(--vscode-disabledForeground);
 }
 
 .ctx-line.warn .ctx-fill {

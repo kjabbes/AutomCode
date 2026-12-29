@@ -4,15 +4,23 @@ import { readFileSync } from 'node:fs';
 
 const css = readFileSync('webview/styles/tokens.css', 'utf8');
 
-function block(selector) {
+function rules(selector) {
   const start = css.indexOf(`${selector} {`);
   if (start < 0) throw new Error(`Selector not found: ${selector}`);
-  const end = css.indexOf('}', start);
+  return css.slice(start, css.indexOf('}', start));
+}
+function block(selector) {
   const tokens = {};
-  for (const m of css.slice(start, end).matchAll(/--([\w-]+):\s*(#[0-9a-fA-F]{6})\s*;/g)) tokens[m[1]] = m[2];
-  for (const m of css.slice(start, end).matchAll(/--([\w-]+):\s*rgba\((\d+),\s*(\d+),\s*(\d+),\s*([\d.]+)\)\s*;/g)) {
+  for (const m of rules(selector).matchAll(/--([\w-]+):\s*(#[0-9a-fA-F]{6})\s*;/g)) tokens[m[1]] = m[2];
+  for (const m of rules(selector).matchAll(/--([\w-]+):\s*rgba\((\d+),\s*(\d+),\s*(\d+),\s*([\d.]+)\)\s*;/g)) {
     tokens[m[1]] = { rgb: [m[2], m[3], m[4]].map(Number), alpha: Number(m[5]) };
   }
+  return tokens;
+}
+/** The tokens of "Follow VS Code theme" with the colours of a theme. */
+function followed(theme) {
+  const tokens = {};
+  for (const m of rules('body.vscode-high-contrast-light[data-look]').matchAll(/--([\w-]+):\s*var\(--vscode-([\w-]+)\)\s*;/g)) tokens[m[1]] = theme[m[2]];
   return tokens;
 }
 
@@ -61,20 +69,35 @@ const CHECKS = [
   ['accent-text', ['accent-soft@surface-1', 'accent-soft@surface-2'], 4.5, 'Auto toggle and tags'],
 ];
 
-const themes = {
-  light: block('body[data-look="claude"]'),
-  dark: block('body.vscode-dark[data-look="claude"]'),
+// "Follow VS Code theme" takes the colours of whatever theme is on. These are the Modern and the 2026 themes of VS Code
+// (version 1.151), so a token that takes a colour made for something else, such as disabledForeground, shows here.
+const VSCODE_THEMES = {
+  'Light Modern': { foreground: '#3B3B3B', descriptionForeground: '#3B3B3B', 'sideBar-background': '#F8F8F8', 'editorWidget-background': '#F8F8F8', 'input-background': '#FFFFFF' },
+  'Light 2026': { foreground: '#202020', descriptionForeground: '#606060', 'sideBar-background': '#FAFAFD', 'editorWidget-background': '#FAFAFD', 'input-background': '#FFFFFF' },
+  'Dark Modern': { foreground: '#CCCCCC', descriptionForeground: '#9D9D9D', 'sideBar-background': '#181818', 'editorWidget-background': '#202020', 'input-background': '#313131' },
+  'Dark 2026': { foreground: '#BFBFBF', descriptionForeground: '#8C8C8C', 'sideBar-background': '#191A1B', 'editorWidget-background': '#202122', 'input-background': '#191A1B' },
 };
+const VSCODE_CHECKS = [
+  ['text', TEXT_SURFACES, 7, 'body text'],
+  ['text-muted', TEXT_SURFACES, 4.5, 'muted text'],
+  ['text-faint', TEXT_SURFACES, 4.5, 'meta text'],
+];
+
+const looks = [
+  ['light', block('body[data-look="claude"]'), CHECKS],
+  ['dark', block('body.vscode-dark[data-look="claude"]'), CHECKS],
+  ...Object.entries(VSCODE_THEMES).map(([name, theme]) => [`Follow VS Code theme, ${name}`, followed(theme), VSCODE_CHECKS]),
+];
 
 let failures = 0;
 let checked = 0;
-for (const [theme, t] of Object.entries(themes)) {
-  for (const [fg, backgrounds, min, what] of CHECKS) {
+for (const [theme, t, checks] of looks) {
+  for (const [fg, backgrounds, min, what] of checks) {
     for (const bg of backgrounds) {
       const fgColor = solid(t, fg);
       const bgColor = solid(t, bg);
       if (!fgColor || !bgColor) {
-        console.error(`${theme}: missing token --${fgColor ? bg : fg}`);
+        console.error(`${theme}: no colour for --${fgColor ? bg : fg}`);
         failures++;
         continue;
       }
@@ -89,4 +112,4 @@ for (const [theme, t] of Object.entries(themes)) {
 }
 
 if (failures > 0) process.exit(1);
-console.log(`contrast: ${checked} colour pairs meet their targets in light and dark.`);
+console.log(`contrast: ${checked} colour pairs meet their targets in light and dark, and with VS Code's own themes.`);

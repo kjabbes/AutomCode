@@ -120,8 +120,8 @@ function checkCards(): void {
       names.map((name) => {
         chat(item);
         press(name);
-        // a card takes one answer
-        if (sent[0]?.type === 'decide') for (const other of all('.approval button, .flow-card button')) other.click();
+        // a card takes one answer, and so does the button in a row, also with a double click
+        if (sent[0]?.type === 'decide') for (const other of all('.approval button, .flow-card button, .in-row')) other.click();
         const got = answers();
         for (const m of got) if (m.type === 'decide') offered.set(kind, (offered.get(kind) ?? new Set()).add(m.choice));
         return [name, got.map(said).join(' + ')];

@@ -497,7 +497,7 @@ Nothing is written before the last step. The key is stored right before the entr
     - **git** otherwise follows the rules for a single command, and only for paths in the folder where the script runs. The notes and the Git settings there were looked at before.
     - **The name is the one that PowerShell finds.** `where` is `Where-Object` there, and only `where.exe` is the program. A name with a folder in front, or called with `&`, asks.
   - **Changing:** a command with a verb such as `Set`, `Remove` or `Stop`, or a program such as `sc`, `reg` or `net`.
-  - **Unknown:** everything else. That includes other methods and .NET types, `Invoke-*`, functions, other programs, the ones above with anything else behind their name, redirection to a file, parameters that reach another computer, PowerShell drives, network paths, files that may hold secrets (section 15), and CIM classes that aren't on the list (asking for `Win32_Product` repairs installed programs). A script also counts as unknown when the parser can't be given it (characters that don't show, `using`, `configuration`), when the check doesn't finish, and always outside Windows.
+  - **Unknown:** everything else. That includes other methods and .NET types, `Invoke-*`, functions, other programs, the ones above with anything else behind their name, redirection to a file, parameters that reach another computer, PowerShell drives, network paths (the options of `cscript`, such as `//nologo`, begin like one and don't count), files that may hold secrets (section 15), and CIM classes that aren't on the list (asking for `Win32_Product` repairs installed programs). A script also counts as unknown when the parser can't be given it (characters that don't show, `using`, `configuration`), when the check doesn't finish, and always outside Windows.
   - **Files outside the focus** (`everywhere` in `rate.ts`): `Get-Content`, `Select-String` and `Get-WinEvent -Path` show what is in a file, and with a path so do `Get-Command`, `Get-Help` and `Get-Module`, for scripts and modules. Outside the focus and the chat's own folder that asks, and the card names the file. Names, sizes and dates stay free, as services and event logs do, because a script is about the whole PC. Without an open or pinned folder nothing is in the focus, so every file asks.
   - **What it decides:** whether Auto runs the script without a card, and what the card points out. It can miss something, so no text calls a script safe.
   - **Names that don't exist** (`diag/lookup.ts`): models invent names of every kind. A script with one goes back to the model before the card.
@@ -827,7 +827,7 @@ The pages of a scan are pictures, so there is no text to take out. A model that 
 - To know that, the thread opens the pictures. After three such pages in a row, or five seconds in one file, it takes the next page like that for a scan without a look.
 
 **When they are read**
-- **In an attached file,** before the answer. A row in the chat shows how many pages are read, and the time that is left. **Answer now** goes on with the pages that are there by then, and this turn reads no more of them.
+- **In an attached file,** before the answer. A row in the chat shows how many pages are read, and the time that is left. **Answer now** goes on with the pages that are there by then, and this turn reads no more of them. The button takes one click, like those on a card.
 - **In any other file,** such as one of the project or of a second brain, `read_file` has the pages read in the part that it opens, until that part is full.
 - **One page for each request,** and its text is stored at once, so **Stop** loses nothing. The model gets no tools for it and nothing of the chat, and its reasoning is switched off where the server allows that.
 
@@ -1092,7 +1092,9 @@ These values are AutomCode's own, inspired by a warm, editorial look. The contra
 - Body text: at least 7:1 on every surface, hover included.
 - Muted text: at least 4.5:1 on every text surface, hover included.
 - Status text (`--success`, `--danger`, `--warn`): at least 4.5:1 on every surface, hover included (0.6.0; checked on surface-2 and hover too, and `--success`, `--danger` and `--warn` were darkened or lightened slightly to pass).
-- `--text-faint` is the meta colour at 3:1. That is below the 4.5:1 WCAG asks for small text, and it is used as text in about 15 places. It stays an open point (section 23). With "Follow VS Code theme" in VS Code's light theme it is 2.1:1, because it is the colour VS Code has for things that are switched off.
+- `--text-faint` is the meta colour at 3:1. That is below the 4.5:1 WCAG asks for small text, and it is used as text in about 15 places. It stays an open point (section 23).
+- **With "Follow VS Code theme"** small text has the colour that VS Code has for it, `descriptionForeground`. Until 0.17.0 it was `disabledForeground`, with 2.1:1 in Light Modern. The script checks the text colours with four themes of VS Code (Light and Dark Modern, Light and Dark 2026), where all small text reaches 4.5:1. Every other theme has its own colours: of those that come with VS Code, Solarized Light is the palest, with 3.4:1.
+- `--text-placeholder` is for the hint in an empty field, and for Send while there is nothing to send. With "Follow VS Code theme" it is the colour of the hints in VS Code's own fields. Some themes make that paler than 3:1, but with the colour of small text the hint would look like typed text in Light Modern.
 - Accent and status colours: at least 3:1 everywhere they appear as icons or lines.
 
 These are the tokens for the layout and the main colours. The file also holds the colours of the mode switch (`--seg-*`) and of highlighted code (`--syn-*`). A test compares the values below with the file.
@@ -1157,6 +1159,7 @@ body[data-look="claude"] {
   --text: #2B2A27;          /* deep anthracite */
   --text-muted: #625E56;
   --text-faint: #7F7A70;
+  --text-placeholder: var(--text-faint);   /* the hint in an empty field, and Send with nothing to send */
   --accent: #B05A3B;
   --accent-hover: #9E5034;
   --on-accent: #FFFFFF;
@@ -1183,7 +1186,8 @@ body.vscode-high-contrast-light[data-look] {
   --border-strong: var(--vscode-contrastBorder, var(--vscode-widget-border, var(--vscode-panel-border)));
   --text: var(--vscode-foreground);
   --text-muted: var(--vscode-descriptionForeground);
-  --text-faint: var(--vscode-disabledForeground);
+  --text-faint: var(--vscode-descriptionForeground);
+  --text-placeholder: var(--vscode-input-placeholderForeground);
   --accent: var(--vscode-button-background);
   --accent-hover: var(--vscode-button-hoverBackground);
   --on-accent: var(--vscode-button-foreground);
@@ -1522,7 +1526,7 @@ Drop overlay over the chat
   - The settings (`settings.test.ts`): a fresh install reads the defaults of `package.json`, and values out of range never reach the session.
 - **Refused requests** (`refusals.test.ts`): in the words of real servers, what goes out again and what is remembered. What a model declines goes out once.
 - **The chat page** (`chat-page.test.ts`, 0.17.0): the real page with its own script, styles and CSP, in Edge, Chrome or Chromium without a window. `chat-page.ts` runs in front of it and plays the extension: it sends what the extension sends, clicks, types, and notes what the page answers.
-  - **What it covers:** every kind of card with what it has to show and what each of its buttons answers; that the buttons offer all of `CHOICES` and nothing else; that a reply looks the same after every character as one that came whole; that no code has the colours VS Code gives it; a selection while a reply grows; Copy, Retry, the sign for a waiting card, Send, the model picker, the next step and Esc.
+  - **What it covers:** every kind of card with what it has to show and what each of its buttons answers, once also with a double click; that the buttons offer all of `CHOICES` and nothing else; that a reply looks the same after every character as one that came whole; that no code has the colours VS Code gives it; a selection while a reply grows; Copy, Retry, the sign for a waiting card, Send, the model picker, the next step and Esc.
   - **How it gets the result:** the page can't reach the network, so it hands its notes over by sending a form to the test's own server on this PC. The browser gets a new profile in the temp folder and no way to any other computer. It takes a second or two.
   - **Without such a browser** the test is skipped and says so. `CHROME_PATH` names one in an unusual place.
 - **API templates** (`templates.test.ts`): the file that comes with AutomCode, which server gets which template, a missing, broken, changed and older file, and a change that counts from the next message.
@@ -1553,7 +1557,7 @@ Drop overlay over the chat
   - The tests run against it, and so does the F5 window with "Run AutomCode (mock server)".
 - **Types:** `npm test` starts with the type check of both sides. esbuild only takes the types away, so without it a type error passes every test.
 - **The package:** `npm run check-package` looks into the finished `.vsix` ([DEVELOPMENT.md](DEVELOPMENT.md)). Every file that belongs in it is named there or stands in `examples/skills`, so a new one, or one that is missing, shows.
-- **Contrast:** `scripts/contrast.mjs` checks every token pair against the targets in section 19.1.
+- **Contrast:** `scripts/contrast.mjs` checks every token pair against the targets in section 19.1, and the text colours of "Follow VS Code theme" with four themes of VS Code.
 - **Network scan:** `scripts/check-network.mjs` fails if any file in `src/` or `webview/` other than `net/guard.ts` opens a connection, or any other than `exec/run.ts` starts a process.
 - **Documents:** `manifest.test.ts` compares the design tokens in section 19.1 with `tokens.css`. `home.test.ts` checks the layout of section 16, how the default files are written, renewed, kept and restored, and that a mode's file holds word for word what is sent. `docs.test.ts` loads every default skill and the one the README shows, and checks that the default ones get into the `.vsix`, that the README's index has every section, that each feature there has a line **Set up**, that every setting, command, snippet and link in the README, the guide and [DEVELOPMENT.md](DEVELOPMENT.md) exists and works, that the README's pictures stay out of the `.vsix`, and that the README, the guide, the changelog and the lock file name the version of `package.json`.
 - **F5:** `.vscode/launch.json` has three configurations, and all of them disable other extensions in the test window:
@@ -1814,7 +1818,7 @@ Kept from the 0.6.0 draft: the trust gate in `executeTool`, the child-process ru
 
 Open, not fixed in 0.6.0:
 - `--text-faint` is 3:1, below WCAG's 4.5:1 for small text, and it is used as text in about 15 places. Raising it changes the look, so it needs a design decision.
-- The VS Code look takes its colours from the editor theme, which `scripts/contrast.mjs` cannot read.
+- The VS Code look takes its colours from the editor theme, which `scripts/contrast.mjs` cannot read. (Since then, it checks the text colours with four themes of VS Code: section 19.1.)
 - `git` runs repository configuration: a `diff.external` or `core.fsmonitor` in the repo can start a program during a "safe" git command. AutomCode does not check the configuration. (Since then, a model can't change it without a card: section 12, rule 11.)
 - `mysql -pSECRET` puts a secret in the command line, which is not masked. A secret in a command output with no name or known shape is not masked either: masking recognizes secrets by name and by shape.
 - Not recognized yet: camelCase `Pass` (`dbPass: x`), `pw:`, and a value on the line after a bare `API_KEY=`.

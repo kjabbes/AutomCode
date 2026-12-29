@@ -127,6 +127,9 @@ const CHANGING_COMMANDS = lower(['Format-Volume']);
 /** These change nothing on the PC, but can run any code: unknown. */
 const OPEN_COMMANDS = lower(['Add-Member', 'Add-Type', 'New-Object']);
 
+/** An option of cscript and wscript, such as //nologo: it begins like a network path. These are the ones that `cscript //?` lists. */
+const SCRIPT_HOST_OPTION = /^\/\/(?:[?bdisux]|(?:no)?logo|(?:e|h|job|t):[^\\/]+)$/i;
+
 /** Programs that change the PC, whatever their arguments say. */
 const CHANGING_PROGRAMS = lower([
   'attrib', 'bcdedit', 'cacls', 'chkdsk', 'choco', 'del', 'diskpart', 'dism', 'erase', 'format', 'gpupdate', 'icacls', 'logoff', 'msiexec', 'net', 'net1', 'netsh',
@@ -420,7 +423,8 @@ class Check {
       case 'StringConstantExpressionAst':
       case 'ExpandableStringExpressionAst': {
         // \\server or \\$server, but not a pattern such as '\\[^\\]+$'
-        if (/^\s*[\\/]{2}[\p{L}\p{N}_.?$]/u.test(n.props.Value ?? '')) this.ask(n, this.text(n), 'a network path');
+        const value = n.props.Value ?? '';
+        if (/^\s*[\\/]{2}[\p{L}\p{N}_.?$]/u.test(value) && !SCRIPT_HOST_OPTION.test(value)) this.ask(n, this.text(n), 'a network path');
         return;
       }
       case 'TypeExpressionAst':

@@ -54,6 +54,7 @@ body[data-look="claude"] {
   --text: #2B2A27;
   --text-muted: #625E56;
   --text-faint: #7F7A70;
+  --text-placeholder: var(--text-faint);
   --accent: #B05A3B;
   --accent-hover: #9E5034;
   --on-accent: #FFFFFF;
@@ -129,7 +130,8 @@ body.vscode-high-contrast-light[data-look] {
   --border-strong: var(--vscode-contrastBorder, var(--vscode-widget-border, var(--vscode-panel-border)));
   --text: var(--vscode-foreground);
   --text-muted: var(--vscode-descriptionForeground);
-  --text-faint: var(--vscode-disabledForeground);
+  --text-faint: var(--vscode-descriptionForeground);
+  --text-placeholder: var(--vscode-input-placeholderForeground);
   --accent: var(--vscode-button-background);
   --accent-hover: var(--vscode-button-hoverBackground);
   --on-accent: var(--vscode-button-foreground);

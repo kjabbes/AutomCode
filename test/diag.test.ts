@@ -264,6 +264,11 @@ test('remote parameters, drives, network paths and files with secrets are unknow
     '$h = @{ LogName = "System" }; $h += @{ Path = "x" }; Get-WinEvent -FilterHashtable $h',
     'Get-WinEvent -FilterXml "<QueryList />"',
   ]);
+  // the options of Windows' script hosts begin like a network path. The card names the program, and what is one still counts
+  const hosts = ['cscript //nologo C:\\work\\x.vbs /all', 'cscript //B //T:30 //E:jscript C:\\work\\x.js', 'cscript //T:$seconds "//NoLogo" C:\\work\\x.vbs', 'cscript //?'];
+  for (const { unknown } of await expectAll('unknown', hosts)) assert.deepEqual(unknown, ['cscript']);
+  const servers = ['cscript //nologo \\\\server\\x.vbs', 'cscript //nologo //server/x.vbs', 'cscript //logo/x.vbs', 'cscript \\\\nologo', 'cscript //nologos', 'Get-Content //b', 'Get-ChildItem //s', 'Get-Command //x'];
+  for (const { unknown } of await expectAll('unknown', servers)) assert.match(unknown.join(), /\(a network path\)/);
   // a link or a short name leads to the file with the secrets
   await expectAll('unknown', ['Get-Content C:\\work\\notes.txt'], { base: 'C:\\work', realPath: () => 'C:\\work\\.env' });
   await expectAll('readonly', ['Get-Content C:\\work\\notes.txt']);
