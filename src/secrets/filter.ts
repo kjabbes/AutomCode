@@ -235,9 +235,10 @@ const VALUE_RULES: Rule[] = [
   [/([?&][A-Za-z0-9_.-]*(?:access_token|token|secret|password|passwd|pwd|signature|sig|api[_-]?key|apikey|auth)(?:[_-][A-Za-z0-9_.-]*)?=)([A-Za-z0-9._~%+/=-]{8,})/gi, (_m, p) => `${p}${MASK}`],
   // "key": "value" as a member of an object (JSON, a JS object literal): a quoted key after a { or a comma,
   // or at the start of a line, also after the + or - of a diff line, so a string used as a value
-  // (`? 'password' : …`) is left alone. In JSON inside a JSON string, each quote has a backslash.
+  // (`? 'password' : …`) is left alone. In JSON inside a JSON string, each quote has a backslash. What stands in
+  // front is looked at behind the quote: at each space of a long row, Node 22 took minutes for it.
   [
-    new RegExp(String.raw`(?<=(?:^[-+]?|[{,])[ \t]*)(\\{0,3}["'])([A-Za-z0-9_.-]*${KEY_END})\1(\s*:\s*)(\\{0,3}["'])${quotedValue('\\4')}`, 'gim'),
+    new RegExp(String.raw`(\\{0,3}["'])(?<=(?:^[-+]?|[{,])[ \t]*\1)([A-Za-z0-9_.-]*${KEY_END})\1(\s*:\s*)(\\{0,3}["'])${quotedValue('\\4')}`, 'gim'),
     (m, q, key, sep, q2, value) => (harmless(key, value) ? m : `${q}${key}${q}${sep}${q2}${MASK}${q2}`),
   ],
   // key = "value" or key: 'value' in code and config. Inside another string, such as a command in JSON, each quote has

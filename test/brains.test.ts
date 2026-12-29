@@ -200,6 +200,13 @@ test('a line that names a local note next to an open page gives the open one no 
   assert.deepEqual(brain.localLines(['- [[Doctor]]', '- [[Results]]', '- [[Gone]]', '- no link']), [false, true, true, false]);
 });
 
+test('a long row of brackets in the index is read in no time', async () => {
+  const from = performance.now();
+  const brain = await brainOf({ 'wiki/index.md': `- [[A]]: ${'['.repeat(3000)}\n- [[[B]]]: more\n`, 'wiki/A.md': '', 'wiki/B.md': '' });
+  assert.deepEqual(brain.pages.map((p) => p.listed), [true, true]);
+  assert.ok(performance.now() - from < 2000, `${Math.round(performance.now() - from)} ms`);
+});
+
 test('what stands below a line about a local note belongs to it, and a line, a heading or the whole index can have the tag', async () => {
   const pages = { 'wiki/Open.md': '', 'wiki/Secret.md': '#private' };
   const open = async (...lines: string[]): Promise<string[]> => {

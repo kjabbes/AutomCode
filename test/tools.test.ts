@@ -236,6 +236,13 @@ test('a picture, and a file that holds no text, say what they are', async () => 
   assert.match((await run(edit('ansi.txt', 'Grüße', 'Hallo'))).content, /UTF-8/);
 });
 
+test('a path with a long row of slashes gets its answer at once', async () => {
+  const { run } = await toolEnv(await project({ 'a.txt': 'one\n' }), () => 'stop');
+  const from = performance.now();
+  for (const name of ['read_file', 'list_files'] as const) assert.match((await run({ name, args: { path: `.${'/'.repeat(30)}b` } })).content, /doesn't exist/);
+  assert.ok(performance.now() - from < 2000, `${Math.round(performance.now() - from)} ms`);
+});
+
 // ---------- documents ----------
 
 /** A page with these lines, one below the other. */

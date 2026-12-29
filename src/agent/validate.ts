@@ -141,7 +141,7 @@ function repairJson(text: string): string {
 /** Parses JSON the way models write it: in code fences, with the mistakes above, sometimes twice encoded. */
 export function parseLenient(raw: string): unknown {
   let text = raw.trim();
-  const fence = /^```[a-z]*\s*([\s\S]*?)\s*```$/i.exec(text);
+  const fence = /^```[a-z]*([\s\S]*)```$/i.exec(text);
   if (fence) text = fence[1].trim();
   for (const t of [text, repairJson(text)]) {
     try {

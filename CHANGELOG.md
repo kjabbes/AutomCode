@@ -1,10 +1,14 @@
 # Changelog
 
 ## Unreleased
-A gap in the check of Git commands is closed.
+A gap in the check of Git commands is closed, and a path with many slashes can't stop VS Code any more.
 
 **Commands**
 - **Git can't show a file with secrets without its name any more.** Git also finds a committed file by the ID of its content. While **Auto** was on, `git show` with that ID showed a `.env` without a card. So did a tag on the content, and options that stand for many things at once, such as `--all`. And a diff of two folders could show `.kube/config`, `.docker/config.json` or `.aws/config`, because Git leaves the folder out of the name there. Now all of these ask, and Diag refuses them. With a commit, a branch or a tag on a commit, `git show` and `git diff` run as before. All versions up to 0.18.1 have this gap.
+
+**Chat**
+- **A path with many slashes in a row can't stop VS Code any more.** Small models sometimes write twice as many backslashes with each new try. With about 30 in a row, a check of the path took many seconds, and with a few more hours, and all extensions of the window stood still meanwhile. All versions since 0.9.0 have this fault.
+- **Other long rows are read fast now too,** such as thousands of spaces in the output of a script or in a web page, empty lines in a reply, or brackets in the index of a second brain. In older versions of VS Code, such as 1.106, thousands of spaces took long in any text.
 
 ## 0.18.1
 A gap in the check of commands on Windows is closed, and Git formats in quotes no longer ask.

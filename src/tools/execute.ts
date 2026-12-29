@@ -20,7 +20,7 @@ import { pageFind, pageOverview, pagePart, pageSection, pageTitle, partCount } f
 import type { LoadedPage } from '../page/page';
 import { canonical, displayPath, expandFolder, Focus, IS_WINDOWS, isInside, pathProblem, realPathOrUndefined, samePath } from '../context/paths';
 import { kindOf } from '../context/kinds';
-import { isAllAttached, isAllBrains, isEverything, listed, Place } from '../context/place';
+import { isAllAttached, isAllBrains, isEverything, listed, Place, withoutLead } from '../context/place';
 import { unreadIn } from '../context/scans';
 import { charsThatFit, weight } from '../context/tokens';
 import { isBinaryBuffer, renderTree, startOfFile, walk, WalkResult } from '../context/tree';
@@ -252,8 +252,9 @@ function missing({ abs, rel }: Resolved, { place }: ToolEnv, hint = ''): ToolOut
  * but not where a brain would be: chats would look there from then on, and no longer into the brains themselves.
  */
 function aboutOthers(raw: string, { brains, place }: ToolEnv, creating: boolean): string | undefined {
-  if (!creating && place.attached.length > 0 && /^(?:\.{0,2}[\\/]+)*attached[\\/]/i.test(raw)) return `${raw} doesn't exist. list_files with the path "attached" shows the files the user attached.`;
-  const name = /^(?:\.{0,2}[\\/]+)*brains[\\/]+([^\\/]*)/i.exec(raw)?.[1];
+  const from = withoutLead(raw);
+  if (!creating && place.attached.length > 0 && /^attached[\\/]/i.test(from)) return `${raw} doesn't exist. list_files with the path "attached" shows the files the user attached.`;
+  const name = /^brains[\\/]+([^\\/]*)/i.exec(from)?.[1];
   if (!brains || name === undefined) return undefined;
   const state = brains.stateOf(name);
   // the project can have a folder brains/ of its own, or the folder of a brain in it

@@ -113,7 +113,7 @@ export function tagsFrom(typed: string): string[] | undefined {
 }
 
 /** [[Page]], [[folder/Page#part|text]], [text](folder/page.md) and [text](<my page.md>) */
-const LINK = /\[\[([^\]|#\\]+)([^\]]*)\]\]|\[([^\]]*)\]\((?:<([^>]+)>[^)]*|((?:[^()]|\([^()]*\))+))\)/;
+const LINK = /\[\[([^[\]|#\\]+)((?:[|#\\][^\]]*)?)\]\]|\[([^\]]*)\]\((?:<([^>]+)>[^)]*|((?:[^()]|\([^()]*\))+))\)/;
 const LINKS = new RegExp(LINK, 'g');
 
 /** Where the links of a line lead. Web addresses are left out. */

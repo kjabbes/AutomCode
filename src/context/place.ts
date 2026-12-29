@@ -32,11 +32,17 @@ export const listed = (items: readonly string[]): string => (items.length > 1 ? 
 /** A path that means everything the chat works in: none, "." or "/". */
 export const isEverything = (raw: string | undefined): boolean => /^\.?[\\/]*$/.test(raw?.trim() ?? '');
 
+/**
+ * A path without the dots and slashes in front, because models write "attached", "/attached" and "../attached" for the same.
+ * One slash at a time: with a + behind it, a row of 30 took this pattern seconds, and one of 40 hours.
+ */
+export const withoutLead = (raw: string): string => raw.replace(/^(?:\.{0,2}[\\/])+/, '');
+
 /** A path that means all files the user attached. */
-export const isAllAttached = (raw: string | undefined): boolean => /^(?:\.{0,2}[\\/]+)*attached[\\/]*$/i.test(raw?.trim() ?? '');
+export const isAllAttached = (raw: string | undefined): boolean => /^attached[\\/]*$/i.test(withoutLead(raw?.trim() ?? ''));
 
 /** A path that means all of the user's brains. Models often look for them next to the project: "../brains". */
-export const isAllBrains = (raw: string | undefined): boolean => /^(?:\.{0,2}[\\/]+)*brains[\\/]*$/i.test(raw?.trim() ?? '');
+export const isAllBrains = (raw: string | undefined): boolean => /^brains[\\/]*$/i.test(withoutLead(raw?.trim() ?? ''));
 
 /** Each folder by its own name. Two of the same name get the folder around them in front: "shop/web" and "blog/web". */
 function namesOf(folders: readonly string[]): Map<string, string> {

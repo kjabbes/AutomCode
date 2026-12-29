@@ -21,7 +21,8 @@ function squeezeBlock(block: string): string {
   return drop.size === 0 ? block : lines.map((l) => l.split('').filter((_, i) => !drop.has(i)).join('')).join('\n');
 }
 
-const trimLines = (text: string): string => text.replace(/[ \t]+$/gm, '');
+/** Without the spaces at the end of each line. It begins only at the first of a row, or a long one would take minutes. */
+const trimLines = (text: string): string => text.replace(/(?<![ \t])[ \t]+$/gm, '');
 
 /** Changes the blocks of text between empty lines. */
 const eachBlock = (text: string, change: (block: string) => string): string =>

@@ -223,7 +223,7 @@ export function htmlToText(input: string, base: string): HtmlText {
 
   const closePre = (): void => {
     if (!pre) return;
-    const body = pre.text.replace(/^\n+/, '').replace(/\s+$/, '');
+    const body = pre.text.replace(/^\n+/, '').trimEnd();
     if (body) blocks.push({ text: `\`\`\`${pre.lang}\n${body}\n\`\`\``, main: inMain() });
     pre = undefined;
   };

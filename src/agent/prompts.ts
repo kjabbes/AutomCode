@@ -248,5 +248,5 @@ export function announcesWork(text: string): boolean {
 
 /** A Plan reply that looks like a plan (numbered steps) gets the "Build this plan" card. */
 export function looksLikePlan(text: string): boolean {
-  return /^\s*\d+[.)]\s+\S/m.test(text) || /\*\*Steps\*\*|^#+\s*Steps\b/im.test(text);
+  return /^[^\S\n]*\d+[.)]\s+\S/m.test(text) || /\*\*Steps\*\*|^#+\s*Steps\b/im.test(text);
 }
