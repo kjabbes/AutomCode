@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+Numbers in code are easier to read in light VS Code themes, and Auto runs more Diag scripts that only read.
+
+**Chat**
+- **Numbers and built-in names in code are readable when the chat follows a light VS Code theme** (`automcode.appearance.theme`). They had VS Code's green for numbers, which is too pale for text there. Now they have the green of renamed files in the explorer. Dark themes look as before.
+
+**Diag**
+- **A script that searches in paths no longer asks because of its pattern.** AutomCode took a search pattern such as `\\Temp\\` for a network path. So in Auto a card came up for scripts that only read, such as one that lists the programs in a Temp folder. A script that names a real network path still asks.
+
 ## 0.17.2
 Type names in code are easier to read in light VS Code themes, and the card for a Diag script that reads XML gives the right reason.
 

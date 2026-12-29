@@ -17,10 +17,11 @@ function block(selector) {
   }
   return tokens;
 }
-/** The tokens of "Follow VS Code theme" with the colours of a theme, without what they fall back to. */
-function followed(theme) {
+/** The tokens of "Follow VS Code theme" with the colours of a theme, without what they fall back to. Light themes have some of their own. */
+function followed(theme, light) {
   const tokens = {};
-  for (const m of rules('body.vscode-high-contrast-light[data-look]').matchAll(/--([\w-]+):\s*var\(--vscode-([\w-]+)(?:,.*)?\)\s*;/g)) tokens[m[1]] = theme[m[2]];
+  const all = rules('body.vscode-high-contrast-light[data-look]') + (light ? rules('body.vscode-light[data-look="vscode"]') : '');
+  for (const m of all.matchAll(/--([\w-]+):\s*var\(--vscode-([\w-]+)(?:,.*)?\)\s*;/g)) tokens[m[1]] = theme[m[2]];
   return tokens;
 }
 
@@ -72,22 +73,23 @@ const CHECKS = [
 // "Follow VS Code theme" takes the colours of whatever theme is on. These are the Modern and the 2026 themes of VS Code
 // (version 1.151), so a token that takes a colour made for something else, such as disabledForeground, shows here.
 const VSCODE_THEMES = {
-  'Light Modern': { foreground: '#3B3B3B', descriptionForeground: '#3B3B3B', 'sideBar-background': '#F8F8F8', 'editorWidget-background': '#F8F8F8', 'input-background': '#FFFFFF', 'gitDecoration-modifiedResourceForeground': '#895503' },
-  'Light 2026': { foreground: '#202020', descriptionForeground: '#606060', 'sideBar-background': '#FAFAFD', 'editorWidget-background': '#FAFAFD', 'input-background': '#FFFFFF', 'gitDecoration-modifiedResourceForeground': '#667309' },
-  'Dark Modern': { foreground: '#CCCCCC', descriptionForeground: '#9D9D9D', 'sideBar-background': '#181818', 'editorWidget-background': '#202020', 'input-background': '#313131', 'gitDecoration-modifiedResourceForeground': '#E2C08D' },
-  'Dark 2026': { foreground: '#BFBFBF', descriptionForeground: '#8C8C8C', 'sideBar-background': '#191A1B', 'editorWidget-background': '#202122', 'input-background': '#191A1B', 'gitDecoration-modifiedResourceForeground': '#E5BA7D' },
+  'Light Modern': { foreground: '#3B3B3B', descriptionForeground: '#3B3B3B', 'sideBar-background': '#F8F8F8', 'editorWidget-background': '#F8F8F8', 'input-background': '#FFFFFF', 'gitDecoration-modifiedResourceForeground': '#895503', 'gitDecoration-renamedResourceForeground': '#007100' },
+  'Light 2026': { foreground: '#202020', descriptionForeground: '#606060', 'sideBar-background': '#FAFAFD', 'editorWidget-background': '#FAFAFD', 'input-background': '#FFFFFF', 'gitDecoration-modifiedResourceForeground': '#667309', 'gitDecoration-renamedResourceForeground': '#007100' },
+  'Dark Modern': { foreground: '#CCCCCC', descriptionForeground: '#9D9D9D', 'sideBar-background': '#181818', 'editorWidget-background': '#202020', 'input-background': '#313131', 'gitDecoration-modifiedResourceForeground': '#E2C08D', 'debugTokenExpression-number': '#B5CEA8' },
+  'Dark 2026': { foreground: '#BFBFBF', descriptionForeground: '#8C8C8C', 'sideBar-background': '#191A1B', 'editorWidget-background': '#202122', 'input-background': '#191A1B', 'gitDecoration-modifiedResourceForeground': '#E5BA7D', 'debugTokenExpression-number': '#B5CEA8' },
 };
 const VSCODE_CHECKS = [
   ['text', TEXT_SURFACES, 7, 'body text'],
   ['text-muted', TEXT_SURFACES, 4.5, 'muted text'],
   ['text-faint', TEXT_SURFACES, 4.5, 'meta text'],
   ['syn-type', ['surface-1'], 4.5, 'type names in code'],
+  ['syn-number', ['surface-1'], 4.5, 'numbers in code'],
 ];
 
 const looks = [
   ['light', block('body[data-look="claude"]'), CHECKS],
   ['dark', block('body.vscode-dark[data-look="claude"]'), CHECKS],
-  ...Object.entries(VSCODE_THEMES).map(([name, theme]) => [`Follow VS Code theme, ${name}`, followed(theme), VSCODE_CHECKS]),
+  ...Object.entries(VSCODE_THEMES).map(([name, theme]) => [`Follow VS Code theme, ${name}`, followed(theme, name.startsWith('Light')), VSCODE_CHECKS]),
 ];
 
 let failures = 0;

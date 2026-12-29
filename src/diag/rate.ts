@@ -130,6 +130,9 @@ const OPEN_COMMANDS = lower(['Add-Member', 'Add-Type', 'New-Object']);
 /** An option of cscript and wscript, such as //nologo: it begins like a network path. These are the ones that `cscript //?` lists. */
 const SCRIPT_HOST_OPTION = /^\/\/(?:[?bdisux]|(?:no)?logo|(?:e|h|job|t):[^\\/]+)$/i;
 
+/** The operators that search with the text behind them. Where-Object has -match and -like as parameters too. */
+const SEARCHES = /^[ci]?(?:(?:not)?(?:match|like)|replace|split)$/i;
+
 /** Programs that change the PC, whatever their arguments say. */
 const CHANGING_PROGRAMS = lower([
   'attrib', 'bcdedit', 'cacls', 'chkdsk', 'choco', 'del', 'diskpart', 'dism', 'erase', 'format', 'gpupdate', 'icacls', 'logoff', 'msiexec', 'net', 'net1', 'netsh',
@@ -424,7 +427,7 @@ class Check {
       case 'ExpandableStringExpressionAst': {
         // \\server or \\$server, but not a pattern such as '\\[^\\]+$'
         const value = n.props.Value ?? '';
-        if (/^\s*[\\/]{2}[\p{L}\p{N}_.?$]/u.test(value) && !SCRIPT_HOST_OPTION.test(value) && !this.isXPath(i)) this.ask(n, this.text(n), 'a network path');
+        if (/^\s*[\\/]{2}[\p{L}\p{N}_.?$]/u.test(value) && !SCRIPT_HOST_OPTION.test(value) && !this.onlySearches(i)) this.ask(n, this.text(n), 'a network path');
         return;
       }
       case 'TypeExpressionAst':
@@ -469,23 +472,39 @@ class Check {
     return HARMLESS_STATICS.has(name) || HARMLESS_STATICS.has(`${name}::${method}`);
   }
 
-  /** An XPath such as '//book' begins like a network path. A text is one where only an XPath fits, and in a variable that goes nowhere else. */
-  private isXPath(i: number): boolean {
+  /** An XPath such as '//book' and a pattern such as '\\Temp\\' begin like a network path. A text is one of them where nothing else fits, and in a variable that goes nowhere else. */
+  private onlySearches(i: number): boolean {
     // in $x = '//book' an expression stands between the text and the assignment
     const set = this.nodes[this.nodes[this.nodes[i].parent].parent];
     const target = set?.type === 'AssignmentStatementAst' ? this.assigned(set) : undefined;
-    if (!target) return this.takesXPath(i);
+    if (!target) return this.takesSearch(i);
     const name = Check.variableName(target);
     const uses = this.nodes.flatMap((n, at) => (n.type === 'VariableExpressionAst' && Check.variableName(n) === name && !this.isSet(at) ? [at] : []));
-    return uses.length > 0 && uses.every((at) => this.takesXPath(at));
+    return uses.length > 0 && uses.every((at) => this.takesSearch(at));
   }
 
-  /** Only an XPath fits here: in .SelectNodes() and .SelectSingleNode(), and after Select-Xml -XPath. All three ask anyway. */
-  private takesXPath(i: number): boolean {
+  /** Only an XPath or a pattern fits at this place, so nothing can open what stands there as a path. */
+  private takesSearch(i: number): boolean {
     const n = this.nodes[this.nodes[i].parent];
-    if (/^select(?:nodes|singlenode)$/i.test(this.one(n, 'Member')?.props.Value ?? '')) return n.refs.Arguments?.[0] === i;
-    const elements = n.refs.CommandElements ?? [];
-    return n.props.Real?.toLowerCase() === 'select-xml' && /^xp/i.test(this.nodes[elements[elements.indexOf(i) - 1]]?.props.ParameterName ?? '');
+    switch (n.type) {
+      case 'InvokeMemberExpressionAst':
+        return /^select(?:nodes|singlenode)$/i.test(this.one(n, 'Member')?.props.Value ?? '') && n.refs.Arguments?.[0] === i;
+      case 'BinaryExpressionAst':
+        return SEARCHES.test(n.props.Operator) && n.refs.Right[0] === i;
+      case 'ArrayLiteralAst':
+        // the second part of -replace is what it puts in, and that can be a path
+        return (n.refs.Elements[0] === i || this.nodes[n.parent].type === 'CommandAst') && this.takesSearch(this.nodes[i].parent);
+      case 'CommandAst': {
+        const at = n.refs.CommandElements.indexOf(i);
+        const parameter = this.nodes[n.refs.CommandElements[at - 1]]?.props.ParameterName ?? '';
+        const command = n.props.Real?.toLowerCase();
+        // Select-String has its pattern first. When it is named elsewhere, a path comes first, and judgePaths looks at that
+        if (command === 'select-string') return at === 1 || /^patt/i.test(parameter);
+        return command === 'where-object' ? SEARCHES.test(parameter) : command === 'select-xml' && /^xp/i.test(parameter);
+      }
+      default:
+        return false;
+    }
   }
 
   // ---------- commands ----------

@@ -158,6 +158,11 @@ body.vscode-high-contrast-light[data-look] {
   --syn-meta: var(--vscode-descriptionForeground);
 }
 
+/* VS Code's colour for numbers is too pale for text in light themes, so there they have the one of renamed files in the explorer */
+body.vscode-light[data-look="vscode"] {
+  --syn-number: var(--vscode-gitDecoration-renamedResourceForeground, var(--vscode-foreground));
+}
+
 /* Dark high contrast has no colour for buttons and selected rows, so the one of the keyboard focus stands in */
 body.vscode-high-contrast:not(.vscode-high-contrast-light)[data-look] {
   --accent: var(--vscode-focusBorder);

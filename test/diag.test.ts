@@ -290,6 +290,29 @@ test('remote parameters, drives, network paths and files with secrets are unknow
     "$a = '//server/a.xml'",
   ];
   for (const { unknown } of await expectAll('unknown', besideXPaths)) assert.match(unknown.join(), /'?\/\/server\/a\.xml'? \(a network path\)/);
+  // and so does a search pattern: \\Temp\\ finds the folder Temp in a path. Such a script only reads, so Auto runs it
+  await expectAll('readonly', [
+    "Get-Process | Where-Object { $_.Path -match '\\\\Temp\\\\' -or $_.Path -cnotmatch \"\\\\$name\\\\\" }",
+    "Get-Process | Where-Object Path -NotMatch '\\\\Windows\\\\'",
+    "Get-CimInstance Win32_Printer | Where-Object { $_.Name -like '\\\\srv1\\*' }",
+    "(Get-Process).Path -replace '\\\\Temp\\\\.*$', '' -split '\\\\WindowsApps\\\\', 2",
+    "Get-Content C:\\work\\a.log | Select-String '\\\\Temp\\\\', '\\\\Downloads\\\\'; Select-String -Path C:\\work\\a.log -Pattern '\\\\Temp\\\\'",
+    "$temp = '\\\\Temp\\\\'; Get-Process | Where-Object { $_.Path -match $temp -and $_.Name -notmatch $temp }",
+  ]);
+  const besidePatterns = [
+    "$p -replace '^C:', '\\\\server\\c'",
+    "'\\\\server\\c' -replace 'c', 'd'",
+    "-split '\\\\server\\c'",
+    "$p -eq '\\\\server\\c'",
+    "Select-String '\\\\server\\c' -Pattern x",
+    "Get-Content C:\\work\\a.log | Select-String x -Path '\\\\server\\c'",
+    "Get-ChildItem C:\\work -Filter '\\\\server\\c'",
+    "$p -match (Get-Content '\\\\server\\c')",
+    "$x = '\\\\server\\c'; $p -match $x; Get-Item $x",
+    "$x = '\\\\server\\c'; $p -replace $x, $x",
+    "$x = '\\\\server\\c'; $p -match 'c'",
+  ];
+  for (const { unknown } of await expectAll('unknown', besidePatterns)) assert.match(unknown.join(), /\\\\server\\c'? \(a network path\)/);
   // a link or a short name leads to the file with the secrets
   await expectAll('unknown', ['Get-Content C:\\work\\notes.txt'], { base: 'C:\\work', realPath: () => 'C:\\work\\.env' });
   await expectAll('readonly', ['Get-Content C:\\work\\notes.txt']);
