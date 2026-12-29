@@ -308,6 +308,7 @@ homelab\
 
 For each message, AutomCode looks for pages that share words with it, on your PC and without an extra request. The chat shows which ones, and the model reads those it needs without a card. It also gets the topics of each brain, from the headings in `index.md`, so it can find a page when your question uses other words.
 
+- **`@homelab` in your message asks this brain,** also when it is off. For this one message, the model gets its whole index. Typing `@` lists your brains.
 - **`/brains` lists them all.** A click switches a brain on or off, or repairs a broken one. The buttons next to it open its `BRAIN.md` or disconnect it, and the folder stays as it is.
 - **The folder can be in your network,** such as `\\nas\notes\homelab`. On Windows, VS Code blocks a server until you allow it, so AutomCode asks you once. While the server is off, chats go on without that brain and say so.
 - **The model can write pages too.** In Build, ask for example "Add a page about the new router to brains/homelab". AutomCode shows each change and asks first. A change that would drop another page from `index.md` is refused.

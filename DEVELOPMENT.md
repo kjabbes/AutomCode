@@ -54,7 +54,7 @@ After three messages, `/compact` summarises the first one (the test server sends
 
 ## Test it
 - `npm test` checks the types, runs the unit and integration tests, scans for network calls and checks the colour contrast. One of the tests opens the chat page in Edge, Chrome or Chromium, without a window, and clicks through it. Without such a browser it is skipped, and the result says so. If yours is in an unusual place, put its path into the environment variable `CHROME_PATH`.
-- `npm run smoke -- --url http://127.0.0.1:1234 --model <name>` tries AutomCode with a model on your own server: 24 tasks and a note for `/remember`, three times each, in a temporary project. It takes some minutes and prints how often each one worked. For a server that needs a key, put `AUTOMCODE_URL`, `AUTOMCODE_KEY` and `AUTOMCODE_MODEL` into an `.env` file outside the project and run `node --env-file=<file> scripts/smoke-llm.mjs`. The questions about this PC send that server what the checks print.
+- `npm run smoke -- --url http://127.0.0.1:1234 --model <name>` tries AutomCode with a model on your own server: 25 tasks and a note for `/remember`, three times each, in a temporary project. It takes some minutes and prints how often each one worked. For a server that needs a key, put `AUTOMCODE_URL`, `AUTOMCODE_KEY` and `AUTOMCODE_MODEL` into an `.env` file outside the project and run `node --env-file=<file> scripts/smoke-llm.mjs`. The questions about this PC send that server what the checks print.
 
 ## Add a default skill
 Put its folder into `examples/skills`. Nothing else has to change: the tests check it, and AutomCode copies it into the user's skills folder.

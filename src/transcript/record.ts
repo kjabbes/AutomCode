@@ -1,5 +1,5 @@
 import path from 'node:path';
-import { heldLine } from '../brains/gate';
+import { heldLine, KEPT } from '../brains/gate';
 import { maskSecrets } from '../secrets/filter';
 import { type AssistantItem, type CardItem, type Mode, MODE_LABEL, type RowTool, type ThreadItem, type ToolItem } from '../shared/protocol';
 import { plural } from '../shared/text';
@@ -283,17 +283,19 @@ export function renderTranscript(record: SessionRecord, items: readonly ThreadIt
       case 'card':
         bullet(cardLine(it));
         break;
-      case 'notice':
+      case 'notice': {
         blank();
         // masked first: the filter at the end would miss a secret with a backslash in it
         lines.push(`> ${plain(maskSecrets(it.text).text)}`);
         for (const group of new Set(it.entries?.map((e) => e.group))) {
           lines.push('>', `> ${group}: ${it.entries?.filter((e) => e.group === group).map((e) => `/${e.name}`).join(', ')}`);
         }
-        if (it.details) lines.push('>', ...it.details.trim().split('\n').map((l) => (l ? `> ${l}` : '>')));
+        const details = it.details?.trim().split('\n').filter((l) => !l.endsWith(KEPT)) ?? [];
+        if (details.length > 0) lines.push('>', ...details.map((l) => (l ? `> ${l}` : '>')));
         lines.push('');
         bullets = false;
         break;
+      }
     }
   }
   blank();

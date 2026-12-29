@@ -98,6 +98,7 @@ const composer = new Composer({
   },
   onAuto: (auto) => post({ type: 'setAuto', auto }),
   onListSkills: () => post({ type: 'listSkills' }),
+  onListBrains: () => post({ type: 'listBrains' }),
   onDraft: (draft) => {
     ui.draft = draft;
     persist();
@@ -255,6 +256,9 @@ window.addEventListener('message', (event: MessageEvent<HostToView>) => {
       break;
     case 'skills':
       composer.setSkills(m.skills);
+      break;
+    case 'brains':
+      composer.setBrains(m.brains);
       break;
     case 'mode':
       composer.setMode(m.mode, true);

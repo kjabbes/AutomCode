@@ -307,9 +307,9 @@ test('ARCHITECTURE.md shows the design tokens as they are in tokens.css', () => 
 test('the composer footer holds the modes on the left, Auto and Send on the right, and nothing else', () => {
   const composer = readFileSync('webview/components/composer.ts', 'utf8');
   assert.match(composer, /class: 'composer-foot' \}, h\('div', \{ class: 'foot-left' \}, modes\), h\('div', \{ class: 'foot-right' \}, this\.autoButton, this\.send\)\)/);
-  // a typed "@" is ordinary text, and skills are called with "/"
+  // skills are called with "/", not pinned
   for (const file of ['webview/components/composer.ts', 'webview/main.ts', 'webview/icons.ts', 'src/ui/view.ts', 'src/shared/protocol.ts']) {
-    assert.doesNotMatch(readFileSync(file, 'utf8'), /pendingAt|pinSkill|skillPins|setSkills'|'@'|\bat: \[/, file);
+    assert.doesNotMatch(readFileSync(file, 'utf8'), /pendingAt|pinSkill|skillPins|setSkills'|\bat: \[/, file);
   }
   assert.ok(!cssRules(COMPONENTS_CSS).some((r) => /skills-toggle|foot-left \.icon-btn/.test(r.selector)));
 });
@@ -343,7 +343,7 @@ test('the slash menu is a listbox with groups, scrolls when it is long, and keep
   const menu = cssRules(COMPONENTS_CSS).find((r) => r.selector === '.slash-menu');
   assert.match(menu?.body ?? '', /max-height:[\s\S]*overflow-y: auto/);
   // the rows, and what a command is, come from the module that the chat uses too
-  assert.match(composer, /slashRows\(this\.input\.value, this\.skills\)/);
+  assert.match(composer, /const rows = \[\.\.\.slashRows\(value, this\.skills\), \.\.\.atRows\(value, selectionStart, this\.brains\)\];/);
   assert.match(composer, /const isCommand = \(text: string\): boolean => commandIn\(text\) !== undefined;/);
 });
 

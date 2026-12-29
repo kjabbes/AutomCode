@@ -4,7 +4,7 @@
 // `npm test`.
 //
 //   npm run smoke -- [--url http://127.0.0.1:1234] [--model google/gemma-4-e4b] [--runs 3]
-//                    [--cases ask,build,folders,brain,topic,broken,moved,picture,again,log,invoice,manual,page,scan,table,clause,next,quiet,diag,auto,skill,all,disk,remote,remember]
+//                    [--cases ask,build,folders,brain,topic,named,broken,moved,picture,again,log,invoice,manual,page,scan,table,clause,next,quiet,diag,auto,skill,all,disk,remote,remember]
 //                    [--show]
 //
 //   --runs   how often each case runs
@@ -200,6 +200,18 @@ const CASES = {
     problem: (run) => {
       if (run.asked.length > 0) return `a card came up: ${run.asked[0]}`;
       if (run.notices.length > 0) return 'the question shares words with a page';
+      return !/\b23\b/.test(run.said) && 'the time is wrong or missing';
+    },
+  },
+  named: {
+    title: 'A second brain that is off, by its @name',
+    mode: 'ask',
+    brains: BRAINS,
+    brainsOff: true,
+    text: 'The electricity at home is out. How much time do I have before my storage stops? @homelab',
+    problem: (run) => {
+      if (run.asked.length > 0) return `a card came up: ${run.asked[0]}`;
+      if (run.notices[0] !== 'Brains for this message: homelab') return "the brain wasn't used";
       return !/\b23\b/.test(run.said) && 'the time is wrong or missing';
     },
   },
@@ -546,7 +558,7 @@ async function runCase(name) {
   let context;
   const session = new ChatSession({
     net: createGuardedFetch(() => allowedHostsFor(settings)),
-    settings: () => ({ ...settings, brains, skillsFolder: c.skills ? path.join(dir, 'team-skills') : '' }),
+    settings: () => ({ ...settings, [c.brainsOff ? 'brainsOff' : 'brains']: brains, skillsFolder: c.skills ? path.join(dir, 'team-skills') : '' }),
     apiKeys: async () => Object.fromEntries(readServers(settings).entries.map((s) => [s.baseUrl, AUTOMCODE_KEY])),
     log: (line) => {
       const reply = /^Reply (\w+) after (\d+) ms(?:.*?(\d+) tool call)?/.exec(line);

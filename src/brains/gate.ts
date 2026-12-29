@@ -1,11 +1,13 @@
 import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
+import { type MessageFile, startOf } from '../context/attached';
 import { canonical, IS_WINDOWS, isInside } from '../context/paths';
+import { outOfReach, serverOf } from '../context/share';
 import type { WalkResult } from '../context/tree';
 import { toLf } from '../edits/text';
 import { MASK, maskSecrets } from '../secrets/filter';
-import { Brain, BrainSet, cut, INDEX, LOG, Page, WIKI, withBreaks } from './brain';
+import { awayFault, Brain, BrainSet, cut, INDEX, LOG, Page, WIKI, withBreaks } from './brain';
 
 /** A page that the chat has already, by its line in front of a message or by the first line of read_file. */
 const SEEN = /^(?:- (brains\/.+?\.md) \(\d{4}-\d{2}\)|(brains\/.+?\.md) \(lines )/gm;
@@ -25,6 +27,9 @@ const MAX_QUOTED = 5;
 const LEFT_OUT = `${MASK} (this line stays in the user's network)`;
 
 const sentence = (text: string): string => text.replace(/[^.!?…]$/, '$&.');
+
+/** Behind a page that the user sees in the chat, and a model outside doesn't get. Transcripts leave out such a line, because they go on to other chats. */
+export const KEPT = ' (stays in your network)';
 
 const HELD = '_Notes in here stay in your network: ';
 
@@ -54,11 +59,13 @@ function openText(brain: Brain, rel: string, text: string): string | undefined {
  */
 export class BrainGate {
   private mainChars = 0;
+  /** the pages whose line went with the message, in the index of a brain that it names */
+  private readonly shown = new Set<string>();
   /** the pages that are new in this turn, by their path below wiki/ */
   private readonly fresh = new Map<Brain, Set<string>>();
 
   constructor(
-    private readonly set: BrainSet,
+    private set: BrainSet,
     /** the model's server is outside the user's network */
     private readonly outside: boolean,
     /** the local notes the chat has, because its model is inside the network */
@@ -67,6 +74,48 @@ export class BrainGate {
 
   get brains(): readonly Brain[] {
     return this.set.brains;
+  }
+
+  /** The names of those that the message names, as in "@homelab". */
+  get mentioned(): string[] {
+    return this.set.mentioned.map((b) => b.name);
+  }
+
+  /** The server of a brain can go away while the model works. Then the brain can't be used for the rest of the turn, so only one step waits for it. */
+  async look(): Promise<void> {
+    const { brains, others, problems } = this.set;
+    const away = await Promise.all(brains.map((b) => outOfReach(b.dir)));
+    const gone = brains.filter((_, i) => away[i]);
+    if (gone.length === 0) return;
+    this.set = { ...this.set, brains: brains.filter((b) => !gone.includes(b)), others: [...others, ...gone], problems: [...problems, ...gone.map(({ dir }) => ({ dir, ...awayFault('away', dir) }))] };
+    for (const brain of gone) this.fresh.delete(brain);
+  }
+
+  /** The file of a brain that a network path means. Only its spelling counts, so nobody asks an address that isn't one of theirs. */
+  onShare(p: string): string | undefined {
+    if (!IS_WINDOWS || !serverOf(p)) return undefined;
+    for (const { dir, real } of this.brains) for (const root of [dir, real]) if (isInside(p, root)) return path.join(dir, path.relative(root, p));
+    return undefined;
+  }
+
+  /**
+   * The index of each of them, with what to do with it on top. It goes with the message like an attached file, so it also gives
+   * way like one when the chat gets too long. All of them together fit into the room of `chars` characters.
+   */
+  indexes(chars: number): Promise<MessageFile[]> {
+    const { mentioned } = this.set;
+    return Promise.all(
+      mentioned.map(async (brain): Promise<MessageFile> => {
+        const { name, dir, index } = brain;
+        const file = path.join(dir, WIKI, INDEX);
+        const may = index && (await this.pass(file, index.join('\n')));
+        const lines = startOf(maskSecrets(may ?? '').text, chars / mentioned.length, true);
+        for (const page of brain.entriesIn(lines.split('\n')).keys()) this.shown.add(page.path);
+        const use = `With @${name}, the user means this brain: use its notes for this message. Open the pages that can hold the answer with read_file, as brains/${name}/${WIKI}/<page>.md, before you answer. search_code with the path brains/${name} finds words in all of its pages.`;
+        const has = may?.trim() ? `Its index has a line for each page:\n\n${lines}` : index && may === undefined ? "Its index stays in the user's network, so you don't get it." : 'It has no index.';
+        return { path: file, name: `brains/${name}/${WIKI}/${INDEX}`, what: 'the index of a second brain', text: `${use} ${has}`, isIndex: true };
+      }),
+    );
   }
 
   /** The Main Brain for the system prompt: which brains there are and what they hold, so the model finds what no search by words does. */
@@ -119,13 +168,18 @@ export class BrainGate {
 
   /**
    * The pages that share words with a message: the lines to put in front of it, and what the user sees of them.
-   * What the model has in the chat already isn't shown again.
+   * What the model has in the chat already isn't shown again. When the message names brains, only their pages count,
+   * and that leaves those that their index has no line for, or that didn't fit in.
    */
   lookUp(message: string, before: string, chat: string): { lines?: string; text?: string; details?: string } {
-    const seen = new Set([...chat.matchAll(SEEN)].map((m) => m[1] ?? m[2]));
-    const find = (may?: (page: Page) => boolean) => this.set.search.find(message, before, may).filter((h) => !seen.has(h.page.path));
-    const hits = this.outside ? find((page) => !page.local) : find();
-    const kept = this.outside ? find().filter((h) => h.page.local) : [];
+    const seen = new Set([...this.shown, ...[...chat.matchAll(SEEN)].map((m) => m[1] ?? m[2])]);
+    const { mentioned } = this.set;
+    const counts = ({ path: at }: Page): boolean => mentioned.length === 0 || mentioned.some((b) => at.startsWith(`brains/${b.name}/`));
+    // the name of a brain says nothing about the topic, and can stand in each of its pages
+    const topic = message.replace(/@[\p{L}\p{N}_-]+/gu, (word) => (mentioned.some((b) => `@${b.name}`.toLowerCase() === word.toLowerCase()) ? ' ' : word));
+    const find = (may: (page: Page) => boolean) => this.set.search.find(topic, before, may).filter((h) => !seen.has(h.page.path));
+    const hits = find((page) => counts(page) && !(this.outside && page.local));
+    const kept = this.outside ? find(counts).filter((h) => h.page.local) : [];
     if (hits.length + kept.length === 0) return {};
     for (const { page } of hits) if (page.local) this.given.add(page.path);
 
@@ -137,7 +191,7 @@ export class BrainGate {
     return {
       lines: hits.length > 0 ? maskSecrets(lines).text : undefined,
       text: kept.length === 0 ? `${count}.` : hits.length === 0 ? `${count}, and ${stay}.` : `${count}. ${kept.length} more ${stay}.`,
-      details: [...hits, ...kept].map(({ page, words }) => `- \`${page.path}\`: ${words.join(', ')}${kept.some((k) => k.page === page) ? ' (stays in your network)' : ''}`).join('\n'),
+      details: [...hits, ...kept].map(({ page, words }) => `- \`${page.path}\`: ${words.join(', ')}${kept.some((k) => k.page === page) ? KEPT : ''}`).join('\n'),
     };
   }
 
@@ -220,6 +274,7 @@ export class BrainGate {
 
   /** The same for all brains at the end of a turn: after a refused change, small models stop and say that they are done. */
   async leftToDo(): Promise<string | undefined> {
+    await this.look();
     const left = await Promise.all([...this.fresh.keys()].map((brain) => this.missingIn(brain)));
     return left.filter(Boolean).join('\n') || undefined;
   }

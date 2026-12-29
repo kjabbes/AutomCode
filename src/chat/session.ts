@@ -35,7 +35,7 @@ import { isSensitiveFile, maskSecrets, maskSecretsKeepingLines } from '../secret
 import { block, Diagnostics } from '../diagnostics';
 import { logsFolder, makeFolder, skillsFolder } from '../home';
 import { findTools, hostBlock, today } from '../host/profile';
-import { callIn, commandIn, MODE_HINT, modeIn } from '../shared/slash';
+import { callIn, commandIn, MODE_HINT, modeIn, namesIn } from '../shared/slash';
 import { defaultFiles, installDefaults } from '../skills/defaults';
 import { folderNotes, problemWith, readLibrary, Skill, SkillLibrary, skillPlaces, skillSources } from '../skills/library';
 import { activeBlock, catalogText, hasBlock, parseSkill, plain, readMode } from '../skills/skills';
@@ -251,6 +251,8 @@ export class ChatSession {
   readonly diagnostics: Diagnostics;
   /** the second brains in the current turn, as its model may read them; missing when none is connected, and without tools */
   private brains?: BrainGate;
+  /** the message of the current turn names a second brain */
+  private namesBrain = false;
   /** the default files for the skills folder, read once */
   private defaults?: Promise<Map<string, string>>;
   /** the running or last check of these files: one at a time */
@@ -373,7 +375,7 @@ export class ChatSession {
 
   private toolsOffReason(chat: Chat, mode: Mode): string | undefined {
     // Diag examines the PC, and the user's brains can be asked anywhere: neither needs a folder
-    const needless = mode === 'diag' || (mode !== 'build' && this.deps.settings().brains.length > 0);
+    const needless = mode === 'diag' || (mode !== 'build' && (this.deps.settings().brains.length > 0 || this.namesBrain));
     if (this.place(chat).projects.length === 0 && !needless) return "No folder is open, so AutomCode can't read or change files. Open a folder to use the tools, or pin one.";
     if (!this.deps.workspace().trusted) return "This workspace isn't trusted, so AutomCode's tools are off. Trust the workspace to let it read and change files.";
     return undefined;
@@ -1055,7 +1057,7 @@ export class ChatSession {
   private async openAttached(chat: Chat, mode: Mode, route: Route, signal: AbortSignal): Promise<boolean> {
     const tools = this.toolFormat(chat, mode, route) !== 'none';
     const requests = chat.conversation.filter((m) => m.role === 'user' && m.request);
-    const files = requests.at(-1)?.files ?? [];
+    const files = (requests.at(-1)?.files ?? []).filter((f) => !f.isIndex);
     const half = this.models.contextSizeOf(route) / 2;
     // without tools the model can't look at a picture again, so there it goes on seeing the ones of the latest three requests.
     // Not where the user said no: a new message must not ask about an old picture
@@ -1496,6 +1498,12 @@ export class ChatSession {
     return library;
   }
 
+  /** The second brains for the menu behind "@". There are none where the tools are off for safety. */
+  async listBrains(): Promise<void> {
+    const { brains, brainsOff } = this.deps.settings();
+    this.emit({ type: 'brains', brains: this.deps.workspace().trusted ? await this.brainReader.list(brains, brainsOff) : [] });
+  }
+
   /** /skills: every mode and skill, to open and read or change, and what in the folders isn't used. No server is needed. */
   private async showSkills(): Promise<void> {
     const library = await this.listSkills();
@@ -1584,25 +1592,37 @@ export class ChatSession {
   // ---------- second brains ----------
 
   /**
-   * Reads the brains for a turn, as far as files changed. Why one can't be used is said once in a chat. Without any brain, the
-   * gate still finds the notes in a transcript or handoff.
+   * Reads the brains for a turn, as far as files changed. Why one can't be used is said once in a chat, and each time that a
+   * message names it. Without any brain, the gate still finds the notes in a transcript or handoff.
    */
   private async openBrains(chat: Chat, mode: Mode, route: Route): Promise<BrainGate | undefined> {
     const { brains, brainsOff } = this.deps.settings();
+    const names = namesIn(this.lastMessage(chat)?.text ?? '');
+    const message = chat.conversation.filter((m) => m.role === 'user' && m.request).at(-1);
+    // Retry gets each index anew: the model can be another one, and the brain can have changed
+    if (message?.files) message.files = message.files.filter((f) => !f.isIndex);
+    this.namesBrain = names.size > 0;
     if (this.toolFormat(chat, mode, route) === 'none') return undefined;
-    const found = await this.brainReader.read(brains, brainsOff);
-    for (const { dir, problem, repair } of found.problems) {
+    const found = await this.brainReader.read(brains, brainsOff, names);
+    this.namesBrain = found.mentioned.length > 0;
+    for (const { dir, problem, repair, mentioned } of found.problems) {
       const text = `The brain in ${dir} isn't used: ${problem}. Type /brains ${repair ? 'and click the brain to repair it' : 'to see your brains'}.`;
-      if (chat.items.some((i) => i.kind === 'notice' && i.text === text)) continue;
+      const since = mentioned ? chat.items.map((i) => i.kind).lastIndexOf('user') + 1 : 0;
+      if (chat.items.slice(since).some((i) => i.kind === 'notice' && i.text === text)) continue;
       this.notice(chat, text);
       this.log(`The brain in ${dir} isn't used: ${problem}.`);
     }
-    return new BrainGate(found, this.models.where(route.server).kind === 'remote', chat.localNotes);
+    if (this.toolFormat(chat, mode, route) === 'none') return undefined;
+    const gate = new BrainGate(found, this.models.where(route.server).kind === 'remote', chat.localNotes);
+    // a quarter of the context, at 4 characters per token, as for a skill
+    if (message && this.namesBrain) message.files = [...(message.files ?? []), ...(await gate.indexes(this.models.contextSizeOf(route)))];
+    return gate;
   }
 
   /** The pages that share words with the latest message go in front of it. They stay there, so the server doesn't have to read the chat again. */
   private lookUp(chat: Chat): void {
     const last = [...chat.conversation].reverse().find((m) => m.role === 'user' && m.request);
+    if (this.brains?.mentioned.length) this.noticeOnce(chat, `Brains for this message: ${this.brains.mentioned.join(', ')}`);
     if (!this.brains || !last || last.content.includes(FOUND)) return; // after Retry they are there
     const typed = chat.items.flatMap((i) => (i.kind === 'user' ? [callIn(i.text)?.rest ?? i.text] : []));
     const known = this.historyOf(chat).map((m) => m.content).join('\n');
@@ -1782,6 +1802,10 @@ export class ChatSession {
           this.emitContext(chat);
         }
         chat.opened.length = 0;
+        if (this.namesBrain) {
+          this.namesBrain = false;
+          this.refreshToolsNotes();
+        }
         this.noteEnd(chat, began, signal.aborted);
       }
     });
@@ -1850,9 +1874,9 @@ export class ChatSession {
     this.turnRoute = route;
     this.scans = newScanTurn();
     this.recordRoute(chat, route);
-    this.commands = this.toolFormat(chat, mode, route) === 'none' ? '' : ((this.modeText ?? defaultModeText(mode)).commands ?? '');
     this.refused.clear();
     this.brains = await this.openBrains(chat, mode, route);
+    this.commands = this.toolFormat(chat, mode, route) === 'none' ? '' : ((this.modeText ?? defaultModeText(mode)).commands ?? '');
     this.noteRoute(chat, mode, route);
     const coming = await this.notesComing(chat, mode, route);
     if (!(await this.mayLeave(chat, route, signal, coming))) return undefined;
@@ -2167,6 +2191,7 @@ export class ChatSession {
     const s = settings();
     const ws = this.deps.workspace();
     const { scratch } = chat;
+    await this.brains?.look();
     const where = await this.placeAndFocus(chat);
     // without a project, relative paths and commands start there
     if (mode === 'diag' && ws.trusted && where.place.projects.length === 0) await scratch.create();

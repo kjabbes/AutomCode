@@ -1,5 +1,5 @@
 import { Attachment, Mode, MODE_LABEL, MODES, Pin, SkillEntry } from '../../src/shared/protocol';
-import { commandIn, MODE_HINT, rowToSelect, SlashRow, slashRows, slashWord } from '../../src/shared/slash';
+import { atRows, atWord, commandIn, MODE_HINT, rowToSelect, SlashRow, slashRows, slashWord } from '../../src/shared/slash';
 import { h, setHidden } from '../dom';
 import { icon } from '../icons';
 import { fileCard } from './fileCard';
@@ -11,6 +11,8 @@ export interface ComposerActions {
   onAuto(auto: boolean): void;
   /** the slash menu opened: the skills are read again */
   onListSkills(): void;
+  /** the same behind "@", with the second brains */
+  onListBrains(): void;
   onDraft(text: string): void;
   onUnpin(path: string): void;
   onOpenPin(path: string): void;
@@ -53,14 +55,15 @@ export class Composer {
   private readonly send: HTMLButtonElement;
   private readonly modeButtons = new Map<Mode, HTMLButtonElement>();
   private readonly autoButton: HTMLButtonElement;
-  /** the slash menu above the text field while it holds "/" and part of a name */
+  /** the slash menu above the text field while it holds "/" and part of a name, or has an "@" with one in front of the cursor */
   private readonly menu: HTMLElement;
   private menuItems: { row: SlashRow; el: HTMLElement }[] = [];
   private menuIndex = -1;
-  /** what the menu lists as skills; the host sends it when the menu opens */
+  /** what the menu lists as skills, and as second brains; the host sends it when the menu opens */
   private skills: SkillEntry[] = [];
-  /** "/" was typed and the menu not closed since: a list of skills that arrives now belongs into it */
-  private slashTyping = false;
+  private brains: SkillEntry[] = [];
+  /** what was typed and the menu not closed since: a list that arrives now belongs into it */
+  private typing?: '/' | '@';
   private mode: Mode = 'ask';
   /** the next step that the latest reply suggests */
   private next?: string;
@@ -73,7 +76,7 @@ export class Composer {
     this.input.addEventListener('keydown', (ev) => this.onKey(ev));
     this.input.addEventListener('blur', () => this.closeSlash());
     this.nextKey = h('button', { class: 'next-key', type: 'button', title: 'Use the suggested next step (Tab)', 'aria-label': 'Use the suggested next step', onclick: () => this.takeNext() }, 'Tab');
-    this.menu = h('div', { class: 'slash-menu hidden', id: 'slash-menu', role: 'listbox', 'aria-label': 'Modes, commands and skills' });
+    this.menu = h('div', { class: 'slash-menu hidden', id: 'slash-menu', role: 'listbox', 'aria-label': 'Modes, commands, skills and second brains' });
 
     const modes = h('div', { class: 'modes', role: 'group', 'aria-label': 'Mode' });
     for (const m of MODES) {
@@ -122,10 +125,10 @@ export class Composer {
   }
 
   /** Puts text into the field as if it had been typed, with the cursor behind it. */
-  private fill(text: string): void {
+  private fill(text: string, cursor = text.length): void {
     this.setDraft(text);
     this.actions.onDraft(text);
-    this.input.setSelectionRange(text.length, text.length);
+    this.input.setSelectionRange(cursor, cursor);
   }
 
   /** Sets the mode and puts text into the field, e.g. from a quick action. */
@@ -145,7 +148,13 @@ export class Composer {
   /** The skills for the slash menu. An open menu shows the news and keeps its selection. */
   setSkills(skills: SkillEntry[]): void {
     this.skills = skills;
-    if (this.slashTyping) this.showSlash(false);
+    if (this.typing === '/') this.showSlash(false);
+  }
+
+  /** The same for the second brains. */
+  setBrains(brains: SkillEntry[]): void {
+    this.brains = brains;
+    if (this.typing === '@') this.showSlash(false);
   }
 
   /** Auto lives in the host (it resets for every new chat); this only shows it. */
@@ -233,17 +242,20 @@ export class Composer {
     return this.menuItems.length > 0;
   }
 
-  /** After typing: opens, filters or closes the menu. The skills are read again each time "/" is typed. */
+  /** After typing: opens, filters or closes the menu. The skills are read again each time "/" is typed, and the brains with each "@". */
   private updateSlash(): void {
-    const before = this.slashTyping;
-    this.slashTyping = slashWord(this.input.value) !== undefined;
-    if (this.slashTyping && !before) this.actions.onListSkills();
+    const before = this.typing;
+    const { value, selectionStart } = this.input;
+    this.typing = slashWord(value) !== undefined ? '/' : atWord(value, selectionStart) ? '@' : undefined;
+    if (this.typing === '/' && before !== '/') this.actions.onListSkills();
+    if (this.typing === '@' && before !== '@') this.actions.onListBrains();
     this.showSlash(true);
   }
 
-  /** The modes, commands and skills that fit what stands in the field, in three groups. */
+  /** The modes, commands and skills that fit what stands in the field, in three groups, or the second brains that fit the "@" in front of the cursor. */
   private showSlash(typed: boolean): void {
-    const rows = slashRows(this.input.value, this.skills);
+    const { value, selectionStart } = this.input;
+    const rows = [...slashRows(value, this.skills), ...atRows(value, selectionStart, this.brains)];
     if (rows.length === 0) {
       this.hideSlash();
       return;
@@ -268,7 +280,7 @@ export class Composer {
       return { row, el };
     });
     this.menu.replaceChildren(
-      ...(['Modes', 'Commands', 'Skills'] as const).flatMap((name) => {
+      ...(['Modes', 'Commands', 'Skills', 'Second brains'] as const).flatMap((name) => {
         const items = this.menuItems.filter((x) => x.row.group === name).map((x) => x.el);
         return items.length > 0 ? [h('div', { class: 'slash-group', role: 'group', 'aria-label': name }, h('div', { class: 'slash-head', 'aria-hidden': 'true' }, name), ...items)] : [];
       }),
@@ -276,7 +288,7 @@ export class Composer {
     setHidden(this.menu, false);
     this.input.setAttribute('aria-expanded', 'true');
     this.menuIndex = -1;
-    this.selectSlash(kept >= 0 ? kept : rowToSelect(rows, this.input.value, before));
+    this.selectSlash(kept >= 0 ? kept : rowToSelect(rows, value.slice(0, selectionStart), before));
   }
 
   private selectSlash(i: number): void {
@@ -287,9 +299,9 @@ export class Composer {
     this.input.setAttribute('aria-activedescendant', `slash-${i}`);
   }
 
-  /** Takes the menu away until "/" is typed anew. */
+  /** Takes the menu away until "/" or "@" is typed anew. */
   private closeSlash(): void {
-    this.slashTyping = false;
+    this.typing = undefined;
     this.hideSlash();
   }
 
@@ -310,7 +322,7 @@ export class Composer {
   private pickSlash(i: number, run = true): void {
     const row = this.menuItems[i]?.row;
     if (!row) return;
-    this.fill(row.text);
+    this.fill(row.text, row.cursor);
     if (row.act === 'run' && run && !this.busy) this.submit();
   }
 

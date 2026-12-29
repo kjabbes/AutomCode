@@ -261,7 +261,7 @@ function aboutOthers(raw: string, { brains, place }: ToolEnv, creating: boolean)
   const own = state ? path.join('brains', name, HEAD_FILE) : 'brains';
   if (creating && (state === 'on' || place.projects.some((p) => existsSync(path.join(p, own))))) return undefined;
   if (state === 'off' || state === 'unusable') {
-    const why = state === 'off' ? "is switched off, so you can't read or change it. Only the user can switch it on, by typing /brains into this chat." : `can't be used right now, so you can't read or change it: ${brains.whyNot(name)}`;
+    const why = state === 'off' ? `is switched off, so you can't read or change it. Only the user can switch it on, by typing /brains into this chat, or for one message by writing @${name} in it.` : `can't be used right now, so you can't read or change it: ${brains.whyNot(name)}`;
     return `The brain ${name} ${why} That is no terminal command. Don't run anything and don't create a folder for it: tell the user now.`;
   }
   if (brains.brains.length === 0) return undefined;
@@ -303,10 +303,12 @@ const brainPages = async (abs: string, env: ToolEnv): Promise<{ rel: string; fil
  * is asked about it. What is outside the focus asks first, except to read a brain or an attached file, and to
  * change a page of a brain, which has a card of its own. A denied folder stays denied until the user's next message.
  */
-async function resolvePath(raw: string, env: ToolEnv, use: 'read' | 'change' | 'create', hint?: string): Promise<Resolved | ToolOutcome> {
+async function resolvePath(given: string, env: ToolEnv, use: 'read' | 'change' | 'create', hint?: string): Promise<Resolved | ToolOutcome> {
   const { place } = env;
-  const problem = pathProblem(raw, { allowUnc: place.main.startsWith('\\\\') });
+  const ofBrain = env.brains?.onShare(given);
+  const problem = pathProblem(given, { allowUnc: ofBrain !== undefined || place.main.startsWith('\\\\') });
   if (problem) return fail(problem);
+  const raw = ofBrain ? place.show(ofBrain) : given; // from here on, it is the same as brains/<name>/...
   const meant = place.resolve(raw, use === 'create');
   const scratch = use === 'read' ? await inScratch(raw, 'abs' in meant ? meant.abs : undefined, env) : undefined;
   if (scratch) return scratch;

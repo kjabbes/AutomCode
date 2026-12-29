@@ -49,6 +49,12 @@ A gap in the check of Git commands is closed, more passwords are masked, and a p
 - **A page that is one big form isn't empty either,** as many old ASP.NET pages are.
 - **On a Turkish page, no text goes missing.** Each `İ` moved the places where AutomCode looked for the end of a script or of the title.
 
+**Second brains**
+- **`@homelab` in a message asks this brain,** for this message only, and also when it is off. The model then gets the whole index of the brain, which helps when you ask in other words than your notes. Typing `@` lists your brains, and the chat says which ones a message used.
+- **The model can open a page on a NAS by its full path,** such as `\\nas\notes\homelab\wiki\Backup.md`, with the same rules as for `brains/homelab/`. Before, it was refused, as every other network path still is.
+- **A NAS that goes off during a reply holds it up for three seconds only.** Then the reply goes on without the brain, and the model says so. Before, each step that needed the brain could wait for half a minute or longer.
+- **A transcript no longer names a private page that stayed in your network.** Before, a server outside could get that name when you went on from the transcript of a chat with such a server.
+
 ## 0.18.1
 A gap in the check of commands on Windows is closed, and Git formats in quotes no longer ask.
 

@@ -21,6 +21,7 @@ import type { Approval } from '../src/shared/protocol';
 import { Decision, executeTool, ToolEnv } from '../src/tools/execute';
 import { cpuMs } from './cpu';
 import { excelOf, para, pdfOf, type PdfPage, scanOf, wordOf } from './documents';
+import { asShare, beforeFiles, NO_SHARE } from './network-share';
 import { pngOf } from './pictures';
 
 // One tool call at a time, without a session or a model: what happens on disk, and what the model reads.
@@ -492,9 +493,9 @@ const BRAIN = {
   'raw/invoice.md': 'The disk for the backups cost 120.\n',
 };
 
-/** A call in a project, or without one, with a brain that is switched on, and maybe others. Its folder isn't in the focus, unless it is the project itself. */
-async function withBrain({ outside = false, root, isProject = false, answer = () => 'deny', broken = [], off = [], over = {} }: { outside?: boolean; root?: string; isProject?: boolean; answer?: (card: Approval) => string; broken?: string[]; off?: string[]; over?: Partial<ToolEnv> } = {}) {
-  const dir = await project(BRAIN);
+/** A call in a project, or without one, with a brain that is switched on, and maybe others. Its folder isn't in the focus, unless it is the project itself. `dir`: its folder, when it isn't a new one. */
+async function withBrain({ dir, outside = false, root, isProject = false, answer = () => 'deny', broken = [], off = [], over = {} }: { dir?: string; outside?: boolean; root?: string; isProject?: boolean; answer?: (card: Approval) => string; broken?: string[]; off?: string[]; over?: Partial<ToolEnv> } = {}) {
+  dir ??= await project(BRAIN);
   const given = new Set<string>();
   const brains = new BrainGate(await new BrainReader().read([dir, ...broken], off), outside, given);
   const roots = isProject ? [dir] : root ? [root] : [];
@@ -522,6 +523,56 @@ const yes = (card: Approval): string => ({ outside: 'once', edit: 'apply', delet
 const write = (file: string, content: string): ValidCall => ({ name: 'write_file', args: { path: file, content } });
 const isThere = (...parts: string[]): boolean => existsSync(path.join(...parts));
 const error = (details: string, meta: string) => ({ content: `Error: ${details}`, state: 'error', meta, details, failed: true });
+
+test('a network path into a brain has the same results and the same cards as brains/<name>/', { skip: NO_SHARE }, async () => {
+  const root = await project({ 'src/app.ts': 'x\n' });
+  /** What each call says, and its cards. Each round has a brain of its own, because the calls change it. */
+  const round = async (outside: boolean, network: boolean) => {
+    const dir = asShare(await project(BRAIN));
+    const { run, asked, given } = await withBrain({ dir, root, outside, answer: (card) => (card.type === 'command' ? 'reject' : yes(card)) });
+    const at = (rel: string): string => (network ? `${dir}\\${rel.replaceAll('/', '\\')}` : `brains/homelab/${rel}`);
+    const calls: ValidCall[] = [
+      ...['wiki/Backups.md', 'wiki/index.md', 'BRAIN.md', 'Backups', 'wiki/gone.md', 'wiki/people/Logins.md', 'raw/invoice.md', 'wiki/Backups.md:stream'].map((p): ValidCall => ({ name: 'read_file', args: { path: at(p) } })),
+      ...['', 'wiki/people', 'raw'].map((p): ValidCall => ({ name: 'list_files', args: { path: at(p) } })),
+      { name: 'search_code', args: { query: 'login|attic', regex: true, path: at('wiki') } },
+      edit(at('wiki/Backups.md'), '2:40', '3:10'),
+      edit(at('wiki/people/Logins.md'), 'safe', 'cellar'),
+      write(at('wiki/UPS.md'), '# UPS\n'),
+      write(at('notes/UPS.md'), '# UPS\n'),
+      { name: 'delete_file', args: { path: at('wiki/Backups.md') } },
+      { name: 'run_command', args: { command: 'git --version', folder: at('') } },
+    ];
+    const said = [];
+    for (const call of calls) said.push([call.name, (await run(call)).content, asked.splice(0).join()]);
+    return { said, given: [...given] };
+  };
+  for (const outside of [false, true]) {
+    const [named, network] = [await round(outside, false), await round(outside, true)];
+    assert.deepEqual(network, named);
+    const [page, , , , gone, note] = network.said.map(([, content]) => content);
+    assert.match(page, /^brains\/homelab\/wiki\/Backups\.md \(lines 1-4 of 4\)\n# Backups\n/);
+    assert.match(gone, /doesn't exist\. The brains are brains\/homelab\./);
+    assert.match(note, outside ? /stays in the user's network, and you run outside it/ : /in the safe/);
+    const found = network.said.filter(([name]) => /^(?:list|search)/.test(name));
+    assert.deepEqual([found.length, /Logins|safe/.test(found.join())], [4, !outside]);
+  }
+});
+
+test('every other network path is refused, and nothing asks for it on its server', { skip: NO_SHARE }, async (t) => {
+  const [dir, off] = [asShare(await project(BRAIN)), asShare(await project({ 'BRAIN.md': '---\nname: Recipes\ndescription: x\n---\n', 'wiki/Soup.md': 'x\n' }))];
+  await writeFile(path.join(path.dirname(dir), `${path.basename(dir)}2.md`), 'x\n');
+  temps.push(path.join(path.dirname(dir), `${path.basename(dir)}2.md`));
+  const { run, asked } = await withBrain({ dir, off: [off], root: await project({ 'a.txt': 'x\n' }), answer: yes });
+  const touched: string[] = [];
+  beforeFiles(t, (p) => void touched.push(p));
+  const [, , server, drive, ...rest] = dir.split('\\');
+  const paths = [`${dir}2.md`, `${dir}\\..\\${path.basename(dir)}2.md`, `\\\\?\\UNC\\${server}\\${drive}\\${rest.join('\\')}\\wiki\\Backups.md`, `\\\\127.0.0.1\\${drive}\\${rest.join('\\')}\\wiki\\Backups.md`, `${off}\\wiki\\Soup.md`, '\\\\nobody\\notes\\a.md', '//nobody/notes/a.md'];
+  for (const p of paths) {
+    const calls: ValidCall[] = [{ name: 'read_file', args: { path: p } }, { name: 'list_files', args: { path: p } }, { name: 'search_code', args: { query: 'x', path: p } }, write(p, 'y\n'), edit(p, 'x', 'y'), { name: 'delete_file', args: { path: p } }, { name: 'run_command', args: { command: 'git --version', folder: p } }];
+    for (const call of calls) assert.match((await run(call)).content, /^Error: (?:Network \(UNC\) paths|Device paths \(\\\\\?\\ and \\\\\.\\\)) are not allowed\.$/, `${call.name} ${p}`);
+  }
+  assert.deepEqual([asked, touched], [[], []]);
+});
 
 test('the sources of a brain ask like any other file, and each change of a page has one card', async () => {
   const root = await project({});
@@ -621,7 +672,7 @@ test('every tool says that a brain is off or cannot be used, and nothing is crea
   ];
   const rest = "That is no terminal command. Don't run anything and don't create a folder for it: tell the user now.";
   const said = {
-    recipes: `The brain recipes is switched off, so you can't read or change it. Only the user can switch it on, by typing /brains into this chat. ${rest}`,
+    recipes: `The brain recipes is switched off, so you can't read or change it. Only the user can switch it on, by typing /brains into this chat, or for one message by writing @recipes in it. ${rest}`,
     [path.basename(broken)]: `The brain ${path.basename(broken)} can't be used right now, so you can't read or change it: it has no BRAIN.md. Only the user can repair it, by typing /brains into this chat and clicking the brain. ${rest}`,
   };
   for (const [name, why] of Object.entries(said)) for (const call of calls(name)) assert.deepEqual(await run(call), error(why, 'not found'), `${call.name} ${name}`);

@@ -297,6 +297,57 @@ async function checkView(): Promise<void> {
   check('then it stops the reply', answers(), [{ type: 'stop' }]);
   press('Stop', '.composer');
   check('and so does Stop', answers(), [{ type: 'stop' }]);
+  tell({ type: 'busy', busy: false });
+}
+
+// ---------- the menu behind "@" ----------
+
+function checkBrains(): void {
+  chat();
+  press('Ask', '.composer');
+  const field = all<HTMLTextAreaElement>('.composer textarea')[0];
+  const rows = (): string[] => all('.slash-item').map((el) => el.innerText.replace(/\s+/g, ' ').trim());
+  const selected = (): string[] => all('.slash-item[aria-selected="true"] .slash-cmd').map((el) => el.innerText);
+  /** The field with the cursor at "|". */
+  const now = (): string => `${field.value.slice(0, field.selectionStart)}|${field.value.slice(field.selectionStart)}`;
+  const write = (text: string): void => {
+    field.value = text.replace('|', '');
+    field.setSelectionRange(text.indexOf('|'), text.indexOf('|'));
+    field.dispatchEvent(new Event('input', { bubbles: true }));
+  };
+  answers();
+  write('ask @|');
+  check('an "@" asks for the second brains, and without one there is no menu', [answers(), rows()], [[{ type: 'listBrains' }], []]);
+  tell({ type: 'brains', brains: [{ name: 'homelab', description: 'My servers' }, { name: 'Garden', description: 'What grows' }, { name: 'home', description: 'Off · The flat' }] });
+  check('they show as soon as they are there', rows(), ['@homelab My servers', '@Garden What grows', '@home Off · The flat']);
+  const active = document.getElementById(field.getAttribute('aria-activedescendant') ?? '');
+  check('a screen reader hears the group and the row', [all('.slash-group').map((el) => el.getAttribute('aria-label')), field.getAttribute('aria-expanded'), active?.getAttribute('role'), active?.title], [['Second brains'], 'true', 'option', '@homelab\nMy servers']);
+  key('ArrowDown', field);
+  key('Enter', field);
+  check('Enter puts the name in and sends nothing', [now(), rows(), answers()], ['ask @Garden |', [], []]);
+  const typed = ['@h|', '@hom|', '@home|', '@homel|', '@homelab|', '@homelab |', '@hom|'].map((text) => (write(text), [rows().length, ...selected()]));
+  check('typing on and deleting filters the menu, and a name in full closes it', typed, [[2, '@homelab'], [2, '@homelab'], [2, '@home'], [1, '@homelab'], [0], [0], [2, '@homelab']]);
+  key('ArrowUp', field);
+  key('Tab', field);
+  check('Tab takes the row too', now(), '@home |');
+  write('in @g| the tomatoes');
+  all('.slash-item')[0].click();
+  check('and so does a click, in the middle of the text', [now(), document.activeElement === field], ['in @Garden |the tomatoes', true]);
+  tell({ type: 'busy', busy: true });
+  write('@|');
+  answers();
+  key('Escape', field);
+  check('Esc only closes the menu', [rows(), now(), answers()], [[], '@|', []]);
+  tell({ type: 'busy', busy: false });
+  const pasted = ['mail ann@home|', 'npm i @home|/ui', '```\n@home|', "import { Component } from '@angular/core';\n\n@Component({})|", '@nobody|'].map((text) => (write(text), rows()));
+  check('an address, a package and pasted code open none', pasted, [[], [], [], [], []]);
+  answers();
+  write('@homelab|');
+  key('Enter', field);
+  check('with the name in full, Enter sends', answers().filter((m) => m.type === 'send'), [{ type: 'send', text: '@homelab', mode: 'ask' }]);
+  type('/', field);
+  check('the menu behind "/" is as it was', [answers(), all('.slash-head').map((el) => el.innerText), selected()], [[{ type: 'listSkills' }], ['Modes', 'Commands'], ['/ask']]);
+  type('', field);
 }
 
 async function run(): Promise<void> {
@@ -305,6 +356,7 @@ async function run(): Promise<void> {
   checkCards();
   await checkReplies();
   await checkView();
+  checkBrains();
 }
 
 addEventListener('error', (ev) => check(`an error in the page: ${ev.message}`, String((ev.error as Error)?.stack), undefined));

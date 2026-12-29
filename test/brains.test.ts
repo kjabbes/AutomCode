@@ -7,6 +7,7 @@ import { Brain, brainNameFrom, BrainReader, hasTag, isBrainName, readHead, tagsF
 import { brokenHead, createBrain, repairHead } from '../src/brains/connect';
 import { BrainGate, FOUND, heldIn, heldLine } from '../src/brains/gate';
 import { countWords, WordSearch } from '../src/brains/search';
+import { isInside } from '../src/context/paths';
 import { walk } from '../src/context/tree';
 import { MASK } from '../src/secrets/filter';
 import { cpuMs } from './cpu';
@@ -338,6 +339,53 @@ test('only what changed is read again, and nothing at all while the files stay a
   assert.deepEqual((await reader.read([])).brains, []);
 });
 
+test('a brain that is off counts as on while a message names it, in large or small letters', async () => {
+  const [home, garden] = await Promise.all([folder(HOMELAB), folder({ 'BRAIN.md': '---\nname: Garden\ndescription: x\n---\n', 'wiki/Roses.md': 'They need water.' })]);
+  const reader = new BrainReader();
+  const read = async (...names: string[]) => {
+    const { brains, mentioned, others, problems, search: all } = await reader.read([home], [garden], new Set(names));
+    return { on: brains.map((b) => b.name), mentioned: mentioned.map((b) => b.name), off: others.map((b) => b.name), problems, found: all.find('Do roses need water?').length };
+  };
+  const without = { on: ['homelab'], mentioned: [], off: ['Garden'], problems: [], found: 0 };
+  assert.deepEqual(await read(), without);
+  assert.deepEqual(await read('types', 'gard', 'garden-2'), without, 'only the whole name counts');
+  assert.deepEqual(await read('garden'), { on: ['homelab', 'Garden'], mentioned: ['Garden'], off: [], problems: [], found: 1 });
+  assert.deepEqual(await read('homelab'), { ...without, mentioned: ['homelab'] });
+  assert.deepEqual(await read(), without, 'the message after it says nothing about it');
+});
+
+test('of two brains with the name that a message says, the one that is on counts, and a broken one says so', async () => {
+  const [on, twin, broken] = await Promise.all([folder(HOMELAB), folder(HOMELAB), folder({ 'wiki/a.md': '# A' }, 'garden')]);
+  const read = async (folders: string[], off: string[]) => {
+    const { brains, mentioned, others, problems } = await new BrainReader().read(folders, off, new Set(['homelab', 'garden']));
+    return { on: brains.map((b) => b.dir), mentioned: mentioned.map((b) => b.dir), others: others.map((b) => b.dir), problems: problems.map((p) => [p.dir, p.problem, p.mentioned]) };
+  };
+  const why = [broken, 'it has no BRAIN.md', true];
+  assert.deepEqual(await read([on], [twin, broken]), { on: [on], mentioned: [on], others: [twin, broken], problems: [why] });
+  assert.deepEqual(await read([broken], [twin, on]), { on: [twin], mentioned: [twin], others: [broken, on], problems: [why] });
+  const { problems } = await new BrainReader().read([on], [twin, broken]);
+  assert.deepEqual(problems, [], 'nothing is wrong with a brain that is off');
+});
+
+test('the list for the menu has the brains that are on first, and only their BRAIN.md is read for it', async (t) => {
+  const [home, broken, off, twin] = await Promise.all([folder(HOMELAB), folder({ 'wiki/a.md': '# A' }, 'garden'), folder({ 'BRAIN.md': '---\nname: Recipes\n---\n', 'wiki/a.md': '# A' }), folder(HOMELAB)]);
+  const read: string[] = [];
+  beforeFiles(t, (p) => {
+    if (temps.some((dir) => p.startsWith(dir) && /\.md$/.test(p))) read.push(path.basename(p));
+  });
+  const away = '\\\\menu-blocked\\notes\\kitchen';
+  blockServers(t);
+  const reader = new BrainReader();
+  assert.deepEqual(await reader.list([home, broken], [off, twin, away]), [
+    { name: 'homelab', description: 'My servers and network at home' },
+    { name: 'garden', description: "Can't be used: it has no BRAIN.md" },
+    { name: 'Recipes', description: 'Off' },
+    { name: brainNameFrom(away), description: "Can't be used: VS Code blocks the server menu-blocked until you allow it" },
+  ]);
+  assert.deepEqual([...new Set(read)], ['BRAIN.md']);
+  assert.deepEqual(await reader.list([], [home]), [{ name: 'homelab', description: 'Off · My servers and network at home' }]);
+});
+
 // ---------- the search ----------
 
 const PAGES = {
@@ -458,6 +506,82 @@ test('a page that the chat has already is not shown again', async () => {
   assert.deepEqual(gate.lookUp('When do the backups run?', '', `[${first.lines}]\n\nWhen do the backups run?`), {});
   assert.deepEqual(gate.lookUp('When do the backups run?', '', 'brains/homelab/wiki/Backup plan.md (lines 1-3 of 3)\n# Backup plan'), {}, 'the model has read it');
   assert.match(gate.lookUp('When do the backups run?', '', 'I would open brains/homelab/wiki/Backup plan.md').lines ?? '', /Backup plan/, 'only its name says nothing');
+});
+
+/** A gate for a message that names brains, as in "@homelab". */
+async function naming(outside: boolean, names: string[], ...folders: string[]) {
+  const given = new Set<string>();
+  return { gate: new BrainGate(await new BrainReader().read(folders, [], new Set(names)), outside, given), given };
+}
+const USE = "With @homelab, the user means this brain: use its notes for this message. Open the pages that can hold the answer with read_file, as brains/homelab/wiki/<page>.md, before you answer. search_code with the path brains/homelab finds words in all of its pages.";
+
+test('a brain that a message names gives its whole index, and to a server outside the network without the lines about local notes', async () => {
+  const [home, garden] = [await folder(HOMELAB), await folder({ 'BRAIN.md': '---\nname: garden\ndescription: x\n---\n', 'wiki/index.md': '- [[Roses]]: water\n' })];
+  const inside = await naming(false, ['homelab'], home, garden);
+  assert.deepEqual(await inside.gate.indexes(8000), [
+    { path: path.join(home, 'wiki', 'index.md'), name: 'brains/homelab/wiki/index.md', what: 'the index of a second brain', text: `${USE} Its index has a line for each page:\n\n${HOMELAB['wiki/index.md']}`, isIndex: true },
+  ]);
+  assert.deepEqual([...inside.given], ['brains/homelab/wiki/index.md'], 'the chat has lines about a local note now');
+  const outside = await naming(true, ['homelab'], home, garden);
+  const [{ text = '' }] = await outside.gate.indexes(8000);
+  assert.deepEqual(text.split('\n').filter((l) => /^[-|«]/.test(l)), ['- [[Router]]: ports and the guest network', `${MASK} (this line stays in the user's network)`, '| Page | What |', '|---|---|', '| [[Backup plan]] | schedule and targets |', `${MASK} (this line stays in the user's network)`]);
+  assert.doesNotMatch(text, /Logins|who may know/);
+  assert.equal(outside.given.size, 0);
+
+  assert.deepEqual(await (await naming(false, ['types'], home, garden)).gate.indexes(8000), []);
+  const both = await naming(false, ['garden', 'homelab'], home, garden);
+  assert.deepEqual([both.gate.mentioned, (await both.gate.indexes(8000)).map((f) => f.name)], [['homelab', 'garden'], ['brains/homelab/wiki/index.md', 'brains/garden/wiki/index.md']]);
+});
+
+test('a named brain without an index that may be shown says so, and a secret in one is masked', async () => {
+  const { 'wiki/index.md': index, ...rest } = HOMELAB;
+  const said = async (outside: boolean, files: Record<string, string>): Promise<string> => (await (await naming(outside, ['homelab'], await folder(files))).gate.indexes(8000))[0].text?.replace(`${USE} `, '') ?? '';
+  const all = { ...rest, 'wiki/index.md': `---\ntags: [private]\n---\n${index}` };
+  assert.equal(await said(true, all), "Its index stays in the user's network, so you don't get it.");
+  assert.match(await said(false, all), /^Its index has a line for each page:\n\n---\ntags: \[private\]\n/);
+  for (const files of [rest, { ...rest, 'wiki/index.md': '\n' }]) assert.deepEqual([await said(true, files), await said(false, files)], ['It has no index.', 'It has no index.']);
+  assert.match(await said(false, { ...rest, 'wiki/index.md': '- [[Router]]: ghp_abcdefghijklmnopqrstuvwxyz0123456789\n' }), new RegExp(`- \\[\\[Router\\]\\]: ghp_${MASK}\\n$`));
+});
+
+test('a long index is cut at a line and says how to read on, and several share the room', async () => {
+  const index = Array.from({ length: 400 }, (_, i) => `- [[Page ${i}]]: what this page is about, in a few words`).join('\n');
+  const [home, garden] = await Promise.all(['homelab', 'garden'].map((name) => folder({ 'BRAIN.md': `---\nname: ${name}\ndescription: x\n---\n`, 'wiki/index.md': index })));
+  const one = await (await naming(false, ['homelab'], home, garden)).gate.indexes(8000);
+  assert.match(one[0].text ?? '', /\n- \[\[Page 1\d\d\]\]: what this page is about, in a few words\n\[The first (1\d\d) of 400 lines\. read_file with offset=1\d\d reads on, and search_code with this path finds words in it\.\]$/);
+  const two = await (await naming(false, ['homelab', 'garden'], home, garden)).gate.indexes(8000);
+  const [whole, ...halves] = [...one, ...two].map((f) => f.text?.length ?? 0);
+  assert.ok(whole < 8000 && halves.length === 2 && halves.every((n) => n < 4000 && n > whole / 2), String([whole, halves]));
+});
+
+test('with a named brain, the words of a message find only pages of it that its index does not show', async () => {
+  const files = {
+    ...HOMELAB,
+    'wiki/network/Router.md': '# Router\n\nIt runs the proxy.\n',
+    'wiki/loose.md': '# Proxy\n\nThe router of the homelab runs the proxy.\n',
+    'wiki/secret.md': '# Proxy login\n\nThe login of the proxy. #private\n',
+  };
+  const other = await folder({ 'BRAIN.md': '---\nname: office\ndescription: x\n---\n', 'wiki/proxy.md': '# Proxy\n\nThe proxy at work.\n' });
+  const home = await folder(files);
+  const looked = async (outside: boolean, names: string[], message: string, room = 8000) => {
+    const { gate, given } = await naming(outside, names, other, home);
+    await gate.indexes(room);
+    const { lines = '', text, details } = gate.lookUp(message, '', '');
+    return { pages: [...lines.matchAll(/^- (\S.*?\.md) \(/gm)].map((m) => m[1]), text, details, given: [...given] };
+  };
+  const [loose, secret, office] = ['brains/homelab/wiki/loose.md', 'brains/homelab/wiki/secret.md', 'brains/office/wiki/proxy.md'];
+  assert.deepEqual((await looked(true, [], 'Is the proxy on the router?')).pages.sort(), [loose, 'brains/homelab/wiki/network/Router.md', office].sort());
+  assert.deepEqual((await looked(true, ['homelab'], '@homelab Is the proxy on the router?')).pages, [loose], 'the router is in the index');
+  assert.deepEqual((await looked(true, ['office'], '@office Is the proxy on the router?')).pages, [office]);
+  // the name of the brain is no word of the topic, but in the text it is one like any other
+  assert.deepEqual((await looked(false, ['homelab'], 'Good morning, @HomeLab')).pages, []);
+  assert.deepEqual((await looked(false, ['homelab'], '@homelab Good morning, homelab')).pages, [loose]);
+  // what the index has no room for is found by its words
+  assert.deepEqual((await looked(false, ['homelab'], '@homelab When do the backups run?', 40)).pages, ['brains/homelab/wiki/Backup plan.md']);
+  // outside, a local note is only counted, for the user
+  const login = await looked(true, ['homelab'], '@homelab Where is the proxy login?');
+  assert.deepEqual([login.pages, login.text, login.given], [[loose], '1 page of your brains shares words with this message. 2 more stay in your network.', []]);
+  assert.match(login.details ?? '', new RegExp(`\n- \`${secret}\`: .+ \\(stays in your network\\)\n`));
+  assert.deepEqual((await looked(false, ['homelab'], '@homelab Where is the proxy login?')).given.sort(), ['brains/homelab/wiki/index.md', secret]);
 });
 
 test('the wiki and the rules of a brain are open, its sources are not', async () => {
@@ -584,6 +708,30 @@ test('the local notes of a brain that is off stay local, and so does all of one 
   assert.deepEqual(gate.lookUp('How is the guest network of the router set up?', '', ''), {});
 });
 
+test('a brain whose server goes away during a turn cannot be used for the rest of it, and nothing in it is touched again', async (t) => {
+  const [dir, other] = [await folder(HOMELAB), await folder({ 'BRAIN.md': '---\nname: garden\ndescription: x\n---\n' })];
+  const { gate } = await gateOf(true, dir, other);
+  const page = path.join(dir, 'wiki', 'UPS.md');
+  await writeFile(page, '# UPS\n');
+  assert.match((await gate.missingLines(page, true)) ?? '', /^Still missing in brains\/homelab/);
+  await gate.look();
+  assert.deepEqual([gate.brains.map((b) => b.name), gate.stateOf('homelab')], [['homelab', 'garden'], 'on']);
+
+  const touched: string[] = [];
+  beforeFiles(t, (p) => {
+    if (![dir, other].some((d) => isInside(p, d))) return;
+    touched.push(p);
+    throw failure('UNKNOWN');
+  });
+  assert.equal(await gate.leftToDo(), undefined);
+  await gate.look();
+  // both are on the same server, or here on the same drive
+  assert.deepEqual([gate.brains, gate.stateOf('homelab'), gate.stateOf('garden'), touched], [[], 'unusable', 'unusable', [dir]]);
+  assert.match(gate.main(4000) ?? '', /\n- brains\/homelab can't be used right now, so you can't read it: the folder can't be reached\. /);
+  // its local notes stay local
+  assert.equal(await gate.pass(path.join(dir, 'wiki', 'network', 'Logins.md'), HOMELAB['wiki/network/Logins.md']), undefined);
+});
+
 test('a listing for a server outside the network leaves out the names of local notes', async () => {
   const { gate, dir } = await gateOf(true);
   for (const root of [dir, path.join(dir, 'wiki', 'network')]) {
@@ -624,6 +772,30 @@ test('what stands behind a name: a brain that is on, one that is off, one that c
   const [on, twin, off, broken] = await Promise.all([named('homelab'), named('Homelab'), named('Recipes'), folder({ 'wiki/a.md': '# A' }, 'Garden')]);
   const gate = new BrainGate(await new BrainReader().read([on, twin, broken], [off]), false, new Set());
   assert.deepEqual(['HomeLab', 'recipes', 'garden', 'home', ''].map((name) => gate.stateOf(name)), ['on', 'off', 'unusable', undefined, undefined]);
+});
+
+test('a network path into a brain is known by its spelling, and means the folder that the settings name', { skip: process.platform !== 'win32' && 'only Windows has such paths' }, () => {
+  const brain = (name: string, dir: string, real = dir): Brain => new Brain({ name, description: '', localOnly: [] }, dir, real, []);
+  // the second one is connected by the letter of a drive that stands for the share
+  const brains = [brain('homelab', '\\\\nas\\notes\\Homelab'), brain('garden', 'N:\\garden', '\\\\nas\\notes\\garden')];
+  const gate = new BrainGate({ brains, mentioned: [], search: new WordSearch([]), others: [brain('kitchen', '\\\\nas\\notes\\kitchen')], problems: [] }, false, new Set());
+  const page = '\\\\nas\\notes\\Homelab\\wiki\\UPS.md';
+  for (const p of [page, '//nas/notes/Homelab/wiki/UPS.md', '\\\\NAS\\Notes\\HOMELAB\\wiki\\UPS.md', '\\\\nas\\notes\\Homelab\\raw\\..\\wiki\\.\\UPS.md', '\\\\nas\\notes\\garden\\..\\Homelab\\wiki\\UPS.md']) assert.equal(gate.onShare(p), page, p);
+  assert.deepEqual(['\\\\nas\\notes\\homelab', '//nas/notes/homelab/'].map((p) => gate.onShare(p)), ['\\\\nas\\notes\\Homelab', '\\\\nas\\notes\\Homelab']);
+  assert.equal(gate.onShare('\\\\nas\\notes\\garden\\wiki\\Roses.md'), 'N:\\garden\\wiki\\Roses.md');
+  const others = [
+    '\\\\nas\\notes\\Homelab2\\wiki\\UPS.md',
+    '\\\\nas\\notes\\Homelab\\..\\other\\UPS.md',
+    '\\\\nas\\notes\\HOMELA~1\\wiki\\UPS.md',
+    '\\\\nas\\notes',
+    '\\\\nas.local\\notes\\Homelab\\wiki\\UPS.md',
+    '\\\\nas\\notes\\kitchen\\wiki\\UPS.md',
+    '\\\\?\\UNC\\nas\\notes\\Homelab\\wiki\\UPS.md',
+    'N:\\garden\\wiki\\Roses.md',
+    '\\nas\\notes\\Homelab\\wiki\\UPS.md',
+    'brains/homelab/wiki/UPS.md',
+  ];
+  for (const p of others) assert.equal(gate.onShare(p), undefined, p);
 });
 
 test('a new page is turned away where no chat would find it, and only there', async () => {

@@ -147,6 +147,7 @@ The footer has the modes on the left, and **Ⓐ** (Auto) and **Send** on the rig
 - **Ctrl+V** pastes a screenshot or a file too, and the **paper clip** opens a dialog for files (see [Attach files](#attach-files)).
 - **Tab** in the empty field takes the gray [next step](#the-next-step), if there is one.
 - **/** in the empty field opens a menu with the [modes](#modes) (`/ask`, `/plan`, `/build`, `/diag`), the commands (`/brains`, `/compact`, `/handoff`, `/new`, `/remember`, `/skills`, `/undo`) and the [skills](#skills). Typing on filters it. The arrow keys and Enter choose, Tab completes and Esc closes it.
+- **@** anywhere in your message opens the same menu with your [second brains](#second-brains). `@homelab` uses that brain for this message.
 - **Stop** keeps what arrived so far. **Retry** below a stopped or failed reply sends the request again.
 - **Copy** below a reply copies all of it, and the button at a code block only the code. You can also select text while the reply still arrives.
 
@@ -283,13 +284,20 @@ The pages are ordinary Markdown files. Write them in VS Code, Obsidian or any ot
 **The folder can be on a NAS or another server in your network,** such as `\\nas\notes\homelab`:
 - **AutomCode asks once for each server.** On Windows, VS Code blocks the files on a server until you allow it, because Windows signs in there with your account. So allow only a server you trust. Your yes goes into the VS Code setting `security.allowedUNCHosts`, which counts for all extensions.
 - **Editors need a restart.** AutomCode uses the folder at once. To open one of its files in an editor, close all windows of VS Code and start it again first.
-- **While the server is off,** chats go on without the brain after about three seconds, and say so. AutomCode looks for it again with each message.
+- **While the server is off,** chats go on without the brain after about three seconds, and say so. That also holds when it goes off during a reply. AutomCode looks for it again with each message.
 - **A drive letter** for the share, such as `N:\homelab`, works without the question.
+- **The full path of a page works too,** for example when you paste `\\nas\notes\homelab\wiki\Backup.md` into your message. Every other network path stays closed to the model, unless your project is on one.
 
 **What happens in a chat:**
 1. The built-in **Main Brain** tells the model which brains there are and what they are about: the description in `BRAIN.md`, and as topics the headings of `wiki/index.md` that have a page below them. AutomCode makes it anew for every message, so you never have to update it.
 2. For each message, AutomCode looks for pages that share words with it, on this PC and without asking a model. It puts a line for each in front of your message, eight at most. The chat says so, for example "2 pages of your brains share words with this message.", and **Show the pages** lists them with these words.
 3. The model reads the pages it needs, without a card. Each one is a step in the chat, as for any other file.
+
+**To ask one brain,** write its name with an `@` anywhere in your message, such as `@homelab how do I restart the proxy?` Typing `@` lists your brains.
+- **The model gets the whole index of this brain** instead of the pages that share words with your message. That helps when you ask in other words than your notes. If the index is too long for the model, it gets the start, and AutomCode still looks for the other pages by their words.
+- **It counts for this message only,** and for a brain that is off too. Your next message is as before.
+- **The chat says it:** "Brains for this message: homelab". You can name several.
+- **Other words with an `@`** stay ordinary text, such as `@types/node` or an e-mail address, and so does a name in a code block or in quotes.
 
 **The list behind `/brains`,** or **AutomCode: Second Brains**, shows all of them. A click switches one on or off. The buttons on the right open its `BRAIN.md` and disconnect it, which leaves the folder and its files as they are. If a brain isn't used, the list says why.
 
@@ -309,7 +317,7 @@ AutomCode asks for the three answers again. What it can still read in the file i
 - **New pages:** write them yourself, or ask for one in Build, for example "Add a page about the new router to brains/homelab". AutomCode shows each change and asks before it writes it. In Auto it asks too, unless the brain's folder is open or pinned. Read a page before you apply it: small models add details that nobody told them.
 - **Your rules for the pages** are in `BRAIN.md`. In Build the model reads them before it writes. So put in there what matters to you, for example "All pages are in German" or "The index is a table". A brain from before 0.14.0 also has a rule for `wiki/log.md` there. If you don't need the log, take that sentence out.
 - **AutomCode checks where a model writes.** A new page has to go into `wiki`, because chats look only in there. The model is told when the new page has no line in `index.md`. If it leaves the line out all the same, the list behind `/brains` shows how many pages are not in the index. And no change may take out the line of another page that is still there. If you want such a line gone, delete it yourself.
-- **While a brain is off,** the model can't open or change its pages. It tells you so when you ask for one.
+- **While a brain is off,** the model can't open or change its pages, unless your message names it with an `@`. It tells you so when you ask for one.
 
 **Notes that must not leave your network** get a tag. AutomCode asks for it when you add a brain. It stands in `BRAIN.md`, in the lines at the top, and you can change it there:
 
@@ -516,7 +524,7 @@ All its files are in one folder, and none are in your projects. On Windows it is
 - **Other computers.** In Diag, AutomCode can start your system's own `ssh` or PowerShell remoting, only for a computer that you allowed on a card in this chat, and every script for it asks first.
 - **Secrets.** `.env` files, keys, certificates and credential files reach the model only after you say yes, also when they are named another way, such as by a Windows short name. [Git](#commands) says only that they changed. Values that look like keys or passwords are masked in everything AutomCode reads for the model, and in transcripts, handoff documents and saved chats. AutomCode can't recognize every one: a password without a name in front of it looks like any other word. What you type or paste into a message goes as it is. In a picture nothing can be masked, so a card asks before one goes to a server outside your network. That goes for the pages of a scan too.
 - **Private notes.** In a [second brain](#second-brains), notes with a tag that you choose never go to a server outside your network.
-- **Folders on a network server.** Your system opens them, and signs in there with your account. AutomCode reads one only where you chose it, such as for a second brain, and on Windows only after you have allowed the server. If the model names a network path itself, its file tools refuse it, unless your project is on one.
+- **Folders on a network server.** Your system opens them, and signs in there with your account. AutomCode reads one only where you chose it, such as for a second brain, and on Windows only after you have allowed the server. If the model names a network path itself, its file tools refuse it, unless it leads into a second brain that is on, or your project is on one.
 - **The chat view** loads nothing from the internet: no fonts, scripts or images.
 - **VS Code itself** has online features of its own, such as its telemetry (`telemetry.telemetryLevel`) and the settings tagged `@tag:usesOnlineServices`. AutomCode doesn't change them.
 

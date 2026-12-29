@@ -395,14 +395,19 @@ export async function readHead(dir: string): Promise<BrainHead | Fault> {
   return { problem: isThere ? `it has no ${HEAD_FILE}` : "the folder isn't there", repair: isThere };
 }
 
+/** Why nothing is read in a folder whose server doesn't answer. */
+export const awayFault = (away: 'blocked' | 'away', dir: string): Fault => ({ problem: away === 'blocked' ? `VS Code blocks the server ${serverOf(dir)} until you allow it` : "the folder can't be reached" });
+
 /** The brains that are on, with one search over all their pages. */
 export interface BrainSet {
   brains: readonly Brain[];
   search: WordSearch<Page>;
+  /** those of them that the message names, as in "@homelab" */
+  mentioned: readonly Brain[];
   /** those that are off or can't be used: chats don't look into them, but their folder can be in the focus, and their local notes stay local */
   others: readonly Brain[];
   /** the folders that can't be used, and why. `blocked`: only because VS Code blocks their server */
-  problems: (Fault & { dir: string; blocked?: boolean })[];
+  problems: (Fault & { dir: string; blocked?: boolean; mentioned?: boolean })[];
 }
 
 /** Reads brains, and keeps what it read until a file changes. */
@@ -410,21 +415,38 @@ export class BrainReader {
   private readonly known = new Map<string, { stamp: string; brain: Brain; notes: ReadonlyMap<string, Note> }>();
   private last: Pick<BrainSet, 'brains' | 'search'> = { brains: [], search: new WordSearch<Page>([]) };
 
-  async read(folders: readonly string[], off: readonly string[] = []): Promise<BrainSet> {
+  /** `names`: the words behind an "@" in the message, in small letters. A brain with such a name counts as switched on. */
+  async read(folders: readonly string[], off: readonly string[] = [], names: ReadonlySet<string> = new Set()): Promise<BrainSet> {
     const brains: Brain[] = [];
     const others: Brain[] = [];
     const problems: BrainSet['problems'] = [];
-    for (const dir of folders) {
+    const isMentioned = ({ name }: Brain): boolean => names.has(name.toLowerCase());
+    for (const [i, dir] of [...folders, ...off].entries()) {
       const { brain, broken, blocked } = await this.brain(dir);
-      const fault = broken ?? (brains.some((b) => b.name.toLowerCase() === brain.name.toLowerCase()) ? { problem: `another brain is called ${brain.name} too` } : undefined);
-      if (fault) problems.push({ dir, ...fault, blocked });
-      (fault ? others : brains).push(brain);
+      const mentioned = isMentioned(brain);
+      const taken = brains.some((b) => b.name.toLowerCase() === brain.name.toLowerCase());
+      const isOn = i < folders.length || (mentioned && !taken);
+      const fault = isOn ? (broken ?? (taken ? { problem: `another brain is called ${brain.name} too` } : undefined)) : undefined;
+      if (fault) problems.push({ dir, ...fault, blocked, ...(mentioned ? { mentioned } : {}) });
+      (isOn && !fault ? brains : others).push(brain);
     }
-    for (const dir of off) others.push((await this.brain(dir)).brain);
     for (const dir of this.known.keys()) if (!folders.includes(dir) && !off.includes(dir)) this.known.delete(dir);
     const { last } = this;
     if (last.brains.length !== brains.length || last.brains.some((b, i) => b !== brains[i])) this.last = { brains, search: new WordSearch(brains.flatMap((b) => b.pages)) };
-    return { ...this.last, others, problems };
+    return { ...this.last, mentioned: brains.filter(isMentioned), others, problems };
+  }
+
+  /** The brains for the menu behind "@", those that are on first. Of each only BRAIN.md is read, so the menu comes at once. */
+  async list(folders: readonly string[], off: readonly string[]): Promise<{ name: string; description: string }[]> {
+    const entries = await Promise.all(
+      [...folders, ...off].map(async (dir, i) => {
+        const away = await outOfReach(dir);
+        const head = away ? awayFault(away, dir) : await readHead(dir);
+        if ('problem' in head) return { name: this.known.get(dir)?.brain.name ?? brainNameFrom(dir), description: `Can't be used: ${head.problem}` };
+        return { name: head.name, description: [i >= folders.length && 'Off', head.description].filter(Boolean).join(' · ') };
+      }),
+    );
+    return entries.filter((e, i) => entries.findIndex((x) => x.name.toLowerCase() === e.name.toLowerCase()) === i);
   }
 
   /** One brain, and why it can't be used. Its files are listed each time, and only those that changed are read. */
@@ -433,8 +455,7 @@ export class BrainReader {
     const away = await outOfReach(dir);
     if (away) {
       // none of its files is touched, because each one could take half a minute. What is known of its tags still counts
-      const broken = { problem: away === 'blocked' ? `VS Code blocks the server ${serverOf(dir)} until you allow it` : "the folder can't be reached" };
-      return { brain: before?.brain ?? new Brain(headless(dir), dir, dir, []), broken, blocked: away === 'blocked' };
+      return { brain: before?.brain ?? new Brain(headless(dir), dir, dir, []), broken: awayFault(away, dir), blocked: away === 'blocked' };
     }
     const found = await readHead(dir);
     const broken = 'problem' in found ? found : undefined;

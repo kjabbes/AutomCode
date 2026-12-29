@@ -1,6 +1,7 @@
 /**
  * Everything a "/" at the start of a message can mean: a mode, a command, a call of a skill, and the
- * rows of the menu above the composer. Shared by the webview and the extension host.
+ * rows of the menu above the composer. At the end, the same for an "@" in front of a second brain's name.
+ * Shared by the webview and the extension host.
  */
 import { MODES } from './protocol';
 import type { Mode, SkillEntry } from './protocol';
@@ -31,14 +32,16 @@ type CommandName = (typeof COMMANDS)[number]['name'];
 export type Command = { name: Exclude<CommandName, 'remember'> } | { name: 'remember'; note: string } | { name: 'mode'; mode: Mode };
 
 export interface SlashRow {
-  group: 'Modes' | 'Commands' | 'Skills';
-  /** "/plan", "/compact", "/windows-service-check" */
+  group: 'Modes' | 'Commands' | 'Skills' | 'Second brains';
+  /** "/plan", "/compact", "/windows-service-check", "@homelab" */
   label: string;
   hint: string;
   icon: (typeof MODE_ICON)[Mode] | (typeof COMMANDS)[number]['icon'];
   /** run: `text` is sent at once; insert: it goes into the field, for the user to go on */
   act: 'run' | 'insert';
   text: string;
+  /** where the cursor goes in the text; missing: behind it */
+  cursor?: number;
 }
 
 /** The first word behind the "/", in lower case, and the text behind it. */
@@ -104,15 +107,62 @@ export function slashRows(field: string, skills: readonly SkillEntry[]): SlashRo
     rows.push({ group: 'Commands', label, hint: c.hint, icon: c.icon, ...(c.name === 'remember' ? { act: 'insert', text: `${label} ` } : { act: 'run', text: label }) });
   }
 
-  const starts = skills.filter((s) => s.name.startsWith(typed));
-  const contains = skills.filter((s) => !s.name.startsWith(typed) && s.name.includes(`-${typed}`));
-  for (const s of [...starts, ...contains]) rows.push({ group: 'Skills', label: `/${s.name}`, hint: s.description, icon: 'book', act: 'insert', text: `/${s.name} ` });
+  for (const s of fitting(skills, typed)) rows.push({ group: 'Skills', label: `/${s.name}`, hint: s.description, icon: 'book', act: 'insert', text: `/${s.name} ` });
   return rows;
 }
 
-/** The row that is selected when the menu shows these rows: the one typed in full, else the one selected before, else the first. */
-export function rowToSelect(rows: readonly SlashRow[], field: string, before?: string): number {
-  const exact = rows.findIndex((r) => r.label === field.trim().toLowerCase());
+/** The entries whose name starts with a text in small letters, and then those with a later word that does. */
+function fitting(entries: readonly SkillEntry[], typed: string): SkillEntry[] {
+  const starts = entries.filter((e) => e.name.toLowerCase().startsWith(typed));
+  return [...starts, ...entries.filter((e) => !starts.includes(e) && e.name.toLowerCase().includes(`-${typed}`))];
+}
+
+/** The row that is selected when the menu shows these rows: the one typed in full, else the one selected before, else the first. `typed`: the field up to the cursor. */
+export function rowToSelect(rows: readonly SlashRow[], typed: string, before?: string): number {
+  const exact = rows.findIndex((r) => typed.toLowerCase().endsWith(r.label.toLowerCase()));
   if (exact >= 0) return exact;
   return Math.max(0, rows.findIndex((r) => r.label === before));
+}
+
+// ---------- "@" in front of the name of a second brain ----------
+
+/** What a brain's name consists of (isBrainName in brains/brain.ts). */
+const IN_NAME = '[\\p{L}\\p{N}_-]';
+/** An "@" that can start one. In "ann@example.com" it doesn't. */
+const AT = '(?<![^\\s(,])@';
+/**
+ * Code and quotes: an "@" in there is no word of the user. A code block without an end goes on to the end of the text.
+ * A sign that opens a quote stands in none, or a long row of them without an end would take half a minute.
+ */
+const NOT_OWN = /(```|~~~)[\s\S]*?(?:\1|(?![\s\S]))|`[^`\n]*`|^[ \t]*>.*$|(?<![^\s(])"[^"\n]*"|“[^“”\n]*”|„[^„“”\n]*[“”]|«[^«»\n]*»|»[^«»\n]*«/gm;
+/** The whole name, and nothing behind it that makes it a package, a function, an address or the like: "@types/node", "@Component(". */
+const NAMED = new RegExp(`${AT}(${IN_NAME}+)(?!${IN_NAME}|[@/\\\\(]|[.:][\\p{L}\\p{N}])`, 'gu');
+
+/** The words behind an "@" in a message, in small letters. One of them can be the name of a second brain, and every other one is ordinary text. */
+export function namesIn(message: string): Set<string> {
+  return new Set([...message.replace(NOT_OWN, '`').matchAll(NAMED)].map((m) => m[1].toLowerCase()));
+}
+
+/** The "@" right in front of the cursor, or with the start of a name between the two: where it is, and that start in small letters. */
+export function atWord(field: string, cursor: number): { from: number; typed: string } | undefined {
+  const m = new RegExp(`${AT}(${IN_NAME}*)$`, 'u').exec(field.slice(0, cursor));
+  return m ? { from: m.index, typed: m[1].toLowerCase() } : undefined;
+}
+
+/** The menu's rows for that: the brains whose name fits. None once the only one that does is there in full, so that Enter sends the message. */
+export function atRows(field: string, cursor: number, brains: readonly SkillEntry[]): SlashRow[] {
+  const at = atWord(field, cursor);
+  if (!at) return [];
+  // letters behind the cursor belong to the word, and the name takes the place of all of it
+  const behind = field.slice(cursor).replace(new RegExp(`^${IN_NAME}+`, 'u'), '');
+  const word = field.slice(at.from, field.length - behind.length).toLowerCase();
+  // at the end of a line, a space goes behind the name, for the user to go on
+  const rest = /^(?:\n|$)/.test(behind) ? ` ${behind}` : behind;
+  const rows = fitting(brains, at.typed).map(({ name, description }): SlashRow => {
+    const text = `${field.slice(0, at.from)}@${name}`;
+    return { group: 'Second brains', label: `@${name}`, hint: description, icon: 'library', act: 'insert', text: text + rest, cursor: text.length + (rest.startsWith(' ') ? 1 : 0) };
+  });
+  // in code or in a quote, a name wouldn't count
+  const offered = rows.filter((r) => namesIn(r.text).has(r.label.slice(1).toLowerCase()));
+  return offered.length === 1 && offered[0].label.toLowerCase() === word ? [] : offered;
 }

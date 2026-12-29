@@ -210,6 +210,9 @@ export class ChatView implements vscode.WebviewViewProvider {
       case 'listSkills':
         void this.session.listSkills();
         break;
+      case 'listBrains':
+        void this.session.listBrains();
+        break;
       case 'openSkillsFolder':
         void this.actions.openSkillsFolder();
         break;

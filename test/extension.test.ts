@@ -516,6 +516,16 @@ test('/brains lists the second brains: a click switches one on or off, and the l
   assert.deepEqual([opened(), list.shown], [[path.join(homelab, 'BRAIN.md')], false]);
 });
 
+test('the menu behind "@" gets the brains of the settings, those that are on first', async () => {
+  const head = (name: string): Record<string, string> => ({ 'BRAIN.md': `---\nname: ${name}\ndescription: My ${name}\n---\n` });
+  const [garden, homelab] = [await folder(head('garden')), await folder(head('homelab'))];
+  const { page, last } = await start(await folder({}));
+  config.user['automcode.brains'] = { [garden]: false, [homelab]: true };
+  page.receive({ type: 'listBrains' });
+  await until(() => last('brains') !== undefined);
+  assert.deepEqual(last('brains')?.brains, [{ name: 'homelab', description: 'My homelab' }, { name: 'garden', description: 'Off · My garden' }]);
+});
+
 test('"Add a brain" asks for the folder, its name and what it holds, and creates only what is missing', async () => {
   const homelab = await folder({ 'BRAIN.md': '---\nname: homelab\ndescription: My servers\n---\n', 'wiki/Router.md': '# Router\n' });
   const kitchen = await folder({ 'raw/soup.md': 'my soup\n' });

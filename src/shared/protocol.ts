@@ -283,7 +283,7 @@ export interface RecordsInfo {
   last: boolean;
 }
 
-/** A skill in the slash menu. */
+/** A skill in the slash menu, or a second brain in the one behind "@". */
 export interface SkillEntry {
   name: string;
   description: string;
@@ -321,6 +321,7 @@ export type HostToView =
   | { type: 'pins'; pins: Pin[] }
   | { type: 'auto'; auto: boolean }
   | { type: 'skills'; skills: SkillEntry[] }
+  | { type: 'brains'; brains: SkillEntry[] }
   | { type: 'mode'; mode: Mode }
   | { type: 'toolsNotes'; notes: Partial<Record<Mode, string>> }
   | { type: 'context'; context?: ContextInfo }
@@ -374,6 +375,8 @@ export type ViewToHost =
   | { type: 'setAuto'; auto: boolean }
   /** the slash menu opened: read the skills again */
   | { type: 'listSkills' }
+  /** "@" was typed: the second brains for its menu */
+  | { type: 'listBrains' }
   | { type: 'openSkillsFolder' }
   /** a name in the list of /skills: open the mode's or the skill's instructions */
   | { type: 'openInstructions'; name: string }
