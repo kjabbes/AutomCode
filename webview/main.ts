@@ -1,9 +1,10 @@
-import { type Appearance, type HostToView, MAX_FILE_BYTES, MAX_FILES, type Mode, MODES, type Pin, type RecordsInfo, type ServerStatus, type ViewToHost } from '../src/ui/protocol';
+import { type Appearance, type HostToView, latestChanges, MAX_FILE_BYTES, MAX_FILES, type Mode, MODES, type Pin, type RecordsInfo, type ServerStatus, type ViewToHost } from '../src/ui/protocol';
 import { Composer } from './components/composer';
 import { createContextLine } from './components/contextLine';
 import { createDropZone } from './components/dropZone';
 import { createHeader } from './components/header';
 import { Thread } from './components/thread';
+import { createUndoLine } from './components/undoLine';
 import { createWelcome } from './components/welcome';
 import { h, setHidden } from './dom';
 import { convert } from './pictures';
@@ -121,6 +122,8 @@ const thread = new Thread({
   onRendered: keepBottom,
 });
 
+const undoLine = createUndoLine(() => post({ type: 'undoAll' }));
+
 const welcome = createWelcome({
   onQuick: (mode, prefill) => composer.prefill(mode, prefill),
   onPick: () => post({ type: 'pickFiles' }),
@@ -137,7 +140,7 @@ const dropZone = createDropZone(
   (files) => void attach(files, false),
 );
 
-scroller.append(welcome.el, thread.el, toCard);
+scroller.append(welcome.el, thread.el, undoLine.el, toCard);
 document.getElementById('app')?.append(header.el, scroller, contextLine.el, composer.el);
 document.body.append(dropZone);
 
@@ -153,6 +156,8 @@ function showWelcomeIfEmpty(): void {
 function applyChatState(): void {
   header.setChat({ empty: thread.isEmpty, busy, transcript: records.transcript });
   composer.setNext(busy || !nextStep ? undefined : thread.next);
+  undoLine.set(busy ? [] : latestChanges(thread.items));
+  keepBottom();
 }
 
 function applyRecords(next: RecordsInfo): void {
@@ -237,10 +242,9 @@ window.addEventListener('message', (event: MessageEvent<HostToView>) => {
       applyBusy(m.busy);
       break;
     case 'chat':
+      stickToBottom = true; // an earlier chat opens at its end
       thread.set(m.items);
       showWelcomeIfEmpty();
-      stickToBottom = true; // an earlier chat opens at its end
-      keepBottom();
       composer.focus();
       break;
     case 'pins':

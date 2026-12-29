@@ -435,7 +435,13 @@ Commands in `automcode.auto.deniedCommands`, such as `git push` and `npm install
 ```
 
 ### Changes and Undo
-An edit shows a diff card with **Apply**, **Open diff** and **Reject**. **Open diff** shows it in VS Code's diff editor; saving there never applies anything. Each applied change can be undone step by step with **Undo** on the card, `/undo` or **AutomCode: Undo Last Change**. Undo covers AutomCode's file changes, not what a command did. If a file changes on disk while its card is open, AutomCode doesn't write over it: the model reads the file again.
+An edit shows a diff card with **Apply**, **Open diff** and **Reject**. **Open diff** shows it in VS Code's diff editor; saving there never applies anything. If a file changes on disk while its card is open, AutomCode doesn't write over it: the model reads the file again.
+
+You can take back what was applied:
+- **One change:** click **Undo** in its row. `/undo` and **AutomCode: Undo Last Change** take back the latest one. The file is then as it was before that change. If it changed again since, that is lost too, so AutomCode asks first.
+- **All changes of a request:** click **Undo all** below the reply. It is there from two changes on, and puts the files back the way they were before your latest message. AutomCode asks once before, and names the files that you or another program changed in the meantime.
+
+Undo covers AutomCode's file changes, not what a command did. **Undo all** leaves your [notes](#project-notes-automcodemd) alone: each has its own **Undo**.
 
 ### Commands
 Commands run in PowerShell on Windows (`automcode.exec.shell`) and `/bin/sh` elsewhere. They start in the project's root folder, even if you pinned only a part of the project. With several projects in the focus, that is the one you pinned first, or the first open folder, unless the model names another. The card and the row say which.

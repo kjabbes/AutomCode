@@ -202,7 +202,7 @@ test('a checkpoint restores a changed, a created and a deleted file', async () =
   await writeFile(changed, 'before');
   const c1 = await store.save(changed, Buffer.from('before'), Buffer.from('after'));
   await writeFile(changed, 'after');
-  assert.equal(await store.changedSince(c1), false);
+  assert.equal(await store.changedSince([c1]), false);
   await store.restore(c1);
   assert.equal(await readFile(changed, 'utf8'), 'before');
 
@@ -215,7 +215,7 @@ test('a checkpoint restores a changed, a created and a deleted file', async () =
 
   const deleted = path.join(dir, 'c.txt');
   const c3 = await store.save(deleted, Buffer.from([0, 1, 2, 255]), undefined);
-  assert.equal(await store.changedSince(c3), false, 'the file is still absent');
+  assert.equal(await store.changedSince([c3]), false, 'the file is still absent');
   await store.restore(c3);
   assert.deepEqual(await readFile(deleted), Buffer.from([0, 1, 2, 255]));
 });
@@ -226,8 +226,26 @@ test('changedSince notices later edits, and ids cannot point elsewhere', async (
   const file = path.join(dir, 'a.txt');
   const id = await store.save(file, Buffer.from('1'), Buffer.from('2'));
   await writeFile(file, '3');
-  assert.equal(await store.changedSince(id), true);
+  assert.equal(await store.changedSince([id]), true);
   await assert.rejects(store.restore('../../evil'), /Invalid checkpoint id/);
+  await assert.rejects(store.changedSince([id, '../../evil']), /Invalid checkpoint id/);
+});
+
+test('of several steps on a file, changedSince sees what came between them and after them', async () => {
+  const dir = await temp();
+  const store = new CheckpointStore(dir);
+  const file = path.join(dir, 'a.txt');
+  const step = (before: string | undefined, after: string | undefined): Promise<string> => store.save(file, before === undefined ? undefined : Buffer.from(before), after === undefined ? undefined : Buffer.from(after));
+  // created, changed, deleted, created again, emptied and filled: each step begins where the one before it ended
+  const chain = [await step(undefined, '1'), await step('1', '2'), await step('2', undefined), await step(undefined, ''), await step('', '3')];
+  await writeFile(file, '3');
+  assert.equal(await store.changedSince(chain), false);
+  assert.equal(await store.changedSince(chain.slice(2)), false);
+  assert.equal(await store.changedSince(chain.slice(0, 2)), true, 'the later steps changed it');
+  const between = [await step('1', '2'), await step('2 and more', '3')];
+  assert.equal(await store.changedSince(between), true, 'someone else changed it between the two');
+  await writeFile(file, '3 and more');
+  assert.equal(await store.changedSince(chain), true);
 });
 
 test('pruning keeps the 20 newest sessions, and of them nothing older than a given time', async () => {

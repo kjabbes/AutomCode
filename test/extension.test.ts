@@ -329,6 +329,25 @@ test('while a card waits for the user, the icon of the chat and the one in the A
   assert.deepEqual(badges(), [undefined, undefined]);
 });
 
+test('Undo and Undo all on the page put files back, and Undo all asks in a dialog', async () => {
+  const root = await folder({ 'a.js': 'a\n', 'b.js': 'b\n', 'c.js': 'c\n' });
+  const { page, posted } = await start(root);
+  const now = (): string[] => ['a.js', 'b.js', 'c.js'].map((f) => readFileSync(path.join(root, f), 'utf8').slice(0, 3));
+  const undone = (): string[] => posted.flatMap((m) => (m.type === 'itemUpdate' && m.item.kind === 'tool' && m.item.state === 'undone' ? [m.item.id] : []));
+  page.receive({ type: 'setAuto', auto: true });
+  page.receive({ type: 'send', text: 'edit a.js\nedit b.js\nedit c.js', mode: 'build' });
+  await until(() => posted.some((m) => m.type === 'busy' && !m.busy));
+  assert.deepEqual(now(), ['a /', 'b /', 'c /']);
+  const [first] = posted.flatMap((m) => (m.type === 'itemUpdate' && m.item.kind === 'tool' && m.item.undo ? [m.item.id] : []));
+  page.receive({ type: 'undo', id: first });
+  await until(() => undone().length === 1);
+  assert.deepEqual([now(), ui.messages], [['a\n', 'b /', 'c /'], []]);
+  ui.button = (_, buttons) => buttons[0];
+  page.receive({ type: 'undoAll' });
+  await until(() => undone().length === 3);
+  assert.deepEqual([now(), ui.messages], [['a\n', 'b\n', 'c\n'], ['Undo all 2 changes in 2 files, back to before your latest message?']]);
+});
+
 test('"Edit template" at a failed reply opens the file with the API templates', async () => {
   const { page } = await start(await folder({}));
   page.receive({ type: 'editTemplates' });

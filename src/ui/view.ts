@@ -195,6 +195,9 @@ export class ChatView implements vscode.WebviewViewProvider {
       case 'undo':
         if (str(m.id)) void this.session.undo(m.id);
         break;
+      case 'undoAll':
+        void this.session.undoAll();
+        break;
       case 'openDiff':
         if (str(m.id)) void this.actions.openDiff(m.id);
         break;

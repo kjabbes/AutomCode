@@ -22,7 +22,7 @@ import { allowedHostsFor } from '../src/providers/servers';
 import { MASK } from '../src/secrets/filter';
 import { plain } from '../src/skills/skills';
 import { chatsDir } from '../src/transcript/location';
-import type { AssistantItem, CardItem, Mode, NoticeItem, Pin, ServerStatus, SessionEvent, ToolItem } from '../src/ui/protocol';
+import { type AssistantItem, type CardItem, latestChanges, type Mode, type NoticeItem, type Pin, type ServerStatus, type SessionEvent, type ToolItem } from '../src/ui/protocol';
 import { THREAD } from './documents';
 import { blockServers } from './network-share';
 
@@ -469,6 +469,94 @@ test('Undo asks first when the file changed after the step', async () => {
   allow = true;
   await session.undo(edit?.id ?? '');
   assert.equal(await readFile(file, 'utf8'), ORIGINAL);
+});
+
+test('Undo all takes back what the latest request changed, after one question, and nothing of the request before', async () => {
+  const root = await project({ 'src/app.js': ORIGINAL, 'old.txt': 'keep me\r\n', 'first.js': 'const first = 1;\n' });
+  const questions: string[] = [];
+  let allow = false;
+  const { session } = await makeSession({ root, hooks: { confirm: async (m) => (questions.push(m), allow) } });
+  const now = async (): Promise<unknown[]> => [await readFile(path.join(root, 'src/app.js'), 'utf8'), await exists(path.join(root, 'src/new.js')), await exists(path.join(root, 'old.txt'))];
+  session.setAuto(true);
+  await session.send('edit first.js', 'build');
+  await session.send('edit src/app.js\ncreate src/new.js\ndelete old.txt\nedit src/app.js', 'build');
+  const changed = await now();
+  assert.deepEqual(changed.slice(1), [true, false]);
+  assert.equal(latestChanges(session.items).length, 4);
+
+  await session.undoAll();
+  assert.deepEqual(questions, ['Undo all 4 changes in 3 files, back to before your latest message?']);
+  assert.deepEqual(await now(), changed, 'a no changes nothing');
+  assert.equal(latestChanges(session.items).length, 4);
+
+  allow = true;
+  await Promise.all([session.undoAll(), session.undoAll()]); // a double click
+  assert.equal(questions.length, 2);
+  assert.deepEqual(await now(), [ORIGINAL, false, true]);
+  assert.match(await readFile(path.join(root, 'first.js'), 'utf8'), /edited by AutomCode/);
+  assert.deepEqual(toolRows(session).filter((t) => t.undo).map((t) => t.state), ['done', 'undone', 'undone', 'undone', 'undone']);
+  await session.undoAll();
+  assert.equal(questions.length, 2, 'there is nothing left to undo');
+
+  assert.match(await transcriptText(session), /Undo all: Edit src\/app\.js \(checkpoint 2\), Create src\/new\.js \(checkpoint 3\), Delete old\.txt \(checkpoint 4\), Edit src\/app\.js \(checkpoint 5\)\n/);
+  await session.send('hello', 'ask');
+  assert.match(bodyText(lastBody()), /\[The user undid all your changes for the last request\. Back to how they were before it: old\.txt, src\/new\.js, src\/app\.js\.\]/);
+});
+
+test('Undo all names the files that someone else changed since, and stops where a copy is gone', async () => {
+  const root = await project({ 'src/app.js': ORIGINAL });
+  const file = path.join(root, 'src', 'app.js');
+  const questions: string[] = [];
+  const { session, home } = await makeSession({ root, hooks: { confirm: async (m) => (questions.push(m), true) } });
+  session.setAuto(true);
+  await session.send('edit src/app.js\ncreate src/new.js', 'build');
+  await writeFile(file, 'changed by hand\n');
+  await rm(cacheFolder(home), { recursive: true });
+  await session.undoAll();
+  assert.match(lastNotice(session) ?? '', /^Couldn't undo the change to src\/new\.js: its copy from before the change is gone/);
+  assert.deepEqual([questions, await readFile(file, 'utf8'), latestChanges(session.items).length], [[], 'changed by hand\n', 2], 'then nothing changes');
+
+  await writeFile(file, ORIGINAL);
+  await session.send('edit src/app.js\ncreate src/other.js', 'build');
+  assert.equal(await readFile(file, 'utf8'), EDITED);
+  await writeFile(file, 'changed by hand\n');
+  await session.undoAll();
+  assert.deepEqual(questions, ['Undo all 2 changes in 2 files, back to before your latest message? src/app.js changed again since then, and that is lost too.']);
+  assert.equal(await readFile(file, 'utf8'), ORIGINAL);
+});
+
+test('while a reply runs, Undo all does nothing, and a note of /remember stays', async () => {
+  const root = await project({ 'src/app.js': ORIGINAL });
+  let cards = 0;
+  const { session } = await makeSession({
+    root,
+    // two changes are there when the third one asks
+    decide: (_, s) => {
+      if (++cards === 3) void s.undoAll();
+      return 'apply';
+    },
+    hooks: { confirm: async () => true },
+  });
+  await session.send('edit src/app.js\ncreate src/new.js\ncreate src/more.js', 'build');
+  assert.deepEqual([cards, latestChanges(session.items).length], [3, 3]);
+  await session.send('/remember The port is 8080', 'build');
+  assert.equal(toolRows(session).filter((t) => t.undo === 'available').length, 4);
+  await session.undoAll();
+  assert.deepEqual([await exists(path.join(root, 'src/more.js')), await exists(path.join(root, 'AUTOMCODE.md'))], [false, true]);
+});
+
+test('Undo of an earlier step takes the later steps on the same file with it, and their rows say so', async () => {
+  const root = await project({ 'src/app.js': ORIGINAL });
+  const file = path.join(root, 'src', 'app.js');
+  const questions: string[] = [];
+  const { session } = await makeSession({ root, hooks: { confirm: async (m) => (questions.push(m), true) } });
+  session.setAuto(true);
+  await session.send('edit src/app.js\ncreate src/new.js\nedit src/app.js', 'build');
+  await session.undo(toolRows(session).find((t) => t.undo)?.id ?? '');
+  assert.deepEqual(questions, ['src/app.js changed after this step. Undo anyway? The later changes to it are lost.']);
+  assert.equal(await readFile(file, 'utf8'), ORIGINAL);
+  assert.deepEqual(toolRows(session).filter((t) => t.undo).map((t) => t.state), ['undone', 'done', 'undone']);
+  assert.match(await transcriptText(session), /Undo: Edit src\/app\.js \(checkpoint 1\), Edit src\/app\.js \(checkpoint 3\)\n/);
 });
 
 test('an editor with unsaved changes is saved first, with the OK', async () => {

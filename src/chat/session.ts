@@ -60,6 +60,7 @@ import {
   ContextInfo,
   FileChip,
   isWaiting,
+  latestChanges,
   MAX_FILE_BYTES,
   MAX_FILES,
   Mode,
@@ -77,6 +78,7 @@ import {
   ticked,
   ToolItem,
   ToolName,
+  undoable,
   UserItem,
 } from '../ui/protocol';
 
@@ -173,6 +175,8 @@ interface NewMessage {
 }
 
 const clone = <T>(v: T): T => structuredClone(v);
+/** "a, b, c and 4 more" */
+const few = (names: readonly string[], most: number): string => names.slice(0, most).join(', ') + (names.length > most ? ` and ${names.length - most} more` : '');
 
 /** For the model, behind a message that is nothing but "/name". */
 const ONLY_A_SKILL = '[The user called this skill without further text: do what it says.]';
@@ -650,51 +654,81 @@ export class ChatSession {
   }
 
   async undo(id: string): Promise<void> {
+    await this.takeBack(undoable(this.chat.items).filter((s) => s.id === id));
+  }
+
+  async undoLast(): Promise<void> {
+    const last = undoable(this.chat.items).at(-1);
+    if (last) await this.takeBack([last]);
+    else this.notice(this.chat, 'Nothing to undo.');
+  }
+
+  /** All changes since the latest message. */
+  async undoAll(): Promise<void> {
+    if (!this.busy) await this.takeBack(latestChanges(this.chat.items));
+  }
+
+  /**
+   * Puts files back the way they were before these steps. The copy of a file's first step is from before all of them, so what
+   * later steps changed in it goes too. It asks first when a file would lose more than these steps, and always about several.
+   */
+  private async takeBack(steps: readonly ToolItem[]): Promise<void> {
     const { chat } = this;
-    // an undo writes a file: the trust given at the start of the chat doesn't outlast a later distrust
+    // the second click of a double click would find the files "changed", by the first
+    if (steps.length === 0 || steps.some((s) => this.undoing.has(s.id))) return;
+    // an undo writes files: the trust given at the start of the chat doesn't outlast a later distrust
     if (!this.deps.workspace().trusted) {
       this.notice(chat, "This workspace isn't trusted, so AutomCode can't change files. Trust the workspace to undo.");
       return;
     }
-    const item = chat.items.find((i): i is ToolItem => i.id === id && i.kind === 'tool');
-    const checkpoint = chat.checkpointOf.get(id);
-    // the second click of a double click would find the file "changed", by the first
-    if (!item || !checkpoint || item.undo !== 'available' || this.undoing.has(id)) return;
     const place = this.place(chat);
-    const label = item.path ? place.label(item.path) : 'the file';
-    this.undoing.add(id);
+    // the file that was changed last goes first
+    const files = [...new Set(steps.map((s) => s.path))].reverse().map((file) => {
+      const own = steps.filter((s) => s.path === file);
+      const gone = undoable(chat.items.slice(chat.items.indexOf(own[0]))).filter((s) => s.path === file);
+      return { copies: own.map((s) => chat.checkpointOf.get(s.id) ?? ''), gone, label: file ? place.label(file) : 'the file', name: file ? place.show(file) : 'a file' };
+    });
+    const one = steps.length === 1;
+    const undone: typeof files = [];
+    let file = files[0];
+    for (const s of steps) this.undoing.add(s.id);
     try {
-      if (await chat.checkpoints.changedSince(checkpoint)) {
-        const ok = await this.deps.hooks?.confirm?.(`${label} changed after this step. Undo anyway? The later changes to it are lost.`, 'Undo anyway');
-        if (!ok) return;
+      const changed: string[] = [];
+      for (file of files) if (await chat.checkpoints.changedSince(file.copies)) changed.push(file.label);
+      const more = few(changed, 6);
+      const question = one
+        ? more && `${more} changed after this step. Undo anyway? The later changes to it are lost.`
+        : `Undo all ${steps.length} changes in ${plural(files.length, 'file')}, back to before your latest message?${more && ` ${more} changed again since then, and that is lost too.`}`;
+      if (question && !(await this.deps.hooks?.confirm?.(question, one ? 'Undo anyway' : 'Undo all'))) return;
+      for (file of files) {
+        await chat.checkpoints.restore(file.copies[0]);
+        undone.push(file);
       }
-      await chat.checkpoints.restore(checkpoint);
     } catch (e) {
       this.check('undo', e);
-      this.notice(this.chat, `Couldn't undo the change to ${label}: ${messageOf(e)}`);
-      return;
+      this.notice(this.chat, `Couldn't undo the change to ${file.label}: ${messageOf(e)}`);
     } finally {
-      this.undoing.delete(id);
+      for (const s of steps) this.undoing.delete(s.id);
     }
-    item.undo = 'done';
-    item.state = 'undone';
-    const n = chat.record?.checkpointOf(item.id);
-    chat.record?.decision(`Undo: ${item.title}${n ? ` (checkpoint ${n})` : ''}`);
-    this.log(`Undid ${item.title}.`);
+    const rows = undoable(chat.items).filter((s) => undone.some((f) => f.gone.includes(s)));
+    if (rows.length === 0) return;
+    for (const row of rows) {
+      row.undo = 'done';
+      row.state = 'undone';
+    }
+    const titles = rows.map((s) => {
+      const n = chat.record?.checkpointOf(s.id);
+      return `${s.title}${n ? ` (checkpoint ${n})` : ''}`;
+    });
+    chat.record?.decision(`${one ? 'Undo' : 'Undo all'}: ${titles.join(', ')}`);
+    this.log(`Undid ${rows.map((s) => s.title).join(', ')}.`);
     // New chat came in between: the old chat is written already. If it is open again, more would make a second entry of it
     if (chat !== this.chat) return;
-    this.update(chat, item);
+    for (const row of rows) this.update(chat, row);
     // a note was no change of the model, and it gets the file anew with each message
-    if (item.tool !== 'remember') chat.notes.push(`The user undid your change to ${item.path ? place.show(item.path) : label}; it is back to how it was before that step.`);
-  }
-
-  async undoLast(): Promise<void> {
-    const last = [...this.chat.items].reverse().find((i): i is ToolItem => i.kind === 'tool' && i.undo === 'available');
-    if (!last) {
-      this.notice(this.chat, 'Nothing to undo.');
-      return;
-    }
-    await this.undo(last.id);
+    const names = undone.filter((f) => f.gone.some((s) => s.tool !== 'remember')).map((f) => f.name);
+    if (names.length === 0) return;
+    chat.notes.push(one ? `The user undid your change to ${names[0]}; it is back to how it was before that step.` : `The user undid all your changes for the last request. Back to how they were before it: ${names.join(', ')}.`);
   }
 
   // ---------- focus ----------
@@ -1586,8 +1620,7 @@ export class ChatSession {
     const { kind, host } = this.models.where(route.server);
     if (!this.holdsBack(chat, route) && !(kind === 'remote' && coming.length > 0)) return true;
     const notes = [...chat.localNotes, ...coming];
-    const names = notes.slice(0, 3).join(', ') + (notes.length > 3 ? ` and ${notes.length - 3} more` : '');
-    const text = `This chat can hold notes that stay in your network: ${names}. ${host} is outside it, and gets the whole chat if you continue.`;
+    const text = `This chat can hold notes that stay in your network: ${few(notes, 3)}. ${host} is outside it, and gets the whole chat if you continue.`;
     const yes = (await this.pause(chat, text, signal)) === 'continue';
     if (yes) chat.sharedWith.add(host);
     return yes;
@@ -2461,8 +2494,7 @@ export class ChatSession {
   private focusLabel(chat: Chat): string {
     const roots = this.deps.workspace().roots;
     if (chat.pins.length === 0) return roots.length ? 'the whole workspace' : 'no folder open';
-    const labels = this.pinsOf(chat).map((p) => pinLabel(p.path, p.kind, roots));
-    return labels.length > 6 ? `${labels.slice(0, 6).join(', ')} and ${labels.length - 6} more` : labels.join(', ');
+    return few(this.pinsOf(chat).map((p) => pinLabel(p.path, p.kind, roots)), 6);
   }
 
   private endpointLabel(x: ServerState): string {

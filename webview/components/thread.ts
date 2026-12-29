@@ -97,15 +97,19 @@ export class Thread {
     return this.nodes.size === 0;
   }
 
+  get items(): ThreadItem[] {
+    return [...this.nodes.values()].map((node) => node.item);
+  }
+
   /** The next step that the latest reply suggests; none once something came after that reply. */
   get next(): string | undefined {
-    const last = [...this.nodes.values()].at(-1)?.item;
+    const last = this.items.at(-1);
     return last?.kind === 'assistant' ? last.next : undefined;
   }
 
   /** True while a card stops the turn. */
   get atCard(): boolean {
-    return [...this.nodes.values()].some((node) => isWaiting(node.item));
+    return this.items.some(isWaiting);
   }
 
   /** Shows a whole chat. The page goes to its end only afterwards: once per item, that took seconds in a long chat. */

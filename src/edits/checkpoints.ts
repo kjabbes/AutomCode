@@ -54,10 +54,18 @@ export class CheckpointStore {
     return JSON.parse(stored.toString('utf8')) as Stored;
   }
 
-  /** True when the file was changed again after this step, so undoing would lose those changes. */
-  async changedSince(id: string): Promise<boolean> {
-    const cp = await this.load(id);
-    return hash(await readIfExists(cp.path)) !== cp.after;
+  /**
+   * True when something else changed the file after one of these steps, so undoing them would lose that. All of them are
+   * steps on this file, in their order: each begins with what the one before it left.
+   */
+  async changedSince(ids: readonly string[]): Promise<boolean> {
+    const steps = await Promise.all(ids.map((id) => this.load(id)));
+    let now = hash(await readIfExists(steps[0].path));
+    for (const step of steps.reverse()) {
+      if (now !== step.after) return true;
+      now = hash(step.before === undefined ? undefined : Buffer.from(step.before, 'base64'));
+    }
+    return false;
   }
 
   /** Puts the file back the way it was before the step. Returns its path. */

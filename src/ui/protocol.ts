@@ -235,6 +235,13 @@ export type ThreadItem = UserItem | AssistantItem | ToolItem | CardItem | Notice
 /** A card that stops the turn until the user answers. A finished plan doesn't: it can wait. */
 export const isWaiting = (item: ThreadItem): boolean => (item.kind === 'tool' && item.state === 'waiting') || (item.kind === 'card' && item.card === 'pause' && item.state === 'open');
 
+/** The steps whose changes can be taken back, in their order. */
+export const undoable = (items: readonly ThreadItem[]): ToolItem[] => items.filter((i): i is ToolItem => i.kind === 'tool' && i.undo === 'available');
+
+/** What "Undo all" takes back: the changes since the latest message. The notes of /remember stay, because they are the user's own. */
+export const latestChanges = (items: readonly ThreadItem[]): ToolItem[] =>
+  undoable(items.slice(items.map((i) => i.kind).lastIndexOf('user') + 1)).filter((i) => i.tool !== 'remember');
+
 export interface Pin {
   path: string;
   label: string;
@@ -358,6 +365,8 @@ export type ViewToHost =
   | { type: 'openLink'; url: string }
   | { type: 'decide'; id: string; choice: string; text?: string }
   | { type: 'undo'; id: string }
+  /** all changes since the latest message */
+  | { type: 'undoAll' }
   | { type: 'openDiff'; id: string }
   | { type: 'openFile'; path: string }
   | { type: 'setAuto'; auto: boolean }

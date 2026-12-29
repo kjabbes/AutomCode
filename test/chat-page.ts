@@ -243,6 +243,25 @@ async function checkView(): Promise<void> {
   const signs = [{ type: 'itemUpdate', item: step({}) }, { type: 'itemUpdate', item: waiting }, { type: 'itemRemove', id: 'step' }, { type: 'itemAdd', item: waiting }, { type: 'chat', items: [] }] satisfies HostToView[];
   check('the sign comes and goes with the card, and a new chat has none', signs.map((m) => (tell(m), offered())), [false, true, false, true, false]);
 
+  const change = (id: string, path: string, more: Partial<ToolItem> = {}): ToolItem => step({ id, path, tool: 'replace_in_file', title: `Edit ${path}`, undo: 'available', ...more });
+  const undoLine = (): string[] => all('.undo-line').map((el) => el.innerText.replace(/\s+/g, ' ').trim());
+  const user = (id: string): ThreadItem => ({ kind: 'user', id, text: 'Go on', mode: 'build' });
+  chat(user('1'), change('a', 'a.ts'), change('b', 'b.ts'), user('2'), change('c', 'a.ts'), step({ id: 'run' }), reply('A line.\n\n'.repeat(80)));
+  check('one change has its Undo in its row', [undoLine(), buttons().filter((b) => b === 'Undo').length], [[], 3]);
+  await drawn();
+  tell({ type: 'busy', busy: true });
+  tell({ type: 'itemAdd', item: change('d', 'a.ts') });
+  tell({ type: 'itemAdd', item: change('e', 'c.ts') });
+  tell({ type: 'itemAdd', item: change('note', 'AUTOMCODE.md', { tool: 'remember' }) });
+  check('while the reply runs, there is no Undo all', undoLine(), []);
+  await drawn();
+  tell({ type: 'busy', busy: false });
+  check('then it counts the changes since the latest message, and is in view', [undoLine(), atEnd()], [['3 changes in 2 files Undo all'], true]);
+  press('Undo all', '.undo-line');
+  check('Undo all', answers(), [{ type: 'undoAll' }]);
+  for (const [id, path] of [['c', 'a.ts'], ['d', 'a.ts'], ['e', 'c.ts']]) tell({ type: 'itemUpdate', item: change(id, path, { undo: 'done', state: 'undone' }) });
+  check('after that it is gone', undoLine(), []);
+
   const field = all<HTMLTextAreaElement>('.composer textarea')[0];
   type('hel', field);
   const arrow = all('.send')[0].firstElementChild;

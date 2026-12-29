@@ -3,6 +3,8 @@
 ## Unreleased
 
 **Chat**
+- **Undo all takes back everything that a request changed.** After two or more changes, a line below the reply counts them, with the button next to it. It puts the files back the way they were before your latest message, and asks once before. What commands changed stays.
+- **Undo of an earlier change also marks the later ones in the same file as undone,** because they are gone with it. Before, they kept their Undo, and a click on it brought back the change that you had just undone.
 - **A long chat opens faster from the history.** One with about 1,000 messages and steps took over two seconds, and now it takes a fraction of one.
 
 **Servers**
