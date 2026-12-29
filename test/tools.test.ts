@@ -19,6 +19,7 @@ import { DEFAULT_DENIED_COMMANDS, DEFAULT_SAFE_COMMANDS } from '../src/exec/poli
 import { MASK } from '../src/secrets/filter';
 import { Decision, executeTool, ToolEnv } from '../src/tools/execute';
 import type { Approval } from '../src/ui/protocol';
+import { cpuMs } from './cpu';
 import { excelOf, para, pdfOf, type PdfPage, scanOf, wordOf } from './documents';
 import { pngOf } from './pictures';
 
@@ -238,9 +239,10 @@ test('a picture, and a file that holds no text, say what they are', async () => 
 
 test('a path with a long row of slashes gets its answer at once', async () => {
   const { run } = await toolEnv(await project({ 'a.txt': 'one\n' }), () => 'stop');
-  const from = performance.now();
+  const from = cpuMs();
   for (const name of ['read_file', 'list_files'] as const) assert.match((await run({ name, args: { path: `.${'/'.repeat(30)}b` } })).content, /doesn't exist/);
-  assert.ok(performance.now() - from < 2000, `${Math.round(performance.now() - from)} ms`);
+  const ms = cpuMs() - from;
+  assert.ok(ms < 2000, `${Math.round(ms)} ms`);
 });
 
 // ---------- documents ----------

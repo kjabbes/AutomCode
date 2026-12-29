@@ -390,9 +390,9 @@ test('the file picker pins what is picked; Enter before the list is there does n
 });
 
 test('the file picker says when a big folder is not listed whole', async () => {
-  const root = await folder({ 'z/last.txt': '' });
-  await mkdir(path.join(root, 'a'));
-  await Promise.all(Array.from({ length: 5000 }, (_, i) => mkdir(path.join(root, 'a', String(i)))));
+  const root = await folder({ 'a/first.txt': '', 'z/last.txt': '' });
+  // files, because a busy PC needs longer to read 5,000 folders than the test waits
+  await Promise.all(Array.from({ length: 5000 }, (_, i) => writeFile(path.join(root, 'a', String(i)), '')));
   const { run } = await start(root);
   void run('automcode.pickFiles');
   const [picker] = quickPicks;

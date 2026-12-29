@@ -5,6 +5,7 @@ import { parseLenient } from '../src/agent/validate';
 import { isAllAttached, isAllBrains } from '../src/context/place';
 import { squeeze } from '../src/diag/output';
 import { htmlToText } from '../src/page/html';
+import { cpuMs } from './cpu';
 
 // On a long row of the same characters, a search pattern can run for seconds, or forever, and VS Code stands still meanwhile
 // with all its extensions. Such a row can come from a model, a web page or a program. The rules that mask secrets have a test
@@ -23,9 +24,9 @@ const ROWS: [string, () => unknown][] = [
 
 for (const [name, run] of ROWS) {
   test(`a long row is read in no time: ${name}`, () => {
-    const from = performance.now();
+    const from = cpuMs();
     run();
-    const ms = performance.now() - from;
+    const ms = cpuMs() - from;
     assert.ok(ms < 1000, `${Math.round(ms)} ms`);
   });
 }

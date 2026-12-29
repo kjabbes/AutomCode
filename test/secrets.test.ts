@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { isSensitiveFile, MASK, maskKeyBlocks, maskSecrets, maskSecretsKeepingLines, secretFilesForGit } from '../src/secrets/filter';
+import { cpuMs } from './cpu';
 
 test('files that typically hold secrets are recognized', () => {
   for (const name of ['.env', '.env.local', 'config/.env.production', 'server.pem', 'tls.key', 'cert.pfx', 'id_rsa', 'id_ed25519.pub', 'credentials.json', 'secrets.yaml', '.npmrc', '.netrc', 'vault.kdbx', 'C:\\proj\\.git-credentials', 'server.ppk', 'C:\\Users\\me\\.kube\\config', 'deploy/.docker/config.json', '.aws/config']) {
@@ -295,10 +296,11 @@ test('a very long line is masked in no time, whatever it holds', () => {
   // a value that is one long run of the same mark
   for (const mark of [',', ' ', ';', '(', '\\', '|', '"']) lines.push([`a run of ${mark}`, `password = a${mark.repeat(300_000)}x`], [`: and a run of ${mark}`, `token: a${mark.repeat(300_000)}x`]);
   for (const [part, line] of lines) {
-    const from = performance.now();
+    const from = cpuMs();
     maskSecrets(line);
     maskSecretsKeepingLines(`${line}\n-----END PRIVATE KEY-----`);
-    assert.ok(performance.now() - from < 5000, `${part}: ${Math.round(performance.now() - from)} ms`);
+    const ms = cpuMs() - from;
+    assert.ok(ms < 5000, `${part}: ${Math.round(ms)} ms`);
   }
 });
 
