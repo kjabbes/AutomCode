@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.17.3
 Numbers in code are easier to read in light VS Code themes, and Auto runs more Diag scripts that only read.
 
 **Chat**
