@@ -236,10 +236,11 @@ window.addEventListener('message', (event: MessageEvent<HostToView>) => {
     case 'busy':
       applyBusy(m.busy);
       break;
-    case 'cleared':
-      thread.clear();
-      stickToBottom = true; // an earlier chat opens at its end
+    case 'chat':
+      thread.set(m.items);
       showWelcomeIfEmpty();
+      stickToBottom = true; // an earlier chat opens at its end
+      keepBottom();
       composer.focus();
       break;
     case 'pins':

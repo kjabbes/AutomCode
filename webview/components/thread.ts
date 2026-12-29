@@ -108,9 +108,10 @@ export class Thread {
     return [...this.nodes.values()].some((node) => isWaiting(node.item));
   }
 
+  /** Shows a whole chat. The page goes to its end only afterwards: once per item, that took seconds in a long chat. */
   set(items: ThreadItem[]): void {
     this.clear();
-    for (const item of items) this.add(item);
+    for (const item of items) this.append(item);
   }
 
   clear(): void {
@@ -128,14 +129,18 @@ export class Thread {
     }
   }
 
-  /** Items come straight from a host message, so the thread may keep and change them. */
   add(item: ThreadItem): void {
+    this.append(item);
+    this.actions.onRendered();
+  }
+
+  /** Items come straight from a host message, so the thread may keep and change them. */
+  private append(item: ThreadItem): void {
     const node = this.create(item);
     this.nodes.set(item.id, node);
     // the announcer stays the last child: the stylesheet's Retry rule counts on it
     this.el.insertBefore(node.el, this.announcer);
     this.render(node);
-    this.actions.onRendered();
   }
 
   update(item: ThreadItem): void {

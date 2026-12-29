@@ -616,7 +616,7 @@ export class ChatSession {
     this.chat = chat;
     this.models.forgetLoads();
     this.setAuto(false);
-    this.emit({ type: 'cleared' });
+    this.emit({ type: 'chat', items: this.items });
     this.emitContext(chat);
     void this.refreshRecords();
     void this.refreshKept();
@@ -2604,10 +2604,7 @@ export class ChatSession {
     this.startOver(chat);
     this.keepFiles(chat, record, saved.place, Promise.resolve(own), saved.transcript);
     chat.recordFile?.touch(); // it may be gone, or miss the last step
-    for (const item of chat.items) {
-      this.emit({ type: 'itemAdd', item: clone(item) });
-      if (item.kind === 'card' && item.card === 'plan' && item.state === 'open') this.awaitPlan(chat, item);
-    }
+    for (const item of chat.items) if (item.kind === 'card' && item.card === 'plan' && item.state === 'open') this.awaitPlan(chat, item);
     this.lastMode = this.lastMessage(chat)?.mode ?? 'ask';
     this.emit({ type: 'mode', mode: this.lastMode });
     this.clearPins();

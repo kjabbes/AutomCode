@@ -2937,7 +2937,7 @@ test('only /name uses a skill: its name in a text does not', async () => {
 // ---------- New chat, Stop, Undo and settings at any moment ----------
 
 /** The thread events a view got after the last New chat. */
-const threadAfterClear = (events: SessionEvent[]): SessionEvent[] => events.slice(events.map((e) => e.type).lastIndexOf('cleared') + 1).filter((e) => e.type.startsWith('item'));
+const threadAfterNew = (events: SessionEvent[]): SessionEvent[] => events.slice(events.map((e) => e.type).lastIndexOf('chat') + 1).filter((e) => e.type.startsWith('item'));
 
 /** The mock server behind a door that holds back the requests `holds` names, until they are let go in order. */
 async function heldServer(t: { after(fn: () => unknown): void }, holds: (path: string, body: string) => boolean) {
@@ -2975,7 +2975,7 @@ test('New chat during a reply: nothing of the old turn reaches the new chat, and
   await sending;
   assert.equal(session.busy, false);
   assert.deepEqual([session.items, session.history()], [[], []]);
-  assert.deepEqual(threadAfterClear(events), []);
+  assert.deepEqual(threadAfterNew(events), []);
   assert.match(await readFile(file, 'utf8'), /\nParagraph 1\.[^\n]*\n\n_Stopped\._\n/);
 
   await session.send('hello', 'ask');
@@ -2996,7 +2996,7 @@ test('New chat with an open card: the change is not made, and only the old trans
   await sending;
   assert.equal(await readFile(path.join(root, 'src', 'app.js'), 'utf8'), ORIGINAL);
   assert.deepEqual([session.items, session.history()], [[], []]);
-  assert.deepEqual(threadAfterClear(events), []);
+  assert.deepEqual(threadAfterNew(events), []);
   assert.match(await readFile(file, 'utf8'), /Change src\/app\.js \(\+1 −1\) → Stopped/);
 });
 
@@ -3010,7 +3010,7 @@ test('New chat during a compaction says nothing about it in the new chat', async
     session.newChat();
     await compacting;
     assert.deepEqual([session.items, session.history()], [[], []]);
-    assert.deepEqual(threadAfterClear(events), []);
+    assert.deepEqual(threadAfterNew(events), []);
   } finally {
     await slow.close();
   }
@@ -3402,7 +3402,8 @@ test('an earlier chat opens as it was, the model knows what was said, and the tr
   assert.equal(await session.openChat(first.file), undefined);
   assert.deepEqual(asSaved(session.items), asSaved(items));
   assert.deepEqual(session.history(), known);
-  assert.deepEqual(asSaved(threadAfterClear(events).map((e) => (e.type === 'itemAdd' ? e.item : e))), asSaved(items), 'the view gets the thread again');
+  const shown = events.flatMap((e) => (e.type === 'chat' ? [e.items] : [])).at(-1) ?? [];
+  assert.deepEqual(asSaved(shown), asSaved(items), 'the view gets the thread again');
   assert.equal(modes.at(-1), 'plan');
 
   await session.send('go on', 'ask');
@@ -3884,7 +3885,7 @@ test('Stop and New chat during the comparison write nothing', async () => {
   const file = (await session.transcriptFile()) ?? '';
   session.newChat();
   await running;
-  assert.deepEqual([session.items, session.busy, threadAfterClear(events)], [[], false, []]);
+  assert.deepEqual([session.items, session.busy, threadAfterNew(events)], [[], false, []]);
   assert.match(await readFile(file, 'utf8'), /\n- Remember The build can stall · stopped\n/);
   assert.equal(await notesOf(root), NOTES);
   await openLatest(session);

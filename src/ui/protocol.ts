@@ -307,7 +307,8 @@ export type HostToView =
   | { type: 'itemDelta'; id: string; delta: string }
   | { type: 'itemRemove'; id: string }
   | { type: 'busy'; busy: boolean }
-  | { type: 'cleared' }
+  /** another chat is open: an earlier one with its items, or a new one without any */
+  | { type: 'chat'; items: ThreadItem[] }
   | { type: 'pins'; pins: Pin[] }
   | { type: 'auto'; auto: boolean }
   | { type: 'skills'; skills: SkillEntry[] }

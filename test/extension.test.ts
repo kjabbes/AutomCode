@@ -12,7 +12,7 @@ import { activate, deactivate } from '../src/extension';
 import { cacheFolder, homeFolder, problemsFile, projectFolder, skillsFolder } from '../src/home';
 import { chatsDir } from '../src/transcript/location';
 import { clock, day } from '../src/transcript/slug';
-import type { HostToView, ToolItem } from '../src/ui/protocol';
+import type { HostToView, ThreadItem, ToolItem } from '../src/ui/protocol';
 import { config, ConfigurationTarget, events, ExtensionMode, quickPicks, registered, reset, trees, ui, Uri, webviews, webviewView, window, workspace } from './fake/vscode';
 import { asShare, beforeFiles, blockServers, failure, NO_SHARE } from './network-share';
 import { pngOf } from './pictures';
@@ -80,9 +80,9 @@ async function start(root: string, trusted = true, before?: () => Promise<void>)
   const last = <T extends HostToView['type']>(type: T) => posted.filter((m): m is Extract<HostToView, { type: T }> => m.type === type).at(-1);
   await until(() => last('status')?.status.state === 'connected');
   const run = (command: string, ...args: unknown[]) => Promise.resolve(registered.get(command)?.(...(args as never[])));
-  /** how often the page got another chat, a new or an earlier one */
-  const cleared = (): number => posted.filter((m) => m.type === 'cleared').length;
-  return { page, posted, last, run, cleared };
+  /** the chats that the page got, new and earlier ones */
+  const chats = (): ThreadItem[][] => posted.flatMap((m) => (m.type === 'chat' ? [m.items] : []));
+  return { page, posted, last, run, chats };
 }
 
 test('every contributed command is registered, and the chat page gets the state', async () => {
@@ -107,7 +107,7 @@ test('a message from the chat page is answered, and closing the window saves the
 
 test('the clock lists the earlier chats with their mode and time; a click opens one, the trash deletes one', async () => {
   const root = await folder({});
-  const { page, posted, run, cleared } = await start(root);
+  const { page, posted, run, chats } = await start(root);
   page.receive({ type: 'showHistory' });
   await until(() => ui.messages.length === 1);
   assert.equal(ui.messages[0], 'There are no earlier chats in this project yet.');
@@ -149,17 +149,17 @@ test('the clock lists the earlier chats with their mode and time; a click opens 
   assert.equal(focused(), false);
   list.accept('Why does \\$(Get-Date) fail?');
   await until(focused);
-  const thread = posted.slice(posted.map((m) => m.type).lastIndexOf('cleared')).flatMap((m) => (m.type === 'itemAdd' ? [m.item] : []));
-  assert.equal(thread[0].kind === 'user' && thread[0].text, 'Why does $(Get-Date) fail?');
+  const first = chats().at(-1)?.[0];
+  assert.equal(first?.kind === 'user' && first.text, 'Why does $(Get-Date) fail?');
 
   // the command shows the same list, without the open chat; Esc changes nothing, and the last row takes the list with it
-  const before = cleared();
+  const before = chats().length;
   const shown = run('automcode.chatHistory');
   await until(() => quickPicks.length === 2);
   assert.deepEqual(quickPicks[1].items.map((i) => i.label), ['three']);
   quickPicks[1].hide();
   await shown;
-  assert.equal(cleared(), before);
+  assert.equal(chats().length, before);
   const again = run('automcode.chatHistory');
   await until(() => quickPicks.length === 3);
   quickPicks[2].press('three');
@@ -256,7 +256,7 @@ test('a drop on the Focus view, Add to Chat and the file picker: what has text i
 
 test('a chat that is gone by the time it is picked or deleted says so, and the open chat stays', async () => {
   const root = await folder({});
-  const { page, posted, run, cleared } = await start(root);
+  const { page, posted, run, chats } = await start(root);
   page.receive({ type: 'send', text: 'one', mode: 'ask' });
   await until(() => posted.some((m) => m.type === 'busy' && !m.busy));
   page.receive({ type: 'newChat' });
@@ -267,11 +267,11 @@ test('a chat that is gone by the time it is picked or deleted says so, and the o
   await until(() => ui.messages.length === 1);
   assert.match(ui.messages[0], /^Couldn't delete the chat: ENOENT/);
   assert.equal(quickPicks[0].items.length, 1);
-  const before = cleared();
+  const before = chats().length;
   quickPicks[0].accept('one');
   await shown;
   assert.equal(ui.messages[1], "Couldn't open this chat: its file is gone. Another window may have opened it.");
-  assert.equal(cleared(), before);
+  assert.equal(chats().length, before);
 });
 
 test('a changed server is searched for again; a changed model only chooses anew', async () => {

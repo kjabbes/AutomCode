@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+**Chat**
+- **A long chat opens faster from the history.** One with about 1,000 messages and steps took over two seconds, and now it takes a fraction of one.
+
 **Servers**
 - **A busy server no longer ends the reply.** When a server is at its limit, overloaded or still loading the model (HTTP 429, 503 and 529), AutomCode waits and asks again, up to four times. The chat says why and in how many seconds, and Stop ends the wait. Before, you had to press Retry.
 

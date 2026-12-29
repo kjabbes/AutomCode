@@ -44,8 +44,7 @@ const key = (name: string, target: EventTarget): boolean => target.dispatchEvent
 
 /** Opens a chat with these items. */
 function chat(...items: ThreadItem[]): void {
-  tell({ type: 'cleared' });
-  for (const item of items) tell({ type: 'itemAdd', item });
+  tell({ type: 'chat', items });
   answers();
 }
 const reply = (text: string, more: Partial<AssistantItem> = {}): AssistantItem => ({ kind: 'assistant', id: 'reply', mode: 'build', status: 'done', text, ...more });
@@ -217,6 +216,15 @@ async function checkView(): Promise<void> {
   await drawn();
   const atEnd = (): boolean => scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 2;
   check('the end of the chat is in view', [atEnd(), scroller.scrollTop > 0], [true, true]);
+  // for its height the browser lays out the whole chat: asked for with every item, that took seconds
+  const height = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollHeight');
+  let asked = 0;
+  Object.defineProperty(scroller, 'scrollHeight', { configurable: true, get: () => (asked++, height?.get?.call(scroller)) });
+  chat(...Array.from({ length: 300 }, (_, i) => step({ id: `step ${i}` })));
+  Reflect.deleteProperty(scroller, 'scrollHeight');
+  check('a long chat opens in one go, at its end', [all('.tool').length, asked, atEnd()], [300, 1, true]);
+  chat(reply('A line.\n\n'.repeat(80)));
+  await drawn();
   tell({ type: 'itemAdd', item: waiting });
   await drawn();
   check('a card at the end needs no sign', [atEnd(), offered()], [true, false]);
@@ -232,7 +240,7 @@ async function checkView(): Promise<void> {
   check('the sign leads to the card', [offered(), atEnd()], [false, true]);
   scroller.scrollTop = 0;
   await drawn();
-  const signs = [{ type: 'itemUpdate', item: step({}) }, { type: 'itemUpdate', item: waiting }, { type: 'itemRemove', id: 'step' }, { type: 'itemAdd', item: waiting }, { type: 'cleared' }] satisfies HostToView[];
+  const signs = [{ type: 'itemUpdate', item: step({}) }, { type: 'itemUpdate', item: waiting }, { type: 'itemRemove', id: 'step' }, { type: 'itemAdd', item: waiting }, { type: 'chat', items: [] }] satisfies HostToView[];
   check('the sign comes and goes with the card, and a new chat has none', signs.map((m) => (tell(m), offered())), [false, true, false, true, false]);
 
   const field = all<HTMLTextAreaElement>('.composer textarea')[0];
