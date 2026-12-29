@@ -76,19 +76,44 @@ const LOOK_IN = String.raw`
 $acText = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String([Console]::In.ReadToEnd()))
 $acRoot = [Management.Automation.Language.Parser]::ParseInput($acText, [ref]$null, [ref]$null)
 function Find-Node($acType) { $acRoot.FindAll({ $args[0].GetType().Name -eq $acType }, $true) }
-function Get-Around($acNode, $acType) {
-  do { $acNode = $acNode.Parent } while ($acNode -and $acNode.GetType().Name -ne $acType)
+function Get-Around($acNode, $acTypes) {
+  do { $acNode = $acNode.Parent } while ($acNode -and $acNode.GetType().Name -notin $acTypes)
   $acNode
 }
-function Show-Names($acFound) { [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes((ConvertTo-Json -Compress $acFound))) }
-function Show-Place($acNames, $acCode, $acAt) {
-  $acKnown = try {
-    foreach ($acMatch in [Management.Automation.CommandCompletion]::CompleteInput($acCode, $acAt, $null).CompletionMatches) { if ($acMatch.ResultType -eq 'Property') { $acMatch.CompletionText } }
-  } catch { }
-  if ($acKnown) { Show-Names @{ names = @($acNames); known = @($acKnown) } }
+# where the command starts that decides what comes to this place of a pipe: a filter and a sort pass their objects on
+function Get-Start($acPipe, $acAt) {
+  do { $acAt-- } while ($acAt -gt 0 -and $acText.Substring($acPipe[$acAt].Extent.StartOffset) -match '^(?:\?|where|sort)')
+  $acPipe[[Math]::Max($acAt, 0)].Extent.StartOffset
 }
-function Show-Gap($acNames, $acExtent) {
-  Show-Place $acNames $acText.Remove($acExtent.StartOffset, $acExtent.EndOffset - $acExtent.StartOffset) $acExtent.StartOffset
+# The script up to this node. Windows PowerShell takes $_ for what the first command of a pipe gives, so in every
+# pipe around the node, the commands before the one that decides are left out
+function Get-Head($acNode) {
+  $acHead = $acText.Substring(0, $acNode.Extent.StartOffset)
+  while ($acNode = Get-Around $acNode 'CommandAst') {
+    $acPipe = $acNode.Parent.PipelineElements
+    $acFrom = $acPipe[0].Extent.StartOffset
+    $acHead = $acHead.Remove($acFrom, (Get-Start $acPipe $acPipe.IndexOf($acNode)) - $acFrom)
+  }
+  $acHead
+}
+function Show-Names($acFound) { [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes((ConvertTo-Json -Compress $acFound))) }
+# what completion offers at the end of this text, and which of these names it doesn't
+function Show-Place($acNames, $acHead) {
+  $acKnown = try {
+    foreach ($acMatch in [Management.Automation.CommandCompletion]::CompleteInput($acHead, $acHead.Length, $null).CompletionMatches) { if ($acMatch.ResultType -eq 'Property') { $acMatch.CompletionText } }
+  } catch { }
+  # what a module adds to its CIM objects, such as FriendlyName of Get-PnpDevice, and what Get-Service of PowerShell 7 adds: completion leaves most of it out
+  $acAdded = @((Get-TypeData 'Microsoft.Management.Infrastructure.CimInstance#*').Members.Keys)
+  if ($PSVersionTable.PSVersion.Major -gt 5 -and $acKnown -contains 'CanPauseAndContinue') { $acAdded += 'StartupType', 'BinaryPathName', 'Description', 'DelayedAutoStart' }
+  if ($acKnown) { Show-Names @{ names = @($acNames | Where-Object { $_ -notin $acAdded }); known = @($acKnown); own = @($acKnown | Where-Object { $_ -notin $acAdded }).Count } }
+}
+
+# in a catch, a trap and a case of a switch, $_ isn't the object of the pipe, and Windows PowerShell doesn't know that. $? has no properties
+foreach ($acVariable in Find-Node 'VariableExpressionAst') {
+  if ("$acVariable" -notin '$_', '$PSItem') { continue }
+  $acBlock = $acVariable
+  do { $acBlock = Get-Around $acBlock 'ScriptBlockExpressionAst', 'CatchClauseAst', 'TrapStatementAst', 'SwitchStatementAst' } while ($acBlock.Condition.Extent.EndOffset -ge $acVariable.Extent.EndOffset)
+  if ($acBlock -and $acBlock.GetType().Name -ne 'ScriptBlockExpressionAst') { $acText = $acText.Remove($acVariable.Extent.StartOffset + 1, 1).Insert($acVariable.Extent.StartOffset + 1, '?') }
 }
 
 # parameters, and the commands that take names of properties
@@ -99,14 +124,17 @@ foreach ($acCommand in Find-Node 'CommandAst') {
   $acWrong = @(foreach ($acError in $acBinding.BindingExceptions.Values) { if ($acError.BindingException.ErrorId -eq 'NamedParameterNotFound') { $acError.CommandElement.ParameterName } })
   if ($acWrong) {
     $acCommon = [Management.Automation.Cmdlet]::CommonParameters + [Management.Automation.Cmdlet]::OptionalCommonParameters
-    Show-Names @{ command = $acName; names = $acWrong; known = @((Get-Command $acName).Parameters.Keys | Where-Object { $_ -notin $acCommon }) }
+    $acReal = @((Get-Command $acName).ResolvedCommandName; $acName) -ne $null | Select-Object -First 1
+    # what a command takes only for files or certificates, such as -File of Get-ChildItem, isn't seen when the path is no plain text
+    $acHas = foreach ($acPath in '.', 'Cert:\') { (Get-Command $acReal -ArgumentList $acPath).Parameters.Values | ForEach-Object { $_.Name; $_.Aliases } }
+    Show-Names @{ command = $acName; names = @($acWrong | Where-Object { !($acHas -like "$_*") }); known = @((Get-Command $acReal).Parameters.Keys | Where-Object { $_ -notin $acCommon }) }
   }
   if ($acName -notmatch '^(?:(?:select|sort|where|group|measure)(?:-object)?|\?|f[tl]|format-(?:table|list))$') { continue }
   $acBound = $acBinding.BoundParameters
   $acTakes = foreach ($acKey in 'Property', 'ExpandProperty') { if ($acBound.ContainsKey($acKey)) { $acBound[$acKey].Value } }
   foreach ($acValue in $acTakes) {
     $acParts = if ($acValue.GetType().Name -eq 'ArrayLiteralAst') { $acValue.Elements } else { $acValue }
-    $acPlaces[$acCommand] = @{ Extent = $acValue.Extent; Names = @(foreach ($acPart in $acParts) { if ($acPart.GetType().Name -eq 'StringConstantExpressionAst') { $acPart.Value } }) }
+    $acPlaces[$acCommand] = @{ Node = $acValue; Names = @(foreach ($acPart in $acParts) { if ($acPart.GetType().Name -eq 'StringConstantExpressionAst') { $acPart.Value } }) }
   }
   # Select-Object -First 5 passes the objects on, but completion loses track of them: a filter of the same length doesn't
   if (!$acTakes -and $acName -like 'select*') {
@@ -134,22 +162,33 @@ foreach ($acMember in Find-Node 'MemberExpressionAst') {
   $acLoop = $acMember
   do { $acLoop = Get-Around $acLoop 'ForEachStatementAst' } while ($acLoop -and "$($acLoop.Variable)" -ne $acOwner)
   if ($acLoop) {
-    $acHead = $acText.Substring(0, $acLoop.Extent.StartOffset) + $acLoop.Condition.Extent.Text + ' | ForEach-Object { $_.'
-    Show-Place $acName $acHead $acHead.Length
+    $acPipe = $acLoop.Condition.PipelineElements
+    $acStart = Get-Start $acPipe $acPipe.Count
+    Show-Place $acName ((Get-Head $acLoop) + $acText.Substring($acStart, $acLoop.Condition.Extent.EndOffset - $acStart) + ' | ForEach-Object { $_.')
   } else {
-    Show-Gap $acName $acMember.Member.Extent
+    Show-Place $acName (Get-Head $acMember.Member)
   }
 }
-foreach ($acPlace in $acPlaces.Values) { if ($acPlace.Names) { Show-Gap $acPlace.Names $acPlace.Extent } }
+foreach ($acPlace in $acPlaces.Values) { if ($acPlace.Names) { Show-Place $acPlace.Names (Get-Head $acPlace.Node) } }
 `;
 
+/** What LOOK_IN writes for each place. */
+interface Place extends MissingNames {
+  /** how many of the known properties are the object's own, without what a module adds */
+  own?: number;
+}
+
 /**
- * Completion doesn't know every object. Its list is complete for a CIM class, which has more than the three
- * properties of every CIM object, and for services, processes, drives, files and entries of an event log,
- * each known here by a property that only they have. Every other list says nothing.
+ * Completion doesn't know every object. Its list is complete for a CIM class with more properties of its own than
+ * the three of every CIM object, and for services, processes, drives, files and entries of an event log, each
+ * known here by a property that only they have. Every other list says nothing, and neither does one of a CIM
+ * object and an array (SyncRoot): so it looks when completion doesn't know the class.
  */
 const COMPLETE = ['CanPauseAndContinue', 'WorkingSet64', 'DisplayRoot', 'DirectoryName', 'EntryType'];
-const isComplete = (known: readonly string[]): boolean => (known.includes('CimClass') ? known.length > 3 : COMPLETE.some((p) => known.includes(p)));
+/** Something else than files: a path such as HKLM:\ or Cert:\, or the streams of a file. When the path comes from a variable, completion takes these for files. */
+const NO_FILES = /\b[a-z]\w+:[\\:]|\s-Stream\b/i;
+const isComplete = ({ known, own = 0 }: Place, script: string): boolean =>
+  known.includes('CimClass') ? own > 3 && !known.includes('SyncRoot') : COMPLETE.some((p) => known.includes(p)) && !(known.includes('DirectoryName') && NO_FILES.test(script));
 /** Every object has the first two, Get-Process -IncludeUserName adds the third, and files have PSPath and the like. A pattern names none. */
 const ALWAYS = /^(?:Count|Length|UserName|PS\w+)$|[*?[]/i;
 /** Properties and parameters that help no script. */
@@ -165,8 +204,9 @@ export async function missingNames(script: string, opts: Pick<RunOptions, 'shell
   const out = await runOwnPowerShell(LOOK_IN, Buffer.from(script, 'utf8').toString('base64'), { ...opts, timeoutMs: LOOK_UP_TIMEOUT_MS });
   const found = new Map<string, MissingNames>();
   for (const line of (out ?? '').split(/\r?\n/).filter(Boolean)) {
-    const { command, names, known } = JSON.parse(Buffer.from(line, 'base64').toString('utf8')) as MissingNames;
-    if (!command && !isComplete(known)) continue;
+    const place = JSON.parse(Buffer.from(line, 'base64').toString('utf8')) as Place;
+    const { command, names, known } = place;
+    if (!command && !isComplete(place, script)) continue;
     const has = new Set(known.map((k) => k.toLowerCase()));
     const missing = command ? names : names.filter((n) => !ALWAYS.test(n) && !has.has(n.toLowerCase()));
     if (missing.length === 0) continue;

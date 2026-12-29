@@ -62,6 +62,13 @@ test('the lookup names the properties that the objects of a script do not have, 
     ["$services = Get-CimInstance Win32_Service -Filter \"StartMode='Auto'\"\nforeach ($s in $services) { \"$($s.Name): $($s.ExitCode) $($s.StartType)\" }", ['StartType'], 'StartMode'],
     ["$os = Get-CimInstance Win32_OperatingSystem\n$os.FreeMemory / 1MB; $os.TotalMemory / 1MB", ['FreeMemory', 'TotalMemory'], 'FreePhysicalMemory'],
     ["Get-Service | ? { $_.State -eq 'Stopped' -and $_.StartType -eq 'Automatic' } | select Name, ExitCode", ['ExitCode', 'State'], 'Status'],
+    // the object is that of the command before, not that of the first one, and a filter, a sort and Select-Object -First pass it on
+    ["Get-Disk | Get-Partition | Get-Volume | Where-Object { $_.DriveLetter } | Sort-Object Size | ForEach-Object { \"$($_.DriveLetter): $($_.FreeSpace.ToString('N0'))\" }", ['FreeSpace'], 'SizeRemaining'],
+    ['foreach ($v in Get-Partition | Get-Volume | Select-Object -First 3) { $v.FreeSpace }', ['FreeSpace'], 'SizeRemaining'],
+    // in a catch it's another object, but not behind it, in front of the cases of a switch and in a pipe inside
+    ['Get-Service | ForEach-Object { $s = $_; try { $s.State } catch { $_.Exception.Message }; $_.Startup }', ['Startup', 'State'], 'Status'],
+    ["Get-Service | ForEach-Object { switch ($_.State) { 'Running' { Get-Process | ForEach-Object { $_.WorkingSet64 } } } }", ['State'], 'Status'],
+    ['Get-Volume | ForEach-Object { $_ | Select-Object DriveLetter, FreeSpace }', ['FreeSpace'], 'SizeRemaining'],
   ];
   const found = await Promise.all(wrong.map(([text]) => missingNames(text, HERE)));
   wrong.forEach(([text, names, known], i) => {
@@ -77,6 +84,8 @@ test('the lookup names the parameters that a command does not have, and what it 
     "Get-WinEvent -FilterHashtable @{LogName='System'; StartTime=$since} -MaxEvents 5 -Newest 3 | Sort-Object TimeCreated -Latest",
     // these are right: a short form, names that depend on the path, and a program
     'Get-ChildItem C:\\Windows -File -Dir | sort Length -d; Get-Content C:\\Windows\\win.ini -Raw; ipconfig /all; Get-Process -ea 0',
+    // and so are these, where the path is only known when the script runs
+    'Get-ChildItem "$env:TEMP" -File -ad; gci "C:\\Windows\\Sys*" -Dir; foreach ($store in \'Cert:\\LocalMachine\\My\') { Get-ChildItem $store -ExpiringInDays 30 }',
   ].join('\n');
   const found = await missingNames(text, HERE);
   assert.deepEqual(found.map((f) => [f.command, f.names]), [['Get-Date', ['Days']], ['Get-WinEvent', ['Newest']], ['Sort-Object', ['Latest']]]);
@@ -96,10 +105,31 @@ test('the lookup has nothing against a correct script, or one whose objects it d
     'Get-HotFix | Select-Object HotFixID, InstalledBy; Get-ScheduledTask | Get-ScheduledTaskInfo | Select-Object TaskName, LastTaskResult; Get-WinEvent -LogName System -MaxEvents 1 | Select-Object RecordId',
     "$h = @{ Free = 1 }; $h.Free; $o = [pscustomobject]@{ Used = 2 }; $o.Used; $PSVersionTable.PSVersion.Major; try { Get-Service Nope } catch { $_.Exception.Message }",
     "Get-CimInstance Win32_PhysicalMemory | Measure-Object Capacity -Sum | Select-Object Sum; Get-CimInstance -Query 'SELECT * FROM Win32_Service' | Select-Object ExitCode",
+    // names that a module adds to its objects
+    'Get-PnpDevice | Where-Object Problem | Select-Object FriendlyName, InstanceId, Class; Get-Disk | Select-Object DiskNumber; Get-Partition | ForEach-Object { $_.Type }',
+    // classes that completion doesn't know: it offers what every CIM object has, what an array has and what a module adds
+    'Get-PnpDevice | Get-PnpDeviceProperty | Select-Object KeyName, Data; Get-VpnConnection | Select-Object Name, ServerAddress; Get-NetworkSwitchVlan | Select-Object Name, VLANID',
+    // $_ is what the command before gives, not what the first one of the pipe gives
+    'Get-Process | Group-Object Name | Where-Object Count -gt 5 | ForEach-Object { $g = $_; $_.Group | ForEach-Object { "$($g.Values) $($_.Id)" } }',
+    'Get-ScheduledTask | Where-Object State -eq Ready | Get-ScheduledTaskInfo | Where-Object { $_.LastTaskResult } | Sort-Object LastRunTime | ForEach-Object { $_ | Select-Object LastRunTime }',
+    'foreach ($info in Get-ScheduledTask | Get-ScheduledTaskInfo) { $info.LastTaskResult }; Get-ChildItem C:\\Windows -File | Get-FileHash | Where-Object { $_.Hash -like "A*" }',
+    "Get-Volume | Select-Object DriveLetter, @{n='FreeGB';e={$_.SizeRemaining/1GB}} | Where-Object { $_.FreeGB -lt 10 }; Get-Process | ForEach-Object { [pscustomobject]@{ MB = $_.WorkingSet64/1MB } } | Where-Object { $_.MB -gt 9 }",
+    // $_ in a catch, a trap and a case of a switch
+    'Get-Service | ForEach-Object { trap { $_.FullyQualifiedErrorId; continue } try { $_.Name } catch { $e = $_; $e.InvocationInfo; $PSItem.Exception.Message } }',
+    'Get-Service | ForEach-Object { switch (Get-Date) { default { $_.DayOfWeek } } }',
   ];
   // three starts of PowerShell instead of one for each
   const thirds = [0, 1, 2].map((n) => right.filter((_, i) => i % 3 === n));
   for (const found of await Promise.all(thirds.map((texts) => missingNames(texts.join('\n'), HERE)))) assert.deepEqual(found, []);
+  // From a variable, completion takes any path for one of files. Each has its own start: one of these paths means that nothing is said about files in the whole script
+  const elsewhere = [
+    "$paths = 'HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*'; Get-ItemProperty $paths | Where-Object { $_.DisplayName } | Select-Object DisplayName, DisplayVersion",
+    "foreach ($key in 'Registry::HKEY_CURRENT_USER\\Software') { Get-ChildItem $key | ForEach-Object { $_.Property } }",
+    "foreach ($store in 'Cert:\\LocalMachine\\My') { Get-ChildItem $store | Where-Object { $_.NotAfter -lt (Get-Date) } | Select-Object Subject, Thumbprint }",
+    'Get-ChildItem $env:USERPROFILE\\Downloads | Get-Item -Stream Zone.Identifier | Select-Object FileName, Stream',
+  ];
+  for (const found of await Promise.all(elsewhere.map((text) => missingNames(text, HERE)))) assert.deepEqual(found, []);
+  assert.deepEqual((await missingNames('$path = "$env:TEMP\\*"; Get-ItemProperty $path | Where-Object { $_.Size }; "Size: \\"; [IO.File]::Exists($path)', HERE)).map((f) => f.names), [['Size']]);
   // in a pipe inside a calculated column, $_ is what that pipe brings, and is looked up there
   const inner = (name: string): string => `$e = Get-WinEvent -LogName System -MaxEvents 5; Get-CimInstance Win32_Service | Format-List Name, @{n='Event';e={$e | ForEach-Object { $_.${name} }}}`;
   assert.deepEqual(await missingNames(inner('TimeCreated'), HERE), []);
