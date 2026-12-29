@@ -184,6 +184,12 @@ async function checkReplies(): Promise<void> {
   check('Copy at a code block copies the code', answers(), [{ type: 'copy', text: 'const a = 1;' }]);
   check('a reply that isn\'t finished has no Copy of its own', buttons('.msg-foot'), []);
 
+  const below = (): string => all('.msg-foot')[0].textContent ?? '';
+  const WAIT = 'The server answered 529: Overloaded. AutomCode asks again in 5 s.';
+  const waits: Partial<AssistantItem>[] = [{ note: WAIT }, {}, { text: '<think>Well' }];
+  chat(reply('', { status: 'streaming' }));
+  check('while the server is busy, the reply says when it is asked again', waits.map((more) => (tell({ type: 'itemUpdate', item: reply('', { status: 'streaming', ...more }) }), below())), [WAIT, '', 'Thinking…']);
+
   chat(reply('Half an ans', { status: 'stopped' }));
   check('a stopped reply can be tried again and copied', buttons(), ['Retry', 'Copy']);
   press('Retry');

@@ -135,6 +135,8 @@ export type StreamEvent =
   | { type: 'text'; delta: string }
   | { type: 'tool_call'; call: ToolCall }
   | { type: 'usage'; input?: number; output?: number }
+  /** the server is busy, and `message` says when the request goes there again. Without one, it goes there now */
+  | { type: 'waiting'; message?: string }
   /** `code` says why an 'error' happened: 'unreachable' when the server didn't answer at all; `cause` is the error itself. A 'length' with a `message`: AutomCode ended the reply itself */
   | { type: 'done'; reason: DoneReason; message?: string; code?: ProviderErrorCode; cause?: unknown };
 
@@ -158,6 +160,8 @@ export class ProviderError extends Error {
     readonly status?: number,
     /** the names of the fields in the request that was refused */
     readonly sent: readonly string[] = [],
+    /** in how many seconds the server wants to be asked again, where it says so; Infinity when that wouldn't help */
+    readonly retryAfter?: number,
   ) {
     super(message);
     this.name = 'ProviderError';
@@ -167,6 +171,16 @@ export class ProviderError extends Error {
 /** The model, or a filter in front of it, doesn't answer what the chat holds. That stays in the chat, so the next message there tends to end the same way. */
 export const declined = (why?: string): ProviderError =>
   new ProviderError(['The model declined this request.', why?.trim(), 'Put it another way in a new chat, or choose another model.'].filter(Boolean).join(' '), 'http');
+
+/** What a server answers while the same request can work in a moment: at a limit (429), full or still loading the model (503), overloaded (529, Anthropic). */
+const BUSY = [429, 503, 529];
+export const isBusy = (e: unknown): e is ProviderError => e instanceof ProviderError && BUSY.includes(e.status ?? 0);
+
+/** An error in a stream, whose own status is 200. Anthropic says there by name that it is overloaded, and OpenRouter sends the status along. */
+export function streamError(error: unknown): ProviderError {
+  const { type, code } = objectOf(error) ?? {};
+  return new ProviderError(errorTextOf(error), 'http', type === 'overloaded_error' ? 529 : BUSY.find((status) => status === code));
+}
 
 /** True when the server refused what the request holds, rather than the key, the address or the moment. */
 export const isInvalid = (e: unknown): boolean => e instanceof ProviderError && (e.status === 400 || e.status === 422);
@@ -248,7 +262,7 @@ export function objectOf(v: unknown): Record<string, unknown> | undefined {
 export const listOf = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
 
 /** What an error field says: the text, or the message of an error object. */
-export function errorTextOf(v: unknown): string {
+function errorTextOf(v: unknown): string {
   const text = textOf(v) ?? textOf(objectOf(v)?.message);
   return text?.trim() ? text : 'The server reported an error.';
 }

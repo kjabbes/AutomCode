@@ -166,7 +166,7 @@ test('what was cut off is settled: nothing runs or waits, and every call has a r
     await save(
       chat({
         items: [
-          { kind: 'assistant', id: 'a1', text: 'Half a', status: 'streaming', mode: 'ask' },
+          { kind: 'assistant', id: 'a1', text: 'Half a', status: 'streaming', mode: 'ask', note: 'AutomCode asks again in 5 s.' },
           { kind: 'tool', id: 't1', tool: 'read_file', title: 'Read a', state: 'running' },
           { kind: 'tool', id: 't2', tool: 'delete_file', title: 'Delete b', state: 'waiting', approval: { type: 'delete', path: 'b', lines: 1 } },
           { kind: 'tool', id: 't3', tool: 'replace_in_file', title: 'Edit c', state: 'done', diff: true, undo: 'available' },

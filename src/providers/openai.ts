@@ -12,7 +12,6 @@ import {
   declined,
   endlessList,
   Endpoint,
-  errorTextOf,
   isCloudModelName,
   listOf,
   looksLikeEmbeddingModel,
@@ -20,7 +19,7 @@ import {
   objectOf,
   parseArgs,
   Provider,
-  ProviderError,
+  streamError,
   StreamEvent,
   textOf,
   thinkMarkers,
@@ -211,7 +210,7 @@ export class OpenAiProvider implements Provider {
   }
 
   chat(req: ChatRequest, signal: AbortSignal): AsyncGenerator<StreamEvent> {
-    return finish(this.stream(req, signal), signal);
+    return finish(() => this.stream(req, signal), signal);
   }
 
   private async *stream(req: ChatRequest, signal: AbortSignal): AsyncGenerator<StreamEvent> {
@@ -239,7 +238,7 @@ export class OpenAiProvider implements Provider {
       // OpenAiChunk is the shape; each field is checked, since servers differ. Data that isn't JSON is a keep-alive.
       const chunk = eventJson(ev) as Partial<Record<keyof OpenAiChunk, unknown>> | undefined;
       if (!chunk) continue;
-      if (chunk.error) throw new ProviderError(errorTextOf(chunk.error), 'http');
+      if (chunk.error) throw streamError(chunk.error);
       const choice = objectOf(listOf(chunk.choices)[0]);
       // a server that ignored stream: true sends the whole reply as one message
       const delta = objectOf(choice?.delta) ?? (ev.whole ? objectOf(choice?.message) : undefined);

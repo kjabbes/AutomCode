@@ -22,7 +22,7 @@ const temps: string[] = [];
 export let mock: Awaited<ReturnType<typeof startMockServer>>;
 
 before(async () => {
-  mock = await startMockServer({ port: 0, quiet: true, tokenDelayMs: 0 });
+  mock = await startMockServer({ port: 0, quiet: true, tokenDelayMs: 0, busySeconds: 0 });
 });
 after(async () => {
   await mock.close();

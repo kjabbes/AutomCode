@@ -18,6 +18,7 @@
 //   error  answers HTTP 500                        flaky  fails the first time, works on retry
 //   reason streams reasoning in the API's own field first (thinking, reasoning_content, a thinking block)
 //   decline  the model declines in the words of its API, after the first two words of its reply (not with Ollama)
+//   busy   the server is overloaded twice, and says when to ask again
 // Anything else gets a sample reply for the mode (Ask, Plan, Build or Diag).
 //
 // When the request offers tools, lines that start with a directive make the mock act like an agent,
@@ -268,7 +269,7 @@ function promptTokens(system, messages, tools, ratio) {
 function scenario(lastUser, system) {
   const text = lastUser.toLowerCase();
   const mode = modeOf(system);
-  for (const word of ['error', 'flaky', 'fail', 'stall', 'slow', 'think', 'reason', 'decline']) {
+  for (const word of ['error', 'flaky', 'busy', 'fail', 'stall', 'slow', 'think', 'reason', 'decline']) {
     if (new RegExp(`\\b${word}\\b`).test(text)) return { kind: word, mode };
   }
   return { kind: 'normal', mode };
@@ -530,8 +531,8 @@ function readBody(req) {
   });
 }
 
-function sendJson(res, status, body) {
-  res.writeHead(status, { 'content-type': 'application/json' });
+function sendJson(res, status, body, headers = {}) {
+  res.writeHead(status, { 'content-type': 'application/json', ...headers });
   res.end(JSON.stringify(body));
 }
 
@@ -547,11 +548,11 @@ function isJson(text) {
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 /**
- * @param {{ port?: number, host?: string, tokenDelayMs?: number, slowDelayMs?: number, quiet?: boolean,
+ * @param {{ port?: number, host?: string, tokenDelayMs?: number, slowDelayMs?: number, busySeconds?: number, quiet?: boolean,
  *   models?: string[], apis?: ('ollama' | 'openai' | 'anthropic')[], prefixes?: string[], apiKey?: string, listModels?: boolean,
  *   tokenRatio?: number, contextLength?: number, contextFrom?: 'vllm' | 'llamacpp' | 'lmstudio' | 'error' | 'unnamed',
  *   listed?: Record<string, unknown>, refuses?: (body: Record<string, any>) => string | undefined }} [options]
- *   models: names to offer instead of MOCK_MODELS; apis: which APIs to serve; prefixes: paths of the
+ *   busySeconds: when to ask again, in the answer of the busy server; models: names to offer instead of MOCK_MODELS; apis: which APIs to serve; prefixes: paths of the
  *   OpenAI and Anthropic routes (default /v1); apiKey: required on every request; listModels: false
  *   answers 404 on the model list; tokenRatio: scales the prompt token counts; contextLength: the
  *   context the server reports, where contextFrom says: as max_model_len in the OpenAI model list
@@ -566,6 +567,7 @@ export async function startMockServer({
   host = '127.0.0.1',
   tokenDelayMs = 15,
   slowDelayMs = 140,
+  busySeconds = 3,
   quiet = false,
   models,
   apis = ['ollama', 'openai', 'anthropic'],
@@ -587,6 +589,7 @@ export async function startMockServer({
     lastNumCtx: undefined,
     lastModel: undefined,
     flaky: 0,
+    busy: 0,
     bodies,
     toolCalls: 0,
     requests: 0,
@@ -653,6 +656,10 @@ export async function startMockServer({
   function failFirst(res, kind, style) {
     if (kind === 'error' || (kind === 'flaky' && stats.flaky++ === 0)) {
       sendJson(res, 500, errorBody(style, 'mock: the model crashed'));
+      return true;
+    }
+    if (kind === 'busy' && stats.busy++ % 3 < 2) {
+      sendJson(res, 529, errorBody(style, 'mock: overloaded'), { 'retry-after': busySeconds });
       return true;
     }
     return false;

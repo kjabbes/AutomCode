@@ -5,9 +5,10 @@ import { after, before, test } from 'node:test';
 import { startMockServer } from '../scripts/mock-llm.mjs';
 import { createGuardedFetch } from '../src/net/guard';
 import { createProvider, discoverLocal, probeServer, ProbeTarget } from '../src/providers/discovery';
+import { pauseFor } from '../src/providers/http';
 import { ApiStyleSetting, parseServerUrl } from '../src/providers/servers';
 import { TOOL_SPECS } from '../src/agent/tools';
-import { ApiStyle, ChatMessage, ChatRequest, contextOverflow, endlessList, Endpoint, isNoPicturesError, isNoToolsError, refusedField, StreamEvent, ToolCall } from '../src/providers/types';
+import { ApiStyle, ChatMessage, ChatRequest, contextOverflow, endlessList, Endpoint, isNoPicturesError, isNoToolsError, ProviderError, refusedField, StreamEvent, ToolCall } from '../src/providers/types';
 import { stripThinking } from '../src/shared/think';
 import { pngOf } from './pictures';
 
@@ -830,7 +831,7 @@ test("a wait that Node's own limit ends is a timeout, not an unreachable server"
 
 test('a JSON error with status 200 is an error, in either shape', async () => {
   const openAiShape = JSON.stringify({ error: { message: 'model is still loading' } });
-  const anthropicShape = JSON.stringify({ type: 'error', error: { type: 'overloaded_error', message: 'model is still loading' } });
+  const anthropicShape = JSON.stringify({ type: 'error', error: { type: 'api_error', message: 'model is still loading' } });
   for (const [style, body] of [
     ['openai', openAiShape],
     ['anthropic', anthropicShape],
@@ -840,6 +841,97 @@ test('a JSON error with status 200 is an error, in either shape', async () => {
       const { last } = await run(style, request('hi'), undefined, url);
       assert.equal(last.type === 'done' && last.reason, 'error', style);
       assert.match(messageOf(last), /model is still loading/, style);
+    });
+  }
+});
+
+/** A server that answers one request after the other in these ways, the last one for all that follow. */
+async function inTurn(answers: ((res: ServerResponse) => void | Promise<void>)[], run: (url: string, asked: () => number) => Promise<void>): Promise<void> {
+  let asked = 0;
+  await withServer((res) => answers[Math.min(asked++, answers.length - 1)](res), (url) => run(url, () => asked));
+}
+const busyWith =
+  (status: number, headers: Record<string, string> = { 'retry-after': '0' }, message = 'Too much to do.') =>
+  (res: ServerResponse): void =>
+    void res.writeHead(status, { 'content-type': 'application/json', ...headers }).end(JSON.stringify({ error: { message } }));
+const REPLY = {
+  ollama: answer('application/x-ndjson', `${JSON.stringify({ message: { role: 'assistant', content: 'Here.' }, done: true, done_reason: 'stop' })}\n`),
+  openai: answer('text/event-stream', sse({ choices: [{ delta: { content: 'Here.' }, finish_reason: 'stop' }] }, '[DONE]')),
+  anthropic: answer('text/event-stream', sse({ type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'Here.' } }, { type: 'message_stop' })),
+};
+
+test('a busy server gets the same request again, and in between the chat hears why and when', async () => {
+  for (const style of ['ollama', 'openai', 'anthropic'] as const) {
+    await inTurn([busyWith(429), busyWith(503, { 'retry-after': '1' }, 'Loading model'), busyWith(529), REPLY[style]], async (url, asked) => {
+      const { events, text, last } = await run(style, request('hi'), undefined, url);
+      assert.deepEqual([asked(), text, last], [4, 'Here.', { type: 'done', reason: 'stop' }], style);
+      assert.deepEqual(events.filter((e) => e.type === 'waiting').map((e) => e.message), [
+        'The server answered 429: Too much to do. AutomCode asks again in 0 s.', undefined,
+        'The server answered 503: Loading model. AutomCode asks again in 1 s.', undefined,
+        'The server answered 529: Too much to do. AutomCode asks again in 0 s.', undefined,
+      ], style);
+    });
+  }
+});
+
+test('a server that stays busy is asked five times in all, and another trouble once', async () => {
+  for (const [status, times] of [[429, 5], [503, 5], [529, 5], [400, 1], [401, 1], [500, 1], [502, 1], [504, 1]]) {
+    await inTurn([busyWith(status)], async (url, asked) => {
+      const { events, last } = await run('openai', request('hi'), undefined, url);
+      assert.deepEqual([asked(), events.filter((e) => e.type === 'done').length, last.type === 'done' && last.reason], [times, 1, 'error'], String(status));
+      assert.match(messageOf(last), status === 401 ? /refused access/ : new RegExp(`^The server answered ${status}: Too much to do\\.$`));
+    });
+  }
+});
+
+test('how long AutomCode waits for a busy server: as long as it says, up to a minute, and else longer each time', () => {
+  const busy = (retryAfter?: number, status = 429): ProviderError => new ProviderError('Busy.', 'http', status, [], retryAfter);
+  assert.deepEqual([0, 1, 2, 3, 4].map((asked) => pauseFor(busy(), asked)), [2, 5, 15, 30, undefined]);
+  assert.deepEqual([0, 7, 60, 61, Infinity].map((seconds) => pauseFor(busy(seconds), 1)), [0, 7, 60, undefined, undefined]);
+  assert.deepEqual([pauseFor(busy(7, 500), 0), pauseFor(new Error('Busy.'), 0)], [undefined, undefined]);
+});
+
+test('when to ask again: a number, a date, or a server that says it is no use', async () => {
+  const soon = new Date(Date.now() + 40_000).toUTCString();
+  for (const [headers, wanted] of [
+    [{ 'retry-after': '12' }, /asks again in 12 s\.$/],
+    [{ 'retry-after': '1.2' }, /asks again in 2 s\.$/],
+    [{ 'retry-after': soon }, /asks again in (?:3[6-9]|40) s\.$/],
+    [{ 'retry-after': 'soon' }, /asks again in 2 s\.$/],
+    [{}, /asks again in 2 s\.$/],
+    [{ 'retry-after': '3600' }, undefined],
+    [{ 'retry-after': '1', 'x-should-retry': 'false' }, undefined],
+  ] as [Record<string, string>, RegExp | undefined][]) {
+    await inTurn([busyWith(429, headers)], async (url, asked) => {
+      const stop = new AbortController();
+      const events: StreamEvent[] = [];
+      const started = Date.now();
+      for await (const ev of createProvider({ baseUrl: url, style: 'openai', flavor: 'openai' }, net).chat(request('hi'), stop.signal)) {
+        events.push(ev);
+        if (ev.type === 'waiting') stop.abort();
+      }
+      const what = JSON.stringify(headers);
+      if (wanted) assert.match((events[0].type === 'waiting' && events[0].message) || '', wanted, what);
+      assert.deepEqual([events.length, asked(), Date.now() - started < 1500], [wanted ? 2 : 1, 1, true], `${what}: Stop ends the wait at once`);
+      assert.equal(events.at(-1)?.type === 'done' && (events.at(-1) as { reason: string }).reason, wanted ? 'aborted' : 'error', what);
+    });
+  }
+});
+
+test('an overload that a server reports in the stream counts too, as long as nothing of the reply is there', async () => {
+  const overloaded = `event: error\ndata: ${JSON.stringify({ type: 'error', error: { type: 'overloaded_error', message: 'Overloaded' } })}\n\n`;
+  const limited = { error: { code: 429, message: 'Rate limit exceeded' }, choices: [{ delta: { content: '' }, finish_reason: 'error' }] };
+  for (const [style, body, begun, said] of [
+    ['anthropic', overloaded, sse({ type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'Well' } }), 'Overloaded'],
+    ['openai', sse(limited), sse({ choices: [{ delta: { content: 'Well' } }] }), 'Rate limit exceeded'],
+  ] as const) {
+    await inTurn([answer('text/event-stream', body), REPLY[style]], async (url, asked) => {
+      const { events, text } = await run(style, request('hi'), undefined, url);
+      assert.deepEqual([asked(), events[0], text], [2, { type: 'waiting', message: `${said}. AutomCode asks again in 2 s.` }, 'Here.'], style);
+    });
+    await inTurn([answer('text/event-stream', begun + body), REPLY[style]], async (url, asked) => {
+      const { text, last } = await run(style, request('hi'), undefined, url);
+      assert.deepEqual([asked(), text, last.type === 'done' && last.reason, messageOf(last)], [1, 'Well', 'error', said], style);
     });
   }
 });

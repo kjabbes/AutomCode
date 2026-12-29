@@ -8,7 +8,6 @@ import {
   ChatRequest,
   countOf,
   Endpoint,
-  errorTextOf,
   isCloudModelName,
   listOf,
   looksLikeEmbeddingModel,
@@ -17,6 +16,7 @@ import {
   Provider,
   ProviderError,
   sameModel,
+  streamError,
   StreamEvent,
   textOf,
   thinkMarkers,
@@ -135,7 +135,7 @@ export class OllamaProvider implements Provider {
   }
 
   chat(req: ChatRequest, signal: AbortSignal): AsyncGenerator<StreamEvent> {
-    return finish(this.stream(req, signal), signal);
+    return finish(() => this.stream(req, signal), signal);
   }
 
   private async *stream(req: ChatRequest, signal: AbortSignal): AsyncGenerator<StreamEvent> {
@@ -162,7 +162,7 @@ export class OllamaProvider implements Provider {
       // OllamaChatChunk is what Ollama sends; each field is checked, since another server may send less
       const chunk = objectOf(raw) as Partial<Record<keyof OllamaChatChunk, unknown>> | undefined;
       if (!chunk) continue;
-      if (chunk.error) throw new ProviderError(errorTextOf(chunk.error), 'http');
+      if (chunk.error) throw streamError(chunk.error);
       const message = objectOf(chunk.message);
       if (textOf(message?.thinking)) yield* think.reasoning();
       const text = textOf(message?.content);

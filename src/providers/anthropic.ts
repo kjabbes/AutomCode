@@ -11,13 +11,12 @@ import {
   countOf,
   declined,
   Endpoint,
-  errorTextOf,
   listOf,
   ModelInfo,
   objectOf,
   parseArgs,
   Provider,
-  ProviderError,
+  streamError,
   StreamEvent,
   textOf,
   thinkMarkers,
@@ -117,7 +116,7 @@ export class AnthropicProvider implements Provider {
   }
 
   chat(req: ChatRequest, signal: AbortSignal): AsyncGenerator<StreamEvent> {
-    return finish(this.stream(req, signal), signal);
+    return finish(() => this.stream(req, signal), signal);
   }
 
   private async *stream(req: ChatRequest, signal: AbortSignal): AsyncGenerator<StreamEvent> {
@@ -151,7 +150,7 @@ export class AnthropicProvider implements Provider {
         const data = event as Partial<Record<keyof MessagesEvent, unknown>>;
         const type = textOf(data.type) ?? ev.event;
         const index = typeof data.index === 'number' ? data.index : 0;
-        if (type === 'error' || data.error) throw new ProviderError(errorTextOf(data.error), 'http');
+        if (type === 'error' || data.error) throw streamError(data.error);
         if (type === 'message_start') input = promptTokens(objectOf(objectOf(data.message)?.usage));
         const block = objectOf(data.content_block);
         if (type === 'content_block_start' && block?.type === 'tool_use') {

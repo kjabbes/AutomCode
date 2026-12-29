@@ -1926,6 +1926,10 @@ export class ChatSession {
         } else if (ev.type === 'usage') {
           usage = `, ${ev.input ?? '?'} tokens in, ${ev.output ?? '?'} out`;
           if (pictures.length === 0) this.meter.calibrate(key, chars, ev.input); // what a picture takes differs by model
+        } else if (ev.type === 'waiting') {
+          if (ev.message) this.log(ev.message);
+          item.note = ev.message;
+          this.update(chat, item);
         } else if (ev.reason === 'aborted') {
           status = 'stopped';
         } else if (ev.reason === 'error') {
@@ -2329,7 +2333,8 @@ export class ChatSession {
       if (ev.type === 'text') {
         raw += ev.delta;
         if (more.until?.(raw)) break; // that ends the request, too
-      } else if (ev.type === 'done' && ev.reason === 'aborted') failed = new Error('Stopped.');
+      } else if (ev.type === 'waiting' && ev.message) this.log(ev.message);
+      else if (ev.type === 'done' && ev.reason === 'aborted') failed = new Error('Stopped.');
       else if (ev.type === 'done' && ev.reason === 'error') failed = ev.cause instanceof Error ? ev.cause : new Error(ev.message ?? 'The request failed.');
     }
     // a request before the first message can be the one that finds this out

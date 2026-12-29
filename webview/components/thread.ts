@@ -172,6 +172,7 @@ export class Thread {
     if (after.kind === 'assistant' && before.kind === 'assistant' && before.status === 'streaming') {
       if (after.status === 'done') this.announcer.textContent = after.next ? `Reply finished. Suggested next step: ${after.next}. In the empty message field, Tab takes it.` : 'Reply finished.';
       else if (after.status === 'error') this.announcer.textContent = `Error: ${after.error ?? ''}`;
+      else if (after.note) this.announcer.textContent = after.note;
     } else if (after.kind === 'tool' && after.state === 'waiting' && after.approval && (before.kind !== 'tool' || before.state !== 'waiting')) {
       this.announcer.textContent = `AutomCode is waiting for you: ${after.title}.`;
     }
@@ -300,7 +301,9 @@ export class Thread {
 
     if (m.status === 'streaming') {
       foot.append(h('span', { class: 'stream-dot', 'aria-hidden': 'true' }));
-      if (thinking && !text.trim()) foot.append(h('span', { class: 'meta' }, 'Thinking…'));
+      // a note before the end: the server is busy, and when AutomCode asks it again
+      const sign = m.note ?? (thinking && !text.trim() ? 'Thinking…' : undefined);
+      if (sign) foot.append(h('span', { class: 'meta' }, sign));
       return;
     }
     // a mode with its own model names it, so a plan from another model is easy to tell apart

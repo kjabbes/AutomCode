@@ -43,7 +43,7 @@ const noted = (): string[] => problems.splice(0).map(({ where, error }) => `${wh
 
 // replies stream without pauses: a pause per word costs a timer tick on Windows (Stop tests use "slow")
 before(async () => {
-  mock = await startMockServer({ port: 0, quiet: true, tokenDelayMs: 0, slowDelayMs: 40 });
+  mock = await startMockServer({ port: 0, quiet: true, tokenDelayMs: 0, slowDelayMs: 40, busySeconds: 0 });
   mockB = await startMockServer({ port: 0, quiet: true, tokenDelayMs: 0, models: ['big-coder:30b', 'mock-planner:14b'] });
 });
 after(async () => {
@@ -256,6 +256,17 @@ test('Retry replaces a failed reply', async () => {
   await session.retry('ask');
   assert.equal(session.items.length, 2);
   assert.equal(replies(session)[0].status, 'done');
+});
+
+test('a busy server is asked again, and the reply says so only while it waits', async () => {
+  const { session, events, logs } = await makeSession();
+  await session.send('a busy moment', 'ask');
+  const notes = events.flatMap((e) => (e.type === 'itemUpdate' && e.item.kind === 'assistant' ? [[e.item.status, e.item.note]] : []));
+  const wait = ['streaming', 'The server answered 529: mock: overloaded. AutomCode asks again in 0 s.'];
+  assert.deepEqual(notes, [wait, ['streaming', undefined], wait, ['streaming', undefined], ['done', undefined]]);
+  assert.match(lastReply(session), /mock reply/);
+  assert.equal(session.items.length, 2, 'no notice stays in the chat');
+  assert.equal(logs.filter((line) => line.includes('AutomCode asks again in 0 s.')).length, 2);
 });
 
 test('thinking is not sent back to the model', async () => {
@@ -4324,7 +4335,7 @@ test("a request the server calls malformed is noted, and an answer AutomCode can
   const server = createHttpServer((req, res) => {
     if (req.url === '/v1/models') return void res.end(JSON.stringify({ data: [{ id: 'my-model' }] }));
     if (!answer) return void res.destroy();
-    res.writeHead(answer[0], { 'content-type': 'text/plain' });
+    res.writeHead(answer[0], { 'content-type': 'text/plain', 'retry-after': '0' });
     res.end(answer[1]);
   });
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));

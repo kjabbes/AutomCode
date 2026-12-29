@@ -512,7 +512,7 @@ test('only pictures say that a model sees none: not too large ones, not another 
 
 test('a proxy that lets no large request through gets it without the picture; another trouble costs no picture', async () => {
   const answered = async (status: number) => {
-    const c = await chat({ root: await folder({}), answer: (body) => (body.includes('"images":["') ? new Response('<h1>No</h1>', { status }) : undefined) });
+    const c = await chat({ root: await folder({}), answer: (body) => (body.includes('"images":["') ? new Response('<h1>No</h1>', { status, headers: { 'retry-after': '0' } }) : undefined) });
     attach(c, 'error.png', ERROR);
     await c.session.send('hello', 'ask');
     return [status, notices(c.session).length, ...replies(c.session).map((r) => r.status)];

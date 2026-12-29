@@ -1,5 +1,5 @@
 /** Line, NDJSON and SSE readers for streamed HTTP bodies. No network access here. */
-import { errorTextOf, objectOf, ProviderError } from './types';
+import { objectOf, ProviderError, streamError } from './types';
 
 /** Splits a byte stream into lines (without \r\n). Multi-byte characters may span chunks. */
 export async function* readLines(body: ReadableStream<Uint8Array>): AsyncGenerator<string> {
@@ -92,7 +92,7 @@ export async function* readSse(lines: AsyncIterable<string>): AsyncGenerator<Sse
     if (value.startsWith(' ')) value = value.slice(1);
     if (field === 'event') event = value;
     else if (field === 'data') data.push(value);
-    else if (field === 'error') throw new ProviderError(errorTextOf(errorOf(value)), 'http');
+    else if (field === 'error') throw streamError(errorOf(value));
     else if (!seen && field !== 'id' && field !== 'retry') body.push(line);
   }
   if (data.length > 0) yield { event, data: data.join('\n') };

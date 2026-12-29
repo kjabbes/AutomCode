@@ -110,8 +110,11 @@ export async function listChats(dirs: readonly string[]): Promise<ChatEntry[]> {
 /** Nothing runs or waits in a chat that is opened again, except a plan that can still be built. */
 function atRest(item: ThreadItem): ThreadItem {
   switch (item.kind) {
-    case 'assistant':
-      return item.status === 'streaming' ? { ...item, status: 'stopped' } : item;
+    case 'assistant': {
+      if (item.status !== 'streaming') return item;
+      const { note, ...reply } = item; // it said when a busy server is asked again
+      return { ...reply, status: 'stopped' };
+    }
     case 'tool': {
       // both versions of a change were only in memory, so there is no diff to open
       const { approval, diff, enough, ...row } = item;

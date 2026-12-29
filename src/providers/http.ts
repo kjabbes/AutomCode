@@ -1,6 +1,7 @@
+import { setTimeout as pause } from 'node:timers/promises';
 import { NetFetch, NetworkBlockedError } from '../net/guard';
 import { readLines } from './stream';
-import { objectOf, ProviderError, StreamEvent, textOf } from './types';
+import { isBusy, objectOf, ProviderError, StreamEvent, textOf } from './types';
 
 export function joinUrl(baseUrl: string, path: string): string {
   return baseUrl.replace(/\/+$/, '') + path;
@@ -76,6 +77,15 @@ function errorText(body: string): string {
   return body.trim().slice(0, 300);
 }
 
+/** What the answer of a busy server says about asking again: a number of seconds or a date. OpenAI and Anthropic also say when that can't help. */
+function retryAfter(headers: Headers): number | undefined {
+  if (headers.get('x-should-retry') === 'false') return Infinity;
+  const said = headers.get('retry-after')?.trim();
+  if (!said) return undefined;
+  const seconds = /^[\d.]+$/.test(said) ? Number(said) : (Date.parse(said) - Date.now()) / 1000;
+  return Number.isNaN(seconds) ? undefined : Math.max(0, Math.ceil(seconds));
+}
+
 /** `sent`: the fields of the request that the server refused. */
 export async function httpError(res: Response, sent?: readonly string[]): Promise<ProviderError> {
   const body = await res.text().catch(() => '');
@@ -89,7 +99,7 @@ export async function httpError(res: Response, sent?: readonly string[]): Promis
     );
   }
   const suffix = detail ? `: ${detail}` : '';
-  return new ProviderError(`The server answered ${status}${suffix}`, 'http', status, sent);
+  return new ProviderError(`The server answered ${status}${suffix}`, 'http', status, sent, retryAfter(res.headers));
 }
 
 export interface JsonRequest {
@@ -173,19 +183,46 @@ export async function* streamLines(net: NetFetch, req: StreamRequest): AsyncGene
   }
 }
 
-/** Wraps a provider's raw event stream so it ends with exactly one `done` event and never throws. */
-export async function* finish(events: AsyncGenerator<StreamEvent>, signal: AbortSignal): AsyncGenerator<StreamEvent> {
-  try {
-    for await (const ev of events) {
-      yield ev;
-      if (ev.type === 'done') return;
-    }
-    yield { type: 'done', reason: signal.aborted ? 'aborted' : 'stop' };
-  } catch (e) {
-    if (signal.aborted) {
-      yield { type: 'done', reason: 'aborted' };
+/** Seconds before a busy server is asked again, when it doesn't say. Together they are almost a minute, the span that most limits count by. */
+const PAUSES = [2, 5, 15, 30];
+/** A server that wants a longer pause than this isn't asked again by itself. */
+const LONGEST_PAUSE = 60;
+
+/** In how many seconds the same request goes to a busy server again. Undefined: no more, or it isn't busy. `asked`: how often it was asked again already. */
+export function pauseFor(e: unknown, asked: number): number | undefined {
+  if (!isBusy(e) || asked >= PAUSES.length) return undefined;
+  const seconds = e.retryAfter ?? PAUSES[asked];
+  return seconds <= LONGEST_PAUSE ? seconds : undefined;
+}
+
+/**
+ * Wraps a provider's raw event stream so it ends with exactly one `done` event and never throws. While the server is busy,
+ * `ask` sends the same request again after a pause, unless a part of the reply is there already.
+ */
+export async function* finish(ask: () => AsyncGenerator<StreamEvent>, signal: AbortSignal): AsyncGenerator<StreamEvent> {
+  for (let asked = 0; ; asked++) {
+    let begun = false;
+    try {
+      for await (const ev of ask()) {
+        begun = true;
+        yield ev;
+        if (ev.type === 'done') return;
+      }
+      yield { type: 'done', reason: signal.aborted ? 'aborted' : 'stop' };
+      return;
+    } catch (e) {
+      const message = e instanceof Error ? e.message : String(e);
+      const seconds = begun || signal.aborted ? undefined : pauseFor(e, asked);
+      if (seconds !== undefined) {
+        yield { type: 'waiting', message: `${message.replace(/[.\s]+$/, '')}. AutomCode asks again in ${seconds} s.` };
+        await pause(seconds * 1000, undefined, { signal }).catch(() => undefined); // Stop ends it
+        if (!signal.aborted) {
+          yield { type: 'waiting' };
+          continue;
+        }
+      }
+      yield signal.aborted ? { type: 'done', reason: 'aborted' } : { type: 'done', reason: 'error', message, cause: e, ...(e instanceof ProviderError ? { code: e.code } : {}) };
       return;
     }
-    yield { type: 'done', reason: 'error', message: e instanceof Error ? e.message : String(e), cause: e, ...(e instanceof ProviderError ? { code: e.code } : {}) };
   }
 }
