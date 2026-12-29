@@ -1,6 +1,6 @@
 import { IS_WINDOWS } from '../context/paths';
 import type { EditBlock } from '../edits/matcher';
-import type { ToolName } from '../ui/protocol';
+import type { ToolName } from '../shared/protocol';
 import { TOOL_NAMES } from './tools';
 
 export interface ToolArgs {

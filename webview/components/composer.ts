@@ -1,5 +1,5 @@
+import { Attachment, Mode, MODE_LABEL, MODES, Pin, SkillEntry } from '../../src/shared/protocol';
 import { commandIn, MODE_HINT, rowToSelect, SlashRow, slashRows, slashWord } from '../../src/shared/slash';
-import { Attachment, Mode, MODE_LABEL, MODES, Pin, SkillEntry } from '../../src/ui/protocol';
 import { h, setHidden } from '../dom';
 import { icon } from '../icons';
 import { fileCard } from './fileCard';

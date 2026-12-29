@@ -2,8 +2,8 @@
  * Everything a "/" at the start of a message can mean: a mode, a command, a call of a skill, and the
  * rows of the menu above the composer. Shared by the webview and the extension host.
  */
-import { MODES } from '../ui/protocol';
-import type { Mode, SkillEntry } from '../ui/protocol';
+import { MODES } from './protocol';
+import type { Mode, SkillEntry } from './protocol';
 
 /** What each mode is for. The menu, the footer's tooltips and /skills show it. */
 export const MODE_HINT: Record<Mode, string> = {

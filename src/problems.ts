@@ -3,11 +3,11 @@ import path from 'node:path';
 import { isInside } from './context/paths';
 import { makeFolder } from './home';
 import { contextOverflow, type Flavor, ProviderError } from './providers/types';
+import type { Mode, RowTool } from './shared/protocol';
 import { writeAtomic } from './transcript/writer';
-import type { Mode, RowTool } from './ui/protocol';
 
 // The problem log: AutomCode's own problems in one file, which the user can hand to the developer
-// (ARCHITECTURE.md, section 22). An entry holds only words from AutomCode's own code, numbers and the time.
+// (HISTORY.md, "The problem log"). An entry holds only words from AutomCode's own code, numbers and the time.
 // What an error says stays out, because it can quote a file, a path or a prompt.
 
 /** Where it happened. Fixed words only, so that no caller can put a path or a prompt in here. */

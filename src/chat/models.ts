@@ -5,8 +5,8 @@ import { type ApiLocation, isHidden, modelsOf, planRoutes, readServers, resolveR
 import { LEAST_REPLY } from '../providers/anthropic';
 import { fieldsFor, readTemplates, type Template, templateFor } from '../providers/templates';
 import { contextOverflow, type Endpoint, isInvalid, isNoPicturesError, isNoSystemRoleError, isNoToolsError, type ModelInfo, optionalFields, type Provider, ProviderError, refusedField } from '../providers/types';
+import { type EndpointKind, type Mode, type ModelRoute, MODES, type ServerStatus } from '../shared/protocol';
 import { messageOf } from '../shared/text';
-import { type EndpointKind, type Mode, type ModelRoute, MODES, type ServerStatus } from '../ui/protocol';
 
 // The servers, the model of each mode, and what the servers' answers taught about their models (ARCHITECTURE.md,
 // section 8). It knows no chat: what a chat does with all this is in session.ts.

@@ -1,4 +1,4 @@
-import { type Approval, type AssistantItem, type CardItem, type DiffLine, FLAG_LABEL, isWaiting, type NoteFlag, type NoticeItem, type RowTool, type ThreadItem, type ToolItem } from '../../src/ui/protocol';
+import { type Approval, type AssistantItem, type CardItem, type DiffLine, FLAG_LABEL, isWaiting, type NoteFlag, type NoticeItem, type RowTool, type ThreadItem, type ToolItem } from '../../src/shared/protocol';
 import { plural } from '../../src/shared/text';
 import { hideNext, visibleText } from '../../src/shared/think';
 import { h, setHidden } from '../dom';

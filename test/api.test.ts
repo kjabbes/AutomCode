@@ -9,9 +9,9 @@ import { linksIn, readLink } from '../src/link/read';
 import type { LoadedApi } from '../src/api/types';
 import { createGuardedFetch } from '../src/net/guard';
 import { maskSecrets } from '../src/secrets/filter';
+import type { Approval } from '../src/shared/protocol';
 import { executeTool } from '../src/tools/execute';
 import type { ToolEnv } from '../src/tools/execute';
-import type { Approval } from '../src/ui/protocol';
 
 const LINK = 'https://pets.example.com/openapi.json';
 

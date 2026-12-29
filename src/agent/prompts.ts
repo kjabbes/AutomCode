@@ -1,8 +1,8 @@
 import { IS_WINDOWS } from '../context/paths';
 import { listed, type Place } from '../context/place';
 import { commandList, FAMILY_HERE, scriptStyle } from '../diag/system';
+import { Mode, MODE_LABEL, ToolName } from '../shared/protocol';
 import { MODE_HINT } from '../shared/slash';
-import { Mode, MODE_LABEL, ToolName } from '../ui/protocol';
 import { toolsFor } from './tools';
 import { textToolPrompt } from './toolText';
 
@@ -185,7 +185,7 @@ export function placeText(place: Place, tools: readonly ToolName[]): string {
 /**
  * Asks for the line that splitNext() in shared/think.ts takes off the reply. It isn't in the mode's text for
  * the same reason as above: the chat counts on its form, and a setting switches it off. The wording was
- * measured against others (ARCHITECTURE.md, section 22): the last sentence keeps out tips such as running
+ * measured against others (HISTORY.md, "The next step"): the last sentence keeps out tips such as running
  * tests that aren't there.
  */
 export function nextRule(mode: Mode, changes: boolean): string {

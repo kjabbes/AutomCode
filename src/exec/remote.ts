@@ -1,5 +1,5 @@
 import { hostname } from 'node:os';
-import { notStarted, runCommand, runProgram, sshPath, type RunOptions, type RunResult } from './run';
+import { notStarted, psQuoted, runCommand, runProgram, sshPath, type RunOptions, type RunResult } from './run';
 
 /**
  * Runs a script on another computer, as the user (ARCHITECTURE.md, section 12): over SSH with the user's
@@ -46,8 +46,6 @@ const RECEIVE = [
   '& { & ([scriptblock]::Create($text)) } *>&1 | Out-String -Stream -Width 400',
   'exit $global:LASTEXITCODE',
 ].join('\n');
-
-const psQuoted = (text: string): string => `'${text.replace(/['\u2018-\u201b]/g, '$&$&')}'`;
 
 /** PowerShell remoting: the file is read here and runs there. */
 export const remotingCommand = (name: string, file: string): string =>

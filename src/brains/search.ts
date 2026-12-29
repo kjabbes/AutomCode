@@ -1,6 +1,6 @@
 /**
  * Which pages share words with a message: BM25 in memory, so no model is asked and nothing is indexed on
- * disk. How the numbers in here were found is in ARCHITECTURE.md, section 14.2.
+ * disk. How the numbers in here were found is in HISTORY.md, "Second brains".
  */
 
 /** Words that say nothing about a topic. Notes are often in the user's own language, so German ones are in here too. */

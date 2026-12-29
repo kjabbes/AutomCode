@@ -9,7 +9,7 @@ import { readDocument } from '../src/documents/read';
 import { DocumentReader } from '../src/documents/reader';
 import { picturePage, type Shot } from '../src/documents/scan';
 import { type DocumentText, pagesNamed, UNREAD } from '../src/documents/text';
-import type { PictureLimits } from '../src/ui/protocol';
+import type { PictureLimits } from '../src/shared/protocol';
 import { pdfOf, type PdfPage, type PdfPicture, scanOf, THREAD } from './documents';
 
 // Pages of a PDF that are pictures: how they become pictures for a model, how what it writes is checked, and where that is kept.

@@ -20,6 +20,7 @@ esbuild.mjs
 RESEARCH.md
 DEVELOPMENT.md
 ARCHITECTURE.md
+HISTORY.md
 .gitattributes
 .gitignore
 .vscodeignore

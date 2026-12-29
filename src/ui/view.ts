@@ -5,9 +5,9 @@ import type { Where } from '../problems';
 import type { Picture } from '../providers/types';
 import { readAppearance } from '../settings';
 import type { DroppedItems } from '../shared/dropData';
+import { HostToView, Mode, MODES, PictureLimits, ViewToHost } from '../shared/protocol';
 import { asDroppedItems, asFiles, asPicture } from './drops';
 import { renderHtml } from './html';
-import { HostToView, Mode, MODES, PictureLimits, ViewToHost } from './protocol';
 
 export interface ViewActions {
   selectModel(mode: Mode): Promise<void>;

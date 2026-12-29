@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { crc32, deflateSync } from 'node:zlib';
-import type { PictureLimits } from '../ui/protocol';
+import type { PictureLimits } from '../shared/protocol';
 import { after, type Box, boxOf, inverse, picturesOf, type Placed, within } from './images';
 import { openPdf } from './pdf';
 

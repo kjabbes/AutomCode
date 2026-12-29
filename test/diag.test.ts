@@ -11,7 +11,7 @@ import { ChatFolder, pruneChatFolders } from '../src/diag/folder';
 import { squeeze, squeezeWideTables } from '../src/diag/output';
 import { rateScripts, Rating, ScriptPlace } from '../src/diag/rate';
 import { COMMANDS } from '../src/diag/system';
-import type { ToolName } from '../src/ui/protocol';
+import type { ToolName } from '../src/shared/protocol';
 import { exists, tempDir, WINDOWS } from './diag-chat';
 
 // ---------- the check: what a script would do ----------

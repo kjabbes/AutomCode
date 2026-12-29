@@ -7,11 +7,11 @@ import { CheckpointStore } from '../edits/checkpoints';
 import { cacheFolder, scriptsFolder } from '../home';
 import type { LoadedLink } from '../link/classify';
 import type { Picture } from '../providers/types';
+import type { CHOICES, ThreadItem } from '../shared/protocol';
 import type { Decision } from '../tools/execute';
 import type { RecordRoot } from '../transcript/location';
 import type { SessionRecord } from '../transcript/record';
 import type { RecordFile } from '../transcript/writer';
-import type { CHOICES, ThreadItem } from '../ui/protocol';
 import type { SavedChat } from './saved';
 
 /**

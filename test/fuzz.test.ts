@@ -10,7 +10,7 @@ import { directoryOf, Zip } from '../src/documents/zip';
 import type { NetFetch } from '../src/net/guard';
 import { createProvider } from '../src/providers/discovery';
 import type { ApiStyle, ChatRequest, StreamEvent } from '../src/providers/types';
-import type { ToolName } from '../src/ui/protocol';
+import type { ToolName } from '../src/shared/protocol';
 import { box, excelOf, field, para, pdfOf, powerPointOf, shape, THREAD, wordOf, wordTable, zipOf } from './documents';
 
 // Seeded, so a failure comes back the same way: the seed is in the message.

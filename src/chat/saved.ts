@@ -6,9 +6,9 @@ import { startOfFile } from '../context/tree';
 import { CHAT_ID } from '../diag/folder';
 import type { ToolCall } from '../providers/types';
 import { maskSecrets, maskTexts } from '../secrets/filter';
+import { type Mode, MODES, type ThreadItem } from '../shared/protocol';
 import type { RecordRoot } from '../transcript/location';
 import type { SavedRecord, SessionRecord } from '../transcript/record';
-import { type Mode, MODES, type ThreadItem } from '../ui/protocol';
 
 /**
  * Chats on disk, to open them again (ARCHITECTURE.md, section 16). A file has two lines of JSON: what

@@ -9,10 +9,10 @@ import { Place } from '../src/context/place';
 import { CheckpointStore } from '../src/edits/checkpoints';
 import { classifyCommand, classifyDiagCommand, DEFAULT_DENIED_COMMANDS, DEFAULT_SAFE_COMMANDS, DIAG_COMMANDS, DIAG_SYSTEM_COMMANDS, isGitView, tokenize, Verdict } from '../src/exec/policy';
 import type { ValidCall } from '../src/agent/validate';
-import { plainText, runCommand, runProgram } from '../src/exec/run';
+import { plainText, psQuoted, runCommand, runProgram } from '../src/exec/run';
 import { MASK, maskSecrets } from '../src/secrets/filter';
+import type { Approval } from '../src/shared/protocol';
 import { executeTool, HostHooks, ToolEnv, toolTitle } from '../src/tools/execute';
-import type { Approval } from '../src/ui/protocol';
 
 const base = path.resolve('/work/project');
 const policy = { safe: DEFAULT_SAFE_COMMANDS, denied: DEFAULT_DENIED_COMMANDS };
@@ -605,6 +605,14 @@ test('quotes, umlauts and line breaks reach PowerShell unchanged with readable o
       assert.equal(r.exitCode, 0, command);
     }),
   );
+});
+
+test('a text in quotes reaches PowerShell as it is, whatever quotes are in it', windowsOnly, async () => {
+  const texts = ['', '$HOME $(Get-Date) `n " “ ” „', 'Jörg ß € 日本 😀', 'one\ntwo\r\n\tthree'];
+  // the straight quote, and the four curly ones that end a text there too
+  for (const q of "'\u2018\u2019\u201a\u201b") texts.push(q, `a${q}b`, `${q}'`, `'${q}${q}`, `${q}; Write-Output ${q}more`);
+  const r = await run(texts.map((t) => `[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes(${psQuoted(t)}))`).join('\n'), { readable: true });
+  assert.deepEqual(r.output.split('\n').slice(0, -1).map((line) => Buffer.from(line, 'base64').toString('utf8')), texts);
 });
 
 test('the words that the check sees are the ones a program gets, and where they are not, the command asks', async () => {

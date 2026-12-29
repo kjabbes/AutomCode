@@ -1,6 +1,6 @@
 import { IS_WINDOWS } from '../context/paths';
 import type { ToolSpec } from '../providers/types';
-import type { Mode, ToolName } from '../ui/protocol';
+import type { Mode, ToolName } from '../shared/protocol';
 
 /** The card shows this first, so that the user knows what a step is for without reading the code. */
 const PURPOSE = 'What it does and why, for the user: one short sentence in plain words';

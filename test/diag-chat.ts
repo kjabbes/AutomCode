@@ -8,7 +8,7 @@ import { IS_WINDOWS } from '../src/context/paths';
 import { DEFAULT_DENIED_COMMANDS, DEFAULT_SAFE_COMMANDS } from '../src/exec/policy';
 import { scriptsFolder } from '../src/home';
 import { createGuardedFetch } from '../src/net/guard';
-import type { Approval, AssistantItem, ToolItem } from '../src/ui/protocol';
+import type { Approval, AssistantItem, ToolItem } from '../src/shared/protocol';
 import { THREAD } from './documents';
 
 /**

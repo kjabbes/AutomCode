@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { test } from 'node:test';
-import type { Mode } from '../src/ui/protocol';
+import type { Mode } from '../src/shared/protocol';
 import { block, chat, mock, offered, replies, rows, RUN, script, sent, tempDir, WINDOWS } from './diag-chat';
 
 /** Scripts in a chat: which ones ask, which ones run, and what the model hears about it. */

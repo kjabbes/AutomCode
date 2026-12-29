@@ -1,6 +1,6 @@
 import type { MessageFile } from '../context/attached';
 import type { ChatMessage, ToolCall } from '../providers/types';
-import type { Mode } from '../ui/protocol';
+import type { Mode } from '../shared/protocol';
 import { announcesWork, ANSWER_NUDGE, APPLY_NUDGE, looksLikePlan, NUDGE } from './prompts';
 import { READ_TOOLS } from './tools';
 import { normalizeToolName, parseLenient } from './validate';

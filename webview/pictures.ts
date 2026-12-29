@@ -1,4 +1,4 @@
-import type { Converted, PictureLimits } from '../src/ui/protocol';
+import type { Converted, PictureLimits } from '../src/shared/protocol';
 
 const bytesOf = async (canvas: HTMLCanvasElement, mime: Converted['mime'], quality?: number): Promise<Uint8Array> => {
   const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, mime, quality));

@@ -8,7 +8,7 @@ import { IS_WINDOWS } from '../src/context/paths';
 import { Computer, knownComputer, parseSystem, systemCheck, SystemInfo } from '../src/diag/system';
 import { computerIn, connectionProblem, remotingCommand } from '../src/exec/remote';
 import { runCommand, runProgram, RunResult } from '../src/exec/run';
-import type { Approval } from '../src/ui/protocol';
+import type { Approval } from '../src/shared/protocol';
 import { block, chat, checks, replies, results, rows, script, tempDir, WINDOWS } from './diag-chat';
 
 /** Diag on another computer. test/fake/ssh.mjs stands in for ssh, and starts the commands on this PC. */

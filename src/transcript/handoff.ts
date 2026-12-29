@@ -1,8 +1,8 @@
 import { heldLine } from '../brains/gate';
 import { maskSecrets } from '../secrets/filter';
+import type { AssistantItem, CardItem, ThreadItem, ToolItem } from '../shared/protocol';
+import { MODE_LABEL } from '../shared/protocol';
 import { visibleText } from '../shared/think';
-import type { AssistantItem, CardItem, ThreadItem, ToolItem } from '../ui/protocol';
-import { MODE_LABEL } from '../ui/protocol';
 import { attachedTo, changesTable, closeFences, fileOf, SessionRecord } from './record';
 import { clock, day } from './slug';
 

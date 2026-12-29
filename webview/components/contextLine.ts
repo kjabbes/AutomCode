@@ -1,4 +1,4 @@
-import type { ContextInfo } from '../../src/ui/protocol';
+import type { ContextInfo } from '../../src/shared/protocol';
 import { h, setHidden } from '../dom';
 import { formatTokens } from './composer';
 

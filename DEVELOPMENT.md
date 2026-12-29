@@ -1,6 +1,6 @@
 # Working on AutomCode
 
-This page is for changing AutomCode itself: running it from source, trying it without a model, and testing it. How it is built, and why, is in [ARCHITECTURE.md](ARCHITECTURE.md). If you only want to use a version that isn't published yet, see [Build it yourself](GUIDE.md#build-it-yourself) in the guide.
+This page is for changing AutomCode itself: running it from source, trying it without a model, and testing it. How it is built, and why, is in [ARCHITECTURE.md](ARCHITECTURE.md), and what was tried and measured along the way in [HISTORY.md](HISTORY.md). If you only want to use a version that isn't published yet, see [Build it yourself](GUIDE.md#build-it-yourself) in the guide.
 
 ## Run it from source
 1. Install Node.js 22 or later. Clone the repository, run `npm install` in it and open the folder in VS Code.

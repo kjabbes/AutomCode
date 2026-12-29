@@ -6,8 +6,8 @@ import { CHANGING_TOOLS, specsFor, TOOL_SPECS, toolsFor } from '../src/agent/too
 import { parseTextToolCalls, textToolPrompt, TEXT_TOOL_MARKER, toTextConversation } from '../src/agent/toolText';
 import { normalizeToolName, parseLenient, validateCall } from '../src/agent/validate';
 import type { ToolCall } from '../src/providers/types';
+import type { Mode } from '../src/shared/protocol';
 import { hideNext, splitNext, stripToolBlocks, visibleText } from '../src/shared/think';
-import type { Mode } from '../src/ui/protocol';
 
 // ---------- tools per mode ----------
 

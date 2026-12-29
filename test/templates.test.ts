@@ -8,7 +8,7 @@ import { blanksOf, fieldsFor, fillBlanks, parseTemplates, readTemplates, templat
 import shipped from '../src/providers/templates.json';
 import type { ApiStyle } from '../src/providers/types';
 import { maskSecrets } from '../src/secrets/filter';
-import type { NoticeItem } from '../src/ui/protocol';
+import type { NoticeItem } from '../src/shared/protocol';
 import { chat, exists, mock, replies, tempDir } from './diag-chat';
 
 // The file with the templates of the known APIs: what is in it, when AutomCode writes it, and what it does to a request.

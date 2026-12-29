@@ -3,7 +3,7 @@ import { SessionSettings, WorkspaceInfo } from './chat/session';
 import { expandFolder, samePath } from './context/paths';
 import { DEFAULT_DENIED_COMMANDS, DEFAULT_SAFE_COMMANDS } from './exec/policy';
 import { API_STYLES, ApiStyleSetting, readModeModels, readSummaryModel } from './providers/servers';
-import { Appearance } from './ui/protocol';
+import { Appearance } from './shared/protocol';
 
 function clamp(value: unknown, min: number, max: number, fallback: number): number {
   const n = typeof value === 'number' && Number.isFinite(value) ? value : fallback;

@@ -1,4 +1,4 @@
-import { type Approval, type AssistantItem, CHOICES, type HostToView, type ServerStatus, type ThreadItem, type ToolItem, type ViewToHost } from '../src/ui/protocol';
+import { type Approval, type AssistantItem, CHOICES, type HostToView, type ServerStatus, type ThreadItem, type ToolItem, type ViewToHost } from '../src/shared/protocol';
 import { renderMarkdown } from '../webview/markdown';
 
 // Runs in a browser, in front of the chat page's own script (chat-page.test.ts). It stands in for the extension: it sends

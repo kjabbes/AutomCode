@@ -8,9 +8,9 @@ import { allowedHostsFor, defaultModelOf, isHidden, modelsOf, parseServerUrl, pl
 import { blanksOf, fillBlanks, type Template } from '../providers/templates';
 import { type ModelInfo, sameModel } from '../providers/types';
 import { readSettings } from '../settings';
+import { type Mode, MODE_LABEL, MODES } from '../shared/protocol';
 import { messageOf, plural } from '../shared/text';
 import { Change, config, references, setModel, Slot, SLOT_LABEL, SLOTS, unsetModel, writeHidden, writeModels } from './modelSettings';
-import { type Mode, MODE_LABEL, MODES } from './protocol';
 
 export interface ServerCommandDeps {
   session: ChatSession;

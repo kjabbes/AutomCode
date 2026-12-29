@@ -1,4 +1,4 @@
-import type { Mode, RecordsInfo, ServerStatus } from '../../src/ui/protocol';
+import type { Mode, RecordsInfo, ServerStatus } from '../../src/shared/protocol';
 import { h } from '../dom';
 import { icon, IconName } from '../icons';
 

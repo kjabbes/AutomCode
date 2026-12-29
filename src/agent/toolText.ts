@@ -1,6 +1,6 @@
 import { IS_WINDOWS } from '../context/paths';
 import { type ChatMessage, joinUser, type ToolSpec } from '../providers/types';
-import type { ToolName } from '../ui/protocol';
+import type { ToolName } from '../shared/protocol';
 import { specsFor, TOOL_NAMES } from './tools';
 import { normalizeToolName, parseLenient } from './validate';
 

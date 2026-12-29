@@ -1,10 +1,10 @@
 import path from 'node:path';
 import { heldLine } from '../brains/gate';
 import { maskSecrets } from '../secrets/filter';
+import { type AssistantItem, type CardItem, type Mode, MODE_LABEL, type RowTool, type ThreadItem, type ToolItem } from '../shared/protocol';
 import { plural } from '../shared/text';
 import { visibleText } from '../shared/think';
 import { plain } from '../skills/skills';
-import { type AssistantItem, type CardItem, type Mode, MODE_LABEL, type RowTool, type ThreadItem, type ToolItem } from '../ui/protocol';
 import { clock, day } from './slug';
 
 /** What the transcript's header says about the session. */

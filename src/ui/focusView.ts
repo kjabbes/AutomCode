@@ -3,8 +3,8 @@ import type { ChatSession } from '../chat/session';
 import type { KeptFile } from '../context/attached';
 import { pinLabel } from '../context/paths';
 import { parseUriList } from '../shared/dropData';
+import type { Attachment, Pin } from '../shared/protocol';
 import { localPaths } from './drops';
-import type { Attachment, Pin } from './protocol';
 
 /** The Focus view sits under the chat, in the Primary or the Secondary Side Bar. */
 export const FOCUS_VIEW_IDS = { primarySideBar: 'automcode.focus', secondarySideBar: 'automcode.focusSecondary' } as const;

@@ -14,7 +14,7 @@ import { pictureOf } from '../context/attached';
 import { Focus, IS_WINDOWS, pathProblem } from '../context/paths';
 import type { Picture } from '../providers/types';
 import { type DroppedItems, MAX_DROPPED } from '../shared/dropData';
-import { MAX_FILE_BYTES } from './protocol';
+import { MAX_FILE_BYTES } from '../shared/protocol';
 
 export interface LocalPaths {
   /** absolute paths of files and folders on this computer, without duplicates */

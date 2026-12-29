@@ -1,5 +1,5 @@
 /**
- * One API description read from a link in this chat (the "API links" section of ARCHITECTURE.md). Plain data:
+ * One API description read from a link in this chat (ARCHITECTURE.md, section 14.1). Plain data:
  * it lives in memory for the chat and is never written to disk.
  */
 

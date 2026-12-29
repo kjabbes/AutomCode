@@ -3,8 +3,8 @@ import { readdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { modeFile } from '../agent/prompts';
 import { makeFolder } from '../home';
+import { MODES } from '../shared/protocol';
 import { writeAtomic } from '../transcript/writer';
-import { MODES } from '../ui/protocol';
 
 /**
  * The files AutomCode puts into its skills folder: the modes, whose text comes from agent/prompts.ts,

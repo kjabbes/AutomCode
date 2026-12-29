@@ -8,9 +8,9 @@ import { toolsFor } from '../src/agent/tools';
 import { textToolPrompt } from '../src/agent/toolText';
 import { IS_WINDOWS } from '../src/context/paths';
 import { cacheFolder, homeFolder, problemsFile, projectFolder, scriptsFolder, skillsFolder } from '../src/home';
+import { MODES } from '../src/shared/protocol';
 import { defaultFiles, installDefaults } from '../src/skills/defaults';
 import { readMode, scanSkills } from '../src/skills/skills';
-import { MODES } from '../src/ui/protocol';
 
 const temps: string[] = [];
 after(async () => {

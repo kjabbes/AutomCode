@@ -4,8 +4,8 @@ import path from 'node:path';
 import type { ModeText } from '../agent/prompts';
 import { isBlocked, serverOf } from '../context/share';
 import { maskSecrets } from '../secrets/filter';
+import { Mode, MODES } from '../shared/protocol';
 import { reservedName } from '../shared/slash';
-import { Mode, MODES } from '../ui/protocol';
 
 /**
  * Agent Skills (agentskills.io): one folder per skill, with a SKILL.md that has YAML frontmatter

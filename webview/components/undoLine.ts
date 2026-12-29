@@ -1,4 +1,4 @@
-import type { ToolItem } from '../../src/ui/protocol';
+import type { ToolItem } from '../../src/shared/protocol';
 import { plural } from '../../src/shared/text';
 import { h, setHidden } from '../dom';
 import { icon } from '../icons';

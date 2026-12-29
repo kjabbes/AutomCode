@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -103,7 +103,7 @@ test('the settings in the README and the guide can be pasted as they are', () =>
 });
 
 test('links between the documents lead to a file and a heading that exist', () => {
-  for (const file of ['README.md', 'GUIDE.md', 'DEVELOPMENT.md', 'ARCHITECTURE.md', 'CHANGELOG.md']) {
+  for (const file of ['README.md', 'GUIDE.md', 'DEVELOPMENT.md', 'ARCHITECTURE.md', 'HISTORY.md', 'RESEARCH.md', 'CHANGELOG.md']) {
     for (const [, target] of read(file).matchAll(/\]\((?!https?:)([^)\s]+)\)/g)) {
       const [to, anchor] = target.split('#');
       assert.ok(!to || existsSync(to), `${file}: ${target}`);
@@ -112,9 +112,19 @@ test('links between the documents lead to a file and a heading that exist', () =
   }
 });
 
+test('every entry of HISTORY.md that a comment names is there, and section 22 of ARCHITECTURE.md gets no new one', () => {
+  const history = read('HISTORY.md');
+  const files = ['src', 'webview', 'scripts', 'test'].flatMap((dir) => readdirSync(dir, { recursive: true, encoding: 'utf8' }).map((file) => `${dir}/${file}`));
+  // the trees in ARCHITECTURE.md name entries like a comment does, because a link doesn't work there
+  for (const file of ['ARCHITECTURE.md', ...files.filter((f) => /\.(?:ts|mjs)$/.test(f))]) {
+    for (const [, entry] of read(file).matchAll(/HISTORY\.md,[\s/*]+"([^"]+)"/g)) assert.ok(history.includes(`\n### ${entry} (`), `${file}: ${entry}`);
+  }
+  assert.doesNotMatch(read('ARCHITECTURE.md').split('\n## 22. ')[1].split('\n## ')[0], /^###/m, 'a new entry goes to the end of HISTORY.md');
+});
+
 test('the package leaves out the examples, the sources and the tests', () => {
   const ignored = new Set(read('.vscodeignore').split('\n'));
-  for (const line of ['examples/**', 'src/**', 'webview/**', 'test/**', 'out/**', 'scripts/**', 'node_modules/**', 'ARCHITECTURE.md', 'DEVELOPMENT.md', 'RESEARCH.md']) assert.ok(ignored.has(line), line);
+  for (const line of ['examples/**', 'src/**', 'webview/**', 'test/**', 'out/**', 'scripts/**', 'node_modules/**', 'ARCHITECTURE.md', 'DEVELOPMENT.md', 'HISTORY.md', 'RESEARCH.md']) assert.ok(ignored.has(line), line);
   // VS Code loads the README's pictures from GitHub
   const pictures = [...read('README.md').matchAll(/!\[[^\]]*\]\(([^)]+)\)/g)].map((m) => m[1]);
   assert.ok(pictures.length > 1);

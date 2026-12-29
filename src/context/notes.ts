@@ -5,7 +5,7 @@
  */
 import { stat } from 'node:fs/promises';
 import path from 'node:path';
-import type { NoteFlag } from '../ui/protocol';
+import type { NoteFlag } from '../shared/protocol';
 import { SKIPPED_FOLDERS } from './tree';
 
 export const NOTES_FILE = 'AUTOMCODE.md';

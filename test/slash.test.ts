@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import type { SkillEntry } from '../src/shared/protocol';
 import { callIn, commandIn, isCommandName, modeIn, rowToSelect, slashRows } from '../src/shared/slash';
-import type { SkillEntry } from '../src/ui/protocol';
 
 const NAMES = ['disk-check', 'git-review', 'win-updates', 'windows-service-check'];
 const skills: SkillEntry[] = NAMES.map((name) => ({ name, description: `What ${name} does.` }));

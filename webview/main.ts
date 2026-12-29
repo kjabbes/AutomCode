@@ -1,4 +1,4 @@
-import { type Appearance, type HostToView, latestChanges, MAX_FILE_BYTES, MAX_FILES, type Mode, MODES, type Pin, type RecordsInfo, type ServerStatus, type ViewToHost } from '../src/ui/protocol';
+import { type Appearance, type HostToView, latestChanges, MAX_FILE_BYTES, MAX_FILES, type Mode, MODES, type Pin, type RecordsInfo, type ServerStatus, type ViewToHost } from '../src/shared/protocol';
 import { Composer } from './components/composer';
 import { createContextLine } from './components/contextLine';
 import { createDropZone } from './components/dropZone';

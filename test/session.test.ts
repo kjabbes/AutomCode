@@ -20,9 +20,9 @@ import { cacheFolder, projectFolder, skillsFolder } from '../src/home';
 import { createGuardedFetch } from '../src/net/guard';
 import { allowedHostsFor } from '../src/providers/servers';
 import { MASK } from '../src/secrets/filter';
+import { type AssistantItem, type CardItem, latestChanges, type Mode, type NoticeItem, type Pin, type ServerStatus, type SessionEvent, type ToolItem } from '../src/shared/protocol';
 import { plain } from '../src/skills/skills';
 import { chatsDir } from '../src/transcript/location';
-import { type AssistantItem, type CardItem, latestChanges, type Mode, type NoticeItem, type Pin, type ServerStatus, type SessionEvent, type ToolItem } from '../src/ui/protocol';
 import { THREAD } from './documents';
 import { blockServers } from './network-share';
 

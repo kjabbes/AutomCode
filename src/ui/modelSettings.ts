@@ -1,7 +1,7 @@
 import * as vscode from 'vscode';
 import { sameModel } from '../providers/types';
 import { readSettings } from '../settings';
-import { type Mode, MODE_LABEL, MODES } from './protocol';
+import { type Mode, MODE_LABEL, MODES } from '../shared/protocol';
 
 /** What can have a model of its own: the default (automcode.model), each mode and the summaries (automcode.models). */
 export type Slot = 'default' | Mode | 'summary';

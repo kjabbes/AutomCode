@@ -80,7 +80,7 @@ import {
   ToolName,
   undoable,
   UserItem,
-} from '../ui/protocol';
+} from '../shared/protocol';
 
 export interface SessionSettings extends ModelSettings {
   temperature: number;

@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import * as vscode from 'vscode';
-import { Appearance } from './protocol';
+import { Appearance } from '../shared/protocol';
 
 /**
  * The webview page. The CSP has no connect-src, so the page can't reach any network;

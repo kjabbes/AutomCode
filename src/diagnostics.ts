@@ -10,7 +10,7 @@ import { maskSecrets, maskTexts } from './secrets/filter';
 import { escapeRegExp } from './shared/text';
 import { slugify } from './transcript/slug';
 
-// The diagnostic mode (ARCHITECTURE.md, section 22): what AutomCode did in a chat, step by step and with the place in
+// The diagnostic mode (HISTORY.md, "The diagnostic mode"): what AutomCode did in a chat, step by step and with the place in
 // its code, for whoever improves it. Unlike the problem log, this holds what is in the chat, so only the user hands it on.
 
 /** Where to look for what, on top of the place that each step names. test/diagnostics.test.ts checks that the files exist. */

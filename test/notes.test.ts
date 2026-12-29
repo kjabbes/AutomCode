@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
 import { comparison, flaggedIn, FlaggedNote, missingPaths, notesFrom, notesIn, sameNote, wholeNote, withNote } from '../src/context/notes';
-import type { NoteFlag } from '../src/ui/protocol';
+import type { NoteFlag } from '../src/shared/protocol';
 
 const temps: string[] = [];
 after(async () => {

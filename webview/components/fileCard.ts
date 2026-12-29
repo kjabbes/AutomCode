@@ -1,4 +1,4 @@
-import type { FileChip } from '../../src/ui/protocol';
+import type { FileChip } from '../../src/shared/protocol';
 import { h } from '../dom';
 import { icon } from '../icons';
 import { drawThumb } from '../pictures';

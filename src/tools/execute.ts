@@ -33,12 +33,12 @@ import { countLines, decodeText, encodeText, findMaskedLines, findPlaceholders, 
 import { isToolSetting, namelessContent, onlyReading } from '../exec/git';
 import { classifyCommand, classifyDiagCommand, CommandPolicy, isGitView, PathCheck, tokenize, Verdict } from '../exec/policy';
 import { computerIn, connectionProblem, runThere, There, Via } from '../exec/remote';
-import { plainText, runCommand, RunResult, systemVariables } from '../exec/run';
+import { plainText, psQuoted, runCommand, RunResult, systemVariables } from '../exec/run';
 import { classifyHost, createGuardedFetch, isAllowlisted } from '../net/guard';
 import { countMasked, isSensitiveFile, MASK, maskSecrets, maskSecretsKeepingLines, maskTexts } from '../secrets/filter';
+import { type Approval, MAX_FILE_BYTES, type ToolItem } from '../shared/protocol';
 import { escapeRegExp, plural } from '../shared/text';
 import { bodyForModel, escapeTags, loadSkill, MAX_FILE, parseSkill, SkillMeta } from '../skills/skills';
-import { type Approval, MAX_FILE_BYTES, type ToolItem } from '../ui/protocol';
 import { matchLines, SlowPatternError, WorkerMatcher } from './lineMatch';
 
 /** What only VS Code can do. Tests run without it. */
@@ -942,9 +942,6 @@ function liveOutput(env: ToolEnv, details: (output: string) => string): { add(te
   };
 }
 
-/** PowerShell and sh each quote a path in their own way; PowerShell also takes the curly quotes for a quote. */
-const quoted = (file: string): string => (IS_WINDOWS ? `& '${file.replace(/['\u2018-\u201b]/g, '$&$&')}'` : `sh '${file.replace(/'/g, "'\\''")}'`);
-
 /**
  * For the model. PowerShell says nothing when a script filters by a property that doesn't exist, and models
  * invent some. Those of this PC were looked up before; of another computer nothing is known.
@@ -993,8 +990,9 @@ async function runScript(script: string, saved: SavedScript, { there, windows, c
   const res = there
     ? await runThere(there, { script, file: saved.file, windows }, opts, env.ssh)
     : // Write-Host prints at once, while PowerShell holds a table back to measure its columns: without 6>&1,
-      // which puts both into one stream, the headings would come before all tables
-      await runCommand(`${quoted(saved.file)}${IS_WINDOWS ? ' 6>&1' : ''}`, { ...opts, readable: true, env: reads ? await onlyReading(env.home, variables) : variables });
+      // which puts both into one stream, the headings would come before all tables.
+      // For sh, '\'' is a quote in a text in quotes: it ends the text, adds the quote and starts the text again.
+      await runCommand(IS_WINDOWS ? `& ${psQuoted(saved.file)} 6>&1` : `sh '${saved.file.replace(/'/g, "'\\''")}'`, { ...opts, readable: true, env: reads ? await onlyReading(env.home, variables) : variables });
   live.end();
   const printed = squeeze(res.output.trimEnd());
   const masked = maskSecrets(windows ? shortErrors(printed) : printed);

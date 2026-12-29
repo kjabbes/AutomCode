@@ -1,4 +1,4 @@
-import { type Mode, MODE_LABEL, type ModelRoute, type Pin, type ServerStatus } from '../../src/ui/protocol';
+import { type Mode, MODE_LABEL, type ModelRoute, type Pin, type ServerStatus } from '../../src/shared/protocol';
 import { h, setHidden } from '../dom';
 import { icon } from '../icons';
 

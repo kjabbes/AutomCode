@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { after, before, test } from 'node:test';
@@ -14,8 +14,8 @@ import { weight } from '../src/context/tokens';
 import { createGuardedFetch } from '../src/net/guard';
 import { allowedHostsFor } from '../src/providers/servers';
 import { MASK } from '../src/secrets/filter';
+import type { AssistantItem, CardItem, NoticeItem, PictureLimits, SessionEvent, ToolItem, UserItem } from '../src/shared/protocol';
 import { chatsDir } from '../src/transcript/location';
-import type { AssistantItem, CardItem, Mode, NoticeItem, PictureLimits, SessionEvent, ToolItem, UserItem } from '../src/ui/protocol';
 import { excelOf, para, pdfOf, type PdfPage, powerPointOf, scanOf, shape, THREAD, wordOf } from './documents';
 import { pngOf } from './pictures';
 

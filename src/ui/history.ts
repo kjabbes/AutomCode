@@ -1,8 +1,8 @@
 import * as vscode from 'vscode';
 import type { ChatEntry } from '../chat/saved';
 import type { ChatSession } from '../chat/session';
+import { MODE_LABEL } from '../shared/protocol';
 import { clock, day } from '../transcript/slug';
-import { MODE_LABEL } from './protocol';
 
 type ChatRow = vscode.QuickPickItem & { file: string; id?: string };
 

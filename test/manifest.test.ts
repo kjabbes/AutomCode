@@ -308,7 +308,7 @@ test('the composer footer holds the modes on the left, Auto and Send on the righ
   const composer = readFileSync('webview/components/composer.ts', 'utf8');
   assert.match(composer, /class: 'composer-foot' \}, h\('div', \{ class: 'foot-left' \}, modes\), h\('div', \{ class: 'foot-right' \}, this\.autoButton, this\.send\)\)/);
   // a typed "@" is ordinary text, and skills are called with "/"
-  for (const file of ['webview/components/composer.ts', 'webview/main.ts', 'webview/icons.ts', 'src/ui/view.ts', 'src/ui/protocol.ts']) {
+  for (const file of ['webview/components/composer.ts', 'webview/main.ts', 'webview/icons.ts', 'src/ui/view.ts', 'src/shared/protocol.ts']) {
     assert.doesNotMatch(readFileSync(file, 'utf8'), /pendingAt|pinSkill|skillPins|setSkills'|'@'|\bat: \[/, file);
   }
   assert.ok(!cssRules(COMPONENTS_CSS).some((r) => /skills-toggle|foot-left \.icon-btn/.test(r.selector)));

@@ -1,4 +1,4 @@
-import type { DiffLine } from '../ui/protocol';
+import type { DiffLine } from '../shared/protocol';
 
 export type DiffOp = { kind: 'eq' | 'add' | 'del'; line: string };
 

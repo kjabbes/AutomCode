@@ -3,7 +3,7 @@
  * dependency and no network access: the session probes the servers this module lists.
  */
 import { classifyHost } from '../net/guard';
-import { type Mode, MODE_LABEL, MODES } from '../ui/protocol';
+import { type Mode, MODE_LABEL, MODES } from '../shared/protocol';
 import { type ApiStyle, type ModelInfo, sameModel } from './types';
 
 export const API_STYLES = ['auto', 'ollama', 'openai', 'anthropic'] as const;

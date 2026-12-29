@@ -5,8 +5,8 @@ import path from 'node:path';
 import { after, test } from 'node:test';
 import { pinLabel } from '../src/context/paths';
 import { isResourceDrag, MAX_DROPPED, parseUriList, readDrop } from '../src/shared/dropData';
+import { MAX_FILE_BYTES } from '../src/shared/protocol';
 import { asDroppedItems, asFiles, asPicture, byWorkspace, localPaths } from '../src/ui/drops';
-import { MAX_FILE_BYTES } from '../src/ui/protocol';
 
 const temps: string[] = [];
 after(() => Promise.all(temps.map((d) => rm(d, { recursive: true, force: true }))));

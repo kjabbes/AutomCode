@@ -1,17 +1,17 @@
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
 import { heldIn } from '../src/brains/gate';
 import { projectFolder } from '../src/home';
 import { MASK } from '../src/secrets/filter';
+import type { ThreadItem, ToolItem } from '../src/shared/protocol';
 import { conversationText, renderHandoff } from '../src/transcript/handoff';
 import { handoffDir, RecordRoot, recordRoot, transcriptsDir } from '../src/transcript/location';
 import { closeFences, RecordMeta, renderTranscript, SessionRecord } from '../src/transcript/record';
 import { claimFile, clock, day, fileStamp, slugify } from '../src/transcript/slug';
 import { RecordFile, writeAtomic } from '../src/transcript/writer';
-import type { ThreadItem, ToolItem } from '../src/ui/protocol';
 
 const temps: string[] = [];
 after(async () => {

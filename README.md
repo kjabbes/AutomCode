@@ -420,6 +420,7 @@ If something doesn't work for you, please [report it](#report-a-problem).
 - [CHANGELOG.md](CHANGELOG.md): what changed in each version.
 - [DEVELOPMENT.md](DEVELOPMENT.md): running AutomCode from source, trying it with a test server, and the tests.
 - [ARCHITECTURE.md](ARCHITECTURE.md): decisions, modules, the safety rules, design tokens and the sidebar layout.
+- [HISTORY.md](HISTORY.md): what was decided, tried and measured along the way.
 - [RESEARCH.md](RESEARCH.md): what we learned from Claude Code, Cline, Roo Code, Kilo Code and Continue, and from the local LLM servers.
 
 ### License

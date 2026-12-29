@@ -283,7 +283,7 @@ Read on 26 December 2026. Only sources from the four weeks before count, and pag
 **Takeaways for AutomCode:**
 - Gray text in the empty field, Tab to take it, Enter to send it, as in both tools.
 - None after a plan, after a failed reply, or when the answer is complete.
-- No further request: the model writes the step at the end of its reply. Section 22 of [ARCHITECTURE.md](ARCHITECTURE.md) has both ways measured.
+- No further request: the model writes the step at the end of its reply. [HISTORY.md](HISTORY.md#the-next-step-0110) has both ways measured.
 - One step at a time. A list would have to be read and compared after each reply.
 
 ## 14. Files and pictures in a chat
