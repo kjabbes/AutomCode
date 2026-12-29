@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.17.2
 Type names in code are easier to read in light VS Code themes, and the card for a Diag script that reads XML gives the right reason.
 
 **Chat**

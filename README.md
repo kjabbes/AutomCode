@@ -8,7 +8,7 @@ AutomCode is a coding agent for VS Code that works with your own LLM server: on 
 
 ![On the left, a screenshot and a PDF go with a message, and the change waits for your OK. On the right, the menu behind "/" shows the modes, commands and skills.](media/screenshot.png)
 
-**Status:** the current version is 0.17.1, published on the [VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=visualgate.automcode). It makes small text easier to read when the chat follows your VS Code theme. Version 0.17.0 brought **Copy** below a reply, **Retry** below one that you stopped, **Waiting for you ↓** when a card is out of view, cheaper long runs with Claude, and `AGENTS.md` as [project notes](#project-notes). The [changelog](CHANGELOG.md) lists every change.
+**Status:** the current version is 0.17.2, published on the [VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=visualgate.automcode). It makes type names in code easier to read when the chat follows a light VS Code theme, as 0.17.1 did for small text. Version 0.17.0 brought **Copy** below a reply, **Retry** below one that you stopped, **Waiting for you ↓** when a card is out of view, cheaper long runs with Claude, and `AGENTS.md` as [project notes](#project-notes). The [changelog](CHANGELOG.md) lists every change.
 
 ## Index
 Every feature has a line that starts with **Set up**. It says what to do before you can use it, or that there is nothing to do. The [guide](GUIDE.md) has the details.
