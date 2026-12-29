@@ -424,7 +424,7 @@ class Check {
       case 'ExpandableStringExpressionAst': {
         // \\server or \\$server, but not a pattern such as '\\[^\\]+$'
         const value = n.props.Value ?? '';
-        if (/^\s*[\\/]{2}[\p{L}\p{N}_.?$]/u.test(value) && !SCRIPT_HOST_OPTION.test(value)) this.ask(n, this.text(n), 'a network path');
+        if (/^\s*[\\/]{2}[\p{L}\p{N}_.?$]/u.test(value) && !SCRIPT_HOST_OPTION.test(value) && !this.isXPath(i)) this.ask(n, this.text(n), 'a network path');
         return;
       }
       case 'TypeExpressionAst':
@@ -467,6 +467,25 @@ class Check {
     if (type?.type !== 'TypeExpressionAst') return false;
     const name = typeName(type.props.TypeName);
     return HARMLESS_STATICS.has(name) || HARMLESS_STATICS.has(`${name}::${method}`);
+  }
+
+  /** An XPath such as '//book' begins like a network path. A text is one where only an XPath fits, and in a variable that goes nowhere else. */
+  private isXPath(i: number): boolean {
+    // in $x = '//book' an expression stands between the text and the assignment
+    const set = this.nodes[this.nodes[this.nodes[i].parent].parent];
+    const target = set?.type === 'AssignmentStatementAst' ? this.assigned(set) : undefined;
+    if (!target) return this.takesXPath(i);
+    const name = Check.variableName(target);
+    const uses = this.nodes.flatMap((n, at) => (n.type === 'VariableExpressionAst' && Check.variableName(n) === name && !this.isSet(at) ? [at] : []));
+    return uses.length > 0 && uses.every((at) => this.takesXPath(at));
+  }
+
+  /** Only an XPath fits here: in .SelectNodes() and .SelectSingleNode(), and after Select-Xml -XPath. All three ask anyway. */
+  private takesXPath(i: number): boolean {
+    const n = this.nodes[this.nodes[i].parent];
+    if (/^select(?:nodes|singlenode)$/i.test(this.one(n, 'Member')?.props.Value ?? '')) return n.refs.Arguments?.[0] === i;
+    const elements = n.refs.CommandElements ?? [];
+    return n.props.Real?.toLowerCase() === 'select-xml' && /^xp/i.test(this.nodes[elements[elements.indexOf(i) - 1]]?.props.ParameterName ?? '');
   }
 
   // ---------- commands ----------

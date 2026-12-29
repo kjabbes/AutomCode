@@ -269,6 +269,27 @@ test('remote parameters, drives, network paths and files with secrets are unknow
   for (const { unknown } of await expectAll('unknown', hosts)) assert.deepEqual(unknown, ['cscript']);
   const servers = ['cscript //nologo \\\\server\\x.vbs', 'cscript //nologo //server/x.vbs', 'cscript //logo/x.vbs', 'cscript \\\\nologo', 'cscript //nologos', 'Get-Content //b', 'Get-ChildItem //s', 'Get-Command //x'];
   for (const { unknown } of await expectAll('unknown', servers)) assert.match(unknown.join(), /\(a network path\)/);
+  // an XPath begins like one too. It doesn't count where only an XPath fits, nor in a variable that goes nowhere else
+  const xpaths = [
+    "Select-Xml -Path C:\\work\\a.xml -XPath '//book'",
+    "$doc.SelectNodes('//m:book', $names)",
+    '$doc.SelectSingleNode("//book[@id=\'$id\']")',
+    "$all = '//book'; $doc.SelectNodes($all); Select-Xml -Content $text -XPath $all",
+  ];
+  assert.deepEqual((await expectAll('unknown', xpaths)).map((r) => r.unknown), [
+    ['Select-Xml'],
+    ["$doc.SelectNodes('//m:book', $names)"],
+    ['$doc.SelectSingleNode("//book[@id=\'$id\']")'],
+    ['$doc.SelectNodes($all)', 'Select-Xml'],
+  ]);
+  const besideXPaths = [
+    "Select-Xml -XPath '//book' -Path //server/a.xml",
+    "$doc.SelectNodes('//book', '//server/a.xml')",
+    "$doc.Load('//server/a.xml')",
+    "$a = '//server/a.xml'; $doc.SelectNodes($a); $doc.Load($a)",
+    "$a = '//server/a.xml'",
+  ];
+  for (const { unknown } of await expectAll('unknown', besideXPaths)) assert.match(unknown.join(), /'?\/\/server\/a\.xml'? \(a network path\)/);
   // a link or a short name leads to the file with the secrets
   await expectAll('unknown', ['Get-Content C:\\work\\notes.txt'], { base: 'C:\\work', realPath: () => 'C:\\work\\.env' });
   await expectAll('readonly', ['Get-Content C:\\work\\notes.txt']);

@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+Type names in code are easier to read in light VS Code themes, and the card for a Diag script that reads XML gives the right reason.
+
+**Chat**
+- **Type names in code are readable when the chat follows a light VS Code theme** (`automcode.appearance.theme`). They had the orange of VS Code's class icons, which is too pale for text. Now they have the colour that changed files have in the explorer. In dark themes they are sand-coloured now instead of orange.
+
+**Diag**
+- **The card for a script that reads XML gives the right reason.** It took an XPath such as `//book` for a network path. It still asks, because AutomCode doesn't count `Select-Xml` and `SelectNodes()` as harmless.
+
 ## 0.17.1
 The README has an index, and says for every feature how to set it up. Small text is easier to read when the chat follows your VS Code theme.
 

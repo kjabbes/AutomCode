@@ -152,7 +152,8 @@ body.vscode-high-contrast-light[data-look] {
   --syn-number: var(--vscode-debugTokenExpression-number, var(--vscode-foreground));
   --syn-comment: var(--vscode-descriptionForeground);
   --syn-function: var(--vscode-symbolIcon-functionForeground, var(--vscode-foreground));
-  --syn-type: var(--vscode-symbolIcon-classForeground, var(--vscode-foreground));
+  /* the colour of changed files in the explorer: VS Code has none for type names, and the one of its class icons is too pale for text */
+  --syn-type: var(--vscode-gitDecoration-modifiedResourceForeground, var(--vscode-foreground));
   --syn-attr: var(--vscode-symbolIcon-propertyForeground, var(--vscode-foreground));
   --syn-meta: var(--vscode-descriptionForeground);
 }
