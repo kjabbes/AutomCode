@@ -69,7 +69,7 @@ test('a program runs in Auto only with what is known to show something', WINDOWS
     'nvidia-smi', 'nvidia-smi --query-gpu=name,memory.total,memory.used --format=csv,noheader',
     'git --version', 'git --version 2>$null', 'node --version', 'node -v', 'python --version', 'java -version 2>&1',
     // git as for a single command
-    'git status', 'git log --oneline -5', 'git diff --stat -- src/a.ts', 'git branch --list', 'git rev-parse HEAD', 'git log -5 --format=%h',
+    'git status', 'git log --oneline -5', 'git diff --stat -- src/a.ts', 'git branch --list', 'git rev-parse HEAD', 'git log -5 --format=%h', 'git log -5 --pretty=format:"%h %s"', 'git show HEAD:src/a.ts',
     // their output is text
     "ipconfig /all | Select-String 'DNS'", 'netstat -ano | Select-String ":5432" | Select-Object -First 3', '$lines = git log --oneline | Select-String fix; $lines.Count',
   ];

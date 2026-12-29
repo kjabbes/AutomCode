@@ -300,6 +300,29 @@ test("git's rev:path names a file after the colon, so HEAD~0:.env asks, in Auto 
   assert.equal(verdict('git show HEAD~1:src/app.ts').safe, true);
 });
 
+test('what Git shows may have a colon behind a word: it is no PowerShell drive there', () => {
+  for (const c of [
+    'git log --pretty=format:"%h %s" -5', "git log --pretty=format:'%h %ad %an: %s' --date=short", 'git log --date=format:%Y-%m-%d', 'git log --oneline --grep=feat:',
+    'git show HEAD:src/app.ts', 'git show --format=format:%b HEAD', 'git diff HEAD:src/app.ts main:src/app.ts', 'git log -L:main:src/app.ts',
+  ]) {
+    assert.equal(verdict(c).safe, true, c);
+    assert.equal(diag(c).safe, true, c);
+  }
+  // the name behind the colon still counts, with a folder, as an option's value and in capitals
+  for (const c of ['git show HEAD:.env', 'git show HEAD:./.env', 'git show HEAD:sub/.ENV', 'git show main:id_rsa', 'git show HEAD:credentials.json', 'git show HEAD:.aws/config', 'git log -L:main:.env', 'git diff id_rsa:x src/app.ts']) {
+    assert.match(verdict(c).reason, /may contain secrets/, c);
+    assert.equal(diag(c).safe, false, c);
+  }
+  // what a shell or a .cmd file can read as its own still asks, and so does a provider
+  for (const c of ['git log --pretty=format:"%h|%s"', 'git log --pretty=format:"%h (%an)"', 'git log --pretty=format:[%h]', 'git show FileSystem::C:/x.txt', 'git show HEAD:https://example.com/x']) {
+    assert.equal(verdict(c).safe, false, c);
+    assert.equal(diag(c).safe, false, c);
+  }
+  // a command that can reach another computer isn't one that shows, also when a user lists it
+  const own = { safe: ['git fetch', 'git rev-parse', 'type'], denied: [] };
+  for (const c of ['git fetch host:repo', 'type env:API_KEY']) assert.match(classifyCommand(c, own, { base, inside: (p) => isInside(p, base), windows: true }).reason, /PowerShell drive/, c);
+});
+
 const windowsOnly = { skip: process.platform !== 'win32' && 'Windows paths and PowerShell' };
 
 test('a drive path outside the focus asks', windowsOnly, () => {

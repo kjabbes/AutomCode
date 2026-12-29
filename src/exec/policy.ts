@@ -275,8 +275,9 @@ export function classifyCommand(command: string, policy: CommandPolicy, opts: Pa
     if (/[*?[\]]/.test(t)) return { safe: false, reason: `Needs your OK: ${t} has a wildcard, which may match secret files.` };
     if (/:\/\//.test(value)) return { safe: false, reason: 'Needs your OK: contains a URL.' };
     if (value.startsWith('~')) return { safe: false, reason: 'Needs your OK: points into your home folder.' };
-    // Env:, HKLM:, Cert: and provider paths (FileSystem::…) reach beyond files
-    if (/^[a-z][\w-]+:/i.test(value) || value.includes('::')) {
+    // Env:, HKLM:, Cert: and provider paths (FileSystem::…) reach beyond files. Git knows none of them: for git show,
+    // HEAD:src/a.ts is a file in a commit, and for git log, format:%h says what to print
+    if ((/^[a-z][\w-]+:/i.test(value) && !gitShows(tokens)) || value.includes('::')) {
       return { safe: false, reason: `Needs your OK: ${value} points to a PowerShell drive or provider.` };
     }
     const looksLikePath = /[\\/]/.test(value) || value.startsWith('.') || /^[a-zA-Z]:/.test(value);

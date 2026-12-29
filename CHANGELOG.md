@@ -5,6 +5,9 @@
 **Servers**
 - **A busy server no longer ends the reply.** When a server is at its limit, overloaded or still loading the model (HTTP 429, 503 and 529), AutomCode waits and asks again, up to four times. The chat says why and in how many seconds, and Stop ends the wait. Before, you had to press Retry.
 
+**Commands**
+- **`git log --pretty=format:"%h %s"` runs by itself in Auto,** and so do `git show HEAD:src/app.ts` and `git log --grep=fix:`. AutomCode took the word in front of the colon for a PowerShell drive, so a card came up, and Diag refused the command. A file that may hold secrets still asks, such as in `git show HEAD:.env`.
+
 ## 0.17.3
 Numbers in code are easier to read in light VS Code themes, and Auto runs more Diag scripts that only read.
 
