@@ -685,28 +685,38 @@ export class ChatSession {
     // the file that was changed last goes first
     const files = [...new Set(steps.map((s) => s.path))].reverse().map((file) => {
       const own = steps.filter((s) => s.path === file);
-      const gone = undoable(chat.items.slice(chat.items.indexOf(own[0]))).filter((s) => s.path === file);
+      /** its steps that are gone once it is back */
+      const gone = (): ToolItem[] => undoable(chat.items.slice(chat.items.indexOf(own[0]))).filter((s) => s.path === file);
       return { copies: own.map((s) => chat.checkpointOf.get(s.id) ?? ''), gone, label: file ? place.label(file) : 'the file', name: file ? place.show(file) : 'a file' };
     });
     const one = steps.length === 1;
-    const undone: typeof files = [];
+    const undone: { name: string; gone: ToolItem[] }[] = [];
     let file = files[0];
-    for (const s of steps) this.undoing.add(s.id);
-    try {
-      const changed: string[] = [];
-      for (file of files) if (await chat.checkpoints.changedSince(file.copies)) changed.push(file.label);
-      const more = few(changed, 6);
-      const question = one
-        ? more && `${more} changed after this step. Undo anyway? The later changes to it are lost.`
-        : `Undo all ${steps.length} changes in ${plural(files.length, 'file')}, back to before your latest message?${more && ` ${more} changed again since then, and that is lost too.`}`;
-      if (question && !(await this.deps.hooks?.confirm?.(question, one ? 'Undo anyway' : 'Undo all'))) return;
-      for (file of files) {
-        await chat.checkpoints.restore(file.copies[0]);
-        undone.push(file);
-      }
-    } catch (e) {
+    const failed = (e: unknown): void => {
       this.check('undo', e);
       this.notice(this.chat, `Couldn't undo the change to ${file.label}: ${messageOf(e)}`);
+    };
+    for (const s of steps) this.undoing.add(s.id);
+    try {
+      // while the question is open, something else can change one more file: then it asks again, with that one
+      let named: readonly string[] | undefined = one ? [] : undefined;
+      for (;;) {
+        const changed: string[] = [];
+        for (file of files) if (await chat.checkpoints.changedSince(file.copies)) changed.push(file.label);
+        if (named && changed.every((f) => named?.includes(f))) break;
+        named = changed;
+        const more = few(changed, 6);
+        const question = one
+          ? `${more} changed after this step. Undo anyway? The later changes to it are lost.`
+          : `Undo all ${steps.length} changes in ${plural(files.length, 'file')}, back to before your latest message?${more && ` ${more} changed again since then, and that is lost too.`}`;
+        if (!(await this.deps.hooks?.confirm?.(question, one ? 'Undo anyway' : 'Undo all'))) return;
+      }
+      for (file of files) {
+        const gone = file.gone();
+        await chat.checkpoints.restore(file.copies[0]).then(() => undone.push({ name: file.name, gone }), failed);
+      }
+    } catch (e) {
+      failed(e);
     } finally {
       for (const s of steps) this.undoing.delete(s.id);
     }
@@ -728,7 +738,12 @@ export class ChatSession {
     // a note was no change of the model, and it gets the file anew with each message
     const names = undone.filter((f) => f.gone.some((s) => s.tool !== 'remember')).map((f) => f.name);
     if (names.length === 0) return;
-    chat.notes.push(one ? `The user undid your change to ${names[0]}; it is back to how it was before that step.` : `The user undid all your changes for the last request. Back to how they were before it: ${names.join(', ')}.`);
+    const some = undone.length < files.length;
+    chat.notes.push(
+      one
+        ? `The user undid your change to ${names[0]}; it is back to how it was before that step.`
+        : `The user undid ${some ? 'some of' : 'all'} your changes for the last request. Back to how they were before it: ${names.join(', ')}.${some ? ' Your other changes are still there.' : ''}`,
+    );
   }
 
   // ---------- focus ----------
@@ -2088,6 +2103,8 @@ export class ChatSession {
     item.enough = undefined;
     chat.pending.delete(item.id);
     if (outcome.checkpoint) {
+      // a file keeps one spelling: Undo all knows and counts files by it
+      item.path = undoable(chat.items).find((s) => samePath(s.path ?? '', item.path ?? ''))?.path ?? item.path;
       item.undo = 'available';
       chat.checkpointOf.set(item.id, outcome.checkpoint);
       chat.record?.applied(item.id);

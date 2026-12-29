@@ -570,7 +570,9 @@ Nothing is written before the last step. The key is stored right before the entr
   - **Undo:** works per step (the Undo link on the row and "AutomCode: Undo Last Change") and for all changes since the latest message (**Undo all** below the chat). A created file is removed again; a deleted file comes back. Both go through `takeBack()` in `chat/session.ts`:
     - It restores the copy of a file's first step. Later steps on that file go with it, so their rows are undone too: their own copies hold the change that was just taken back.
     - **One step** asks only if the file changed again since then, because that is lost. **Undo all** always asks, once for all files, and names those that something else changed. `changedSince()` knows by the copies: each step has to begin with what the one before it left.
-    - All copies are read before the first file is written. If one is gone, nothing changes.
+    - It looks again after the OK. If something else changed one more file while the question was open, it asks again and names that one too.
+    - All copies are read before the first file is written. If one is gone, nothing changes. If a file then can't be written, the others still go back: the chat names the one that didn't, and the model hears that only some of its changes are undone.
+    - Steps belong to one file by their path. `runRow()` gives a file the spelling that its first step had, because on Windows `src/App.js` and `src/app.js` are the same.
     - Undo all does nothing while a reply runs, and leaves the notes of `/remember` alone, because they are the user's own.
   - **What isn't covered:** changes made by shell commands.
   - **Retention:** the 20 latest sessions, and none that is older than the cache keeps things (section 16). Pruned on activation.
@@ -1519,7 +1521,7 @@ Drop overlay over the chat
   - The places: the project of the first pin comes before the first one, the folder setting moves the files, and a folder that can't be written to falls back.
   - A chat with an edit, Undo, a skill and a handoff leaves nothing in the project, trusted or not.
   - Changes with their decisions and checkpoints in the transcript's table.
-  - Undo all: one question for all files, the ones that something else changed, a copy that is gone, a request before the latest one, a note of `/remember`, and a reply that runs. Undo of a step with later ones on the same file.
+  - Undo all: one question for all files, the ones that something else changed, a copy that is gone, a request before the latest one, a note of `/remember`, and a reply that runs; a file that is saved while the question is open, one that can't be written, and one that is spelled in two ways. Undo of a step with later ones on the same file.
   - `/compact`, `/compact` with nothing older to summarise, automatic compaction at 85 %, the message after one that was too long, and the summary model from `automcode.models.summary` on a second server.
   - The context line: counted from what the server reports, in Ollama and OpenAI style, with the server's context size unless the entry sets one, and gone in a new chat.
   - The handoff: with the model's paragraph, with the placeholder once the server is gone, and refused for an empty chat.

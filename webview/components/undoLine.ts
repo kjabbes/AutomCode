@@ -6,7 +6,7 @@ import { icon } from '../icons';
 /** The line below the chat that takes back all changes since the latest message. A single one has its Undo in its row. */
 export function createUndoLine(onUndoAll: () => void) {
   const text = h('span');
-  const title = 'Put the files back the way they were before your latest message. What commands changed stays.';
+  const title = 'Put the files back the way they were before your latest message. Files that only a command changed stay as they are.';
   const el = h('div', { class: 'undo-line hidden' }, text, h('button', { class: 'text-btn in-row', type: 'button', title, onclick: onUndoAll }, icon('undo'), 'Undo all'));
   return {
     el,

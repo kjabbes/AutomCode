@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { readFileSync, rmSync } from 'node:fs';
-import fs, { access, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import fs, { access, chmod, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer as createHttpServer } from 'node:http';
 import { syncBuiltinESMExports } from 'node:module';
 import { createServer } from 'node:net';
@@ -523,6 +523,77 @@ test('Undo all names the files that someone else changed since, and stops where 
   await session.undoAll();
   assert.deepEqual(questions, ['Undo all 2 changes in 2 files, back to before your latest message? src/app.js changed again since then, and that is lost too.']);
   assert.equal(await readFile(file, 'utf8'), ORIGINAL);
+});
+
+test('what something else saves while the question is open is asked about too, before it is lost', async () => {
+  const root = await project({ 'src/app.js': ORIGINAL });
+  const file = path.join(root, 'src/app.js');
+  const added = path.join(root, 'src/new.js');
+  const questions: string[] = [];
+  const answers = [true, false];
+  const confirm = async (m: string): Promise<boolean> => {
+    if (questions.push(m) === 1) {
+      await writeFile(file, 'my own work\n');
+      await writeFile(added, 'mine too\n');
+    }
+    return answers.shift() ?? true;
+  };
+  const { session } = await makeSession({ root, hooks: { confirm } });
+  session.setAuto(true);
+  await session.send('edit src/app.js\ncreate src/new.js', 'build');
+  await session.undoAll();
+  const all = 'Undo all 2 changes in 2 files, back to before your latest message?';
+  assert.deepEqual(questions, [all, `${all} src/new.js, src/app.js changed again since then, and that is lost too.`]);
+  assert.deepEqual([await readFile(file, 'utf8'), await readFile(added, 'utf8'), latestChanges(session.items).length], ['my own work\n', 'mine too\n', 2], 'a no keeps both');
+  await session.undoAll();
+  assert.deepEqual([questions.length, await readFile(file, 'utf8'), await exists(added)], [3, ORIGINAL, false], 'a yes to the names is enough');
+});
+
+test('a file that cannot be written stays, the others go back, and the model hears which', { skip: process.getuid?.() === 0 && 'root can write every file' }, async () => {
+  const root = await project({ 'src/app.js': ORIGINAL, 'src/b.js': ORIGINAL, 'src/c.js': ORIGINAL });
+  const read = (name: string): Promise<string> => readFile(path.join(root, 'src', name), 'utf8');
+  const { session } = await makeSession({ root, hooks: { confirm: async () => true } });
+  session.setAuto(true);
+  await session.send('edit src/app.js\nedit src/b.js\nedit src/c.js', 'build');
+  await chmod(path.join(root, 'src/b.js'), 0o444);
+  await session.undoAll();
+  await chmod(path.join(root, 'src/b.js'), 0o666);
+  assert.match(lastNotice(session) ?? '', /^Couldn't undo the change to src\/b\.js: /);
+  assert.deepEqual([await read('app.js'), await read('b.js') === ORIGINAL, await read('c.js')], [ORIGINAL, false, ORIGINAL]);
+  assert.deepEqual(toolRows(session).filter((t) => t.undo).map((t) => t.undo), ['done', 'available', 'done']);
+  await session.send('hello', 'ask');
+  assert.match(bodyText(lastBody()), /\[The user undid some of your changes for the last request\. Back to how they were before it: src\/c\.js, src\/app\.js\. Your other changes are still there\.\]/);
+});
+
+test('a step that comes while the question is open goes with the others', async () => {
+  const root = await project({ 'src/app.js': ORIGINAL });
+  const made = await makeSession({
+    root,
+    hooks: {
+      confirm: async () => {
+        await made.session.send('edit src/app.js', 'build');
+        return true;
+      },
+    },
+  });
+  const { session } = made;
+  session.setAuto(true);
+  await session.send('edit src/app.js\nedit src/app.js', 'build');
+  await session.undo(toolRows(session).find((t) => t.undo)?.id ?? '');
+  assert.equal(await readFile(path.join(root, 'src/app.js'), 'utf8'), ORIGINAL);
+  assert.deepEqual(toolRows(session).filter((t) => t.undo).map((t) => t.undo), ['done', 'done', 'done']);
+});
+
+test('on Windows, two spellings of a file are one: one count, no false warning, and Undo knows both steps', { skip: process.platform !== 'win32' && 'other systems tell them apart' }, async () => {
+  const root = await project({ 'src/app.js': ORIGINAL });
+  const questions: string[] = [];
+  const { session } = await makeSession({ root, hooks: { confirm: async (m) => (questions.push(m), true) } });
+  session.setAuto(true);
+  await session.send('edit src/app.js\nedit SRC/App.js', 'build');
+  assert.equal(new Set(latestChanges(session.items).map((s) => s.path)).size, 1, 'the line below the chat counts the paths');
+  await session.undoAll();
+  assert.deepEqual(questions, ['Undo all 2 changes in 1 file, back to before your latest message?']);
+  assert.equal(await readFile(path.join(root, 'src/app.js'), 'utf8'), ORIGINAL);
 });
 
 test('while a reply runs, Undo all does nothing, and a note of /remember stays', async () => {
