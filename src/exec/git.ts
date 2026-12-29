@@ -28,13 +28,14 @@ export const gitShows = (tokens: readonly string[]): boolean => /^(?:status|diff
 
 /**
  * The words of a command that can name a file. A format of git log, show or branch can't, so a [ or * in it is no wildcard:
- * --format="* %s [%h]". Behind a --, Git takes every word for a file, and there --format=x/../.env is .env.
+ * --format="* %s [%h]". It is one only up to the first -- or --end-of-options, where the options of Git end. Behind that,
+ * --format=x/../.env names a file, and so does --format=x-1-g<commit>:.env, because x-1-g<commit> is a commit.
  */
 export function canNameFiles(tokens: readonly string[]): readonly string[] {
   const git = partsOf(tokens);
   if (!git || !/^(?:log|show|branch)$/.test(git.name)) return tokens.slice(1);
-  const files = git.rest.indexOf('--');
-  return [...git.own, ...git.rest.filter((t, i) => (files >= 0 && i > files) || !/^--(?:pretty|format|date)=/.test(t))];
+  const end = git.rest.findIndex((t) => /^--(?:end-of-options)?$/.test(t));
+  return [...git.own, ...git.rest.filter((t, i) => (end >= 0 && i > end) || !/^--(?:pretty|format|date)=/.test(t))];
 }
 
 /** Why a command of Git asks, although it is one that only reads. `base`: the folder it runs in. */

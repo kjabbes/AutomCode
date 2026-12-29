@@ -408,7 +408,8 @@ test('for Git, a sign such as | in quotes is text, so the formats that models wr
       ['npm test "a|b"', /contains "\|"/], ['Select-String "a|b" src/app.ts', /contains "\|"/], ['gitk "a|b"', /contains "\|"/],
       // only a format is no path, and only where Git prints with one
       ['git log -- "src/*.ts"', /wildcard/], ['git log --grep="[a]"', /wildcard/], ['git diff "--format=[a]"', /wildcard/], ['git log --stat "--output=a|b"', /writes a file/],
-      // behind a --, Git takes a word like a format for a file too
+      // behind -- and --end-of-options, a word like a format is no option: Git takes it for a file, or for one in a commit
+      ['git show --end-of-options --format=x-1-g1a2b3c4:.env', /may contain secrets/], ['git show HEAD --end-of-options "--pretty=x-1-g1a2b3c4:sub/.env"', /may contain secrets/], ['git log --end-of-options --date=../x.ts', /outside the focus/],
       ['git log -p -- --format=x/../.env', /may contain secrets/], ['git show HEAD -- a.ts --date=../../x.ts', /outside the focus/], ['git log --format="[%h]" -- "--pretty=[a]"', /wildcard/],
       ['git log -p -- ":(top).env"', /may contain secrets/], ['git log -p -- ":(top,icase)sub/.ENV"', /may contain secrets/], ['git log -L "1,5:.env"', /may contain secrets/], ['git show "HEAD:a (1)/.env"', /may contain secrets/],
     ] as [string, RegExp][]) for (const v of both(c, windows)) assert.match(v.reason, why, c);
