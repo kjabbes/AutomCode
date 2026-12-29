@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+**Commands**
+- **On Windows, `--"%"` can't lead a command past the check any more.** For PowerShell it is the same as `--%`: it puts in the value of each `%NAME%` that follows. While **Auto** was on, `git diff --no-index --"%" %USERPROFILE%\notes.txt README.md` could show a file outside the focus without a card. Now it asks, and Diag refuses it. All versions up to 0.18.0 have this gap.
+
 ## 0.18.0
 Two gaps in the check of commands are closed, Undo all takes back everything that a request changed, and a busy server no longer ends the reply.
 

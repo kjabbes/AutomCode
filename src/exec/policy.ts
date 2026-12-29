@@ -197,11 +197,16 @@ function containsDenied(tokens: string[], entry: string[]): boolean {
 /**
  * Shell syntax that can chain, redirect, group, substitute or expand: never run without asking.
  * Parentheses and commas are here because `(rm x)` or `dir (Remove-Item x)` would otherwise hide a
- * denied word inside one token, where the word check can't see it. PowerShell expands %VAR% after
- * the stop-parsing token --%, and splats a variable from an @ that starts a word or follows a
- * quote (`@PWD`, `""@PWD`).
+ * denied word inside one token, where the word check can't see it. PowerShell splats a variable from
+ * an @ that starts a word or follows a quote (`@PWD`, `""@PWD`).
  */
-const SHAPE = /[;|<>`&$\r\n{}(),]|--%|(?<![^\s"'])@/;
+const SHAPE = /[;|<>`&$\r\n{}(),]|(?<![^\s"'])@/;
+
+/**
+ * PowerShell doesn't take the text behind this word apart, and puts in the value of %VAR% there. The word counts, not how it is
+ * written: --"%" does the same.
+ */
+const STOP_PARSING = '--%';
 
 /** Anything outside tab and printable ASCII. */
 const NON_ASCII = /[^\t\x20-\x7E]/;
@@ -280,9 +285,10 @@ function classifyWords(command: string, policy: CommandPolicy, opts: PathCheck):
   if (!cmd) return { safe: false, reason: 'The command is empty.' };
   const hidden = hiddenIn(cmd);
   if (hidden) return { safe: false, reason: `Needs your OK: it ${hidden}` };
-  const shape = SHAPE.exec(cmd);
-  if (shape) {
-    const what = shape[0] === '\n' || shape[0] === '\r' ? 'a line break' : `"${shape[0]}"`;
+  const tokens = tokenize(cmd);
+  const sign = SHAPE.exec(cmd)?.[0] ?? tokens.find((t) => t === STOP_PARSING);
+  if (sign) {
+    const what = /[\r\n]/.test(sign) ? 'a line break' : `"${sign}"`;
     return { safe: false, reason: `Needs your OK: contains ${what}, which can chain, redirect or expand commands.` };
   }
   // /bin/sh reads a backslash as an escape: `.e\nv` runs as .env and `..\/x` as ../x, names the checks below can't see
@@ -294,7 +300,6 @@ function classifyWords(command: string, policy: CommandPolicy, opts: PathCheck):
   if (NON_ASCII.test(cmd)) {
     return { safe: false, reason: 'Needs your OK: contains a character outside plain ASCII. PowerShell reads curly quotes and dashes as quotes and parameters.' };
   }
-  const tokens = tokenize(cmd);
   // git diff --output=x (and the like) writes a file: no command may do that without a card
   if (tokens.some((t) => /^--output(=|$)/.test(t))) return { safe: false, reason: 'Needs your OK: --output writes a file.' };
   const git = gitAsks(tokens, opts.base);

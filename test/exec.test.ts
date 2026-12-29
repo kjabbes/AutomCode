@@ -264,6 +264,11 @@ test('the stop-parsing token and splatting ask, in Auto and in Diag: PowerShell 
   // after --% PowerShell expands %USERPROFILE%, and @PWD (also after quotes) splats a variable: the checks would see other names
   const cases = [
     'git diff --no-index --% %USERPROFILE%\\Documents\\x.txt README.md',
+    // the token counts by its text, however it is written
+    'git diff --no-index "--%" %USERPROFILE%\\Documents\\x.txt README.md',
+    'git diff --no-index --"%" %USERPROFILE%\\Documents\\x.txt README.md',
+    "git diff --no-index -'-%' %USERPROFILE%\\Documents\\x.txt README.md",
+    'type --"%" %USERPROFILE%\\Documents\\x.txt',
     'type @PROFILE',
     'Get-Content @PWD',
     'Get-Content ""@PWD',
@@ -275,8 +280,8 @@ test('the stop-parsing token and splatting ask, in Auto and in Diag: PowerShell 
     assert.match(verdict(c).reason, /chain, redirect or expand/, c);
     assert.equal(diag(c).safe, false, c);
   }
-  // an @ inside a word is plain text
-  assert.equal(verdict('git log --author=ann@example.com').safe, true);
+  // an @ inside a word is plain text, and so is --% as a part of one
+  for (const c of ['git log --author=ann@example.com', 'git log --format=--%h']) assert.equal(verdict(c).safe, true, c);
 });
 
 test('outside Windows a backslash asks: /bin/sh reads it as an escape, so .e\\nv runs as .env', () => {
