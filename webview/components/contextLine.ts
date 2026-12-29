@@ -40,7 +40,7 @@ export function createContextLine(actions: ContextLineActions) {
       `Context: ${about}${formatTokens(info.used)} of ${formatTokens(info.size)} tokens (${p} %).`,
       info.estimated ? "Estimated from the text; the server's own count corrects it after replies." : "Based on the server's own count.",
     ];
-    if (info.memory) lines.push('AUTOMCODE.md is loaded.');
+    if (info.memory) lines.push('The project notes are loaded.');
     lines.push(...info.notes);
     lines.push('From 85 %, AutomCode summarises the older turns by itself.');
     el.title = lines.join('\n');

@@ -403,9 +403,22 @@
   margin-left: auto;
 }
 
-/* Only the last item, if it is a failed reply, can be retried. The thread's last child is the announcer. */
+/* Only the last item, if it is a failed or stopped reply, can be retried. The thread's last child is the announcer. */
 .thread > :not(:nth-last-child(2)) .retry {
   display: none;
+}
+
+/* What the model says before a step is no reply to copy. */
+.msg.assistant:has(+ .tool) :is(.copy, .msg-foot:has(> .copy:only-child)) {
+  display: none;
+}
+
+/* at the lower edge of the chat, while a card waits further down */
+.to-card {
+  position: sticky;
+  bottom: var(--space-2);
+  display: block;
+  margin: 0 auto;
 }
 
 /* ---------- markdown ---------- */
@@ -1620,6 +1633,11 @@ button.file-open:hover {
   border-radius: inherit;
   background: var(--accent);
   transition: width var(--dur) var(--ease);
+}
+
+/* the high-contrast themes can have one colour for borders and buttons: the track and its fill would look the same */
+.vscode-high-contrast .ctx-bar {
+  background: var(--text-faint);
 }
 
 .ctx-line.warn .ctx-fill {

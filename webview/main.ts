@@ -54,11 +54,16 @@ const atEnd = (): boolean => scroller.scrollHeight - scroller.scrollTop - scroll
 scroller.addEventListener('scroll', () => {
   // with less room the end moves away too, although nobody has scrolled
   if (scroller.clientHeight === room) stickToBottom = atEnd();
+  showWaiting();
 });
 /** The end of the chat stays in view, unless the user has scrolled up. The start page stays at its top. */
 const keepBottom = (): void => {
   if (stickToBottom && !thread.isEmpty) scroller.scrollTop = scroller.scrollHeight;
+  showWaiting();
 };
+/** Leads to a card that waits further down. The chat itself stays where the user reads. */
+const toCard = h('button', { class: 'btn-primary to-card hidden', type: 'button', onclick: () => ((stickToBottom = true), keepBottom()) }, 'Waiting for you ↓');
+const showWaiting = (): void => setHidden(toCard, stickToBottom || !thread.atCard);
 // files, pins and a long text make the message field taller, and it takes that from the chat
 new ResizeObserver(() => {
   room = scroller.clientHeight;
@@ -67,7 +72,7 @@ new ResizeObserver(() => {
 }).observe(scroller);
 
 const header = createHeader({
-  onStatus: () => post(status.state === 'offline' ? { type: 'findServer' } : { type: 'selectModel' }),
+  onStatus: () => post(status.state === 'offline' ? { type: 'findServer' } : { type: 'selectModel', mode: ui.mode }),
   onNewChat: () => post({ type: 'newChat' }),
   onHistory: () => post({ type: 'showHistory' }),
   onFocus: () => post({ type: 'showFocus' }),
@@ -123,7 +128,7 @@ const welcome = createWelcome({
   onAddServer: () => post({ type: 'addServer' }),
   onSetApiKey: () => post({ type: 'setApiKey' }),
   onOpenSettings: () => post({ type: 'openSettings' }),
-  onSelectModel: () => post({ type: 'selectModel' }),
+  onSelectModel: () => post({ type: 'selectModel', mode: ui.mode }),
   onOpenTranscript: () => post({ type: 'openTranscript' }),
 });
 
@@ -132,7 +137,7 @@ const dropZone = createDropZone(
   (files) => void attach(files, false),
 );
 
-scroller.append(welcome.el, thread.el);
+scroller.append(welcome.el, thread.el, toCard);
 document.getElementById('app')?.append(header.el, scroller, contextLine.el, composer.el);
 document.body.append(dropZone);
 
@@ -160,8 +165,7 @@ function applyStatus(next: ServerStatus): void {
   status = next;
   header.update(next, ui.mode);
   welcome.update(next);
-  // offline or without a model, a message still goes: the chat looks for the server again and says what's wrong
-  composer.setReady(next.state !== 'searching');
+
 }
 
 function applyToolsNotes(notes: Partial<Record<Mode, string>>): void {

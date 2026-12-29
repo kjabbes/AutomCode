@@ -1,7 +1,7 @@
 import { IS_WINDOWS } from '../context/paths';
 import { type ChatMessage, joinUser, type ToolSpec } from '../providers/types';
 import type { ToolName } from '../ui/protocol';
-import { specsFor, TOOL_SPECS } from './tools';
+import { specsFor, TOOL_NAMES } from './tools';
 import { normalizeToolName, parseLenient } from './validate';
 
 /**
@@ -44,8 +44,6 @@ export interface ParsedText {
 }
 
 type RawCall = { name: string; args: unknown };
-
-const TOOL_NAMES = new Set(Object.keys(TOOL_SPECS));
 
 /**
  * The call in a parsed value: name, tool or function.name, with arguments, args, parameters or

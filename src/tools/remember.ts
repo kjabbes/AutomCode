@@ -10,7 +10,7 @@ import { alwaysAsks, Change, fail, proposeChange, settleUnsaved, stopped, ToolEn
 const MAX_IN_AUTO = 1;
 
 /**
- * /remember: adds a note to AUTOMCODE.md, and replaces the older ones that it corrects. `compare` says which
+ * /remember: adds a note to the project notes, and replaces the older ones that it corrects. `compare` says which
  * ones those are; it is only asked when there are any. The user typed the command, so adding needs no card,
  * but replacing something does, as every change: in Auto only when it is outside the focus or several.
  */

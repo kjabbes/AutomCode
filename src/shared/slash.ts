@@ -20,7 +20,7 @@ const COMMANDS = [
   { name: 'compact', hint: 'Summarise older turns to free context', icon: 'compact' },
   { name: 'handoff', hint: 'Write a handoff document', icon: 'handoff' },
   { name: 'new', hint: 'Start a new chat', icon: 'plus' },
-  { name: 'remember', hint: 'Add a note to AUTOMCODE.md, and correct older ones', icon: 'bookmark' },
+  { name: 'remember', hint: 'Add a note to the project notes, and correct older ones', icon: 'bookmark' },
   { name: 'skills', hint: 'Show the modes and skills, and open their instructions', icon: 'book' },
   { name: 'undo', hint: 'Undo the last change', icon: 'undo' },
 ] as const;

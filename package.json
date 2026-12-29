@@ -641,7 +641,6 @@
             "type",
             "Select-String",
             "node --version",
-            "npm --version",
             "python --version"
           ],
           "scope": "machine",
@@ -775,11 +774,12 @@
     "build": "npm run check-types && node esbuild.mjs",
     "watch": "node esbuild.mjs --watch",
     "check-types": "tsc -p tsconfig.json && tsc -p webview/tsconfig.json",
-    "test": "node esbuild.mjs --tests && node --test \"out/test/**/*.test.mjs\" && node scripts/check-network.mjs && node scripts/contrast.mjs",
+    "test": "npm run check-types && node esbuild.mjs --tests && node --test \"out/test/**/*.test.mjs\" && node scripts/check-network.mjs && node scripts/contrast.mjs",
     "mock": "node scripts/mock-llm.mjs",
     "smoke": "node scripts/smoke-llm.mjs",
     "icon": "node scripts/icon.mjs",
     "package": "npx --yes @vscode/vsce@4.1.1 package --no-dependencies",
+    "check-package": "node scripts/check-package.mjs",
     "vscode:prepublish": "npm run check-types && node esbuild.mjs --production"
   },
   "devDependencies": {

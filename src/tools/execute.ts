@@ -15,7 +15,7 @@ import { HEAD_FILE } from '../brains/brain';
 import type { BrainGate } from '../brains/gate';
 import { classifyLink } from '../link/classify';
 import type { LoadedLink } from '../link/classify';
-import { MAX_LINKS_PER_CHAT, pageAddress, readLink } from '../link/read';
+import { linksIn, MAX_LINKS_PER_CHAT, pageAddress, readLink } from '../link/read';
 import { pageFind, pageOverview, pagePart, pageSection, pageTitle, partCount } from '../page/page';
 import type { LoadedPage } from '../page/page';
 import { canonical, displayPath, expandFolder, Focus, IS_WINDOWS, isInside, pathProblem, realPathOrUndefined, samePath } from '../context/paths';
@@ -99,6 +99,8 @@ export interface ToolEnv {
   links: Map<string, LoadedLink>;
   /** hosts allowed for this chat only ("Allow for this chat"); read_link adds to it */
   chatHosts: Set<string>;
+  /** what the user wrote in this chat: a link in it is one the user gave */
+  written: readonly string[];
   /** the hosts the settings allow */
   allowedHosts: readonly string[];
   shell: 'powershell' | 'pwsh';
@@ -1238,23 +1240,32 @@ function readTitle(loaded: LoadedLink): string {
 const addressOf = (loaded: LoadedLink): string => (loaded.kind === 'api' ? loaded.api.link : loaded.page.link);
 
 /**
+ * True for an address that the user wrote, or that stands on something read from a link in this chat. "Allow for this chat"
+ * is for those. One that the model puts together can carry words of the project to the host, so it asks each time.
+ */
+function isGiven(address: string, env: ToolEnv): boolean {
+  const read = [...env.links.values()].map((l) => (l.kind === 'api' ? JSON.stringify(l.api.doc) : l.page.text));
+  return [...env.written, ...read].some((text) => linksIn(text).includes(address));
+}
+
+/**
  * Reads a link, once per chat. A host the settings don't allow asks first, once for each new host.
  * The answer depends on what the link holds: an API description (operation, schema, filter), or a
  * web page or text document (part, section, find). With none of those, the overview comes first.
  */
 async function readLinkTool(args: ToolArgs['read_link'], env: ToolEnv): Promise<ToolOutcome> {
-  let given = args.url?.trim();
-  if (!given) {
+  let address = args.url?.trim();
+  if (!address) {
     const known = [...env.links.values()];
-    if (known.length === 1) given = addressOf(known[0]);
+    if (known.length === 1) address = addressOf(known[0]);
     else if (known.length === 0) return fail('Give the link to read: the address that starts with http:// or https://.', 'no link');
     else return fail(`Several links are read in this chat: ${known.map(addressOf).join(', ')}. Give the link to use.`, 'no link');
   }
   let link: URL;
   try {
-    link = pageAddress(new URL(given)); // another #part is the same page
+    link = pageAddress(new URL(address)); // another #part is the same page
   } catch {
-    return fail(`"${given}" isn't a link.`, 'not a link');
+    return fail(`"${address}" isn't a link.`, 'not a link');
   }
   if (link.protocol !== 'http:' && link.protocol !== 'https:') return fail(`Only http and https links can be read, not ${link.protocol}`, 'not a link');
   // refused before the question: a public address over plain http would be blocked by the guard anyway
@@ -1267,8 +1278,9 @@ async function readLinkTool(args: ToolArgs['read_link'], env: ToolEnv): Promise<
     if (env.links.size >= MAX_LINKS_PER_CHAT) {
       return fail(`This chat already has ${MAX_LINKS_PER_CHAT} links read. Start a New chat to read another.`, 'limit');
     }
-    if (!env.chatHosts.has(link.host) && !isAllowlisted(link, env.allowedHosts)) {
-      const d = await env.ask({ type: 'network', url: link.href, host: link.host, kind: classifyHost(link.hostname) });
+    const given = isGiven(link.href, env);
+    if (!isAllowlisted(link, env.allowedHosts) && !(given && env.chatHosts.has(link.host))) {
+      const d = await env.ask({ type: 'network', url: link.href, host: link.host, kind: classifyHost(link.hostname), given });
       if (d.choice === 'stop') return stopped();
       if (d.choice === 'deny') return { content: `The user didn't allow reading ${link.href}.`, state: 'rejected', meta: 'not read' };
       if (d.choice === 'chat') env.chatHosts.add(link.host);

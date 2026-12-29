@@ -3,8 +3,8 @@
  * so this file must not import anything.
  */
 
-export type Mode = 'ask' | 'plan' | 'build' | 'diag';
-export const MODES: readonly Mode[] = ['ask', 'plan', 'build', 'diag'];
+export const MODES = ['ask', 'plan', 'build', 'diag'] as const;
+export type Mode = (typeof MODES)[number];
 export const MODE_LABEL: Record<Mode, string> = { ask: 'Ask', plan: 'Plan', build: 'Build', diag: 'Diag' };
 export type EndpointKind = 'loopback' | 'lan' | 'remote';
 
@@ -25,7 +25,7 @@ export type ToolName =
 /** What a tool row stands for: a tool of the model, a note of /remember, a scan that the model writes down, or 'unknown' for a call AutomCode couldn't make sense of. */
 export type RowTool = ToolName | 'remember' | 'read_scan' | 'unknown';
 
-/** Why an older note in AUTOMCODE.md doesn't fit next to a new one. */
+/** Why an older project note doesn't fit next to a new one. */
 export type NoteFlag = 'reversed' | 'outdated' | 'same';
 export const FLAG_LABEL: Record<NoteFlag, string> = { reversed: 'Says the opposite', outdated: 'Out of date', same: 'Says the same' };
 
@@ -141,11 +141,11 @@ export type Approval =
   | { type: 'outside'; path: string; full: string; works: string; add?: string; deny?: string; outsideWorkspace: boolean }
   | { type: 'sensitive'; path: string }
   | { type: 'unsaved'; path: string }
-  /** older notes in AUTOMCODE.md that the new one of /remember corrects */
+  /** older project notes that the new one of /remember corrects */
   | { type: 'notes'; path: string; note: string; old: { text: string; why: NoteFlag }[] }
   | { type: 'question'; question: string; options: string[]; recommended?: string }
-  /** a link the user passed on, before AutomCode contacts its host */
-  | { type: 'network'; url: string; host: string; kind: EndpointKind };
+  /** a link, before AutomCode contacts its host. given: the user wrote it, or it stands on a page read in this chat; without that the model chose it */
+  | { type: 'network'; url: string; host: string; kind: EndpointKind; given: boolean };
 
 /** The choices each card offers; the host accepts nothing else. */
 export const CHOICES = {
@@ -232,6 +232,9 @@ export interface NoticeItem {
 
 export type ThreadItem = UserItem | AssistantItem | ToolItem | CardItem | NoticeItem;
 
+/** A card that stops the turn until the user answers. A finished plan doesn't: it can wait. */
+export const isWaiting = (item: ThreadItem): boolean => (item.kind === 'tool' && item.state === 'waiting') || (item.kind === 'card' && item.card === 'pause' && item.state === 'open');
+
 export interface Pin {
   path: string;
   label: string;
@@ -255,7 +258,7 @@ export interface ContextInfo {
   size: number;
   /** true until the server's own count corrected the estimate */
   estimated: boolean;
-  /** AUTOMCODE.md is part of the system prompt */
+  /** the project notes are part of the system prompt */
   memory: boolean;
   /** what the server reported about the loaded model, e.g. a smaller context than requested */
   notes: string[];
@@ -342,7 +345,8 @@ export type ViewToHost =
   | { type: 'newChat' }
   /** the list of earlier chats, to open one */
   | { type: 'showHistory' }
-  | { type: 'selectModel' }
+  /** the header's picker, for the model that answers in this mode */
+  | { type: 'selectModel'; mode: Mode }
   | { type: 'findServer' }
   | { type: 'addServer' }
   | { type: 'setApiKey' }

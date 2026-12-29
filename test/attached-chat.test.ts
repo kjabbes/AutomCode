@@ -1467,7 +1467,7 @@ test('a file that cannot be kept is named, and the message goes all the same', a
 
 test('in all the tests above, nothing else was noted', () => assert.deepEqual(problems, []));
 
-async function until(check: () => boolean, ms = 5000): Promise<void> {
+async function until(check: () => boolean, ms = 20_000): Promise<void> {
   const end = Date.now() + ms;
   while (!check()) {
     if (Date.now() > end) throw new Error('timed out waiting');

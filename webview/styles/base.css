@@ -115,3 +115,16 @@ pre,
   font-variant-ligatures: none;
   font-feature-settings: "liga" 0, "calt" 0;
 }
+
+/*
+ * VS Code gives code in a page colours of its own, and they don't suit the backgrounds here: in its light
+ * high-contrast theme, a command on a card was white on white.
+ */
+code {
+  background: var(--surface-hover);
+  color: inherit;
+}
+
+pre code {
+  background: none;
+}

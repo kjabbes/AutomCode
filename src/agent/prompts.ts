@@ -28,7 +28,7 @@ export interface PromptContext {
   focus?: string;
   /** the links read in this chat (API outlines and pages), already masked */
   links?: string;
-  /** AUTOMCODE.md, first 200 lines */
+  /** the project notes with their heading, first 200 lines */
   memory?: string;
   /** why tools are off, told to the model so it doesn't pretend */
   toolsOff?: string;
@@ -48,7 +48,7 @@ export interface PromptContext {
 
 /** Kept short on purpose: small local models follow short prompts better. */
 const BASE = [
-  "You are AutomCode, a coding assistant inside VS Code. You run on a model hosted on the user's own machine or network.",
+  'You are AutomCode, a coding assistant inside VS Code.',
   'Reply in English. Be concise and concrete; skip filler and repetition.',
   'Use Markdown. Put code in fenced blocks with a language tag.',
 ].join('\n');
@@ -218,7 +218,7 @@ export function systemPrompt(ctx: PromptContext): string {
   if (ctx.links) parts.push(ctx.links);
   if (ctx.place && ctx.format !== 'none') parts.push(placeText(ctx.place, ctx.tools));
   if (ctx.focus) parts.push(ctx.focus);
-  if (ctx.memory) parts.push(`Project notes (AUTOMCODE.md):\n${ctx.memory}`);
+  if (ctx.memory) parts.push(ctx.memory);
   if (ctx.suggestNext) parts.push(nextRule(ctx.mode, ctx.suggestNext.changes));
   return parts.join('\n\n');
 }

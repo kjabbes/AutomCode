@@ -10,7 +10,7 @@ import { renderHtml } from './html';
 import { HostToView, Mode, MODES, PictureLimits, ViewToHost } from './protocol';
 
 export interface ViewActions {
-  selectModel(): Promise<void>;
+  selectModel(mode: Mode): Promise<void>;
   addServer(): Promise<void>;
   setApiKey(): Promise<void>;
   openSettings(): Promise<void>;
@@ -94,6 +94,11 @@ export class ChatView implements vscode.WebviewViewProvider {
     return this.views.get(viewId)?.visible === true;
   }
 
+  /** The number at the icon of the chat; undefined takes it away. */
+  set badge(badge: vscode.ViewBadge | undefined) {
+    for (const view of this.views.values()) view.badge = badge;
+  }
+
   postAppearance(): void {
     this.post({ type: 'appearance', appearance: readAppearance() });
   }
@@ -158,7 +163,7 @@ export class ChatView implements vscode.WebviewViewProvider {
         void this.actions.showHistory();
         break;
       case 'selectModel':
-        void this.actions.selectModel();
+        void this.actions.selectModel(asMode(m.mode));
         break;
       case 'findServer':
         void this.session.findServer();

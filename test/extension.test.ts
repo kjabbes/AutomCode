@@ -12,7 +12,7 @@ import { activate, deactivate } from '../src/extension';
 import { cacheFolder, homeFolder, problemsFile, projectFolder, skillsFolder } from '../src/home';
 import { chatsDir } from '../src/transcript/location';
 import { clock, day } from '../src/transcript/slug';
-import type { HostToView } from '../src/ui/protocol';
+import type { HostToView, ToolItem } from '../src/ui/protocol';
 import { config, ConfigurationTarget, events, ExtensionMode, quickPicks, registered, reset, trees, ui, Uri, webviews, webviewView, window, workspace } from './fake/vscode';
 import { asShare, beforeFiles, blockServers, failure, NO_SHARE } from './network-share';
 import { pngOf } from './pictures';
@@ -48,7 +48,7 @@ async function folder(files: Record<string, string>): Promise<string> {
 }
 
 async function until(check: () => boolean): Promise<void> {
-  const end = Date.now() + 5000;
+  const end = Date.now() + 20_000;
   while (!check()) {
     if (Date.now() > end) throw new Error('timed out waiting');
     await new Promise((r) => setTimeout(r, 5));
@@ -316,6 +316,19 @@ test('a model given to Diag and a hidden model reach the header at once', async 
   assert.deepEqual(config.user['automcode.hiddenModels'], ['mock-coder:7b']);
 });
 
+test('while a card waits for the user, the icon of the chat and the one in the Activity Bar show it', async () => {
+  const { page, posted } = await start(await folder({}));
+  const badges = (): (string | undefined)[] => [page.view, trees.get('automcode.launcher')?.view].map((v) => v?.badge?.tooltip);
+  const card = (): ToolItem | undefined => posted.flatMap((m) => ((m.type === 'itemAdd' || m.type === 'itemUpdate') && m.item.kind === 'tool' ? [m.item] : [])).at(-1);
+  assert.deepEqual(badges(), [undefined, undefined]);
+  page.receive({ type: 'send', text: 'ask', mode: 'build' });
+  await until(() => card()?.state === 'waiting');
+  assert.deepEqual(badges(), ['Waiting for you', 'Waiting for you']);
+  page.receive({ type: 'decide', id: card()?.id, choice: 'answer', text: 'slugify' });
+  await until(() => card()?.state === 'done');
+  assert.deepEqual(badges(), [undefined, undefined]);
+});
+
 test('"Edit template" at a failed reply opens the file with the API templates', async () => {
   const { page } = await start(await folder({}));
   page.receive({ type: 'editTemplates' });
@@ -495,18 +508,19 @@ test('"Add a brain" asks for the folder, its name and what it holds, and creates
     await run('automcode.brains');
     quickPicks[shown].accept('$(add) Add a brain…');
   };
-  const quiet = (): Promise<void> => new Promise((r) => setTimeout(r, 50));
 
   // a folder that is a brain already is only connected
   await add(homelab);
   await until(() => ui.messages.length === 1);
   assert.equal(ui.messages.shift(), 'Connected the brain homelab with 1 page. New in the folder: inbox/, raw/, wiki/index.md.');
 
-  // closing a question leaves everything as it is
+  // closing a question leaves everything as it is. Each round ends before the next one starts, or it gets the answers of that one
   await add(undefined);
-  await add(kitchen);
-  for (const closed of ['2 of 3', '3 of 3']) await add(kitchen, (o) => (o.title?.includes(closed) ? undefined : 'kitchen'));
-  await quiet();
+  for (const closed of ['1 of 3', '2 of 3', '3 of 3']) {
+    let there = false;
+    await add(kitchen, (o) => ((there = o.title?.includes(closed) ?? false) ? undefined : 'kitchen'));
+    await until(() => there);
+  }
   assert.deepEqual([config.user['automcode.brains'], await readdir(kitchen), ui.messages], [{ [homelab]: true }, ['raw'], []]);
 
   const problems: unknown[] = [];

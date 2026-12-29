@@ -702,3 +702,21 @@ test('the model picker sets the default; a cloud model is refused', async () => 
   assert.equal(config.user['automcode.model'], 'mock-small:3b');
   assert.match(ui.messages.at(-1) ?? '', /runs in the cloud/);
 });
+
+test('in a mode with a model of its own, the model picker changes that one and leaves the others', async () => {
+  config.user['automcode.servers'] = TWO();
+  // also one that is the same as the default, and one that no server has now
+  for (const own of ['big:70b', 'mock-coder:7b', 'gone:1b']) {
+    config.user['automcode.models'] = { diag: own, plan: 'gpu' };
+    const d = await commands();
+    const diag = pickers('mock-small:3b');
+    await selectModel(d, 'diag');
+    assert.match(diag[0].text, /The model for Diag\. The other modes keep theirs$/);
+    assert.deepEqual([config.user['automcode.model'], config.user['automcode.models']], [undefined, { diag: 'mock-small:3b', plan: 'gpu' }], own);
+    const ask = pickers('mock-notools:1b');
+    await selectModel(d, 'ask');
+    assert.match(ask[0].text, /The default model for every mode without its own in automcode\.models$/);
+    assert.deepEqual([config.user['automcode.model'], config.user['automcode.models']], ['mock-notools:1b', { diag: 'mock-small:3b', plan: 'gpu' }], own);
+    delete config.user['automcode.model'];
+  }
+});

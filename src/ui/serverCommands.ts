@@ -66,8 +66,10 @@ async function pickItem<T extends ModelItem>(session: ChatSession, items: T[], o
   return vscode.window.showQuickPick(modelItems(session, pick.server, pick.all, true), { ...options, placeHolder: `The models of ${pick.server.name}: type a part of the name`, matchOnDescription: true });
 }
 
-/** The header's picker: the models of every server, grouped by server. Picking one sets the default. */
-export async function selectModel(d: ServerCommandDeps): Promise<void> {
+/** The header's picker: the models of every server, grouped by server. Picking one sets the default, or the model of this mode when it has one of its own. */
+export async function selectModel(d: ServerCommandDeps, mode?: Mode): Promise<void> {
+  // by the settings: a model of its own that is the same as the default, or isn't there, counts too
+  const slot = references().find((r) => r.slot === mode)?.slot ?? 'default';
   const list = d.session.serverList;
   const items: ModelItem[] = [];
   for (const s of list) {
@@ -100,7 +102,12 @@ export async function selectModel(d: ServerCommandDeps): Promise<void> {
   const routed = MODES.some((m) => d.session.status.routes?.[m]?.routed);
   const pick = await pickItem(d.session, items, {
     title: 'AutomCode: Select Model',
-    placeHolder: list.length === 0 ? 'No LLM server connected' : `The default model for every mode${routed ? ' without its own in automcode.models' : ''}`,
+    placeHolder:
+      list.length === 0
+        ? 'No LLM server connected'
+        : slot === 'default'
+          ? `The default model for every mode${routed ? ' without its own in automcode.models' : ''}`
+          : `The model for ${SLOT_LABEL[slot]}. The other modes keep theirs`,
   });
   if (!pick) return;
   if (pick.action === 'assign') return assignModels(d);
@@ -113,7 +120,7 @@ export async function selectModel(d: ServerCommandDeps): Promise<void> {
     void vscode.window.showWarningMessage(`${pick.modelId} runs in the cloud. AutomCode only uses models that run on your server.`);
     return;
   }
-  if (pick.server && pick.modelId) await writeModels([setModel('default', nameFor(list, pick.server, pick.modelId))]);
+  if (pick.server && pick.modelId) await writeModels([setModel(slot, nameFor(list, pick.server, pick.modelId))]);
 }
 
 /**

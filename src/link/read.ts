@@ -156,7 +156,8 @@ export function pageAddress(link: URL): URL {
 /** The http and https links in a text, normalized by the URL class, in the order they appear. */
 export function linksIn(text: string): string[] {
   const seen = new Set<string>();
-  for (const m of text.matchAll(/https?:\/\/[^\s<>"'`]+/gi)) {
+  // in Markdown, the next link can stand right behind one: [a](https://a.example)[b](https://b.example)
+  for (const m of text.matchAll(/https?:\/\/(?:(?!\)\[)[^\s<>"'`])+/gi)) {
     try {
       seen.add(pageAddress(new URL(trimLink(m[0]))).href);
     } catch {

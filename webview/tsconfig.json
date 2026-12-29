@@ -11,5 +11,5 @@
     "forceConsistentCasingInFileNames": true,
     "noImplicitReturns": true
   },
-  "include": ["./**/*.ts", "../src/ui/protocol.ts", "../src/shared/**/*.ts"]
+  "include": ["./**/*.ts", "../src/ui/protocol.ts", "../src/shared/**/*.ts", "../test/chat-page.ts"]
 }

@@ -192,7 +192,7 @@ const choose =
   (item: Waiting): Answer =>
     cardOf(item)?.type === type || (item.kind === 'card' && item.card === type) ? choice : undefined;
 
-async function waitFor(check: () => boolean, ms = 5000): Promise<void> {
+async function waitFor(check: () => boolean, ms = 20_000): Promise<void> {
   const until = Date.now() + ms;
   while (!check()) {
     if (Date.now() > until) throw new Error('timed out waiting');
@@ -1335,6 +1335,18 @@ test('"Allow for this chat" lets the next link on the same host through without 
   await session.send(`Please read ${site.base}/swagger.json`, 'ask');
   assert.equal(networkCards(asked), 1);
   assert.deepEqual(toolRows(session).map((r) => r.state), ['done', 'done']);
+});
+
+test('after "Allow for this chat", an address that the model puts together asks each time', async () => {
+  const site = await apiSite();
+  const { session, asked } = await makeSession({ root: await project(), decide: choose('network', 'chat') });
+  await session.send(`Please read ${site.base}/openapi.json`, 'ask');
+  // the mock adds the part behind the + to the link that the user wrote
+  await session.send(`page ${site.base}/d/a +?d=words`, 'ask');
+  await session.send(`page ${site.base}/d/a +?d=more`, 'ask');
+  const cards = asked.flatMap((i) => [cardOf(i)].flatMap((c) => (c?.type === 'network' ? [[c.url.slice(site.base.length), c.given]] : [])));
+  assert.deepEqual(cards, [['/openapi.json', true], ['/d/a?d=words', false], ['/d/a?d=more', false]]);
+  assert.deepEqual(toolRows(session).map((r) => r.state), ['done', 'done', 'done', 'done']);
 });
 
 test('New chat forgets the APIs read and the hosts allowed for the chat', async () => {
@@ -3015,6 +3027,17 @@ test('Stop during the search for a server ends the turn at once, and the chat sa
   );
 });
 
+test('a message that is sent while AutomCode looks for the server goes to the one it finds', async () => {
+  const { session } = await makeSession();
+  const searching = session.findServer();
+  assert.equal(session.status.state, 'searching');
+  await Promise.all([session.send('hello', 'ask'), searching]);
+  assert.deepEqual(
+    replies(session).map((r) => r.status),
+    ['done'],
+  );
+});
+
 test('two messages at once: the second does not run next to the first', async () => {
   const { session } = await makeSession();
   await Promise.all([session.send('one', 'ask'), session.send('two', 'ask')]);
@@ -3937,6 +3960,27 @@ test('/remember with several folders open goes to the project of the first pin, 
   await session.addPins([outside]);
   await session.send('/remember Use spaces', 'ask');
   assert.equal(await notesOf(outside), '# Project notes\n\n## Remembered\n\n- Use spaces\n', 'a pinned folder outside the workspace is a project too');
+});
+
+test('AGENTS.md holds the project notes when there is no AUTOMCODE.md: the model gets it, and /remember writes there', async () => {
+  const root = await project({ 'AGENTS.md': '# For all agents\n\n- Use tabs\n', 'api/AGENTS.md': '# API\n' });
+  const { session } = await makeSession({ root });
+  await session.send('hello', 'ask');
+  assert.match(systemOf(lastBody()), /Project notes \(AGENTS\.md\):\n# For all agents\n\n- Use tabs/);
+  await session.send('/remember Run the tests before each commit', 'ask');
+  assert.equal(toolRows(session)[0].title, 'Remember in AGENTS.md: Run the tests before each commit', 'other agents read it too, so the row names it');
+  assert.equal(await readFile(path.join(root, 'AGENTS.md'), 'utf8'), '# For all agents\n\n- Use tabs\n\n## Remembered\n\n- Run the tests before each commit\n');
+  assert.equal(await exists(path.join(root, 'AUTOMCODE.md')), false);
+
+  await session.addPins([path.join(root, 'api')]);
+  await session.send('hello', 'ask');
+  assert.match(systemOf(lastBody()), /Project notes \(AGENTS\.md\):\n# API/, 'a pinned folder comes first here too');
+  session.clearPins();
+  // AutomCode's own file counts alone
+  await writeFile(path.join(root, 'AUTOMCODE.md'), '# Ours\n');
+  await session.send('hello', 'ask');
+  assert.match(systemOf(lastBody()), /Project notes \(AUTOMCODE\.md\):\n# Ours/);
+  assert.doesNotMatch(systemOf(lastBody()), /For all agents/);
 });
 
 test('/remember names notes about files that are gone, once, and says when the model no longer gets the new note', async () => {

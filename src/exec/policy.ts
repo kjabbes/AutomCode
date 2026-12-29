@@ -16,7 +16,7 @@ export interface CommandPolicy {
  * Commands Auto runs by itself. Every entry must only read, because Diag builds on this list. Build
  * and test commands run the project's own code (its scripts, its tests, its build steps) with the
  * full environment, so they are not here: add one to automcode.auto.safeCommands to let Auto run it
- * without asking.
+ * without asking. npm --version is not here either: a project's .npmrc can name the npm that answers.
  */
 export const DEFAULT_SAFE_COMMANDS: readonly string[] = [
   'git status',
@@ -32,7 +32,6 @@ export const DEFAULT_SAFE_COMMANDS: readonly string[] = [
   'type',
   'Select-String',
   'node --version',
-  'npm --version',
   'python --version',
 ];
 

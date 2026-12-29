@@ -61,6 +61,7 @@ async function toolEnv(root: string, answer: (card: Approval) => string | Promis
     refused: new Set(),
     links: new Map(),
     chatHosts: new Set(),
+    written: [],
     allowedHosts: [],
     shell: 'powershell',
     excludes: [],

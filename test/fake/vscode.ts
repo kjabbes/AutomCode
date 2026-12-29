@@ -231,6 +231,7 @@ export const quickPicks: QuickPick[] = [];
 /** the commands the extension registered */
 export const registered = new Map<string, (...args: never[]) => unknown>();
 
+type Badge = { value: number; tooltip: string };
 /** A webview view as VS Code hands it over: `receive` is what the page sends, `posted` what it gets. */
 export function webviewView(viewType: string) {
   const received = new EventEmitter<unknown>();
@@ -244,7 +245,7 @@ export function webviewView(viewType: string) {
     onDidReceiveMessage: received.event,
     postMessage: async (m: { type: string }) => posted.push(m) > 0,
   };
-  return { view: { viewType, visible: true, webview, onDidDispose: closed.event }, receive: (m: unknown) => received.fire(m), posted };
+  return { view: { viewType, visible: true, badge: undefined as Badge | undefined, webview, onDidDispose: closed.event }, receive: (m: unknown) => received.fire(m), posted };
 }
 /** the chat views' providers, by view id */
 export const webviews = new Map<string, { resolveWebviewView(view: unknown): void }>();
@@ -254,10 +255,10 @@ interface TreeOptions {
   dragAndDropController: { handleDrop(target: unknown, data: unknown, token: unknown): Promise<void> };
 }
 /** The list views by id: what the extension gave VS Code to fill them, and the view that it got. */
-export const trees = new Map<string, TreeOptions & { view: { visible: boolean; selection: unknown[] } }>();
+export const trees = new Map<string, TreeOptions & { view: { visible: boolean; selection: unknown[]; badge?: Badge } }>();
 
 const treeView = (id: string, options: TreeOptions) => {
-  const view = { visible: false, selection: [] as unknown[], onDidChangeVisibility: new EventEmitter<void>().event, dispose: () => void trees.delete(id) };
+  const view = { visible: false, selection: [] as unknown[], badge: undefined as Badge | undefined, onDidChangeVisibility: new EventEmitter<void>().event, dispose: () => void trees.delete(id) };
   trees.set(id, { ...options, view });
   return view;
 };

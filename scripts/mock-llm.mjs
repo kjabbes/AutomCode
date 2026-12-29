@@ -17,6 +17,7 @@
 //   stall  sends one word, then nothing            think  starts with a <think> block
 //   error  answers HTTP 500                        flaky  fails the first time, works on retry
 //   reason streams reasoning in the API's own field first (thinking, reasoning_content, a thinking block)
+//   decline  the model declines in the words of its API, after the first two words of its reply (not with Ollama)
 // Anything else gets a sample reply for the mode (Ask, Plan, Build or Diag).
 //
 // When the request offers tools, lines that start with a directive make the mock act like an agent,
@@ -39,7 +40,7 @@
 //   skill <name> [path]   read_skill: the text of a skill, or one of its files
 //   next <message>   the answer ends with the line "Next: <message>", the next step for the message field
 // api <link>                 read_link (the overview)     apiop <link> <operation>   read_link with operation
-// apischema <link> <name>    read_link with schema
+// apischema <link> <name>    read_link with schema        page <link> +<more>        read_link with <more> added to the link
 // The model mock-notools:1b has no tool support: the server refuses requests that carry tools.
 // mock-vision:4b sees pictures: it says how many came with the request, and their size.
 //
@@ -267,7 +268,7 @@ function promptTokens(system, messages, tools, ratio) {
 function scenario(lastUser, system) {
   const text = lastUser.toLowerCase();
   const mode = modeOf(system);
-  for (const word of ['error', 'flaky', 'fail', 'stall', 'slow', 'think', 'reason']) {
+  for (const word of ['error', 'flaky', 'fail', 'stall', 'slow', 'think', 'reason', 'decline']) {
     if (new RegExp(`\\b${word}\\b`).test(text)) return { kind: word, mode };
   }
   return { kind: 'normal', mode };
@@ -455,7 +456,7 @@ function agentStep(view, mode, available) {
         break;
       }
       case 'page':
-        plan.push(() => call('read_link', { url: a.arg }));
+        plan.push(() => call('read_link', { url: a.arg.replace(' +', '') }));
         break;
       case 'pagepart':
       case 'pagesection':
@@ -725,7 +726,7 @@ export async function startMockServer({
     if (failFirst(res, sc.kind, style)) return undefined;
     log(`${style} ${body.model} ${sc.mode}/${sc.kind}`);
     const sample = seen(pictures) + SAMPLES[sc.mode];
-    const text = sc.kind === 'slow' ? SLOW_TEXT : sc.kind === 'think' ? `<think>Checking what the user needs first.</think>\n\n${sample}` : sample;
+    const text = sc.kind === 'slow' ? SLOW_TEXT : sc.kind === 'decline' ? 'Mock begins' : sc.kind === 'think' ? `<think>Checking what the user needs first.</think>\n\n${sample}` : sample;
     const reasoning = sc.kind === 'reason' ? 'Checking what the user needs first.' : undefined;
     return { agent: false, text, reasoning, calls: [], kind: sc.kind, delay: sc.kind === 'slow' ? slowDelayMs : tokenDelayMs };
   }
@@ -821,7 +822,7 @@ export async function startMockServer({
           chunk({ tool_calls: [{ index, id: `call_${++callSeq}`, type: 'function', function: { name: c.name, arguments: '' } }] });
           for (const piece of pieces(args)) chunk({ tool_calls: [{ index, function: { arguments: piece } }] });
         });
-        chunk({}, reply.cut ? 'length' : reply.calls.length ? 'tool_calls' : 'stop');
+        chunk({}, reply.kind === 'decline' ? 'content_filter' : reply.cut ? 'length' : reply.calls.length ? 'tool_calls' : 'stop');
         // with include_usage, OpenAI sends one more chunk without choices that carries the counts
         if (usage) res.write(`data: ${JSON.stringify({ id: 'mock', object: 'chat.completion.chunk', model: body.model, choices: [], usage: { prompt_tokens: prompt, completion_tokens: tokens(reply.text).length || 1 } })}\n\n`);
         res.write('data: [DONE]\n\n');
@@ -857,7 +858,8 @@ export async function startMockServer({
           for (const piece of pieces(c.raw ?? JSON.stringify(c.args))) event('content_block_delta', { index, delta: { type: 'input_json_delta', partial_json: piece } });
           event('content_block_stop', { index });
         });
-        event('message_delta', { delta: { stop_reason: reply.cut ? 'max_tokens' : reply.calls.length ? 'tool_use' : 'end_turn' }, usage: { output_tokens: count } });
+        const stop = reply.kind === 'decline' ? { stop_reason: 'refusal', stop_details: { type: 'refusal', category: 'cyber', explanation: 'mock: this could do harm.' } } : { stop_reason: reply.cut ? 'max_tokens' : reply.calls.length ? 'tool_use' : 'end_turn' };
+        event('message_delta', { delta: stop, usage: { output_tokens: count } });
         event('message_stop', {});
         res.end();
       };

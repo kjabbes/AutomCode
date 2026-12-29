@@ -203,7 +203,7 @@ export function activate(context: vscode.ExtensionContext): void {
   };
 
   const view = new ChatView(context.extensionUri, session, {
-    selectModel: () => selectModel(servers),
+    selectModel: (mode) => selectModel(servers, mode),
     addServer: () => addServer(servers),
     setApiKey: () => setApiKey(servers),
     openSettings,
@@ -223,7 +223,6 @@ export function activate(context: vscode.ExtensionContext): void {
     openSkillsFolder,
     problem: (where, e) => problems.add(where, e),
   });
-  session.attach((event) => view.post(event));
   const focusTree = new FocusTree(session, () => readWorkspace().roots);
   // The AutomCode icon in the Activity Bar opens this empty view while the chat is on the right. Its
   // welcome content says where the chat is; showing the view opens the chat there, so one click is enough.
@@ -231,6 +230,12 @@ export function activate(context: vscode.ExtensionContext): void {
   // click is what activated the extension.
   const launcher = vscode.window.createTreeView<vscode.TreeItem>(ChatView.launcherId, {
     treeDataProvider: { getChildren: () => [], getTreeItem: (item) => item },
+  });
+  session.attach((event) => {
+    view.post(event);
+    if (event.type === 'itemDelta') return;
+    // the icon shows that a card waits, also while another view covers the chat
+    launcher.badge = view.badge = session.atCard ? { value: 1, tooltip: 'Waiting for you' } : undefined;
   });
   const openFromLauncher = (): void => {
     if (launcher.visible && readLocation() === 'secondarySideBar') void focusView();

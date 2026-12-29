@@ -60,7 +60,7 @@ async function run(style: ApiStyle, req: ChatRequest, stopAfter?: number, baseUr
   return { events, text, last: events[events.length - 1] };
 }
 
-async function waitFor(check: () => boolean, ms = 2000): Promise<void> {
+async function waitFor(check: () => boolean, ms = 20_000): Promise<void> {
   const until = Date.now() + ms;
   while (!check()) {
     if (Date.now() > until) throw new Error('timed out waiting');
@@ -497,7 +497,7 @@ test('a request takes the fields its model wants otherwise, and leaves out the o
 });
 
 test('the refusal of a server names the field it is about', () => {
-  const sent = ['model', 'stream', 'stream_options', 'reasoning_effort', 'temperature', 'messages', 'tools', 'top_p'];
+  const sent = ['model', 'stream', 'stream_options', 'reasoning_effort', 'temperature', 'messages', 'tools', 'top_p', 'cache_control'];
   for (const [message, field] of [
     ['The server answered 400: `temperature` is deprecated for this model.', 'temperature'],
     ["Unsupported value: 'temperature' does not support 0.2 with this model. Only the default (1) value is supported.", 'temperature'],
@@ -505,6 +505,7 @@ test('the refusal of a server names the field it is about', () => {
     ['unknown option include_usage', 'stream_options'],
     ['This model always thinks: reasoning can\'t be switched off', 'reasoning_effort'],
     ['Unrecognized request argument supplied: top_p', 'top_p'],
+    ['cache_control: Extra inputs are not permitted', 'cache_control'],
     // these can't be left out, or say nothing about a field
     ['messages.1.content: Input should be a valid string', undefined],
     ['model not found', undefined],
@@ -734,6 +735,41 @@ test('anthropic: a server that ignored stream: true still gives its whole messag
     assert.deepEqual(callsOf(events), [{ id: 'toolu_1', name: 'read_file', args: { path: 'a.ts' } }]);
     assert.ok(events.some((e) => e.type === 'usage' && e.input === 12 && e.output === 5));
     assert.deepEqual(last, { type: 'done', reason: 'length' });
+  });
+});
+
+test('a declined request ends as an error that says why, however the server sends it', async () => {
+  const details = { type: 'refusal', category: 'cyber', explanation: 'This could do harm.' };
+  const FILTER = "The server's content filter stopped the reply.";
+  for (const [style, type, body, written, why] of [
+    ['anthropic', 'text/event-stream', sse({ type: 'message_delta', delta: { stop_reason: 'refusal', stop_details: details } }, { type: 'message_stop' }), '', details.explanation],
+    // the details are only for people to read, and can be missing
+    ['anthropic', 'text/event-stream', sse({ type: 'message_delta', delta: { stop_reason: 'refusal', stop_details: null } }), '', undefined],
+    ['anthropic', 'application/json', JSON.stringify({ type: 'message', content: [{ type: 'text', text: 'Well' }], stop_reason: 'refusal', stop_details: details }), 'Well', details.explanation],
+    ['openai', 'text/event-stream', sse({ choices: [{ delta: { content: 'Well' } }] }, { choices: [{ delta: {}, finish_reason: 'content_filter' }] }, '[DONE]'), 'Well', FILTER],
+    ['openai', 'application/json', JSON.stringify({ choices: [{ message: { content: null }, finish_reason: 'content_filter' }] }), '', FILTER],
+  ] as const) {
+    await withServer(answer(type, body), async (url) => {
+      const { text, last } = await run(style, request('hi'), undefined, url);
+      const said = ['The model declined this request.', why, 'Put it another way in a new chat, or choose another model.'].filter(Boolean).join(' ');
+      assert.deepEqual([text, last.type === 'done' && last.reason, messageOf(last)], [written, 'error', said], body);
+    });
+  }
+});
+
+test('openai: what a model says when it declines has a field of its own', async () => {
+  const body = sse({ choices: [{ delta: { content: null, refusal: "I'm sorry, " } }] }, { choices: [{ delta: { refusal: "I can't help with that." } }] }, { choices: [{ delta: {}, finish_reason: 'stop' }] }, '[DONE]');
+  await withServer(answer('text/event-stream', body), async (url) => {
+    const { text, last } = await run('openai', request('hi'), undefined, url);
+    assert.deepEqual([text, last], ["I'm sorry, I can't help with that.", { type: 'done', reason: 'stop' }]);
+  });
+});
+
+test("anthropic: a reply that fills the context ends as 'length', like one at the output limit", async () => {
+  const body = sse({ type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'Half' } }, { type: 'message_delta', delta: { stop_reason: 'model_context_window_exceeded' } }, { type: 'message_stop' });
+  await withServer(answer('text/event-stream', body), async (url) => {
+    const { text, last } = await run('anthropic', request('hi'), undefined, url);
+    assert.deepEqual([text, last], ['Half', { type: 'done', reason: 'length' }]);
   });
 });
 

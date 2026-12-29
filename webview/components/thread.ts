@@ -1,4 +1,4 @@
-import { type Approval, type AssistantItem, type CardItem, type DiffLine, FLAG_LABEL, type NoteFlag, type NoticeItem, type RowTool, type ThreadItem, type ToolItem } from '../../src/ui/protocol';
+import { type Approval, type AssistantItem, type CardItem, type DiffLine, FLAG_LABEL, isWaiting, type NoteFlag, type NoticeItem, type RowTool, type ThreadItem, type ToolItem } from '../../src/ui/protocol';
 import { plural } from '../../src/shared/text';
 import { hideNext, visibleText } from '../../src/shared/think';
 import { h, setHidden } from '../dom';
@@ -103,6 +103,11 @@ export class Thread {
     return last?.kind === 'assistant' ? last.next : undefined;
   }
 
+  /** True while a card stops the turn. */
+  get atCard(): boolean {
+    return [...this.nodes.values()].some((node) => isWaiting(node.item));
+  }
+
   set(items: ThreadItem[]): void {
     this.clear();
     for (const item of items) this.add(item);
@@ -113,6 +118,7 @@ export class Thread {
     this.nodes.clear();
     this.dirty.clear();
     this.expanded.clear();
+    this.actions.onRendered();
   }
 
   setBusy(busy: boolean): void {
@@ -159,6 +165,7 @@ export class Thread {
     node.el.remove();
     this.nodes.delete(id);
     this.expanded.delete(id);
+    this.actions.onRendered();
   }
 
   private announce(before: ThreadItem, after: ThreadItem): void {
@@ -285,7 +292,9 @@ export class Thread {
     // the host takes the next step off once the reply is finished
     const text = m.status === 'streaming' ? hideNext(visible) : visible;
     const body = node.body as HTMLElement;
-    body.innerHTML = text.trim() ? renderMarkdown(text) : '';
+    const next = h('template');
+    next.innerHTML = text.trim() ? renderMarkdown(text) : '';
+    patch(body, next.content);
     const foot = node.foot as HTMLElement;
     foot.replaceChildren();
 
@@ -299,6 +308,8 @@ export class Thread {
     if (m.status === 'stopped') foot.append(h('span', { class: 'meta' }, 'Stopped'));
     if (m.status === 'done' && !text.trim() && !m.note) foot.append(h('span', { class: 'meta' }, 'The model sent an empty reply.'));
     if (m.note) foot.append(h('span', { class: 'meta' }, m.note));
+    if (m.status === 'stopped') foot.append(this.retryButton());
+    if (m.status !== 'error' && text.trim()) foot.append(h('button', { class: 'text-btn copy', type: 'button', title: 'Copy the whole reply', onclick: (ev) => this.copy(ev.currentTarget as Element, text) }, 'Copy'));
     if (m.status === 'error') {
       foot.append(
         h(
@@ -315,11 +326,15 @@ export class Thread {
                 { class: 'text-btn', type: 'button', title: 'Opens the file that says what AutomCode sends to each API. Change it, save it, then press Retry', onclick: () => this.actions.onEditTemplates() },
                 'Edit template',
               ),
-            h('button', { class: 'text-btn', type: 'button', onclick: () => this.actions.onRetry() }, 'Retry'),
+            this.retryButton(),
           ),
         ),
       );
     }
+  }
+
+  private retryButton(): HTMLButtonElement {
+    return h('button', { class: 'text-btn retry', type: 'button', onclick: () => this.actions.onRetry() }, 'Retry');
   }
 
   private renderTool(node: Node, t: ToolItem): void {
@@ -508,13 +523,16 @@ export class Thread {
           head('Read this link?'),
           h('pre', { class: 'approval-cmd' }, h('code', null, a.url)),
           note(reach),
-          row(this.choice(t.id, 'Read once', 'once', true), this.choice(t.id, 'Allow for this chat', 'chat'), this.choice(t.id, "Don't read", 'deny')),
+          ...(a.given ? [] : [note("The model chose this address: it isn't in your messages or on a page read in this chat.")]),
+          row(this.choice(t.id, 'Read once', 'once', true), ...(a.given ? [this.choice(t.id, 'Allow for this chat', 'chat')] : []), this.choice(t.id, "Don't read", 'deny')),
         );
         break;
       }
       case 'question':
         card.append(this.questionCard(t.id, a));
         break;
+      default:
+        a satisfies never; // a new kind of card needs a case here
     }
     return card;
   }
@@ -581,18 +599,19 @@ export class Thread {
     }
   }
 
+  /** Copies the text, and the button says so for a moment. */
+  private copy(button: Element, text: string): void {
+    this.actions.onCopy(text);
+    button.textContent = 'Copied';
+    setTimeout(() => (button.textContent = 'Copy'), 1200);
+  }
+
   private onClick(ev: Event): void {
     const target = ev.target as HTMLElement;
     const copy = target.closest('.code-copy');
     if (copy) {
       const code = copy.closest('.code-block')?.querySelector('code');
-      if (code) {
-        this.actions.onCopy(code.textContent ?? '');
-        copy.textContent = 'Copied';
-        setTimeout(() => {
-          copy.textContent = 'Copy';
-        }, 1200);
-      }
+      if (code) this.copy(copy, code.textContent ?? '');
       return;
     }
     const link = target.closest('a.link') as HTMLAnchorElement | null;
@@ -602,6 +621,23 @@ export class Thread {
       if (href) this.actions.onLink(href);
     }
   }
+}
+
+/**
+ * Brings what the page shows up to date. A reply grows with every word, and what stays the same in it stays in the page:
+ * a selection there would be gone otherwise, and so would a click between two words.
+ */
+function patch(shown: globalThis.Node, next: globalThis.Node): void {
+  const nodes = [...next.childNodes];
+  nodes.forEach((node, i) => {
+    const old = shown.childNodes[i];
+    if (!old) shown.appendChild(node);
+    else if (old.isEqualNode(node)) return;
+    else if (old instanceof Text && node instanceof Text && node.data.startsWith(old.data)) old.appendData(node.data.slice(old.length));
+    else if (old instanceof Element && old.cloneNode().isEqualNode(node.cloneNode())) patch(old, node);
+    else shown.replaceChild(node, old);
+  });
+  while (shown.childNodes.length > nodes.length) shown.lastChild?.remove();
 }
 
 /** A short list with its title on a card; nothing without items. */

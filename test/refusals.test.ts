@@ -93,6 +93,19 @@ test('when that is refused too, the chat shows what the server says, and nothing
   assert.equal(problems.length, 2);
 });
 
+test('what the model declines goes out once, and the chat says why; what it wrote until then is not sent again', async () => {
+  for (const [api, why] of [['anthropic', 'mock: this could do harm.'], ['openai', "The server's content filter stopped the reply."]] as const) {
+    await on({ apis: [api] }, async (c, gw) => {
+      await c.session.send('decline this', 'build');
+      const said = `The model declined this request. ${why} Put it another way in a new chat, or choose another model.`;
+      assert.deepEqual([last(c)?.status, last(c)?.text, last(c)?.error, last(c)?.refused], ['error', 'Mock begins', said, undefined]);
+      assert.equal(gw.stats.bodies.length, 1, api);
+      await c.session.send('hello', 'ask');
+      assert.doesNotMatch(JSON.stringify(gw.stats.bodies.at(-1)?.messages), /Mock begins/);
+    });
+  }
+});
+
 test('a request beside the chat learns the same: without thinking first, without the counts', async () => {
   const unknown = (b: Body): string | undefined => {
     const field = ['stream_options', 'reasoning_effort'].find((f) => b[f] !== undefined);

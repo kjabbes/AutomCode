@@ -1,5 +1,5 @@
 /**
- * The notes in AUTOMCODE.md (ARCHITECTURE.md, section 14): how /remember finds the older ones, asks the
+ * The project notes in AUTOMCODE.md or AGENTS.md (ARCHITECTURE.md, section 14): how /remember finds the older ones, asks the
  * model which of them a new note corrects, and changes the file. The model only says which notes, so
  * nothing it writes gets into the file.
  */
@@ -9,6 +9,8 @@ import type { NoteFlag } from '../ui/protocol';
 import { SKIPPED_FOLDERS } from './tree';
 
 export const NOTES_FILE = 'AUTOMCODE.md';
+/** The first of these that a folder has counts. AGENTS.md is the one that other coding agents read too. */
+export const NOTES_FILES: readonly string[] = [NOTES_FILE, 'AGENTS.md'];
 /** The model gets this many lines of the file. */
 export const NOTES_LINES = 200;
 /** Where the notes of /remember stand. */

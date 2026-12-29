@@ -9,6 +9,7 @@ import {
   ChatMessage,
   ChatRequest,
   countOf,
+  declined,
   endlessList,
   Endpoint,
   errorTextOf,
@@ -33,6 +34,8 @@ interface OpenAiToolDelta {
 
 interface OpenAiDelta {
   content?: string | null;
+  /** the model's own words when it declines, in place of content */
+  refusal?: string | null;
   /** reasoning, from vLLM, llama.cpp, DeepSeek and others (reasoning_content) or OpenRouter and Ollama (reasoning) */
   reasoning_content?: string | null;
   reasoning?: string | null;
@@ -242,7 +245,7 @@ export class OpenAiProvider implements Provider {
       const delta = objectOf(choice?.delta) ?? (ev.whole ? objectOf(choice?.message) : undefined);
       if (ev.whole && !delta) throw notStreamed(ev.data);
       if (textOf(delta?.reasoning_content) || textOf(delta?.reasoning)) yield* think.reasoning();
-      const text = textOf(delta?.content);
+      const text = textOf(delta?.content) || textOf(delta?.refusal);
       if (text) {
         yield* think.close();
         yield { type: 'text', delta: text };
@@ -252,6 +255,7 @@ export class OpenAiProvider implements Provider {
         if (piece) calls.add(piece, position);
       }
       if (calls.endless) break; // this closes the connection, and the server stops
+      if (choice?.finish_reason === 'content_filter') throw declined("The server's content filter stopped the reply.");
       if (choice?.finish_reason === 'length') reason = 'length';
       const usage = objectOf(chunk.usage);
       if (usage) yield { type: 'usage', input: countOf(usage.prompt_tokens), output: countOf(usage.completion_tokens) };

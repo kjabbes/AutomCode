@@ -23,8 +23,9 @@ test('Diag runs only read-only commands from its own list', () => {
   for (const c of ['git status', 'git diff', 'git log --oneline -5', 'Get-Content src/app.ts', 'Select-String -Path src -Pattern TODO', 'node --version']) {
     assert.equal(diag(c).safe, true, c);
   }
-  // build and test commands run the project's own code and write files, so Diag leaves them out, and so does Auto's default
-  for (const c of ['npm test', 'npm run build', 'dotnet build', 'npx tsc --noEmit', 'Remove-Item x', 'git reset --hard']) {
+  // build and test commands run the project's own code and write files, so Diag leaves them out, and so does Auto's default.
+  // npm --version does too: a project's .npmrc can name the npm that answers
+  for (const c of ['npm test', 'npm --version', 'npm run build', 'dotnet build', 'npx tsc --noEmit', 'Remove-Item x', 'git reset --hard']) {
     assert.equal(diag(c).safe, false, c);
   }
 });
@@ -35,7 +36,7 @@ test("Diag also reads the system, and Auto's default list for Build doesn't grow
     assert.equal(verdict(c).safe, false, `${c} asks in Build`);
   }
   assert.deepEqual(DIAG_COMMANDS, [...DEFAULT_SAFE_COMMANDS, ...DIAG_SYSTEM_COMMANDS]);
-  assert.equal(DEFAULT_SAFE_COMMANDS.length, 15);
+  assert.equal(DEFAULT_SAFE_COMMANDS.length, 14);
   assert.equal(diag('Get-WinEvent -LogName System -MaxEvents 20').safe, true);
   // a script can ask for a class that does more than read, so this one goes through the check of scripts
   assert.equal(diag('Get-CimInstance Win32_OperatingSystem').safe, false);
@@ -92,7 +93,7 @@ test('read-only commands are safe in Auto', () => {
 
 test('build and test commands ask in Auto unless the user lists them', () => {
   // they run the project's own scripts and code with the full environment, so the default list leaves them out
-  for (const c of ['npm test', 'npm test -- --watch=false', 'npm run build', 'npm run lint', 'dotnet test', 'dotnet build', 'npx tsc --noEmit']) {
+  for (const c of ['npm test', 'npm test -- --watch=false', 'npm --version', 'npm run build', 'npm run lint', 'dotnet test', 'dotnet build', 'npx tsc --noEmit']) {
     assert.equal(verdict(c).safe, false, c);
   }
   const listed = { safe: [...DEFAULT_SAFE_COMMANDS, 'npm test'], denied: DEFAULT_DENIED_COMMANDS };

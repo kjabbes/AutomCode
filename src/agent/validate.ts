@@ -1,6 +1,7 @@
 import { IS_WINDOWS } from '../context/paths';
 import type { EditBlock } from '../edits/matcher';
 import type { ToolName } from '../ui/protocol';
+import { TOOL_NAMES } from './tools';
 
 export interface ToolArgs {
   read_file: { path: string; offset?: number; limit?: number };
@@ -97,26 +98,11 @@ const NAME_ALIASES: Record<string, ToolName> = {
   detect_os: 'check_system',
 };
 
-const KNOWN = new Set<string>([
-  'read_file',
-  'list_files',
-  'search_code',
-  'ask_user',
-  'read_link',
-  'read_skill',
-  'replace_in_file',
-  'write_file',
-  'delete_file',
-  'run_command',
-  'run_diag_script',
-  'check_system',
-]);
-
 /** "functions.readFile", "Read-File" and "read" all become read_file. */
 export function normalizeToolName(raw: string): string {
   let n = raw.trim().replace(/^functions?[.:]/i, '');
   n = n.replace(/([a-z0-9])([A-Z])/g, '$1_$2').replace(/[-\s]+/g, '_').toLowerCase();
-  if (KNOWN.has(n)) return n;
+  if (TOOL_NAMES.has(n)) return n;
   return aliasOf(NAME_ALIASES, n) ?? aliasOf(NAME_ALIASES, n.replace(/_/g, '')) ?? n;
 }
 
@@ -334,7 +320,7 @@ function required(value: string | undefined, name: string, tool: string): string
 /** Repairs what can be repaired, then checks the arguments of one call. */
 export function validateCall(rawName: string, rawArgs: unknown, allowed: readonly ToolName[]): Validation {
   const name = normalizeToolName(rawName);
-  if (!KNOWN.has(name)) return { ok: false, name: rawName, error: `There is no tool called "${rawName}". Available: ${allowed.join(', ')}.` };
+  if (!TOOL_NAMES.has(name)) return { ok: false, name: rawName, error: `There is no tool called "${rawName}". Available: ${allowed.join(', ')}.` };
   if (!allowed.includes(name as ToolName)) {
     return { ok: false, name, error: `${name} isn't available in this mode. Available: ${allowed.join(', ')}.` };
   }

@@ -1,0 +1,285 @@
+import { type Approval, type AssistantItem, CHOICES, type HostToView, type ServerStatus, type ThreadItem, type ToolItem, type ViewToHost } from '../src/ui/protocol';
+import { renderMarkdown } from '../webview/markdown';
+
+// Runs in a browser, in front of the chat page's own script (chat-page.test.ts). It stands in for the extension: it sends
+// the page what the extension sends, clicks, and notes what the page answers. The test compares each `got` with its `want`.
+
+export interface Check {
+  name: string;
+  got: unknown;
+  want: unknown;
+}
+const checks: Check[] = [];
+const check = (name: string, got: unknown, want: unknown): void => void checks.push({ name, got, want });
+
+const sent: ViewToHost[] = [];
+Object.assign(window, { acquireVsCodeApi: () => ({ postMessage: (m: ViewToHost) => sent.push(m), getState: () => undefined, setState: () => undefined }) });
+/** What the page has sent since the last look. */
+const answers = (): ViewToHost[] => sent.splice(0);
+const tell = (m: HostToView): void => void window.dispatchEvent(new MessageEvent('message', { data: structuredClone(m) }));
+/** Until the page has drawn what it got, and has reacted to its new size. */
+const drawn = (): Promise<void> => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(done))));
+
+// VS Code gives code in a page colours of its own. Here both are red, so that one of them on the page is noticed
+const RED = 'rgb(255, 0, 0)';
+const byVsCode = new CSSStyleSheet();
+byVsCode.replaceSync(`@layer vscode-default { code { color: ${RED}; background-color: ${RED} } pre code { background-color: transparent } }`);
+document.adoptedStyleSheets = [byVsCode];
+const redCode = (): string[] => all('code').filter((el) => [getComputedStyle(el).color, getComputedStyle(el).backgroundColor].includes(RED)).map((el) => el.textContent ?? '');
+
+/** What the user can see of it. */
+const all = <T extends HTMLElement>(selector: string): T[] => [...document.querySelectorAll<T>(selector)].filter((el) => el.checkVisibility());
+const nameOf = (button: HTMLElement): string => button.textContent?.trim() || button.getAttribute('aria-label') || '';
+const buttons = (inside = '.thread'): string[] => all(`${inside} button`).map(nameOf);
+function press(name: string, inside = '.thread'): void {
+  const button = all(`${inside} button`).find((b) => nameOf(b) === name);
+  if (!button) throw new Error(`There is no button "${name}" in ${inside}, only ${buttons(inside).join(', ')}`);
+  button.click();
+}
+function type(text: string, input: HTMLInputElement | HTMLTextAreaElement): void {
+  input.value = text;
+  input.dispatchEvent(new Event('input', { bubbles: true }));
+}
+const key = (name: string, target: EventTarget): boolean => target.dispatchEvent(new KeyboardEvent('keydown', { key: name, bubbles: true, cancelable: true }));
+
+/** Opens a chat with these items. */
+function chat(...items: ThreadItem[]): void {
+  tell({ type: 'cleared' });
+  for (const item of items) tell({ type: 'itemAdd', item });
+  answers();
+}
+const reply = (text: string, more: Partial<AssistantItem> = {}): AssistantItem => ({ kind: 'assistant', id: 'reply', mode: 'build', status: 'done', text, ...more });
+const step = (more: Partial<ToolItem>): ToolItem => ({ kind: 'tool', id: 'step', tool: 'run_command', title: 'Run it', state: 'done', ...more });
+
+// ---------- cards ----------
+
+type Buttons = Record<string, string>;
+/** Each kind of card: what it holds, what it has to show, and what each of its buttons answers. */
+const CARDS: { [K in Approval['type']]: [card: Omit<Extract<Approval, { type: K }>, 'type'>, shows: string[], buttons: Buttons][] } = {
+  edit: [
+    [
+      { path: 'src/a.ts', isNew: false, added: 1, removed: 1, diff: [{ kind: 'del', text: 'const a = 1;' }, { kind: 'add', text: 'const a = 2;' }] },
+      ['Change src/a.ts?', 'const a = 1;', 'const a = 2;'],
+      { Apply: 'apply', 'Open diff': 'openDiff', Reject: 'reject' },
+    ],
+    [{ path: 'b.ts', isNew: true, added: 1, removed: 0, diff: [{ kind: 'add', text: 'new' }] }, ['Create b.ts?', 'new'], { Create: 'apply', 'Open diff': 'openDiff', Reject: 'reject' }],
+  ],
+  delete: [[{ path: 'old.ts', lines: 3 }, ['Delete old.ts?', '3 lines'], { Delete: 'delete', Keep: 'keep' }]],
+  command: [
+    [
+      { command: 'git push  origin\n<b>main</b>', cwd: 'web', reason: '"git push" always asks.', purpose: 'Sends the commits' },
+      ['git push  origin\n<b>main</b>', 'In web.', '"git push" always asks.', 'Sends the commits'],
+      { Run: 'run', Reject: 'reject' },
+    ],
+  ],
+  script: [
+    [
+      { purpose: 'Stops it', script: 'Stop-Service a\nGet-Thing', changing: ['Stop-Service'], unknown: ['Get-Thing'], outside: ['C:\\other\\a.txt'] },
+      ['on this PC?', 'Stops it', 'Stop-Service a\nGet-Thing', 'Changes something', "doesn't know what this does", 'C:\\other\\a.txt'],
+      { Run: 'run', Reject: 'reject' },
+    ],
+    [{ purpose: 'Looks', script: 'hostname', changing: [], unknown: [], problem: 'It has an error.', computer: 'srv1' }, ['on srv1?', 'hostname', 'It has an error.'], { Run: 'run', Reject: 'reject' }],
+  ],
+  connect: [
+    [{ computer: 'srv1', ways: ['ssh', 'winrm'] }, ['Connect to srv1?'], { SSH: 'ssh', 'PowerShell remoting': 'winrm', "Don't connect": 'deny' }],
+    [{ computer: 'srv1', ways: ['ssh'] }, ['Connect to srv1?'], { 'Connect with SSH': 'ssh', "Don't connect": 'deny' }],
+  ],
+  outside: [
+    [
+      { path: '../b', full: 'C:\\other\\b', works: 'web', add: 'b/', deny: 'C:\\other', outsideWorkspace: true },
+      ['C:\\other\\b', 'The chat works in web.', 'outside the workspace', 'Deny covers all of C:\\other'],
+      { 'Allow once': 'once', 'Add b/ to focus': 'add', Deny: 'deny' },
+    ],
+  ],
+  sensitive: [[{ path: '.env' }, ['Share .env with the model?'], { Share: 'send', Skip: 'skip' }]],
+  unsaved: [[{ path: 'a.ts' }, ['Save a.ts first?'], { 'Save and go on': 'save', Cancel: 'cancel' }]],
+  notes: [
+    [{ path: 'AUTOMCODE.md', note: 'Use pnpm', old: [{ text: 'Use npm', why: 'reversed' }] }, ['Use pnpm', 'Use npm'], { Replace: 'apply', 'Keep both': 'both', Cancel: 'reject' }],
+    [
+      { path: 'AUTOMCODE.md', note: 'Port 9', old: [{ text: 'Port 7', why: 'outdated' }, { text: 'Port 8', why: 'outdated' }] },
+      ['Port 9', 'Port 7', 'Port 8'],
+      { Replace: 'apply: 0,1', 'Keep all': 'both', Cancel: 'reject' },
+    ],
+  ],
+  network: [
+    [{ url: 'https://example.com/a?b=c', host: 'example.com', kind: 'remote', given: true }, ['https://example.com/a?b=c', 'A public address'], { 'Read once': 'once', 'Allow for this chat': 'chat', "Don't read": 'deny' }],
+    // "for this chat" is never offered for an address that the model chose
+    [{ url: 'http://10.0.0.5/x', host: '10.0.0.5', kind: 'lan', given: false }, ['http://10.0.0.5/x', 'The model chose this address'], { 'Read once': 'once', "Don't read": 'deny' }],
+  ],
+  question: [[{ question: 'Which name?', options: ['slugify', 'toSlug'], recommended: 'slugify' }, ['Which name?'], { slugifyRecommended: 'answer: slugify', toSlug: 'answer: toSlug' }]],
+};
+
+/** "run", "answer: slugify", or the kind of message when the button decides nothing */
+const said = (m: ViewToHost): string => (m.type === 'decide' ? [m.choice, m.text].filter((x) => x !== undefined).join(': ') : m.type);
+
+function checkCards(): void {
+  const offered = new Map<string, Set<string>>();
+  /** Presses each button in a card of its own. */
+  const pressAll = (kind: string, item: ThreadItem, names: string[]): Buttons =>
+    Object.fromEntries(
+      names.map((name) => {
+        chat(item);
+        press(name);
+        // a card takes one answer
+        if (sent[0]?.type === 'decide') for (const other of all('.approval button, .flow-card button')) other.click();
+        const got = answers();
+        for (const m of got) if (m.type === 'decide') offered.set(kind, (offered.get(kind) ?? new Set()).add(m.choice));
+        return [name, got.map(said).join(' + ')];
+      }),
+    );
+  for (const [kind, cards] of Object.entries(CARDS)) {
+    for (const [i, [card, shows, want]] of cards.entries()) {
+      const item = step({ state: 'waiting', approval: { type: kind, ...card } as Approval });
+      const name = `card "${kind}"${i ? ` ${i + 1}` : ''}`;
+      chat(item);
+      const text = all('.approval')[0]?.textContent ?? '';
+      check(`${name} shows what it is about, in the colours of the chat`, [shows.filter((s) => !text.includes(s)), redCode()], [[], []]);
+      check(`${name}: each button answers what it says`, pressAll(kind, item, all('.approval button').map(nameOf).filter((n) => n !== 'Send answer')), want);
+    }
+  }
+  check('card "plan"', pressAll('plan', { kind: 'card', id: 'card', card: 'plan', state: 'open' }, ['Build this plan', 'Keep planning']), { 'Build this plan': 'build', 'Keep planning': 'keep' });
+  check('card "pause"', pressAll('pause', { kind: 'card', id: 'card', card: 'pause', state: 'open' }, ['Continue', 'Stop']), { Continue: 'continue', Stop: 'stop' });
+  check('a scan that is being read', pressAll('scan', step({ state: 'running', enough: true }), ['Answer now']), { 'Answer now': 'enough' });
+  check('the cards offer each choice that the chat accepts, and no other', Object.fromEntries([...offered].map(([kind, choices]) => [kind, [...choices].sort()])), Object.fromEntries(Object.entries(CHOICES).map(([kind, choices]) => [kind, [...choices].sort()])));
+
+  // what is typed or unticked goes along
+  chat(step({ state: 'waiting', approval: { type: 'question', question: 'Which name?', options: [] } }));
+  press('Send answer');
+  type('mine', all<HTMLInputElement>('.q-input')[0]);
+  key('Enter', all('.q-input')[0]);
+  check('a question without a text sends nothing, and Enter sends what is typed', answers().map(said), ['answer: mine']);
+  chat(step({ state: 'waiting', approval: { type: 'notes', ...CARDS.notes[1][0] } }));
+  all<HTMLInputElement>('.approval input')[0].click();
+  press('Replace');
+  check('of several older notes, the ones without a tick stay', answers().map(said), ['apply: 1']);
+}
+
+// ---------- replies ----------
+
+const SAMPLE = [
+  '# Title', 'Some **words** with `code`, <b>no HTML</b> and a [link](https://example.com/a?b=1).', '- one\n- two\n  - deep\n\n1. a\n2. b',
+  '```js\nconst a = "<b>"; // why\n```', '| a | b |\n|---|---|\n| 1 | `2` |', '> quoted\n> text', 'The end.\n',
+].join('\n\n');
+
+async function checkReplies(): Promise<void> {
+  // the page adds to what it shows. After each character it has to look like a reply that is rendered at once
+  chat(reply('', { status: 'streaming' }));
+  const fresh = document.createElement('div');
+  const wrong = Array.from(SAMPLE, (_, i) => SAMPLE.slice(0, i + 1)).filter((text) => {
+    tell({ type: 'itemUpdate', item: reply(text, { status: 'streaming' }) });
+    fresh.innerHTML = renderMarkdown(text);
+    return all('.md')[0].innerHTML !== fresh.innerHTML;
+  });
+  check('a reply that grows looks like one that came whole', wrong, []);
+  check('and its code has the colours of the chat', redCode(), []);
+
+  chat(reply('The first part.\n\nThe sec', { status: 'streaming' }));
+  getSelection()?.selectAllChildren(all('.md p')[0]);
+  for (const delta of ['ond part.\n\n```js\nconst a = 1;\n```\n\n', 'More', ' words.']) {
+    tell({ type: 'itemDelta', id: 'reply', delta });
+    await drawn();
+  }
+  check('text stays selected while the reply grows', [getSelection()?.toString(), all('.md p').length], ['The first part.', 3]);
+  press('Copy', '.code-block');
+  check('Copy at a code block copies the code', answers(), [{ type: 'copy', text: 'const a = 1;' }]);
+  check('a reply that isn\'t finished has no Copy of its own', buttons('.msg-foot'), []);
+
+  chat(reply('Half an ans', { status: 'stopped' }));
+  check('a stopped reply can be tried again and copied', buttons(), ['Retry', 'Copy']);
+  press('Retry');
+  press('Copy');
+  check('Retry goes to the mode that is on, and Copy takes the whole reply', answers(), [{ type: 'retry', mode: 'ask' }, { type: 'copy', text: 'Half an ans' }]);
+  check('Copy says that it has copied', buttons(), ['Retry', 'Copied']);
+  tell({ type: 'itemAdd', item: { kind: 'user', id: 'user', text: 'Go on', mode: 'ask' } });
+  check('only the end of the chat can be tried again', buttons(), ['Copied']);
+  chat(reply('', { status: 'error', error: 'Refused', refused: true }));
+  check('a refused request leads to the template', buttons(), ['Edit template', 'Retry']);
+  chat(reply('I look.', { id: 'before' }), step({}), reply('Found it.'));
+  check('Copy shows at the answer, not at what comes before a step', all('.msg').map((m) => [m.querySelector('.md')?.textContent?.trim(), [...m.querySelectorAll<HTMLElement>('.copy')].some((b) => b.checkVisibility())]), [['I look.', false], ['Found it.', true]]);
+}
+
+// ---------- the view ----------
+
+const CONNECTED: ServerStatus = { state: 'connected', server: 'home', host: '127.0.0.1:8080', kind: 'loopback', model: 'my-model' };
+const TO_CARD = 'Waiting for you ↓';
+
+async function checkView(): Promise<void> {
+  const scroller = all('.scroll')[0];
+  const waiting = step({ state: 'waiting', approval: { type: 'delete', path: 'old.ts', lines: 3 } });
+  const offered = (): boolean => buttons('.scroll').includes(TO_CARD);
+  chat(reply('A line.\n\n'.repeat(80)));
+  await drawn();
+  const atEnd = (): boolean => scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 2;
+  check('the end of the chat is in view', [atEnd(), scroller.scrollTop > 0], [true, true]);
+  tell({ type: 'itemAdd', item: waiting });
+  await drawn();
+  check('a card at the end needs no sign', [atEnd(), offered()], [true, false]);
+  tell({ type: 'itemRemove', id: 'step' });
+  scroller.scrollTop = 0;
+  await drawn();
+  check('without a card there is no sign', offered(), false);
+  tell({ type: 'itemAdd', item: waiting });
+  await drawn();
+  check('a card out of view shows its sign, and the chat stays where the user reads', [offered(), scroller.scrollTop], [true, 0]);
+  press(TO_CARD, '.scroll');
+  await drawn();
+  check('the sign leads to the card', [offered(), atEnd()], [false, true]);
+  scroller.scrollTop = 0;
+  await drawn();
+  const signs = [{ type: 'itemUpdate', item: step({}) }, { type: 'itemUpdate', item: waiting }, { type: 'itemRemove', id: 'step' }, { type: 'itemAdd', item: waiting }, { type: 'cleared' }] satisfies HostToView[];
+  check('the sign comes and goes with the card, and a new chat has none', signs.map((m) => (tell(m), offered())), [false, true, false, true, false]);
+
+  const field = all<HTMLTextAreaElement>('.composer textarea')[0];
+  type('hel', field);
+  const arrow = all('.send')[0].firstElementChild;
+  type('hello', field);
+  tell({ type: 'status', status: { state: 'searching' } });
+  // a click counts only when the mouse goes up on what it went down on, and when the button is on
+  check('Send stays as it is while the user types and a server is looked for', [all('.send')[0].firstElementChild === arrow, all<HTMLButtonElement>('.send')[0].disabled], [true, false]);
+  answers();
+  press('Send', '.composer');
+  check('Send sends the text in the mode that is on', [answers().filter((m) => m.type === 'send'), field.value], [[{ type: 'send', text: 'hello', mode: 'ask' }], '']);
+  tell({ type: 'status', status: CONNECTED });
+
+  press('Diag', '.composer');
+  all('.status')[0].click();
+  check('the model picker knows the mode', answers(), [{ type: 'selectModel', mode: 'diag' }]);
+
+  chat(reply('Fixed.', { next: 'Run the tests' }));
+  key('Tab', field);
+  check('Tab puts the next step into the field and sends nothing', [field.value, answers()], ['Run the tests', []]);
+  type('/', field);
+  tell({ type: 'busy', busy: true });
+  answers();
+  key('Escape', field);
+  check('Esc closes the menu first', [all('.slash-menu').length, answers()], [0, []]);
+  key('Escape', field);
+  check('then it stops the reply', answers(), [{ type: 'stop' }]);
+  press('Stop', '.composer');
+  check('and so does Stop', answers(), [{ type: 'stop' }]);
+}
+
+async function run(): Promise<void> {
+  tell({ type: 'snapshot', status: CONNECTED, items: [], appearance: { look: 'claude', font: 'sans', nextStep: true }, busy: false, pins: [], auto: false, skills: [], toolsNotes: {}, records: { transcript: false, last: false }, attachments: [] });
+  check('the page says that it is ready', answers(), [{ type: 'ready' }]);
+  checkCards();
+  await checkReplies();
+  await checkView();
+}
+
+addEventListener('error', (ev) => check(`an error in the page: ${ev.message}`, String((ev.error as Error)?.stack), undefined));
+addEventListener('load', () => {
+  void run()
+    .catch((e: unknown) => check('the checks reach their end', e instanceof Error ? e.stack : e, undefined))
+    .then(() => {
+      // the page can't reach the network, but it can send a form
+      const form = document.createElement('form');
+      const field = document.createElement('input');
+      form.method = 'post';
+      field.name = 'checks';
+      field.value = JSON.stringify(checks);
+      form.append(field);
+      document.body.append(form);
+      form.submit();
+    });
+});

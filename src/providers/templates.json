@@ -8,7 +8,7 @@
     "Don't put API keys in here. AutomCode asks for them and keeps them in VS Code's secret storage.",
     "A newer version of AutomCode replaces this file when its own date is newer. The APIs that you added stay, and your old file is kept next to it."
   ],
-  "date": "2026-12-28",
+  "date": "2026-12-29",
   "apis": {
     "Ollama": { "url": "http://127.0.0.1:11434" },
     "LM Studio": { "url": "http://127.0.0.1:1234" },
@@ -18,7 +18,7 @@
     "Jan": { "url": "http://127.0.0.1:1337/v1/chat/completions" },
     "KoboldCpp": { "url": "http://127.0.0.1:5001/v1/chat/completions" },
     "LiteLLM": { "url": "http://127.0.0.1:4000/v1/chat/completions", "note": "A gateway: it can send your code on to an online API", "search": false },
-    "Claude": { "url": "https://api.anthropic.com/v1/messages", "request": { "temperature": null } },
+    "Claude": { "url": "https://api.anthropic.com/v1/messages", "request": { "temperature": null, "cache_control": { "type": "ephemeral" } } },
     "OpenAI": {
       "url": "https://api.openai.com/v1/chat/completions",
       "models": {
@@ -34,7 +34,10 @@
     "Qwen": { "url": "https://dashscope-intl.aliyuncs.com/compatible-mode/v1/chat/completions", "note": "Alibaba Model Studio, with a key for the region Singapore" },
     "Kimi": { "url": "https://api.moonshot.ai/v1/chat/completions" },
     "GLM": { "url": "https://api.z.ai/api/paas/v4/chat/completions" },
-    "OpenRouter": { "url": "https://openrouter.ai/api/v1/chat/completions" },
+    "OpenRouter": {
+      "url": "https://openrouter.ai/api/v1/chat/completions",
+      "models": { "*anthropic/*": { "cache_control": { "type": "ephemeral" } } }
+    },
     "Microsoft Foundry": {
       "url": "https://{resource}.openai.azure.com/openai/v1/chat/completions",
       "note": "The model is the name of your deployment",
@@ -46,13 +49,13 @@
     "Microsoft Foundry, Claude": {
       "url": "https://{resource}.services.ai.azure.com/anthropic/v1/messages",
       "note": "The model is the name of your deployment",
-      "request": { "temperature": null }
+      "request": { "temperature": null, "cache_control": { "type": "ephemeral" } }
     },
     "AWS Bedrock": { "url": "https://bedrock-runtime.{region}.amazonaws.com/openai/v1/chat/completions", "note": "With a Bedrock API key" },
     "AWS Bedrock, Claude": {
       "url": "https://bedrock-mantle.{region}.api.aws/anthropic/v1/messages",
       "note": "With a Bedrock API key. The model is a name such as anthropic.claude-…",
-      "request": { "temperature": null }
+      "request": { "temperature": null, "cache_control": { "type": "ephemeral" } }
     }
   }
 }

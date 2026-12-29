@@ -105,7 +105,6 @@ const SHOWING_PROGRAMS = new Map([
   ['java', /^--?version$/],
   ['netstat', /^(?=.*-\w*n)-[abenoqrst]+(?: -[abenoqrst]+)*(?: -p (?:tcp|udp)(?:v6)?)?$/i],
   ['node', /^(?:--version|-v)$/],
-  ['npm', /^(?:--version|-v)$/],
   ['nvidia-smi', /^(?:-L|-q|--query-(?:gpu|compute-apps)=[\w.,]+ --format=[\w,]+)?$/],
   ['python', /^(?:--version|-V)$/],
   ['systeminfo', /^(?:\/fo (?:csv|list|table)(?: \/nh)?)?$/i],

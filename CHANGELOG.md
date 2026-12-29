@@ -1,5 +1,32 @@
 # Changelog
 
+## Unreleased
+The chat has Retry, Copy and a sign for a waiting card where they were missing, long runs with Claude cost less, and AutomCode reads `AGENTS.md` too.
+
+**Chat**
+- **Retry after Stop.** Below a reply that you stopped, a click sends the request again. Before, only a failed reply had this.
+- **Copy for a whole reply.** The button stands below it. Code blocks have their own, as before.
+- **You see when a card waits for you.** If it is out of view, **Waiting for you ↓** at the lower edge of the chat leads to it. The icon of the chat and the one in the Activity Bar show a 1 as long as it waits.
+- **Selected text stays selected while a reply arrives,** so you can copy a part of it before the rest is there.
+- **The model picker changes the model that answers you.** If the mode you are in has a model of its own, a click on the header changes that one, and the other modes keep theirs. Before, it changed the default, and the mode went on with the old one ([more](GUIDE.md#models)).
+- **A click on Send no longer gets lost** when something else in the chat changes at the same moment. Send also works while AutomCode looks for a server: your message goes out as soon as it has found one.
+- **Commands can be read in VS Code's light high-contrast theme.** On a card and in a sentence they were white on white. In the dark one, buttons, the chosen mode and the context line stand out from the background again.
+
+**Online APIs**
+- **Long runs with Claude cost less.** AutomCode asks Claude to keep what it has read, so each step pays in full only for what is new. For a run with 20 steps, the input costs about a sixth of before. That is calculated from Anthropic's prices, not measured. A single short question costs a little more ([more](GUIDE.md#online-apis)).
+- **When a model declines a request, the chat says so,** with the reason if the API gives one. Before, a reply of Claude was just empty, and AutomCode asked again.
+- **Online models are no longer told that they run on your PC or in your network.**
+
+**Commands and links**
+- **`npm --version` asks in Auto.** On Windows, a file in the project can decide which program answers it.
+- **"Allow for this chat" is only for addresses that you gave.** That is what you wrote, and what stands on a page that was read in the chat. An address that the model put together asks each time, because it could carry words from your project to that server. The card says so ([more](GUIDE.md#links)).
+
+**Project notes**
+- **`AGENTS.md` works too,** the file that other coding agents read. It counts when a folder has no `AUTOMCODE.md`, and `/remember` then adds its notes there ([more](GUIDE.md#project-notes-automcodemd)).
+
+**README**
+- **LM Studio needs its server switched on** before AutomCode can find it. The README and the guide say so now, and where.
+
 ## 0.16.0
 Cards show all that runs, Auto asks in more of the places that matter, and Git keeps files with secrets to itself.
 

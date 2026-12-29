@@ -14,7 +14,7 @@ import { linksIn, MAX_LINKS_PER_MESSAGE } from '../link/read';
 import { pagePromptText } from '../page/page';
 import { aboutOf, ATTACHED, attachedFolder, attachedIndex, cleanName, describeFile, documentNote, fileBlock, keepFile, keptFiles, KeptFile, limitsFor, MessageFile, noteFiles, pictureOf, readyPicture, startOf, THUMB, tooSmallToRead } from '../context/attached';
 import { compactionCut, giveWay, KEEP_TURNS, shortResult, SUMMARY_END, SUMMARY_SYSTEM, summaryInput, summaryMessage } from '../context/compact';
-import { COMPARE_SYSTEM, comparison, flaggedIn, FlaggedNote, missingPaths, Note, NOTES_FILE, NOTES_LINES, notesFrom, notesIn } from '../context/notes';
+import { COMPARE_SYSTEM, comparison, flaggedIn, FlaggedNote, missingPaths, Note, NOTES_FILE, NOTES_FILES, NOTES_LINES, notesFrom, notesIn } from '../context/notes';
 import { type Kind, kindOf, pictureSize } from '../context/kinds';
 import { expandFolder, Focus, folderLabel, isInside, pinLabel, samePath, withoutHome } from '../context/paths';
 import { listed, Place } from '../context/place';
@@ -59,6 +59,7 @@ import {
   CHOICES,
   ContextInfo,
   FileChip,
+  isWaiting,
   MAX_FILE_BYTES,
   MAX_FILES,
   Mode,
@@ -178,7 +179,7 @@ const ONLY_A_SKILL = '[The user called this skill without further text: do what 
 
 const HOW_TO_USE = 'Start a message with / and one of these names. Click a name to read or change its instructions.';
 
-const HOW_TO_REMEMBER = `Write the note behind the command, such as "/remember Run npm run build before each commit". It goes into ${NOTES_FILE}, which the model gets with every message, and older notes that no longer fit are corrected.`;
+const HOW_TO_REMEMBER = `Write the note behind the command, such as "/remember Run npm run build before each commit". It goes into the project notes, which the model gets with every message, and older ones that no longer fit are corrected.`;
 
 /** Waits for `work`, but no longer than until Stop. */
 function untilStop(work: Promise<void>, signal: AbortSignal): Promise<void> {
@@ -264,7 +265,7 @@ export class ChatSession {
   /** the server and model of the latest turn */
   private turnRoute?: Route;
   private callSeq = 0;
-  /** the pins and AUTOMCODE.md, within `room` characters. `key` names the place it was made for */
+  /** the pins and the project notes, within `room` characters. `key` names the place it was made for */
   private turnCache?: { key: string; room: number; focus?: string; memory?: string };
   /** what the chat was last busy with, and what is still written of the chats that were closed */
   private running?: Promise<unknown>;
@@ -332,6 +333,10 @@ export class ChatSession {
   }
   get busy(): boolean {
     return this.controller !== undefined;
+  }
+  /** True while a card stops the turn. */
+  get atCard(): boolean {
+    return this.chat.items.some(isWaiting);
   }
   get auto(): boolean {
     return this.chat.auto;
@@ -1288,28 +1293,27 @@ export class ChatSession {
     return [files.length > 0 && `The user pinned:\n\n${files.join('\n\n')}`, trees.length > 0 && `Project files:\n${trees.join('\n')}`].filter(Boolean).join('\n\n') || undefined;
   }
 
-  /** The pins and AUTOMCODE.md for the system prompt, within `room` characters. */
+  /** The pins and the project notes for the system prompt, within `room` characters. */
   private async projectContext(chat: Chat, place: Place, room: number): Promise<{ focus?: string; memory?: string }> {
     const focus = await this.focusSummary(chat, place, Math.min(40_000, room));
     return { focus, memory: await this.projectMemory(place, room - (focus?.length ?? 0)) };
   }
 
-  /** AUTOMCODE.md: the first 200 lines, within `maxChars`. */
+  /** The project notes: the first 200 lines, within `maxChars`. */
   private async projectMemory(place: Place, maxChars: number): Promise<string | undefined> {
-    const text = maxChars > 0 ? (await this.readNotes(place))?.text : undefined;
-    if (text === undefined) return undefined;
-    return within(maskSecrets(text.split('\n').slice(0, NOTES_LINES).join('\n')).text, maxChars);
+    const notes = maxChars > 0 ? await this.readNotes(place) : undefined;
+    if (!notes) return undefined;
+    return within(`Project notes (${path.basename(notes.file)}):\n${maskSecrets(notes.text.split('\n').slice(0, NOTES_LINES).join('\n')).text}`, maxChars);
   }
 
-  /** Where AUTOMCODE.md can be: the pinned folders of the first project, then its root. No other project's notes count. */
+  /** Where the project notes can be: the pinned folders of the first project, then its root. No other project's notes count. */
   private notesFolders({ folders, main }: Place): string[] {
     return [...folders.filter((f) => isInside(f, main)), main];
   }
 
-  /** The first AUTOMCODE.md of these folders; undefined when there is none. */
+  /** The first file with notes in these folders; undefined when there is none. */
   private async readNotes(place: Place): Promise<{ file: string; text: string } | undefined> {
-    for (const dir of this.notesFolders(place)) {
-      const file = path.join(dir, NOTES_FILE);
+    for (const file of this.notesFolders(place).flatMap((dir) => NOTES_FILES.map((name) => path.join(dir, name)))) {
       const text = await readFile(file, 'utf8').catch(() => undefined);
       if (text !== undefined) return { file, text: toLf(text) };
     }
@@ -1326,7 +1330,7 @@ export class ChatSession {
     const notSaved = `Not saved: "${oneSpace(text)}".`; // the field is empty by now
     const off = this.toolsOffReason(this.chat, 'build');
     if (off) return this.notice(this.chat, `${notSaved} ${off}`);
-    if (count > 0) return this.notice(this.chat, `${notSaved} This looks like a secret, and the model gets ${NOTES_FILE} with every message. If it is none, write the note into the file yourself.`);
+    if (count > 0) return this.notice(this.chat, `${notSaved} This looks like a secret, and the model gets the project notes with every message. If it is none, write the note into the file yourself.`);
     return this.busyWith(async (chat, signal) => {
       const place = this.place(chat);
       const file = (await this.readNotes(place))?.file ?? path.join(this.notesFolders(place).at(-1) as string, NOTES_FILE);
@@ -1340,10 +1344,10 @@ export class ChatSession {
     });
   }
 
-  /** One note on its row, which names the project when there can be a doubt. True when it was saved. */
+  /** One note on its row, which names the project when there can be a doubt, and the file when it is another agent's too. True when it was saved. */
   private async addNote(chat: Chat, note: string, file: string, signal: AbortSignal): Promise<boolean> {
-    const dir = this.place(chat).label(path.dirname(file));
-    const where = dir === '.' ? '' : ` in ${dir}:`;
+    const at = this.place(chat).label(path.basename(file) === NOTES_FILE ? path.dirname(file) : file);
+    const where = at === '.' ? '' : ` in ${at}:`;
     const item: ToolItem = { kind: 'tool', id: randomUUID(), tool: 'remember', title: `Remember${where} ${titleText(note)}`, state: 'running', path: file };
     if (!chat.auto) chat.record?.askedFor(item.id); // the command is the OK
     const outcome = await this.runRow(chat, item, 'build', signal, async (env) => {
@@ -1389,13 +1393,13 @@ export class ChatSession {
     const found = await this.readNotes(place);
     if (!found) return;
     if (!saved.every((n) => memory?.includes(n))) {
-      this.noticeOnce(chat, `${NOTES_FILE} is too long: the model gets only its first ${NOTES_LINES} lines, and less with a small context or large pins. What you just added stands behind that, so shorten the file.`);
+      this.noticeOnce(chat, `${path.basename(found.file)} is too long: the model gets only its first ${NOTES_LINES} lines, and less with a small context or large pins. What you just added stands behind that, so shorten the file.`);
     }
     const missing = await missingPaths(notesIn(maskSecretsKeepingLines(found.text)), [path.dirname(found.file), place.projectOf(found.file) ?? place.main]);
     if (missing.length === 0) return;
     const details = missing.slice(0, 10).map((m) => `- \`${m.path}\`: ${m.note.text}`).join('\n') + (missing.length > 10 ? `\n- and ${missing.length - 10} more` : '');
     if (chat.items.some((i) => i.kind === 'notice' && i.details === details)) return;
-    this.notice(chat, `${NOTES_FILE} names files or folders that aren't there. Are these notes still right?`, { details });
+    this.notice(chat, `${path.basename(found.file)} names files or folders that aren't there. Are these notes still right?`, { details });
   }
 
   // ---------- skills ----------
@@ -1589,12 +1593,12 @@ export class ChatSession {
     return yes;
   }
 
-  /** Focus, AUTOMCODE.md and links share this many characters: a quarter of the context at 4 per token, at most 64,000. */
+  /** Focus, project notes and links share this many characters: a quarter of the context at 4 per token, at most 64,000. */
   private contextRoom(contextSize: number): number {
     return Math.min(64_000, contextSize);
   }
 
-  /** `size`: the context that the pins, AUTOMCODE.md, the brains and the like get their shares of. */
+  /** `size`: the context that the pins, the project notes, the brains and the like get their shares of. */
   private async buildSystemPrompt(chat: Chat, mode: Mode, format: ToolFormat, route: Route, place: Place, size = this.models.contextSizeOf(route)): Promise<string> {
     let room = this.contextRoom(size);
     const { shell, suggestNextStep } = this.deps.settings();
@@ -1866,10 +1870,10 @@ export class ChatSession {
     const size = this.models.contextSizeOf(route);
     const toolsChars = tools ? JSON.stringify(tools).length : 0;
     const used = (): number => this.countOf(chat, key, system.length + toolsChars);
-    // a long message can leave no room for the pins, AUTOMCODE.md and the like: they get less then, until the answer has room too
+    // a long message can leave no room for the pins, the project notes and the like: they get less then, until the answer has room too
     if (used() >= size) {
       for (let less = size / 2; less > 100 && used() >= size * AUTO_COMPACT; less /= 2) system = await this.buildSystemPrompt(chat, mode, format, route, place, Math.floor(less));
-      this.log(`Shortened the pins, ${NOTES_FILE} and the like to fit the context.`);
+      this.log('Shortened the pins, the project notes and the like to fit the context.');
     }
     const history = this.historyOf(chat);
     // without native tools, earlier calls and results go as text: a tool-less request must not carry tool messages
@@ -2127,7 +2131,7 @@ export class ChatSession {
       },
       policy: { safe: s.safeCommands, denied: s.deniedCommands },
       home: this.deps.home,
-      readOnly: mode === 'diag',
+      readOnly: !toolsFor(mode).includes('write_file'),
       scratch: mode === 'diag' ? scratch : undefined,
       computers: chat.computers,
       commands: this.commands,
@@ -2136,6 +2140,7 @@ export class ChatSession {
       ssh: this.deps.ssh,
       links: chat.links,
       chatHosts: chat.chatHosts,
+      written: chat.items.flatMap((i) => (i.kind === 'user' ? [i.text] : [])),
       allowedHosts: allowedHostsFor(s),
       shell: s.shell,
       excludes: ws.excludes,

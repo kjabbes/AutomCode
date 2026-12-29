@@ -66,7 +66,6 @@ export class Composer {
   private next?: string;
   private auto = false;
   private busy = false;
-  private ready = false;
 
   constructor(private readonly actions: ComposerActions) {
     this.input = h('textarea', { rows: 1, 'aria-label': 'Message', spellcheck: 'true', 'aria-autocomplete': 'list', 'aria-controls': 'slash-menu', 'aria-expanded': 'false' });
@@ -162,10 +161,6 @@ export class Composer {
     this.refreshSend();
   }
 
-  setReady(ready: boolean): void {
-    this.ready = ready;
-    this.refreshSend();
-  }
 
   /** Why the tools are off or limited; hidden when they work. */
   setNote(note: string | undefined): void {
@@ -368,7 +363,7 @@ export class Composer {
 
   private submit(): void {
     const text = this.input.value.trim();
-    if (this.isEmpty || (!this.ready && !isCommand(text))) return;
+    if (this.isEmpty) return;
     this.actions.onSend(text);
     // the step belongs to the reply before this message; a command such as /build leaves it in place
     if (!isCommand(text)) this.next = undefined;
@@ -377,13 +372,13 @@ export class Composer {
   }
 
   private refreshSend(): void {
-    this.send.replaceChildren(icon(this.busy ? 'stop' : 'arrowUp'));
-    this.send.classList.toggle('stop', this.busy);
     const label = this.busy ? 'Stop' : 'Send';
+    // a click on an icon that is replaced before the button is released gets lost
+    if (this.send.getAttribute('aria-label') !== label) this.send.replaceChildren(icon(this.busy ? 'stop' : 'arrowUp'));
     this.send.setAttribute('aria-label', label);
-    const command = isCommand(this.input.value);
-    this.send.title = this.busy ? 'Stop (Esc)' : this.ready || command ? 'Send (Enter)' : 'Looking for an LLM server…';
-    this.send.disabled = !this.busy && (this.isEmpty || (!this.ready && !command));
+    this.send.classList.toggle('stop', this.busy);
+    this.send.title = this.busy ? 'Stop (Esc)' : 'Send (Enter)';
+    this.send.disabled = !this.busy && this.isEmpty;
   }
 
   private autosize(): void {

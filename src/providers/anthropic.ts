@@ -9,6 +9,7 @@ import {
   ChatMessage,
   ChatRequest,
   countOf,
+  declined,
   Endpoint,
   errorTextOf,
   listOf,
@@ -30,7 +31,7 @@ interface MessagesEvent {
   type?: string;
   index?: number;
   content_block?: { type?: string; id?: string; name?: string; input?: unknown };
-  delta?: { type?: string; text?: string; thinking?: string; partial_json?: string; stop_reason?: string };
+  delta?: { type?: string; text?: string; thinking?: string; partial_json?: string; stop_reason?: string; stop_details?: { explanation?: string } };
   usage?: { input_tokens?: number; output_tokens?: number };
   message?: { usage?: { input_tokens?: number; output_tokens?: number } };
   error?: { message?: string };
@@ -77,7 +78,7 @@ function wholeEvents(body: Record<string, unknown>, raw: string): Record<string,
     const delta = block.type === 'text' ? { type: 'text_delta', text: block.text } : block.type === 'thinking' ? { type: 'thinking_delta', thinking: block.thinking } : undefined;
     return [{ type: 'content_block_start', index, content_block: block }, ...(delta ? [{ type: 'content_block_delta', index, delta }] : []), { type: 'content_block_stop', index }];
   });
-  return [{ type: 'message_start', message: body }, ...blocks, { type: 'message_delta', delta: { stop_reason: body.stop_reason }, usage: body.usage }];
+  return [{ type: 'message_start', message: body }, ...blocks, { type: 'message_delta', delta: { stop_reason: body.stop_reason, stop_details: body.stop_details }, usage: body.usage }];
 }
 
 /** All tokens of the prompt: input_tokens leaves out what the server read from or wrote to its cache. */
@@ -181,7 +182,8 @@ export class AnthropicProvider implements Provider {
           }
         }
         if (type === 'message_delta') {
-          if (delta?.stop_reason === 'max_tokens') reason = 'length';
+          if (delta?.stop_reason === 'refusal') throw declined(textOf(objectOf(delta.stop_details)?.explanation));
+          if (delta?.stop_reason === 'max_tokens' || delta?.stop_reason === 'model_context_window_exceeded') reason = 'length';
           else if (delta?.stop_reason === 'tool_use') reason = 'tool_calls';
           yield { type: 'usage', input, output: countOf(objectOf(data.usage)?.output_tokens) };
         }

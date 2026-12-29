@@ -27,6 +27,7 @@ One of these words in a message:
 | `error` | The server answers HTTP 500. |
 | `flaky` | The first try fails and Retry works. |
 | `stall` | One word arrives, then nothing until `automcode.timeoutSec` runs out. |
+| `decline` | The model declines after two words, as online models do. Not with the Ollama API, which has no way to say so. |
 
 Or one instruction per line. The test server then calls the tools the way a real model would:
 
@@ -42,6 +43,7 @@ Or one instruction per line. The test server then calls the tools the way a real
 | `ask` | Asks you a question with two options. |
 | `next /build Fix the loop` | Suggests the rest of the line as the [next step](README.md#the-next-step). |
 | `script Get-Service Spooler` | In Diag: runs the script on this PC. The card shows what the check found; in Auto a script that only reads runs by itself. Try `script Restart-Service Spooler` and reject it. |
+| `page https://example.com/docs +?q=words` | Reads the link, then asks for the same address with `?q=words` added. The card says that the model chose it. |
 | `system <name>` | In Diag: asks to connect to a computer of yours, and then checks which system it runs. |
 | `outside`, `secret` | Tries to read `../outside.txt`, a file next to the project, or `.env`. Create the file first to see the card. |
 | `badjson`, `loop`, `announce` | Sends a broken call, repeats a call, or only promises work, to try the guards. |
@@ -51,8 +53,16 @@ There are more words and lines at the top of [mock-llm.mjs](scripts/mock-llm.mjs
 After three messages, `/compact` summarises the first one (the test server sends a fixed summary), and `/handoff` writes and opens a handoff document. `/remember Use npm for everything` and then `/remember Use yarn, not npm` show the card for an older note.
 
 ## Test it
-- `npm test` runs the unit and integration tests, the network-call scan and the colour contrast check.
+- `npm test` checks the types, runs the unit and integration tests, scans for network calls and checks the colour contrast. One of the tests opens the chat page in Edge, Chrome or Chromium, without a window, and clicks through it. Without such a browser it is skipped, and the result says so. If yours is in an unusual place, put its path into the environment variable `CHROME_PATH`.
 - `npm run smoke -- --url http://127.0.0.1:1234 --model <name>` tries AutomCode with a model on your own server: 24 tasks and a note for `/remember`, three times each, in a temporary project. It takes some minutes and prints how often each one worked. For a server that needs a key, put `AUTOMCODE_URL`, `AUTOMCODE_KEY` and `AUTOMCODE_MODEL` into an `.env` file outside the project and run `node --env-file=<file> scripts/smoke-llm.mjs`. The questions about this PC send that server what the checks print.
 
 ## Add a default skill
 Put its folder into `examples/skills`. Nothing else has to change: the tests check it, and AutomCode copies it into the user's skills folder.
+
+## Publish a version
+The Marketplace takes a version number only once, so everything is tried before.
+
+1. **Give it its number.** In [CHANGELOG.md](CHANGELOG.md), "Unreleased" becomes the number. The same number goes into `package.json` and `package-lock.json`, and into the lines with "current version is" in the README and the guide. `npm test` fails where one is missing.
+2. **Commit, and build it from a fresh clone,** so that nothing gets in that only your folder has: `npm ci`, `npm test`, `npm run package`, `npm run check-package`. The last one looks into the `.vsix`: every file that belongs in it and no other, the right version, built from what is committed, and nothing about you or your PC.
+3. **Try this `.vsix`** in VS Code, with the test server and with a real model.
+4. **Publish the same file,** without building it again: upload it on the [Marketplace's page for publishers](https://marketplace.visualstudio.com/manage). Then push the commit.

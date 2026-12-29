@@ -53,7 +53,7 @@ function namesOf(folders: readonly string[]): Map<string, string> {
 
 /**
  * Where a chat works (ARCHITECTURE.md, section 14). Nothing else decides that: the tools, the commands, the
- * cards, AUTOMCODE.md, the transcript and what the model is told all ask here.
+ * cards, the project notes, the transcript and what the model is told all ask here.
  *
  * Pinned folders say where. With only files pinned it is the projects these are in, and with nothing pinned
  * every workspace folder. In one project, paths are relative to it. In several, they start with the
@@ -62,7 +62,7 @@ function namesOf(folders: readonly string[]): Map<string, string> {
 export class Place {
   /** the workspace folders around the pins, and pinned folders outside the workspace */
   readonly projects: readonly string[];
-  /** the first project: commands run there, and the chat has its AUTOMCODE.md and its transcripts */
+  /** the first project: commands run there, and the chat has its project notes and its transcripts */
   readonly main: string;
   /** what needs no question: the pinned folders, else the projects */
   readonly folders: readonly string[];

@@ -54,19 +54,21 @@ The header at the top of the chat always shows the state:
 | Local · *model* | Connected to a server on this PC. |
 | LAN · *model* | Connected to a server on your network. |
 | Remote · *host* · *model*, with a globe | Connected to a public host over HTTPS. The marker stays as long as it is in use. |
-| Looking for a server… | AutomCode is probing. Send is off for these few seconds. |
+| Looking for a server… | AutomCode is probing. A message that you send now waits until it has found one. |
 | No server | Nothing answered. Send a message anyway: the reply says where AutomCode looked and what to do. |
 
 The dot before the label turns amber when something needs your attention, such as a model the settings ask for that isn't there; hover over the header to read why. A click on it picks another model.
 
 ### A server on this PC
-Start Ollama, LM Studio or `llama-server`. With no server configured, AutomCode looks on `127.0.0.1` at the usual ports of Ollama (11434), LM Studio (1234), llama.cpp (9931), LocalAI (8080), vLLM (8000), Jan (1337) and KoboldCpp (5001), and connects to every server it finds. If you start the server after VS Code, just send your message or press **Retry**: AutomCode looks again by itself. **AutomCode: Find LLM Server** does the same by hand.
+Start Ollama, LM Studio or `llama-server`. With no server configured, AutomCode looks on `127.0.0.1` at the usual ports of Ollama (11434), LM Studio (1234), llama.cpp (9931), LocalAI (8080), vLLM (8000), Jan (1337) and KoboldCpp (5001), and connects to every server it finds. In LM Studio, the server has to be switched on first: open the **Developer** tab and turn on **Start server**. If you start the server after VS Code, just send your message or press **Retry**: AutomCode looks again by itself. **AutomCode: Find LLM Server** does the same by hand.
 
 ### Online APIs
 Run **AutomCode: Add LLM Server** and choose one from the list: Claude, OpenAI, Gemini, Mistral, xAI, Groq, DeepSeek, Qwen, Kimi, GLM, OpenRouter, Microsoft Foundry or AWS Bedrock. AutomCode knows the address, and asks for your API key and the model. With Foundry and Bedrock it first asks for the name of your resource or your region.
 
 - **Your code leaves this PC then,** and the provider charges for each message. AutomCode never adds an online API by itself.
 - **Some models get the tools described in text,** because their API wants something for tools that AutomCode doesn't send. That is so for Gemini, DeepSeek and the newer models of OpenAI.
+- **With Claude, long runs cost less than they look.** The whole conversation goes out with each step. AutomCode asks Claude to keep it for five minutes, and what Claude reads again within that time costs only a fraction. A single short question costs a little more that way. If you don't want it, take `cache_control` out of the template (see below).
+- **A model can decline a request.** The chat then says so, with the reason if the API gives one. Put your question another way in a new chat, because the declined one stays in this chat, or choose another model.
 - **Not possible:** Google's Vertex AI, whose access ends after an hour. Use Gemini with an API key instead.
 - The addresses are from the providers' docs of December 2026. So far only Claude has been tried with a real key, so please report one that doesn't work.
 
@@ -99,7 +101,7 @@ Run **AutomCode: Add LLM Server**, choose **Another address…** and paste the U
 - `automcode.servers` is read from your user settings only, so a workspace you open can't add servers.
 
 ### Models
-- **The default model** is the entry's `model`, else the first model the server lists that can chat. Models that turn text into vectors (embedding models such as `nomic-embed-text`) are skipped; AutomCode tells them by their name. **AutomCode: Select Model**, or a click on the header, picks another.
+- **The default model** is the entry's `model`, else the first model the server lists that can chat. Models that turn text into vectors (embedding models such as `nomic-embed-text`) are skipped; AutomCode tells them by their name. **AutomCode: Select Model** picks another. So does a click on the header, unless the mode you are in has a model of its own: then it changes that one, and the other modes keep theirs.
 - **Cloud models are refused.** Ollama can serve models that actually run on ollama.com (names ending in `-cloud`). AutomCode never picks them and never sends them your code; the model picker marks them with a cloud.
 - **A model per mode:** run **AutomCode: Assign Models to Modes**, choose a mode, Default or Summaries, and then a model. **Use the default** takes it back. In `settings.json` the same looks like this: `"automcode.models": { "plan": "big-model", "build": "fast-model" }`. A value is a model name or the name of a server in `automcode.servers`. `"summary"` picks the model that writes compaction summaries.
 - **Change, hide or remove:** run **AutomCode: Manage LLMs**. It lists your servers with the models in use. Choose a server to change its model or its API key, to choose which of its models AutomCode shows, or to remove it from `automcode.servers`.
@@ -145,7 +147,8 @@ The footer has the modes on the left, and **Ⓐ** (Auto) and **Send** on the rig
 - **Ctrl+V** pastes a screenshot or a file too, and the **paper clip** opens a dialog for files (see [Attach files](#attach-files)).
 - **Tab** in the empty field takes the gray [next step](#the-next-step), if there is one.
 - **/** in the empty field opens a menu with the [modes](#modes) (`/ask`, `/plan`, `/build`, `/diag`), the commands (`/brains`, `/compact`, `/handoff`, `/new`, `/remember`, `/skills`, `/undo`) and the [skills](#skills). Typing on filters it. The arrow keys and Enter choose, Tab completes and Esc closes it.
-- **Stop** keeps what arrived so far. **Retry** on a failed reply sends the request again.
+- **Stop** keeps what arrived so far. **Retry** below a stopped or failed reply sends the request again.
+- **Copy** below a reply copies all of it, and the button at a code block only the code. You can also select text while the reply still arrives.
 
 ### Attach files
 Show the model a screenshot, or give it a log, a table or any other file with your message:
@@ -242,7 +245,7 @@ Pin with **Add to Chat** in the Explorer or an editor tab, by dropping on the **
 - The chat pins only what is inside the workspace. To pin files from elsewhere, drop them on the Focus view or use **Add to Chat**.
 
 ### Project notes: AUTOMCODE.md
-Put an `AUTOMCODE.md` in the project root or in a pinned folder to tell the model what it should always know: the build command, the code style, folders to leave alone. AutomCode adds its first 200 lines to the system prompt of every request, masked like any other file.
+Put an `AUTOMCODE.md` in the project root or in a pinned folder to tell the model what it should always know: the build command, the code style, folders to leave alone. AutomCode adds its first 200 lines to the system prompt of every request, masked like any other file. An `AGENTS.md`, which other coding agents read too, works in the same way in a folder without an `AUTOMCODE.md`.
 
 **`/remember` adds a note from the chat** and corrects the older ones, for example `/remember Use yarn, not npm`:
 1. If the file has notes already, the model compares them with the new one in one short request. Without older notes, no model is asked.
@@ -251,7 +254,7 @@ Put an `AUTOMCODE.md` in the project root or in a pinned folder to tell the mode
 
 When no older note is in the way, the new one is saved without a card. **Undo** takes it back in both cases.
 
-- **Which file:** the one the model reads, so `AUTOMCODE.md` in a pinned folder comes before the one in the project root. If there is none, AutomCode creates it in the project root. New notes stand below the heading "Remembered".
+- **Which file:** the one the model reads, so a file in a pinned folder comes before the one in the project root, and in the same folder `AUTOMCODE.md` before `AGENTS.md`. When the note goes into the latter, the row says so: "Remember in AGENTS.md: …". If there is neither, AutomCode creates an `AUTOMCODE.md` in the project root. New notes stand below the heading "Remembered".
 - **Several folders open:** the project is the one you pinned first, or the first open folder. The row names it: "Remember in web: …".
 - **Several notes:** write them as a list, one line each with a `-` in front. Each note gets a row of its own, with **Open diff** and **Undo**.
 - **In Auto,** a single older note is replaced without a card, and the chat says which one. Several always ask.
@@ -400,7 +403,7 @@ A skill holds instructions for one kind of task. Type **/**, pick the skill and 
 The model can read a skill's other files (for example `references/api.md`) with `read_skill`, but never files that may hold secrets, and it never runs a skill's scripts. With a small context, the text of a skill is shortened to fit.
 
 ### Manual and Auto
-Every new chat starts in **Manual**: each edit, delete, command and script waits for you in a card.
+Every new chat starts in **Manual**: each edit, delete, command and script waits for you in a card. If the card is out of view, **Waiting for you ↓** at the lower edge of the chat leads to it. The icon of the chat and the one in the Activity Bar show a 1 as long as a card waits, also while another view covers the chat.
 
 **Auto**, the **Ⓐ** button next to Send, lets AutomCode apply edits inside the focus and run safe commands by itself, such as `git status` (see `automcode.auto.safeCommands`). Build and test commands such as `npm test` ask in Auto too, because they run the project's own code; you can [let Auto run them](#let-auto-run-more-or-less). If a card is open when you switch Auto on, and Auto needs none for that step, the step runs right away. If you have made the focus smaller in the meantime, the card waits for you. In Diag, Auto also runs scripts that only read (see [Diag](#diag-find-problems)). These always ask, even in Auto:
 - `git push`, `git reset`, installs, deletes, network and system commands (`automcode.auto.deniedCommands`)
@@ -420,7 +423,7 @@ Your list of commands replaces the built-in one, so keep its entries and add you
 "automcode.auto.safeCommands": [
   "git status", "git diff", "git log", "git show", "git branch --list", "git rev-parse",
   "dir", "ls", "Get-ChildItem", "Get-Content", "type", "Select-String",
-  "node --version", "npm --version", "python --version",
+  "node --version", "python --version",
   "npm test"
 ]
 ```
@@ -446,10 +449,14 @@ The card shows the command exactly as it runs, also a password in it, and says i
 ### Links
 Paste a link to a web page, a Markdown or text file, or an API description (an OpenAPI or Swagger JSON file). AutomCode asks once for each new host, reads the link with one GET request, and the model then answers from it. It never calls an API itself. PDFs, images and YAML files aren't read, and pages built with JavaScript show little. To show the model a picture from the web, copy it and [paste](#attach-files) it into the chat.
 
+- **Read once** reads this one link. **Allow for this chat** lets AutomCode read more from the same host without a card, until you start or open another chat.
+- **An address that the model put together** asks each time, and the card says so. It could carry words from your project to that host, for example behind a `?`. Yours are the addresses that you wrote, and the links on a page that was read in this chat.
+- **Hosts in your settings** (`automcode.network.allowedHosts` and your servers) never ask, whoever chose the address.
+
 ## 6. Records: transcripts, handoff and context
 - **Transcripts.** Each chat is written to a Markdown file as it goes: the conversation, every tool step, your decisions, a table of the changes and the errors. They go to the project's folder in [AutomCode's own](#where-automcode-keeps-its-files), or to a folder you name, for example in your notes: `"automcode.transcripts.folder": "~/Documents/AutomCode"`. The chats for the [chat history](#new-chat-and-chat-history) stay in AutomCode's folder. The transcript button in the header opens the current one.
 - **Handoff.** The Handoff button or `/handoff` writes a document for the next session: goal, plan, what was done, decisions, open points and next steps. **Use as Context** in its title bar starts a new chat with it pinned.
-- **Context line.** The thin line above the composer shows how full the model's context is. From 70 % a **Compact** link appears; from 85 % AutomCode compacts by itself. Compacting replaces older turns with a summary for the model; the chat and the transcript keep everything. Your latest two messages stay as they are, or only the latest one if both don't fit in together. A single long request can't be summarised, so there the older tool results shrink to one line each, and the latest two get shorter only as far as needed. When a long message still leaves no room for the pinned files and `AUTOMCODE.md`, the model gets less of them.
+- **Context line.** The thin line above the composer shows how full the model's context is. From 70 % a **Compact** link appears; from 85 % AutomCode compacts by itself. Compacting replaces older turns with a summary for the model; the chat and the transcript keep everything. Your latest two messages stay as they are, or only the latest one if both don't fit in together. A single long request can't be summarised, so there the older tool results shrink to one line each, and the latest two get shorter only as far as needed. When a long message still leaves no room for the pinned files and the project notes, the model gets less of them.
 
 ### Where AutomCode keeps its files
 All its files are in one folder, and none are in your projects. On Windows it is `%LOCALAPPDATA%\.automcode`, that is `C:\Users\<you>\AppData\Local\.automcode`; on macOS and Linux `~/.local/share/.automcode`. To get there, type `/skills`, click **Open the skills folder** and go one folder up.
@@ -495,7 +502,7 @@ The **AutomCode** output channel (**View › Output**, then AutomCode) logs each
 
 | What you see | What to do |
 |---|---|
-| "No LLM server answered on 127.0.0.1:11434, …" | Start the server, then press **Retry** or send again. If it runs on another port, add it to `automcode.servers`. |
+| "No LLM server answered on 127.0.0.1:11434, …" | Start the server, then press **Retry** or send again. LM Studio alone isn't enough: its server is switched on in the **Developer** tab. If it runs on another port, add it to `automcode.servers`. |
 | "Couldn't connect to *host*. Is the server running?" | Check that the server runs and the URL in `automcode.servers` is right. |
 | "*host* needs an API key" or "refused the API key" | Run **AutomCode: Set API Key**, then **Retry**. |
 | "public hosts need https" | Use the server's `https://` address. |
@@ -504,6 +511,7 @@ The **AutomCode** output channel (**View › Output**, then AutomCode) logs each
 | A reply stops with "No reply from *host* for …" | A large model can take a while to load. Raise `automcode.timeoutSec`; the first piece may take three times as long. After five minutes of silence the connection ends in any case, so load the model on the server first if it needs longer. |
 | The model forgets the start of a long file or chat | The context is too small. Raise `automcode.contextWindow` (sent to Ollama as `num_ctx`) or the context in your server's settings, or use `/compact`. |
 | "The server answered 400: …" from an online API | The API refuses something in the request, and AutomCode has already tried again with less. The text says what is wrong, for example that your credit is used up. If it names a field, click **Edit template**, set that field to `null` for the API ([how](#online-apis)), save, and press **Retry**. |
+| "The model declined this request. …" | Nothing is broken: the model, or a filter in front of it, doesn't answer what the chat holds. Put your question another way in a new chat, or choose another model. |
 | "The file with the API templates can't be used …" | There is a mistake in it, and the message says where. **AutomCode: Edit API Templates** opens it. If you delete the file, AutomCode writes a new one. |
 | "*model* has no native tool support, so it calls the tools in text form" | Nothing to do. If the model gets the text form wrong often, pick a model with tool calls. |
 | "Not run: your reply hit the output limit …" | The model wrote more than the server lets it in one reply, or the context was full. It usually retries with less; a larger output limit or context in the server's settings helps. |
@@ -525,7 +533,7 @@ The **AutomCode** output channel (**View › Output**, then AutomCode) logs each
 | "The skills folder … doesn't exist", "… can't be read" or "… has no usable skill" | This is the second folder, from `automcode.skills.folder`. Correct the setting or empty it; the skills in AutomCode's own folder work without it. |
 | "AutomCode uses the skill in its own folder instead of yours, …" | The skill of that name in the second folder can't be used, for the reason in the message. Repair its `SKILL.md`, and it counts again. |
 | "The instructions of … in your skills folder can't be used" | The file of that mode is broken, for the reason in the message, so AutomCode takes its own text. Type `/skills` and click the mode to repair it, or delete the file to get the original back. |
-| "Saved, but not compared with the older notes. …" | The model couldn't be asked, for the reason in the message. The note is in `AUTOMCODE.md`. To compare it later, undo it and send it again. |
+| "Saved, but not compared with the older notes. …" | The model couldn't be asked, for the reason in the message. The note is saved all the same. To compare it later, undo it and send it again. |
 | `/remember` shows an older note that is still right | Click **Keep both**, or untick that note. If it happens often, try a larger model for `summary` in `automcode.models`. |
 | "The brain in … isn't used: …" | The reason is in the message. Type `/brains` and click the brain: AutomCode then [repairs its `BRAIN.md`](#second-brains), or allows its server if VS Code blocks it. The button on the right opens the file. |
 | "UNC host '…' access is not allowed", or VS Code blocks the server of a skills folder | VS Code uses files on a network server only once you allow it. For a second brain, AutomCode asks you. For any other folder, add the server's name to the VS Code setting `security.allowedUNCHosts`, such as `["nas"]`. |

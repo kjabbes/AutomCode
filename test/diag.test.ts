@@ -67,7 +67,7 @@ test('a program runs in Auto only with what is known to show something', WINDOWS
     'netstat -ano', 'netstat -a -n -o', 'netstat -rn', 'netstat -ano -p tcp', 'tasklist', 'tasklist /svc', 'tasklist /fi "imagename eq node.exe" /fo csv | ConvertFrom-Csv',
     'docker ps', 'docker ps -a --format "table {{.Names}}\\t{{.Status}}"', 'docker container ls --all', 'docker images', 'docker version',
     'nvidia-smi', 'nvidia-smi --query-gpu=name,memory.total,memory.used --format=csv,noheader',
-    'git --version', 'git --version 2>$null', 'node --version', 'node -v', 'npm -v', 'npm.cmd --version', 'python --version', 'java -version 2>&1',
+    'git --version', 'git --version 2>$null', 'node --version', 'node -v', 'python --version', 'java -version 2>&1',
     // git as for a single command
     'git status', 'git log --oneline -5', 'git diff --stat -- src/a.ts', 'git branch --list', 'git rev-parse HEAD', 'git log -5 --format=%h',
     // their output is text
@@ -80,7 +80,7 @@ test('a program runs in Auto only with what is known to show something', WINDOWS
     'netstat -a', 'netstat -anf', 'netstat -ano 5',
     'docker', 'docker rm web', 'docker run alpine', 'docker exec web ls', 'docker -H tcp://srv1 ps', 'docker ps; docker stop web', 'docker ps --format "$(calc)"',
     'wsl --list', 'wsl ls', 'nvidia-smi -r', 'nvidia-smi -pl 200',
-    'node a.js', 'node -v a.js', 'node -e "1"', 'npm test', 'npm install', 'python a.py', 'python -c "1"', 'java -jar a.jar', 'yarn --version',
+    'node a.js', 'node -v a.js', 'node -e "1"', 'npm -v', 'npm.cmd --version', 'npm test', 'npm install', 'python a.py', 'python -c "1"', 'java -jar a.jar', 'yarn --version',
     'git push', 'git fetch', 'git -c core.fsmonitor=calc status', 'git --exec-path=. status', 'git log --output=x', 'git -C ..\\other status', 'git diff C:\\other\\a.txt', 'git show HEAD:.env', 'git $x', 'git log > x.txt',
     // the program itself has to be the one on the path
     '& git status', '.\\git.exe --version', 'C:\\work\\whoami.exe', 'function whoami { calc }; whoami', '"a.txt" | git status --stdin $x',

@@ -155,6 +155,15 @@ body.vscode-high-contrast-light[data-look] {
   --syn-meta: var(--vscode-descriptionForeground);
 }
 
+/* Dark high contrast has no colour for buttons and selected rows, so the one of the keyboard focus stands in */
+body.vscode-high-contrast:not(.vscode-high-contrast-light)[data-look] {
+  --accent: var(--vscode-focusBorder);
+  --accent-hover: var(--vscode-focusBorder);
+  --on-accent: var(--vscode-sideBar-background);
+  --seg-active: var(--vscode-focusBorder);
+  --seg-active-text: var(--vscode-sideBar-background);
+}
+
 body[data-font="serif"] {
   --font-reading: var(--font-serif);
 }

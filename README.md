@@ -22,7 +22,7 @@ AutomCode is a coding agent for VS Code that works with your own LLM server: on 
 - **Finds faults on this PC and on others.** Diag writes short scripts for your system, such as for services, event logs or disks, runs them after your OK, and answers from their output. It can do the same on [another computer](GUIDE.md#diag-find-problems) with Windows, Linux or macOS, over SSH or PowerShell remoting.
 - **Looks into your notes.** Connect folders with your own notes as [second brains](#second-brains), and every chat finds the pages that fit your message.
 - **Takes screenshots, PDFs and other files.** Paste a picture, or attach a log, a PDF, or a Word, Excel or PowerPoint file. The model reads the text, sees pictures and [scans](GUIDE.md#scans) if it can, and [opens them again](GUIDE.md#attach-files) when it needs them.
-- **Follows your instructions.** A [skill](#skills) holds the steps for one kind of task, and [`AUTOMCODE.md`](#project-notes) what the model should always know about a project.
+- **Follows your instructions.** A [skill](#skills) holds the steps for one kind of task, and [`AUTOMCODE.md` or `AGENTS.md`](#project-notes) what the model should always know about a project.
 - **Uses your models.** Ollama, LM Studio, llama.cpp, vLLM and other servers with an OpenAI-compatible or Anthropic-compatible API, or an [online API](GUIDE.md#online-apis) with your own key. Each mode can have a model of its own.
 - **Reads links you paste:** web pages, text documents and API descriptions (OpenAPI or Swagger JSON). It asks before it contacts a new host, and never calls an API itself.
 - **Keeps your chats.** You can [go on with an earlier one](#chat-history) at any time. Each chat is also written to a Markdown transcript, and `/handoff` writes a document for the next session.
@@ -33,7 +33,7 @@ The [guide](GUIDE.md) explains each of these in detail.
 You need VS Code 1.106 or later.
 
 1. **Install it.** In the Extensions view of VS Code, search for **AutomCode** and click **Install**. Or run `code --install-extension visualgate.automcode`. VS Code keeps it up to date ([more](GUIDE.md#2-install)).
-2. **Connect a model.** Start Ollama, LM Studio, llama.cpp, LocalAI, vLLM, Jan or KoboldCpp on this PC, and AutomCode finds it by itself. For any other server or an online API, run **AutomCode: Add LLM Server** and choose it from the list, or paste the URL from its docs. If it needs an API key, AutomCode asks for it. With an online API, your code leaves your PC.
+2. **Connect a model.** Start Ollama, LM Studio, llama.cpp, LocalAI, vLLM, Jan or KoboldCpp on this PC, and AutomCode finds it by itself. In LM Studio, also switch on its server: open the **Developer** tab and turn on **Start server**. For any other server or an online API, run **AutomCode: Add LLM Server** and choose it from the list, or paste the URL from its docs. If it needs an API key, AutomCode asks for it. With an online API, your code leaves your PC.
 3. **Ask something.** Open a project. The chat is in the Secondary Side Bar on the right. Write a question, or type `/` to see what there is.
 
 - **The chat is hidden?** Click the AutomCode icon in the Activity Bar, or press **Ctrl+Alt+B** (**Cmd+Alt+B** on macOS). You can also [move it to the left](GUIDE.md#where-it-lives).
@@ -58,11 +58,11 @@ Type `/` in the empty text field. The menu has the modes, the commands and the [
 | `/compact` | Replaces older turns with a summary, to free context. AutomCode does it by itself before the context is full |
 | `/handoff` | Writes a document for the next session. **Use as Context** in its title bar starts a new chat with it |
 | `/new` | Starts a new chat. The old one stays in the [chat history](#chat-history) |
-| `/remember` | Adds a note to the project's `AUTOMCODE.md`, and corrects the older ones ([more](#project-notes)) |
+| `/remember` | Adds a note to the project's `AUTOMCODE.md` or `AGENTS.md`, and corrects the older ones ([more](#project-notes)) |
 | `/skills` | Lists the modes and skills, and opens their files |
 | `/undo` | Undoes the last change |
 
-**Enter** sends, **Shift+Enter** starts a new line, and **Esc** stops a reply but keeps what arrived. **Ctrl+V** pastes a screenshot too, and the paper clip attaches files. Click the model in the header to pick another one. The buttons next to it open the chat's transcript, write a handoff, list your earlier chats and start a new one.
+**Enter** sends, **Shift+Enter** starts a new line, and **Esc** stops a reply but keeps what arrived. **Retry** below it asks again. **Ctrl+V** pastes a screenshot too, and the paper clip attaches files. Click the model in the header to pick another one. The buttons next to it open the chat's transcript, write a handoff, list your earlier chats and start a new one.
 
 ### The next step
 When something clearly follows from a reply, the empty text field shows it in gray. **Tab** takes it, and **Enter** sends it. AutomCode never sends it by itself, and a change shows the same card as any other.
@@ -97,6 +97,8 @@ An `AUTOMCODE.md` in the project root tells the model what it should always know
 ```text
 /remember Use yarn, not npm
 ```
+
+If a project has an `AGENTS.md` for other coding agents and no `AUTOMCODE.md`, AutomCode uses that file in the same way.
 
 If an older note says the opposite, is out of date or says the same, a card shows it: **Replace** it, **Keep both**, or **Cancel**. The model only points at older notes, and nothing it writes gets into the file. It can be wrong, so read the card first. The guide has [more about project notes](GUIDE.md#project-notes-automcodemd).
 

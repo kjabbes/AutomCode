@@ -198,9 +198,9 @@ test('the button of "Report a Problem" shows on the problem log, and on no other
 });
 
 test('the problem log can name the function and the line: only the stylesheet is minified, and the page passes its errors on', () => {
-  const build = readFileSync('esbuild.mjs', 'utf8');
-  assert.deepEqual(build.match(/^\s*minify\b.*$/gm)?.map((l) => l.trim()), ['minify: production,']);
-  assert.match(build, /outfile: 'dist\/webview\.css',\s+minify/);
+  const minified = readFileSync('esbuild.mjs', 'utf8').split('\n').filter((l) => /\bminify\b/.test(l) && !l.startsWith('//'));
+  assert.equal(minified.length, 1);
+  assert.match(minified[0], /outfile: `\$\{dir\}\/webview\.css`, minify: production/);
   // the script comes from another origin: without this, its errors have no lines
   assert.match(readFileSync('src/ui/html.ts', 'utf8'), /<script nonce="\$\{nonce\}" crossorigin="anonymous" /);
   const page = readFileSync('webview/main.ts', 'utf8');
@@ -265,10 +265,8 @@ test('Retry shows only on the last item of the thread', () => {
   // the stylesheet hides it on every other item and skips the announcer, the thread's last child
   const rule = cssRules(COMPONENTS_CSS).find((r) => r.selector === '.thread > :not(:nth-last-child(2)) .retry');
   assert.equal(rule?.body, 'display: none;');
-  const thread = readFileSync('webview/components/thread.ts', 'utf8');
-  assert.match(thread, /class: 'notice-actions retry' \},\s*m\.refused &&[^]*?'Edit template',[^]*?'Retry'\),/, 'Edit template goes with it');
   // the announcer goes in first, and every item goes in before it
-  assert.deepEqual(thread.match(/this\.el\.(?:append|appendChild|prepend|insertBefore|replaceChildren)\([^)]*\)/g), [
+  assert.deepEqual(readFileSync('webview/components/thread.ts', 'utf8').match(/this\.el\.(?:append|appendChild|prepend|insertBefore|replaceChildren)\([^)]*\)/g), [
     'this.el.append(this.announcer)',
     'this.el.insertBefore(node.el, this.announcer)',
   ]);

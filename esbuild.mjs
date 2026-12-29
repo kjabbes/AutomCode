@@ -1,5 +1,5 @@
 // Builds the extension (dist/extension.js), the thread that reads documents (dist/documents.js), the webview
-// (dist/webview.js, dist/webview.css) or, with --tests, the unit tests (out/test/*.test.mjs) and that thread for them.
+// (dist/webview.js, dist/webview.css) or, with --tests, the unit tests (out/test/*.test.mjs) with that thread and the page.
 import * as esbuild from 'esbuild';
 import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 
@@ -40,6 +40,13 @@ const documents = (outfile) => ({
   target: 'node20',
 });
 
+const forBrowser = { ...common, format: 'iife', platform: 'browser', target: 'es2022' };
+/** The chat page. */
+const page = (dir) => [
+  { ...forBrowser, entryPoints: ['webview/main.ts'], outfile: `${dir}/webview.js` },
+  { ...common, entryPoints: ['webview/styles/index.css'], outfile: `${dir}/webview.css`, minify: production },
+];
+
 /** The licenses of the libraries that end up in the files above. unpdf has a folder with those of its own parts, such as PDF.js. */
 function licenses() {
   return Object.keys(JSON.parse(readFileSync('package.json', 'utf8')).dependencies).flatMap((name) => {
@@ -55,6 +62,8 @@ function licenses() {
 const targets = tests
   ? [
       documents('out/test/documents.js'),
+      ...page('out/test/page'),
+      { ...forBrowser, entryPoints: ['test/chat-page.ts'], outfile: 'out/test/page/chat-page.js' },
       {
         ...common,
         entryPoints: readdirSync('test')
@@ -81,20 +90,7 @@ const targets = tests
         external: ['vscode'],
       },
       documents('dist/documents.js'),
-      {
-        ...common,
-        entryPoints: ['webview/main.ts'],
-        outfile: 'dist/webview.js',
-        format: 'iife',
-        platform: 'browser',
-        target: 'es2022',
-      },
-      {
-        ...common,
-        entryPoints: ['webview/styles/index.css'],
-        outfile: 'dist/webview.css',
-        minify: production,
-      },
+      ...page('dist'),
     ];
 
 if (watch) {

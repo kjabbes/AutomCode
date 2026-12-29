@@ -11,6 +11,7 @@ import { createGuardedFetch } from '../src/net/guard';
 import { maskSecrets } from '../src/secrets/filter';
 import { executeTool } from '../src/tools/execute';
 import type { ToolEnv } from '../src/tools/execute';
+import type { Approval } from '../src/ui/protocol';
 
 const LINK = 'https://pets.example.com/openapi.json';
 
@@ -316,6 +317,7 @@ test('linksIn finds http and https links, drops the punctuation after them, and 
     ['https://a.example/x.json', 'http://b.example/y'],
   );
   assert.deepEqual(linksIn('no links here'), []);
+  assert.deepEqual(linksIn('[a](https://a.example/x)[b](https://b.example/y_(z)).'), ['https://a.example/x', 'https://b.example/y_(z)']);
   // a bracket that belongs to the address stays; the one around it goes
   assert.deepEqual(linksIn('(see https://wiki.example/Foo_(bar)) or [doc](https://a.example/x), https://a.example/y_(z).'), [
     'https://wiki.example/Foo_(bar)',
@@ -421,19 +423,55 @@ test('a server that is too slow is given up on, and Stop ends the read at once',
   assert.ok(!stopped.ok && stopped.stopped === true);
 });
 
-test('read_link gives the model the values of other JSON with its secrets masked, and the row counts what was masked', async () => {
-  const body = JSON.stringify({ name: 'tool', version: '1.2.3', api_key: 'abcd1234efgh5678' }, null, 2);
-  const s = await serve((_req, res) => plain(res, 200, body));
-  // only what read_link uses: the links of this chat, a host allowed for it, no card
+/** Only what read_link uses: what the user wrote, the hosts allowed for this chat, and a card that is answered with "Read once". */
+function linkEnv(written: string[], ...chatHosts: string[]) {
+  const cards: Extract<Approval, { type: 'network' }>[] = [];
   const env = {
     trusted: true,
     signal: never,
     links: new Map<string, LoadedLink>(),
-    chatHosts: new Set([new URL(s.base).host]),
+    chatHosts: new Set(chatHosts),
+    written,
     allowedHosts: [],
     update: () => undefined,
+    ask: async (card: Extract<Approval, { type: 'network' }>) => cards.push(card) && { choice: 'once' },
   } as unknown as ToolEnv;
+  return { env, cards };
+}
+
+test('"Allow for this chat" is for addresses the user wrote or that stand on something read; one the model puts together asks', async () => {
+  const s = await serve((req, res) => {
+    const path = req.url ?? '';
+    if (path === '/openapi.json') plain(res, 200, JSON.stringify({ openapi: '3.0.0', info: { title: 'Pets' }, externalDocs: { url: `http://${req.headers.host}/docs` }, paths: { '/pets': { get: {} } } }));
+    else if (path === '/list') plain(res, 200, JSON.stringify({ next: `http://${req.headers.host}/list?page=2` }));
+    else if (path === '/guide') {
+      res.writeHead(200, { 'content-type': 'text/html' });
+      res.end('<html><body><main><p>First read <a href="/guide/install">Install</a><a href="/guide/start?lang=en#top">Start</a>.</p></main></body></html>');
+    } else plain(res, 200, '"A page"');
+  });
+  const { env, cards } = linkEnv([`Read ${s.base}/guide, ${s.base}/list and (${s.base}/openapi.json).`], new URL(s.base).host);
+  const read = async (path: string): Promise<boolean> => {
+    const before = cards.length;
+    assert.equal((await executeTool({ name: 'read_link', args: { url: s.base + path } }, env)).state, 'done', path);
+    return cards.length > before;
+  };
+  for (const path of ['/guide', '/guide/install', '/guide/start?lang=en', '/list', '/list?page=2', '/openapi.json', '/docs']) assert.equal(await read(path), false, path);
+
+  const other = linkEnv([`Read ${s.base}/guide.`], new URL(s.base).host);
+  for (const path of ['/guide?d=const%20key', '/guide/install', '/list']) {
+    await executeTool({ name: 'read_link', args: { url: s.base + path } }, other.env);
+    // its answer names the address: that alone doesn't make it one that was given
+    other.env.links.clear();
+    await executeTool({ name: 'read_link', args: { url: s.base + path } }, other.env);
+  }
+  assert.deepEqual(other.cards.map((c) => [c.url.slice(s.base.length), c.given]), ['/guide?d=const%20key', '/guide/install', '/list'].flatMap((p) => [[p, false], [p, false]]));
+});
+
+test('read_link gives the model the values of other JSON with its secrets masked, and the row counts what was masked', async () => {
+  const body = JSON.stringify({ name: 'tool', version: '1.2.3', api_key: 'abcd1234efgh5678' }, null, 2);
+  const s = await serve((_req, res) => plain(res, 200, body));
   const url = `${s.base}/package.json`;
+  const { env } = linkEnv([url], new URL(s.base).host);
 
   const first = await executeTool({ name: 'read_link', args: { url } }, env);
   assert.equal(first.state, 'done');

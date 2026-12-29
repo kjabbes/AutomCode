@@ -164,6 +164,10 @@ export class ProviderError extends Error {
   }
 }
 
+/** The model, or a filter in front of it, doesn't answer what the chat holds. That stays in the chat, so the next message there tends to end the same way. */
+export const declined = (why?: string): ProviderError =>
+  new ProviderError(['The model declined this request.', why?.trim(), 'Put it another way in a new chat, or choose another model.'].filter(Boolean).join(' '), 'http');
+
 /** True when the server refused what the request holds, rather than the key, the address or the moment. */
 export const isInvalid = (e: unknown): boolean => e instanceof ProviderError && (e.status === 400 || e.status === 422);
 

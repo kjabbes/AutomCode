@@ -157,6 +157,9 @@ export const TOOL_SPECS: Record<ToolName, ToolSpec> = {
   },
 };
 
+/** The names of all tools. */
+export const TOOL_NAMES: ReadonlySet<string> = new Set(Object.keys(TOOL_SPECS));
+
 /** The same tool where paths start with a folder's name: its path says so, and run_command takes a folder when there are several. */
 function withNames(spec: ToolSpec, folders: readonly string[]): ToolSpec {
   const parameters = structuredClone(spec.parameters) as { properties: Record<string, { type: string; description?: string; enum?: string[] }> };

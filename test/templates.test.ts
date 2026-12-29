@@ -66,6 +66,13 @@ test('the fields for a model: those of the API, then each name that fits, the la
   assert.deepEqual(blanksOf('https://{a}.{b-c}.example.com/{a}/{}'), ['a', 'b-c']);
 });
 
+test('Claude reads what it has read before from its cache: its APIs get the field for that, and other models do not', () => {
+  const cached = (model: string): string[] => apis.filter((t) => fieldsFor(t, model).cache_control).map((t) => t.name);
+  assert.deepEqual(cached('claude-x'), ['Claude', 'Microsoft Foundry, Claude', 'AWS Bedrock, Claude']);
+  for (const model of ['anthropic/claude-x', '~anthropic/claude-latest']) assert.ok(cached(model).includes('OpenRouter'), model);
+  assert.ok(!cached('openai/gpt-x').includes('OpenRouter'));
+});
+
 test('what is wrong in the file is said in words that help to find it', () => {
   for (const [text, why] of [
     ['{ "date": "2026-12-28", "apis": { "A": { "url": "http://a" } "B": 1 } }', /JSON at position \d+/],
