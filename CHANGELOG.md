@@ -6,6 +6,7 @@ A gap in the check of Git commands is closed, and a path with many slashes can't
 **Commands**
 - **Git can't show a file with secrets without its name any more.** Git also finds a committed file by the ID of its content. While **Auto** was on, `git show` with that ID showed a `.env` without a card. So did a tag on the content, and options that stand for many things at once, such as `--all`. And a diff of two folders could show `.kube/config`, `.docker/config.json` or `.aws/config`, because Git leaves the folder out of the name there. Now all of these ask, and Diag refuses them. With a commit, a branch or a tag on a commit, `git show` and `git diff` run as before. All versions up to 0.18.1 have this gap.
 - **Colours in the output of a command can't hide a secret any more.** Some programs print codes for colours, such as `jq -C` and `git diff --color`, and PowerShell 7 (`automcode.exec.shell`) does it for errors and tables. With such a code between `DB_PASSWORD` and its value, the value wasn't masked. The codes also stood in the chat, as in `[31;1m`. Now the model and the chat get the text without them.
+- **The output of `sfc` and `wsl` is readable.** These programs of Windows print UTF-16, so the model got a zero byte behind each letter, and a secret in such an output wasn't masked.
 - **Diag reads the errors of PowerShell 7 like those of 5.1:** one line for each, with the line of the script. It also notices there that a script found nothing.
 
 **Chat**

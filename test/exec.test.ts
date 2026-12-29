@@ -10,7 +10,7 @@ import { CheckpointStore } from '../src/edits/checkpoints';
 import { classifyCommand, classifyDiagCommand, DEFAULT_DENIED_COMMANDS, DEFAULT_SAFE_COMMANDS, DIAG_COMMANDS, DIAG_SYSTEM_COMMANDS, isGitView, tokenize, Verdict } from '../src/exec/policy';
 import type { ValidCall } from '../src/agent/validate';
 import { plainText, runCommand, runProgram } from '../src/exec/run';
-import { MASK } from '../src/secrets/filter';
+import { MASK, maskSecrets } from '../src/secrets/filter';
 import { executeTool, HostHooks, ToolEnv, toolTitle } from '../src/tools/execute';
 import type { Approval } from '../src/ui/protocol';
 
@@ -631,6 +631,13 @@ test('the output has no codes for colours, also where one comes in two pieces, a
   const { output } = await runProgram(process.execPath, ['-e', script], opts);
   assert.equal(output, 'red ✓ cyan link [31m\nend', 'without its first character it is no code, but text');
   assert.ok(pieces.length > 1 && pieces[0].endsWith('\x1b[3'), JSON.stringify(pieces));
+});
+
+test('UTF-16 reads like all other text, also next to UTF-8, and a list with a zero byte behind each name stays one', () => {
+  const utf16 = (text: string): string => Buffer.from(text, 'utf16le').toString('utf8');
+  assert.equal(plainText(`one\r\n${utf16('\r\r\nYou must be \x1b[1man administrator\x1b[0m.\r\r\n')}two\r\n`), 'one\n\nYou must be an administrator.\ntwo\n');
+  assert.equal(plainText('src/a.ts\0src/b.ts\0'), 'src/a.ts\0src/b.ts\0');
+  assert.equal(maskSecrets(plainText(utf16('DB_PASSWORD=hunter2-very-secret\r\n'))).text, `DB_PASSWORD=${MASK}\n`);
 });
 
 test('a command gets no input, so one that waits for some ends at once instead of at the timeout', async () => {
