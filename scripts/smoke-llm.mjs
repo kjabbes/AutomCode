@@ -460,8 +460,8 @@ const records = path.join(REPO, 'out', 'smoke', new Date().toISOString().slice(0
 
 /** The defaults of package.json, as after installing AutomCode, with the server. */
 async function freshSettings() {
-  const { properties } = JSON.parse(await readFile(path.join(REPO, 'package.json'), 'utf8')).contributes.configuration;
-  const of = (name) => properties[`automcode.${name}`].default;
+  const groups = JSON.parse(await readFile(path.join(REPO, 'package.json'), 'utf8')).contributes.configuration;
+  const of = (name) => groups.find((g) => g.properties[`automcode.${name}`]).properties[`automcode.${name}`].default;
   return {
     servers: [{ url: args.url, model: args.model }],
     serverUrl: '',

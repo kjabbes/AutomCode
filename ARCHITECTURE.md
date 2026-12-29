@@ -1045,6 +1045,8 @@ The pages of a scan are pictures, so there is no text to take out. A model that 
 | `diagnostics` | `false` | The diagnostic mode: a file for each chat that says what AutomCode did and why (section 22) |
 | `cache.keep` | `2W` | How long `cache/` keeps things: a number and `D`, `W` or `M` for days, weeks or months of 30 days (section 16) |
 
+**Groups:** `package.json` lists the settings in five groups, and VS Code's Settings editor shows each one under its title. The titles are short, because the column with them cuts longer ones. A new setting goes into one of them, and into the table of the same group in GUIDE.md: `docs.test.ts` compares the two. `order` puts the most used ones first, and VS Code sorts the others behind them by name.
+
 **Machine scope:** `servers`, `server.url`, `server.apiStyle`, `hiddenModels`, `network.allowedHosts`, `auto.scope`, `auto.safeCommands`, `auto.deniedCommands`, `exec.shell`, `transcripts.folder`, `skills.folder`, `brains`, `diagnostics` and `cache.keep` are declared with `"scope": "machine"`, so only user settings count. A workspace's `.vscode/settings.json` can't point AutomCode at another server, widen the allowlist, make more commands run by themselves, send the transcripts elsewhere, bring its own skills, open a folder as a second brain or delete what other projects still need. `model` and `models` may differ per workspace, but they can only choose among the servers in the user settings.
 
 **Untrusted workspaces:** AutomCode chats, but the tools stay off until you trust the workspace. When no folder is open or pinned, they are off too, except in Diag, which can still examine this PC (section 11), and in Ask and Plan while a second brain is on (section 14.2).

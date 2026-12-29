@@ -96,7 +96,11 @@ export class TabInputTextDiff {
 // ---------- settings ----------
 
 type Settings = Record<string, unknown>;
-const contributed = (JSON.parse(readFileSync('package.json', 'utf8')) as { contributes: { configuration: { properties: Record<string, { default?: unknown }> } } }).contributes.configuration.properties;
+/** What package.json says of each setting, by full name. */
+export const contributed: Record<string, { default?: unknown; pattern?: string }> = Object.assign(
+  {},
+  ...(JSON.parse(readFileSync('package.json', 'utf8')) as { contributes: { configuration: { properties: object }[] } }).contributes.configuration.map((group) => group.properties),
+);
 
 /** The user's and the workspace's settings by full name, e.g. 'automcode.model'. */
 export const config: { user: Settings; workspace: Settings } = { user: {}, workspace: {} };

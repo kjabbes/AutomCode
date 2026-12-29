@@ -605,8 +605,9 @@ Each setting is an entry in your user settings. Press **Ctrl+Shift+P** (**Cmd+Sh
 "automcode.appearance.font": "serif"
 ```
 
-All settings start with `automcode.`. The most used:
+All settings start with `automcode.`. VS Code's Settings editor shows them in the same groups as here, under **Extensions > AutomCode**.
 
+### LLM servers
 | Setting | Default | What it does |
 |---|---|---|
 | `servers` | `[]` | Your LLM servers, in order. The first one's model is the default. |
@@ -617,19 +618,35 @@ All settings start with `automcode.`. The most used:
 | `temperature` | `0.2` | Sampling temperature. |
 | `timeoutSec` | `120` | Seconds to wait for the next piece of a reply; the first may take three times as long. Values above 300 change nothing. |
 | `network.allowedHosts` | `[]` | More hosts AutomCode may contact. |
+| `server.url` | (empty) | The older way to set one server. It counts only while `servers` is empty. |
+| `server.apiStyle` | `auto` | The API that the server in `server.url` speaks. |
+
+### Chat
+| Setting | Default | What it does |
+|---|---|---|
+| `location` | `secondarySideBar` | Where the chat lives. |
+| `appearance.theme` | `claude` | The chat's look; `vscode` follows your VS Code theme. |
+| `appearance.font` | `sans` | The font for replies; `serif` is the other choice. |
+| `suggestNextStep` | `true` | Shows the [next step](#the-next-step) that follows from a reply in gray in the empty text field. |
+
+### Auto and shell
+| Setting | Default | What it does |
+|---|---|---|
 | `auto.scope` | `editsAndSafeCommands` | What Auto may do without asking. |
 | `auto.safeCommands` | `git status`, `git diff`, `dir`, … | Commands Auto runs by itself. Build and test commands are not on it; add them if Auto should run them. |
 | `auto.deniedCommands` | `git push`, `npm install`, … | Commands that always ask. |
-| `exec.shell` | `powershell` | The shell for commands on Windows. |
 | `agent.maxIterations` | `25` | Model calls per request before AutomCode asks whether to go on. |
-| `suggestNextStep` | `true` | Shows the [next step](#the-next-step) that follows from a reply in gray in the empty text field. |
-| `transcripts.folder` | (empty) | Another folder for transcripts and handoff documents. |
-| `diagnostics` | `false` | The [diagnostic mode](#diagnostic-mode): writes down what happens in each chat, to find out why something went wrong. |
-| `cache.keep` | `2W` | How long AutomCode keeps its logs, Diag's scripts and the copies for Undo: a number and `D`, `W` or `M` for days, weeks or months. |
+| `exec.shell` | `powershell` | The shell for commands on Windows. |
+
+### Skills and brains
+| Setting | Default | What it does |
+|---|---|---|
 | `skills.folder` | (empty) | A second folder with skills, one folder per skill. An absolute path, or one that starts with `~`. |
 | `brains` | `{}` | Your [second brains](#second-brains), each with `true` for on or `false` for off. `/brains` fills it. A folder in your network looks like `//nas/notes/homelab`. |
-| `appearance.theme` | `claude` | The chat's look; `vscode` follows your VS Code theme. |
-| `appearance.font` | `sans` | The font for replies; `serif` is the other choice. |
-| `location` | `secondarySideBar` | Where the chat lives. |
 
-`server.url` and `server.apiStyle` are the older way to set one server; `servers` replaces them.
+### Files and logs
+| Setting | Default | What it does |
+|---|---|---|
+| `transcripts.folder` | (empty) | Another folder for transcripts and handoff documents. |
+| `cache.keep` | `2W` | How long AutomCode keeps its logs, Diag's scripts and the copies for Undo: a number and `D`, `W` or `M` for days, weeks or months. |
+| `diagnostics` | `false` | The [diagnostic mode](#diagnostic-mode): writes down what happens in each chat, to find out why something went wrong. |

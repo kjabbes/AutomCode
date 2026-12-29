@@ -10,7 +10,9 @@ import { loadSkill, scanSkills } from '../src/skills/skills';
 /** The documents users read, against the code: what they name must exist, and what they show must work. */
 const read = (file: string): string => readFileSync(file, 'utf8').replace(/\r\n/g, '\n');
 const manifest = JSON.parse(read('package.json'));
-const settings: Record<string, { type: string }> = manifest.contributes.configuration.properties;
+/** The groups of the Settings editor. */
+const groups: { title: string; order: number; properties: Record<string, { type: string }> }[] = manifest.contributes.configuration;
+const settings: Record<string, { type: string }> = Object.assign({}, ...groups.map((g) => g.properties));
 const commands: { command: string; category?: string; title: string }[] = manifest.contributes.commands;
 /** GitHub's anchor of each heading. */
 const anchors = (file: string): Set<string> => {
@@ -66,9 +68,14 @@ test('every setting and command that the documents name exists', () => {
     for (const name of names) assert.ok(known.has(name), `${file}: ${name}`);
     for (const [, title] of text.matchAll(/\*\*(AutomCode: [^*]+)\*\*/g)) assert.ok(titles.has(title), `${file}: ${title}`);
   }
-  const table = [...read('GUIDE.md').split('\n## 9. Settings\n')[1].matchAll(/^\| `([\w.]+)` \|/gm)].map((m) => `automcode.${m[1]}`);
-  assert.ok(table.length > 15);
-  for (const name of table) assert.ok(settings[name], `the table in GUIDE.md: ${name}`);
+});
+
+test('the guide lists every setting, in the groups that VS Code shows', () => {
+  const parts = read('GUIDE.md').split('\n## 9. Settings\n')[1].split(/^### /m).slice(1);
+  const listed = parts.map((part) => [part.split('\n')[0], [...part.matchAll(/^\| `([\w.]+)` \|/gm)].map((m) => `automcode.${m[1]}`)]);
+  assert.deepEqual(listed, groups.map((g) => [g.title, Object.keys(g.properties)]));
+  assert.deepEqual(groups.map((g) => g.order), groups.map((_, i) => i + 1));
+  assert.equal(groups.flatMap((g) => Object.keys(g.properties)).length, Object.keys(settings).length, 'each one is in one group');
 });
 
 test('the README, the guide and the changelog name the version of the package', () => {

@@ -423,352 +423,383 @@
         "when": "(focusedView == automcode.focus || focusedView == automcode.focusSecondary) && listFocus && !inputFocus"
       }
     ],
-    "configuration": {
-      "title": "AutomCode",
-      "properties": {
-        "automcode.location": {
-          "type": "string",
-          "enum": [
-            "secondarySideBar",
-            "primarySideBar"
-          ],
-          "enumDescriptions": [
-            "On the right, in the Secondary Side Bar: Ctrl+Alt+B (Cmd+Alt+B on macOS) shows and hides it.",
-            "On the left, in the Primary Side Bar, with its own icon in the Activity Bar."
-          ],
-          "default": "secondarySideBar",
-          "markdownDescription": "Where the chat and the Focus view live. **AutomCode: Move Chat to Primary Side Bar** and **… to Secondary Side Bar** change this, as do the buttons in the chat's title bar."
-        },
-        "automcode.servers": {
-          "type": "array",
-          "default": [],
-          "scope": "machine",
-          "items": {
+    "configuration": [
+      {
+        "title": "LLM servers",
+        "order": 1,
+        "properties": {
+          "automcode.servers": {
+            "order": 1,
+            "type": "array",
+            "default": [],
+            "scope": "machine",
+            "items": {
+              "type": "object",
+              "required": [
+                "url"
+              ],
+              "properties": {
+                "url": {
+                  "type": "string",
+                  "markdownDescription": "The server's address as its docs give it: `http://127.0.0.1:11434`, or a full endpoint such as `https://llm.example.com/v1/chat/completions`. AutomCode works out the API from the path."
+                },
+                "model": {
+                  "type": "string",
+                  "description": "Model to use on this server. Leave it out to use the first model the server lists."
+                },
+                "name": {
+                  "type": "string",
+                  "markdownDescription": "Short name for the header, the model picker and `#automcode.models#`. Defaults to a name from the host, such as `local` or `llm`."
+                },
+                "apiStyle": {
+                  "type": "string",
+                  "enum": [
+                    "auto",
+                    "ollama",
+                    "openai",
+                    "anthropic"
+                  ],
+                  "default": "auto",
+                  "description": "Which API the server speaks, for a URL that doesn't show it."
+                },
+                "contextWindow": {
+                  "type": "number",
+                  "minimum": 2048,
+                  "markdownDescription": "Context size for this server, instead of `#automcode.contextWindow#`."
+                },
+                "temperature": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 2,
+                  "markdownDescription": "Temperature for this server, instead of `#automcode.temperature#`."
+                }
+              },
+              "additionalProperties": false
+            },
+            "markdownDescription": "LLM servers to use, in order: the first one's model is the default. One entry is enough, for example `{ \"url\": \"https://llm.example.com/v1/chat/completions\", \"model\": \"my-model\" }`. **AutomCode: Add LLM Server** writes the entry for you, [AutomCode: Manage LLMs](command:automcode.manageLlms) changes or removes one, and [AutomCode: Assign Models to Modes](command:automcode.assignModels) gives a mode a model of its own.\n\nServers listed here may be contacted without `#automcode.network.allowedHosts#`. Public hosts still need https and show a **Remote** marker. API keys stay in VS Code's secret storage: when a server asks for one, AutomCode offers to store it. While this list is empty, `#automcode.server.url#` is used, or AutomCode searches localhost."
+          },
+          "automcode.model": {
+            "order": 2,
+            "type": "string",
+            "default": "",
+            "markdownDescription": "Default model for every mode: a model name, or the name of a server in `#automcode.servers#`. Leave empty to use the first server's model. The model picker sets this; `#automcode.models#` can choose another per mode."
+          },
+          "automcode.models": {
+            "order": 3,
             "type": "object",
-            "required": [
-              "url"
-            ],
+            "default": {},
             "properties": {
-              "url": {
+              "ask": {
                 "type": "string",
-                "markdownDescription": "The server's address as its docs give it: `http://127.0.0.1:11434`, or a full endpoint such as `https://llm.example.com/v1/chat/completions`. AutomCode works out the API from the path."
+                "description": "Server name or model name for Ask mode."
               },
-              "model": {
+              "plan": {
                 "type": "string",
-                "description": "Model to use on this server. Leave it out to use the first model the server lists."
+                "description": "Server name or model name for Plan mode."
               },
-              "name": {
+              "build": {
                 "type": "string",
-                "markdownDescription": "Short name for the header, the model picker and `#automcode.models#`. Defaults to a name from the host, such as `local` or `llm`."
+                "description": "Server name or model name for Build mode."
               },
-              "apiStyle": {
+              "diag": {
                 "type": "string",
-                "enum": [
-                  "auto",
-                  "ollama",
-                  "openai",
-                  "anthropic"
-                ],
-                "default": "auto",
-                "description": "Which API the server speaks, for a URL that doesn't show it."
+                "description": "Server name or model name for Diag mode."
               },
-              "contextWindow": {
-                "type": "number",
-                "minimum": 2048,
-                "markdownDescription": "Context size for this server, instead of `#automcode.contextWindow#`."
-              },
-              "temperature": {
-                "type": "number",
-                "minimum": 0,
-                "maximum": 2,
-                "markdownDescription": "Temperature for this server, instead of `#automcode.temperature#`."
+              "summary": {
+                "type": "string",
+                "description": "Server name or model name that writes summaries: Compact Context and the handoff's \"Architecture and approach\" paragraph. It also compares a new note of /remember with the older ones. Empty: the model of the latest request."
               }
             },
-            "additionalProperties": false
+            "additionalProperties": false,
+            "markdownDescription": "A model for a mode, instead of the default `#automcode.model#`. Each value is the name of a server in `#automcode.servers#` (its model), or a model name. `{ \"plan\": \"gpu\" }` plans with the server named gpu. A mode whose server isn't connected uses the default and says so. `summary` names the model that writes summaries and compares the notes of `/remember`; without it, the model of the latest request does.\n\n[AutomCode: Assign Models to Modes](command:automcode.assignModels) writes this for you, and [AutomCode: Manage LLMs](command:automcode.manageLlms) takes models and servers off the lists."
           },
-          "markdownDescription": "LLM servers to use, in order: the first one's model is the default. One entry is enough, for example `{ \"url\": \"https://llm.example.com/v1/chat/completions\", \"model\": \"my-model\" }`. **AutomCode: Add LLM Server** writes the entry for you, [AutomCode: Manage LLMs](command:automcode.manageLlms) changes or removes one, and [AutomCode: Assign Models to Modes](command:automcode.assignModels) gives a mode a model of its own.\n\nServers listed here may be contacted without `#automcode.network.allowedHosts#`. Public hosts still need https and show a **Remote** marker. API keys stay in VS Code's secret storage: when a server asks for one, AutomCode offers to store it. While this list is empty, `#automcode.server.url#` is used, or AutomCode searches localhost."
-        },
-        "automcode.models": {
-          "type": "object",
-          "default": {},
-          "properties": {
-            "ask": {
-              "type": "string",
-              "description": "Server name or model name for Ask mode."
+          "automcode.hiddenModels": {
+            "type": "array",
+            "items": {
+              "type": "string"
             },
-            "plan": {
-              "type": "string",
-              "description": "Server name or model name for Plan mode."
+            "default": [],
+            "scope": "machine",
+            "markdownDescription": "Names of models you don't use. The model pickers leave them out, and AutomCode never chooses one by itself. A hidden model that `#automcode.model#` or `#automcode.models#` names still works. [AutomCode: Manage LLMs](command:automcode.manageLlms) hides models and shows them again; nothing is deleted on the server."
+          },
+          "automcode.contextWindow": {
+            "type": "number",
+            "default": 32768,
+            "minimum": 2048,
+            "markdownDescription": "Context size to request, in tokens. Sent as `num_ctx` to Ollama; other servers set it when they load the model. A server in `#automcode.servers#` can set its own. The context line above the chat's input measures against it, unless the server reports the model's real size (vLLM). Past 85 % AutomCode compacts the conversation."
+          },
+          "automcode.temperature": {
+            "type": "number",
+            "default": 0.2,
+            "minimum": 0,
+            "maximum": 2,
+            "markdownDescription": "Sampling temperature. Lower is more focused. A server in `#automcode.servers#` can set its own."
+          },
+          "automcode.timeoutSec": {
+            "type": "number",
+            "default": 120,
+            "minimum": 10,
+            "description": "Seconds to wait for the next piece of a reply before giving up. The first piece may take three times as long, because the server may still be loading the model. The connection itself ends after five minutes of silence, so values above 300 change nothing."
+          },
+          "automcode.network.allowedHosts": {
+            "type": "array",
+            "items": {
+              "type": "string"
             },
-            "build": {
-              "type": "string",
-              "description": "Server name or model name for Build mode."
+            "default": [],
+            "scope": "machine",
+            "markdownDescription": "More hosts AutomCode may contact, e.g. `192.168.1.20:11434` or `llm.example.com`. Redirects to another host are refused, so list the host itself. Servers in `#automcode.servers#` and `#automcode.server.url#` need no entry here. LAN hosts may use http. Public hosts need https and show a **Remote** marker. Only your user settings can change this list, never a workspace."
+          },
+          "automcode.server.url": {
+            "type": "string",
+            "default": "",
+            "scope": "machine",
+            "markdownDescription": "One LLM server, e.g. `http://127.0.0.1:11434`. Used only while `#automcode.servers#` is empty; that list can hold several. Leave both empty to search this PC for Ollama, LM Studio, llama.cpp and others."
+          },
+          "automcode.server.apiStyle": {
+            "type": "string",
+            "enum": [
+              "auto",
+              "ollama",
+              "openai",
+              "anthropic"
+            ],
+            "enumDescriptions": [
+              "Detect the API from the server's answers.",
+              "Ollama's native API (/api/chat).",
+              "OpenAI-compatible API (/v1/chat/completions): LM Studio, llama.cpp, vLLM and others.",
+              "Anthropic Messages API (/v1/messages)."
+            ],
+            "default": "auto",
+            "scope": "machine",
+            "markdownDescription": "Which API the server in `#automcode.server.url#` speaks."
+          }
+        }
+      },
+      {
+        "title": "Chat",
+        "order": 2,
+        "properties": {
+          "automcode.location": {
+            "type": "string",
+            "enum": [
+              "secondarySideBar",
+              "primarySideBar"
+            ],
+            "enumDescriptions": [
+              "On the right, in the Secondary Side Bar: Ctrl+Alt+B (Cmd+Alt+B on macOS) shows and hides it.",
+              "On the left, in the Primary Side Bar, with its own icon in the Activity Bar."
+            ],
+            "default": "secondarySideBar",
+            "markdownDescription": "Where the chat and the Focus view live. **AutomCode: Move Chat to Primary Side Bar** and **… to Secondary Side Bar** change this, as do the buttons in the chat's title bar."
+          },
+          "automcode.appearance.theme": {
+            "type": "string",
+            "enum": [
+              "claude",
+              "vscode"
+            ],
+            "enumDescriptions": [
+              "Calm, warm palette with one terracotta accent. Light or dark follows VS Code.",
+              "Use the colours of your VS Code theme."
+            ],
+            "default": "claude",
+            "description": "Look of the chat view. High-contrast themes always use VS Code colours."
+          },
+          "automcode.appearance.font": {
+            "type": "string",
+            "enum": [
+              "sans",
+              "serif"
+            ],
+            "enumDescriptions": [
+              "Segoe UI for everything.",
+              "A serif font for assistant replies; controls stay sans."
+            ],
+            "default": "sans",
+            "description": "Font for assistant replies."
+          },
+          "automcode.suggestNextStep": {
+            "type": "boolean",
+            "default": true,
+            "markdownDescription": "When a next step clearly follows from a reply, show it in gray in the empty text field: `Tab` takes it, and `Enter` sends it. The model writes it at the end of its reply, so it takes no further request. Nothing is ever sent by itself."
+          }
+        }
+      },
+      {
+        "title": "Auto and shell",
+        "order": 3,
+        "properties": {
+          "automcode.auto.scope": {
+            "order": 1,
+            "type": "string",
+            "enum": [
+              "editsAndSafeCommands",
+              "edits"
+            ],
+            "enumDescriptions": [
+              "Auto applies file changes inside the focus and runs commands from the safe list.",
+              "Auto applies file changes inside the focus; every command still asks."
+            ],
+            "default": "editsAndSafeCommands",
+            "scope": "machine",
+            "markdownDescription": "What **Auto** may do without asking. Changes outside the focus, files that may hold secrets and commands on the denied list always ask. Auto switches back to Manual for every new chat."
+          },
+          "automcode.auto.safeCommands": {
+            "type": "array",
+            "items": {
+              "type": "string"
             },
-            "diag": {
-              "type": "string",
-              "description": "Server name or model name for Diag mode."
+            "default": [
+              "git status",
+              "git diff",
+              "git log",
+              "git show",
+              "git branch --list",
+              "git rev-parse",
+              "dir",
+              "ls",
+              "Get-ChildItem",
+              "Get-Content",
+              "type",
+              "Select-String",
+              "node --version",
+              "python --version"
+            ],
+            "scope": "machine",
+            "markdownDescription": "Commands Auto may run without asking, matched word by word from the start: `git status` also allows `git status --short`. A command still asks if it chains, redirects or groups (`;`, `|`, `&&`, `>`, `$(…)`, parentheses, commas), writes a file with `--output`, uses a wildcard (`*`, `?`, `[ ]`) that may match a secret file, names a path outside the focus, contains a URL or matches `#automcode.auto.deniedCommands#`. Build and test commands such as `npm test`, `npm run build` or `dotnet test` run the project's own code, so they ask unless you add them here."
+          },
+          "automcode.auto.deniedCommands": {
+            "type": "array",
+            "items": {
+              "type": "string"
             },
-            "summary": {
-              "type": "string",
-              "description": "Server name or model name that writes summaries: Compact Context and the handoff's \"Architecture and approach\" paragraph. It also compares a new note of /remember with the older ones. Empty: the model of the latest request."
-            }
+            "default": [
+              "git push",
+              "git reset",
+              "git clean",
+              "git checkout --",
+              "git rebase",
+              "git branch -d",
+              "git branch -D",
+              "rm",
+              "del",
+              "erase",
+              "rd",
+              "rmdir",
+              "Remove-Item",
+              "ri",
+              "npm install",
+              "npm i",
+              "npm ci",
+              "npm uninstall",
+              "npm publish",
+              "npx",
+              "pip",
+              "winget",
+              "choco",
+              "scoop",
+              "curl",
+              "wget",
+              "Invoke-WebRequest",
+              "Invoke-RestMethod",
+              "iwr",
+              "irm",
+              "ssh",
+              "scp",
+              "Set-ExecutionPolicy",
+              "reg",
+              "sc",
+              "net",
+              "netsh",
+              "schtasks",
+              "Start-Process",
+              "saps",
+              "runas",
+              "shutdown",
+              "Restart-Computer",
+              "Stop-Computer",
+              "format",
+              "diskpart",
+              "icacls",
+              "takeown",
+              "Invoke-Expression",
+              "iex"
+            ],
+            "scope": "machine",
+            "markdownDescription": "Commands that always ask, even in Auto, wherever they appear in the command line. This list wins over `#automcode.auto.safeCommands#`, except where a safe entry extends a denied one (`npx tsc --noEmit` against `npx`)."
           },
-          "additionalProperties": false,
-          "markdownDescription": "A model for a mode, instead of the default `#automcode.model#`. Each value is the name of a server in `#automcode.servers#` (its model), or a model name. `{ \"plan\": \"gpu\" }` plans with the server named gpu. A mode whose server isn't connected uses the default and says so. `summary` names the model that writes summaries and compares the notes of `/remember`; without it, the model of the latest request does.\n\n[AutomCode: Assign Models to Modes](command:automcode.assignModels) writes this for you, and [AutomCode: Manage LLMs](command:automcode.manageLlms) takes models and servers off the lists."
-        },
-        "automcode.hiddenModels": {
-          "type": "array",
-          "items": {
-            "type": "string"
+          "automcode.agent.maxIterations": {
+            "type": "number",
+            "default": 25,
+            "minimum": 1,
+            "maximum": 200,
+            "description": "Model calls per request before AutomCode pauses and asks whether to go on."
           },
-          "default": [],
-          "scope": "machine",
-          "markdownDescription": "Names of models you don't use. The model pickers leave them out, and AutomCode never chooses one by itself. A hidden model that `#automcode.model#` or `#automcode.models#` names still works. [AutomCode: Manage LLMs](command:automcode.manageLlms) hides models and shows them again; nothing is deleted on the server."
-        },
-        "automcode.server.url": {
-          "type": "string",
-          "default": "",
-          "scope": "machine",
-          "markdownDescription": "One LLM server, e.g. `http://127.0.0.1:11434`. Used only while `#automcode.servers#` is empty; that list can hold several. Leave both empty to search this PC for Ollama, LM Studio, llama.cpp and others."
-        },
-        "automcode.server.apiStyle": {
-          "type": "string",
-          "enum": [
-            "auto",
-            "ollama",
-            "openai",
-            "anthropic"
-          ],
-          "enumDescriptions": [
-            "Detect the API from the server's answers.",
-            "Ollama's native API (/api/chat).",
-            "OpenAI-compatible API (/v1/chat/completions): LM Studio, llama.cpp, vLLM and others.",
-            "Anthropic Messages API (/v1/messages)."
-          ],
-          "default": "auto",
-          "scope": "machine",
-          "markdownDescription": "Which API the server in `#automcode.server.url#` speaks."
-        },
-        "automcode.model": {
-          "type": "string",
-          "default": "",
-          "markdownDescription": "Default model for every mode: a model name, or the name of a server in `#automcode.servers#`. Leave empty to use the first server's model. The model picker sets this; `#automcode.models#` can choose another per mode."
-        },
-        "automcode.contextWindow": {
-          "type": "number",
-          "default": 32768,
-          "minimum": 2048,
-          "markdownDescription": "Context size to request, in tokens. Sent as `num_ctx` to Ollama; other servers set it when they load the model. A server in `#automcode.servers#` can set its own. The context line above the chat's input measures against it, unless the server reports the model's real size (vLLM). Past 85 % AutomCode compacts the conversation."
-        },
-        "automcode.temperature": {
-          "type": "number",
-          "default": 0.2,
-          "minimum": 0,
-          "maximum": 2,
-          "markdownDescription": "Sampling temperature. Lower is more focused. A server in `#automcode.servers#` can set its own."
-        },
-        "automcode.timeoutSec": {
-          "type": "number",
-          "default": 120,
-          "minimum": 10,
-          "description": "Seconds to wait for the next piece of a reply before giving up. The first piece may take three times as long, because the server may still be loading the model. The connection itself ends after five minutes of silence, so values above 300 change nothing."
-        },
-        "automcode.network.allowedHosts": {
-          "type": "array",
-          "items": {
-            "type": "string"
+          "automcode.exec.shell": {
+            "type": "string",
+            "enum": [
+              "powershell",
+              "pwsh"
+            ],
+            "enumDescriptions": [
+              "Windows PowerShell 5.1 (powershell.exe), part of Windows.",
+              "PowerShell 7 (pwsh.exe), if it is installed."
+            ],
+            "default": "powershell",
+            "scope": "machine",
+            "description": "Shell for commands on Windows. Other systems use /bin/sh."
+          }
+        }
+      },
+      {
+        "title": "Skills and brains",
+        "order": 4,
+        "properties": {
+          "automcode.skills.folder": {
+            "type": "string",
+            "default": "",
+            "scope": "machine",
+            "markdownDescription": "A second folder with skills, for example a shared one: an absolute path, or one starting with `~`. Leave it empty for the skills in AutomCode's own folder, which `/skills` in the chat opens. It has one folder per skill, each with a `SKILL.md` (the Agent Skills format). Of two skills with the same name, the one here counts. Scripts in a skill are never run."
           },
-          "default": [],
-          "scope": "machine",
-          "markdownDescription": "More hosts AutomCode may contact, e.g. `192.168.1.20:11434` or `llm.example.com`. Redirects to another host are refused, so list the host itself. Servers in `#automcode.servers#` and `#automcode.server.url#` need no entry here. LAN hosts may use http. Public hosts need https and show a **Remote** marker. Only your user settings can change this list, never a workspace."
-        },
-        "automcode.appearance.theme": {
-          "type": "string",
-          "enum": [
-            "claude",
-            "vscode"
-          ],
-          "enumDescriptions": [
-            "Calm, warm palette with one terracotta accent. Light or dark follows VS Code.",
-            "Use the colours of your VS Code theme."
-          ],
-          "default": "claude",
-          "description": "Look of the chat view. High-contrast themes always use VS Code colours."
-        },
-        "automcode.appearance.font": {
-          "type": "string",
-          "enum": [
-            "sans",
-            "serif"
-          ],
-          "enumDescriptions": [
-            "Segoe UI for everything.",
-            "A serif font for assistant replies; controls stay sans."
-          ],
-          "default": "sans",
-          "description": "Font for assistant replies."
-        },
-        "automcode.auto.scope": {
-          "type": "string",
-          "enum": [
-            "editsAndSafeCommands",
-            "edits"
-          ],
-          "enumDescriptions": [
-            "Auto applies file changes inside the focus and runs commands from the safe list.",
-            "Auto applies file changes inside the focus; every command still asks."
-          ],
-          "default": "editsAndSafeCommands",
-          "scope": "machine",
-          "markdownDescription": "What **Auto** may do without asking. Changes outside the focus, files that may hold secrets and commands on the denied list always ask. Auto switches back to Manual for every new chat."
-        },
-        "automcode.auto.safeCommands": {
-          "type": "array",
-          "items": {
-            "type": "string"
+          "automcode.brains": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "boolean"
+            },
+            "default": {},
+            "scope": "machine",
+            "markdownDescription": "Your second brains: folders with your own notes, one for each topic, and whether chats look into them, for example `{ \"D:/Brains/homelab\": true }`. A folder is an absolute path, also one in your network such as `//nas/notes/homelab`, or one starting with `~`. [AutomCode: Second Brains](command:automcode.brains), or `/brains` in the chat, connects a folder, creates what is missing in it and switches brains on and off."
+          }
+        }
+      },
+      {
+        "title": "Files and logs",
+        "order": 5,
+        "properties": {
+          "automcode.transcripts.folder": {
+            "type": "string",
+            "default": "",
+            "scope": "machine",
+            "markdownDescription": "A fixed folder for transcripts and handoff documents: an absolute path, or one starting with `~`. They go to its `transcripts` and `handoff` subfolders. Empty: AutomCode's own folder, `%LOCALAPPDATA%\\.automcode` (macOS and Linux: `~/.local/share/.automcode`), with one subfolder per project. Secrets are masked in both."
           },
-          "default": [
-            "git status",
-            "git diff",
-            "git log",
-            "git show",
-            "git branch --list",
-            "git rev-parse",
-            "dir",
-            "ls",
-            "Get-ChildItem",
-            "Get-Content",
-            "type",
-            "Select-String",
-            "node --version",
-            "python --version"
-          ],
-          "scope": "machine",
-          "markdownDescription": "Commands Auto may run without asking, matched word by word from the start: `git status` also allows `git status --short`. A command still asks if it chains, redirects or groups (`;`, `|`, `&&`, `>`, `$(…)`, parentheses, commas), writes a file with `--output`, uses a wildcard (`*`, `?`, `[ ]`) that may match a secret file, names a path outside the focus, contains a URL or matches `#automcode.auto.deniedCommands#`. Build and test commands such as `npm test`, `npm run build` or `dotnet test` run the project's own code, so they ask unless you add them here."
-        },
-        "automcode.auto.deniedCommands": {
-          "type": "array",
-          "items": {
-            "type": "string"
+          "automcode.cache.keep": {
+            "type": "string",
+            "default": "2W",
+            "scope": "machine",
+            "pattern": "^[1-9]\\d{0,2}:?[DWMdwm]$",
+            "patternErrorMessage": "A number and D, W or M for days, weeks or months, such as 10D, 2W or 3M.",
+            "markdownDescription": "How long AutomCode keeps its logs, the scripts of Diag with their output, and the copies for **Undo**: a number and `D`, `W` or `M` for days, weeks or months, such as `10D`, `2W` or `3M`. What is older goes each time AutomCode starts. Chats, transcripts and handoff documents always stay."
           },
-          "default": [
-            "git push",
-            "git reset",
-            "git clean",
-            "git checkout --",
-            "git rebase",
-            "git branch -d",
-            "git branch -D",
-            "rm",
-            "del",
-            "erase",
-            "rd",
-            "rmdir",
-            "Remove-Item",
-            "ri",
-            "npm install",
-            "npm i",
-            "npm ci",
-            "npm uninstall",
-            "npm publish",
-            "npx",
-            "pip",
-            "winget",
-            "choco",
-            "scoop",
-            "curl",
-            "wget",
-            "Invoke-WebRequest",
-            "Invoke-RestMethod",
-            "iwr",
-            "irm",
-            "ssh",
-            "scp",
-            "Set-ExecutionPolicy",
-            "reg",
-            "sc",
-            "net",
-            "netsh",
-            "schtasks",
-            "Start-Process",
-            "saps",
-            "runas",
-            "shutdown",
-            "Restart-Computer",
-            "Stop-Computer",
-            "format",
-            "diskpart",
-            "icacls",
-            "takeown",
-            "Invoke-Expression",
-            "iex"
-          ],
-          "scope": "machine",
-          "markdownDescription": "Commands that always ask, even in Auto, wherever they appear in the command line. This list wins over `#automcode.auto.safeCommands#`, except where a safe entry extends a denied one (`npx tsc --noEmit` against `npx`)."
-        },
-        "automcode.exec.shell": {
-          "type": "string",
-          "enum": [
-            "powershell",
-            "pwsh"
-          ],
-          "enumDescriptions": [
-            "Windows PowerShell 5.1 (powershell.exe), part of Windows.",
-            "PowerShell 7 (pwsh.exe), if it is installed."
-          ],
-          "default": "powershell",
-          "scope": "machine",
-          "description": "Shell for commands on Windows. Other systems use /bin/sh."
-        },
-        "automcode.agent.maxIterations": {
-          "type": "number",
-          "default": 25,
-          "minimum": 1,
-          "maximum": 200,
-          "description": "Model calls per request before AutomCode pauses and asks whether to go on."
-        },
-        "automcode.suggestNextStep": {
-          "type": "boolean",
-          "default": true,
-          "markdownDescription": "When a next step clearly follows from a reply, show it in gray in the empty text field: `Tab` takes it, and `Enter` sends it. The model writes it at the end of its reply, so it takes no further request. Nothing is ever sent by itself."
-        },
-        "automcode.skills.folder": {
-          "type": "string",
-          "default": "",
-          "scope": "machine",
-          "markdownDescription": "A second folder with skills, for example a shared one: an absolute path, or one starting with `~`. Leave it empty for the skills in AutomCode's own folder, which `/skills` in the chat opens. It has one folder per skill, each with a `SKILL.md` (the Agent Skills format). Of two skills with the same name, the one here counts. Scripts in a skill are never run."
-        },
-        "automcode.brains": {
-          "type": "object",
-          "additionalProperties": {
-            "type": "boolean"
-          },
-          "default": {},
-          "scope": "machine",
-          "markdownDescription": "Your second brains: folders with your own notes, one for each topic, and whether chats look into them, for example `{ \"D:/Brains/homelab\": true }`. A folder is an absolute path, also one in your network such as `//nas/notes/homelab`, or one starting with `~`. [AutomCode: Second Brains](command:automcode.brains), or `/brains` in the chat, connects a folder, creates what is missing in it and switches brains on and off."
-        },
-        "automcode.transcripts.folder": {
-          "type": "string",
-          "default": "",
-          "scope": "machine",
-          "markdownDescription": "A fixed folder for transcripts and handoff documents: an absolute path, or one starting with `~`. They go to its `transcripts` and `handoff` subfolders. Empty: AutomCode's own folder, `%LOCALAPPDATA%\\.automcode` (macOS and Linux: `~/.local/share/.automcode`), with one subfolder per project. Secrets are masked in both."
-        },
-        "automcode.diagnostics": {
-          "type": "boolean",
-          "default": false,
-          "scope": "machine",
-          "markdownDescription": "Diagnostic mode: write down step by step what AutomCode does in each chat, to find out why something went wrong. That is what it decides and why, what it sends to the model, what comes back, and the place in AutomCode's code. The files hold what is in your chats. They stay on this PC, in `cache/logs` in AutomCode's own folder, until you delete the chat or `#automcode.cache.keep#` deletes them. [AutomCode: Report a Problem](command:automcode.reportProblem) opens the one of the open chat or of an earlier one, to hand it on. This has nothing to do with the mode **Diag** in the chat."
-        },
-        "automcode.cache.keep": {
-          "type": "string",
-          "default": "2W",
-          "scope": "machine",
-          "pattern": "^[1-9]\\d{0,2}:?[DWMdwm]$",
-          "patternErrorMessage": "A number and D, W or M for days, weeks or months, such as 10D, 2W or 3M.",
-          "markdownDescription": "How long AutomCode keeps its logs, the scripts of Diag with their output, and the copies for **Undo**: a number and `D`, `W` or `M` for days, weeks or months, such as `10D`, `2W` or `3M`. What is older goes each time AutomCode starts. Chats, transcripts and handoff documents always stay."
+          "automcode.diagnostics": {
+            "type": "boolean",
+            "default": false,
+            "scope": "machine",
+            "markdownDescription": "Diagnostic mode: write down step by step what AutomCode does in each chat, to find out why something went wrong. That is what it decides and why, what it sends to the model, what comes back, and the place in AutomCode's code. The files hold what is in your chats. They stay on this PC, in `cache/logs` in AutomCode's own folder, until you delete the chat or `#automcode.cache.keep#` deletes them. [AutomCode: Report a Problem](command:automcode.reportProblem) opens the one of the open chat or of an earlier one, to hand it on. This has nothing to do with the mode **Diag** in the chat."
+          }
         }
       }
-    }
+    ]
   },
   "scripts": {
     "build": "npm run check-types && node esbuild.mjs",

@@ -17,12 +17,13 @@ interface Manifest {
     views: Record<string, { id: string; type?: string; when?: string }[]>;
     viewsContainers: Record<string, { id: string }[]>;
     viewsWelcome?: { view: string; contents: string; when?: string }[];
-    configuration: { properties: Record<string, { default?: unknown; scope?: string; enum?: string[]; markdownDescription?: string }> };
+    configuration: { properties: Settings }[];
   };
 }
+type Settings = Record<string, { default?: unknown; scope?: string; enum?: string[]; markdownDescription?: string }>;
 
 const pkg = JSON.parse(readFileSync('package.json', 'utf8')) as Manifest;
-const props = pkg.contributes.configuration.properties;
+const props: Settings = Object.assign({}, ...pkg.contributes.configuration.map((g) => g.properties));
 
 test('the icon is white on the colour of the Marketplace header', () => {
   assert.deepEqual(pkg.galleryBanner, { color: '#524932', theme: 'dark' });
