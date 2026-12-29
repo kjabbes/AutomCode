@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.17.1
 The README has an index, and says for every feature how to set it up. Small text is easier to read when the chat follows your VS Code theme.
 
 **Chat**
