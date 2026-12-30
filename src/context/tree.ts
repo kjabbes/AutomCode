@@ -57,6 +57,8 @@ export interface WalkResult {
   capped?: boolean;
   /** folders at maxDepth whose content wasn't listed */
   cut: Set<string>;
+  /** notes that a server outside may not hear of were taken out: without a word about them, the model says that there are none */
+  held?: boolean;
 }
 
 /** "5 more" or, when the walk stopped counting, "over 5000 more". */
@@ -225,7 +227,8 @@ export function renderTree(result: WalkResult, rootLabel?: string): string {
   };
   visit(top, indent0, '');
   if (result.more > 0) lines.push(`${'  '.repeat(indent0)}… ${moreLabel(result)} more entries`);
-  if (result.entries.length === 0) lines.push(`${'  '.repeat(indent0)}(empty)`);
+  if (result.held) lines.push(`${'  '.repeat(indent0)}(notes that stay in the user's network aren't listed)`);
+  else if (result.entries.length === 0) lines.push(`${'  '.repeat(indent0)}(empty)`);
   if (result.ignored.length > 0) lines.push(`${'  '.repeat(indent0)}(also there, but ignored by Git: ${few(result.ignored.map((e) => (e.dir ? `${e.rel}/` : e.rel)), MAX_IGNORED)})`);
   return lines.join('\n');
 }

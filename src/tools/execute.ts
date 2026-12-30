@@ -486,7 +486,8 @@ async function partOfFile(r: Resolved, data: Buffer, args: ToolArgs['read_file']
   let content = `${r.rel} (${doc ? `text of the ${kind.label}, ${place}` : place})\n${doc ? headOf(lines, offset - 1) : ''}${shown}`;
   if (end < total) content += `\n[Lines ${end + 1}-${total} not shown. Call read_file with offset=${end + 1} to read on.]`;
   if (doc?.missing) content += `\n[${doc.missing}]`;
-  if (count) content += `\n[${plural(count, 'secret value')} masked.]`;
+  // without the second sentence, models take a script to get around such a line
+  if (count) content += `\n[${plural(count, 'secret value')} masked.${doc ? '' : ` A change can take a line with ${MASK} as it is: its value stays in the file, or goes with the line.`}]`;
   const partial = offset > 1 || end < total;
   return { content, state: 'done', meta: partial ? place : plural(total, 'line'), masked: count, unread: doc?.scans && unreadIn(lines, offset - 1, end) };
 }
@@ -517,13 +518,10 @@ async function listFilesTool(args: ToolArgs['list_files'], env: ToolEnv): Promis
   let capped = false;
   for (const { abs, rel } of folders) {
     const pages = await brainPages(abs, env);
-    let result: WalkResult;
-    if (pages) {
-      result = { entries: pages.slice(0, maxEntries).map((p) => ({ rel: p.rel, dir: false })), ignored: [], more: Math.max(0, pages.length - maxEntries), cut: new Set() };
-    } else {
-      result = await walk(abs, { maxDepth: depth, maxEntries, ignoreBase: env.place.projectOf(abs) ?? abs, excludes: env.excludes, signal: env.signal });
-    }
-    if (env.brains) result = await env.brains.visible(abs, result, env.signal);
+    const found: WalkResult = pages
+      ? { entries: pages.slice(0, maxEntries).map((p) => ({ rel: p.rel, dir: false })), ignored: [], more: Math.max(0, pages.length - maxEntries), cut: new Set() }
+      : await walk(abs, { maxDepth: depth, maxEntries, ignoreBase: env.place.projectOf(abs) ?? abs, excludes: env.excludes, signal: env.signal });
+    const result = (await env.brains?.visible(abs, found, env.signal)) ?? found;
     trees.push(renderTree(result, rel === '.' ? './' : `${rel}/`));
     const waiting = pages && (await env.brains?.waitingIn(abs));
     if (waiting) trees.push(`  ${INBOX}/ (${plural(waiting, 'new note')}, which you can't open until the user has moved ${waiting === 1 ? 'it' : 'them'} to ${WIKI}/)`);

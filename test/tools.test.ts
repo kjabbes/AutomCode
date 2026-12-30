@@ -411,6 +411,9 @@ test('Stop while a document is read ends the call', async () => {
   }
 });
 
+/** What read_file says below the text of a file with masked values. */
+const maskedIn = (what: string): string => `[${what} masked. A change can take a line with ${MASK} as it is: its value stays in the file, or goes with the line.]`;
+
 test('a private key inside an ordinary file stays masked when the excerpt begins in the middle of it', async () => {
   const body = Array.from({ length: 20 }, (_, i) => `c2VjcmV0LWtleS1ib2R5LWxpbmUt${String(i).padStart(2, '0')}`);
   const root = await project({ 'config.yaml': ['name: demo', 'tls: |', '  -----BEGIN PRIVATE KEY-----', ...body.map((l) => `  ${l}`), '  -----END PRIVATE KEY-----', 'port: 443', ''].join('\n') });
@@ -423,7 +426,7 @@ test('a private key inside an ordinary file stays masked when the excerpt begins
   assert.doesNotMatch(end.content, /c2VjcmV0/);
   assert.match(end.content, /-----END PRIVATE KEY-----\nport: 443/);
   const all = await run({ name: 'read_file', args: { path: 'config.yaml' } });
-  assert.match(all.content, new RegExp(`^config\\.yaml \\(lines 1-25 of 25\\)\nname: demo\ntls: \\|\n {2}-----BEGIN PRIVATE KEY-----${MASK}-----END PRIVATE KEY-----\nport: 443\n\\[1 secret value masked\\.\\]$`));
+  assert.equal(all.content, `config.yaml (lines 1-25 of 25)\nname: demo\ntls: |\n  -----BEGIN PRIVATE KEY-----${MASK}-----END PRIVATE KEY-----\nport: 443\n${maskedIn('1 secret value')}`);
 });
 
 test('a value stays masked when its name stands above the part that is read or behind a code for a colour, and no search finds it', async () => {
@@ -434,9 +437,9 @@ test('a value stays masked when its name stands above the part that is read or b
   });
   const { run } = await toolEnv(root, () => 'stop');
   const read = async (file: string, offset: number, limit: number): Promise<string> => (await run({ name: 'read_file', args: { path: file, offset, limit } })).content;
-  assert.equal(await read('deploy.yaml', 3, 1), `deploy.yaml (lines 3-3 of 5)\n    value: ${MASK}\n[Lines 4-5 not shown. Call read_file with offset=4 to read on.]\n[1 secret value masked.]`);
-  assert.equal(await read('logins.csv', 4, 2), `logins.csv (lines 4-5 of 5)\nNAS,ann,${MASK}\nNAS,ann,${MASK}\n[2 secret values masked.]`);
-  assert.equal(await read('build.log', 1, 9), `build.log (lines 1-2 of 2)\nok start\npassword=${MASK}\n[1 secret value masked.]`);
+  assert.equal(await read('deploy.yaml', 3, 1), `deploy.yaml (lines 3-3 of 5)\n    value: ${MASK}\n[Lines 4-5 not shown. Call read_file with offset=4 to read on.]\n${maskedIn('1 secret value')}`);
+  assert.equal(await read('logins.csv', 4, 2), `logins.csv (lines 4-5 of 5)\nNAS,ann,${MASK}\nNAS,ann,${MASK}\n${maskedIn('2 secret values')}`);
+  assert.equal(await read('build.log', 1, 9), `build.log (lines 1-2 of 2)\nok start\npassword=${MASK}\n${maskedIn('1 secret value')}`);
   // a query that guesses the beginning of the value learns nothing
   const search = async (query: string): Promise<string> => (await run({ name: 'search_code', args: { query } })).content;
   for (const query of ['correct', 'value: c', 'hunter2', 'ann,h']) assert.equal(await search(query), `No matches for "${query}".`);
@@ -775,7 +778,13 @@ test('a server outside the network never gets a local note: not read, listed, se
     assert.deepEqual(await run(edit(note, 'The login for the backup is', 'x')), refused);
     assert.deepEqual(await run({ name: 'write_file', args: { path: note, content: 'x' } }), refused);
     assert.deepEqual(await run({ name: 'delete_file', args: { path: note } }), refused);
-    for (const folder of [at(''), at('wiki'), at('wiki/people')]) assert.doesNotMatch((await run({ name: 'list_files', args: { path: folder } })).content, /Logins/, folder);
+    for (const folder of [at(''), at('wiki'), at('wiki/people')]) {
+      const { content } = await run({ name: 'list_files', args: { path: folder } });
+      assert.doesNotMatch(content, /Logins/, folder);
+      assert.match(content, /\n {2}\(notes that stay in the user's network aren't listed\)/, folder);
+      assert.doesNotMatch(content, /empty/, folder);
+    }
+    if (isProject) assert.doesNotMatch((await run({ name: 'list_files', args: { path: 'raw' } })).content, /aren't listed/);
     const found = (await run({ name: 'search_code', args: { query: 'login|backups', regex: true, path: at('wiki') } })).content;
     assert.match(found, /Backups\.md:3:/);
     assert.doesNotMatch(found, /Logins|safe/);

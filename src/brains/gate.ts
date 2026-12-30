@@ -469,7 +469,7 @@ export class BrainGate {
       }
       return signal?.aborted ? [] : [...seen, ...entries.slice(i)];
     };
-    const seen = { ...found, entries: await open(found.entries), ignored: await open(found.ignored, MAX_IGNORED) };
+    const seen = { ...found, entries: await open(found.entries), ignored: await open(found.ignored, MAX_IGNORED), held: local.size > 0 || [...pages.keys()].some((p) => isInside(p, real)) };
     if (this.outside) return seen;
     for (const name of local) this.given.add(`the names of notes in brains/${name}`);
     return found;
