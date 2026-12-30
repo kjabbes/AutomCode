@@ -575,3 +575,68 @@ The rest of the review of 0.15.0. Nothing here has a setting of its own.
 - **`AGENTS.md` only where there is no `AUTOMCODE.md`.** Both together would need a rule for what counts when they differ, and twice the room in a small context.
 - **Places that nobody noticed when a line was missing** are gone: the list of modes and the names of the tools exist once, Diag is read-only because its tools say so, and a new kind of card without a case doesn't compile.
 - **Three tests failed now and then** on a busy PC. One waited for a fixed time instead of for what it needed. One started its next round before the last one had ended. The third gave up too early, so the limits for waiting are longer now.
+
+### Git and files with secrets (0.19.0)
+Since 0.16.0 Git leaves out what is in a file with secrets, by the name of the file. A test of 0.18.1 with random commands showed that Git doesn't always have the name: `git show` with the ID of the content printed the `.env` of an old commit, in Auto without a card. All versions up to 0.18.1 have this gap. Section 12 has the rules.
+
+- **Git is asked, not the text of the command.** An ID can be short, a tag can stand for it, and a file can have a name that looks like an ID. A pattern for "looks like an ID" would ask for every commit and still miss the tags. One question to Git answers all words of a command in about 50 ms.
+- **Not used: a setting of Git that would hide the content.** There is none. The attributes of a file only count where Git has a path, and that is the point of this gap.
+- **The same thing in other places** came up while the fix was tested: a diff of two folders, a repository that is `.kube` itself, a submodule, and `git log -L` up to Git 2.39, which follows a file back to its old name. In each of them Git knows less than the whole name.
+- **Without an answer the command asks.** A repository on a slow network drive can take longer than 3 seconds, and VS Code stands still while AutomCode waits. So it doesn't ask again for ten seconds.
+- **Tried** with every option that is in Git 2.20, 2.39 and 2.55, with and without a value, in about 110,000 commands, and with about 31,000 random commands in six versions from 2.20 to 2.55. Those that need no card ran in a repository with secret files, and none showed what is in one.
+
+### More commands without a card (0.19.0)
+In Auto, nearly every look around in a project asked. A model answered 40 questions about a repository and 25 about the PC, as on Windows, macOS and Linux, and of the 355 commands it sent, 292 asked or were refused. Many of them were `Get-ChildItem | Select-Object …`, `head`, `sort` or two Git commands in one line. Now 105 do. Most of these have a variable or a loop, show how a program was started, read a file outside the focus, or are rare. Section 12 has the rules.
+
+- **One list in the code instead of beginnings in the settings.** A beginning such as `git branch` lets `git branch new` through, so the old default had only commands without such a twin. A pattern for the words behind a command can say which forms only read. That is nothing to write into a setting, so one entry stands for the whole list, and new versions can add to it.
+- **Several commands in one line** were the largest group. On Windows, PowerShell's own parser takes the line apart, as for scripts in Diag. For `sh` there is none on every system, so `pipesIn` only takes lines whose words can't mean anything else, and gives up at the rest.
+- **Tried for each option, not for examples.** Every option of the GNU tools that passes the check ran alone and with a value, about 80,000 commands in Git Bash. For the new commands of Git it was the same in 2.55 and in four older versions from 2.20 on, with 24,600 to 26,800 commands each. All ran in a repository with secret files: none showed one, changed something or went on without an end, and none of Git started a program. Of 10,500 random scripts that `pipesIn` takes apart, every command got the words that the check saw, in dash and in bash. The commands of macOS, and those of Linux that Git Bash lacks, such as `systemctl` and `ss`, were compared with their manuals only.
+- **A sentence instead of a rule:** in 7 of 16 chats about skills, a large model asked for access to their folder, although it is told what is in there. Since the text says when to look into it, it did so in none of 16. A skill that the user wants to read or change it still opens.
+
+### Diag scripts that only read (0.19.0)
+In Auto, a Diag script runs without a card when every part of it is known to be harmless. The price was a card now and then, or so it said here. Measured, it was 210 of 352 scripts that a model wrote for everyday questions about a PC, although nearly all of them only read. Now it is 95. Section 12 has the rules.
+
+- **Recorded, not guessed:** a model answered 180 questions in three sets. The lists were made from the first two, where 133 of 237 scripts asked and now 47 do. The third set came after that: of its 115 scripts 77 asked, and now 48 do. So a new question brings a card less often too, but not as rarely as a known one.
+- **Names alone weren't enough.** Most scripts put what one command gives into the next (`Get-ChildItem | ForEach-Object { … }`), and there the check didn't know what `$_` stands for. `values.ts` follows it: a file from `Get-ChildItem` lies where that command looked.
+- **What still asks** is mostly right to ask: keys of the registry that aren't on the list, because programs keep passwords there, the environment, anything that goes into the network, and scripts with a syntax error.
+- **A gap since 0.12.0 came up:** `Where-Object (Get-Command x).ScriptBlock` ran the code of `x`, which no list had looked at.
+
+### Masking, measured on public code (0.19.0)
+A rule of the filter can be wrong in two ways: it misses a password, or it hides ordinary code, which the model then can't work with. Section 15 describes the rules.
+
+- **Both were measured** on 150,574 files of public projects (1.3 GB), before and after. 896 lines are newly masked and 2,127 can be read again, 1,293 of them with the `PublicKeyToken` of .NET. Each kind was read. About 120 of the new ones hold nothing secret, such as a message about a wrong password.
+- **What comes out of tools was the largest gap.** Models read files through `grep -n`, `cat -n`, `git blame`, diffs and PowerShell's tables, and there a password stands behind a number, a name or a sign, or below its title. A Kubernetes file has the name in one line and the value in the next.
+- **Tables in documents** were open before: what AutomCode makes of Excel, Word, PDF and web pages has only ` | ` between its cells. Of 40 made-up tables with a password, as people keep them, 37 are masked now. A plain word, a PIN and a password in a sentence stay readable. Of 38 ordinary tables that look like one, such as prices per token, 8 lose a value, for example the number of a ticket behind `Forgot password`.
+- **Why a sign counts:** in `password: correcthorse` the word is the password. In "the password field" it isn't, and in a table or behind `--password` both happen. So without a sign, a value has to look like a secret, and `--password correcthorse` stays readable.
+- **Changes next to a masked line** failed most of the time: the model copied the line with `«masked»` into its search text, and that isn't in the file. With a large model, 8 of 30 such changes worked before, and then 100 of 116. In most of the others, the model wrote a script, because it thought that it couldn't change such a line. Since `read_file` says that it can, 30 of 30 were right, and without that sentence 20 of 30. No value was lost.
+- **Speed:** the filter takes about twice as long as before, some 0.15 seconds for 1 MB. A row of 300,000 characters that looks like an address took 20 seconds, and now takes less than one.
+- **Not built:** passwords without a name, such as those in `.pgpass`, tables behind a `grep -n`, and the default values of CloudFormation. Each would need a rule that hits more ordinary lines than secrets.
+
+### A page from a chat, and a brain by its name (0.19.0)
+The two steps that were left open in 0.9.0. Section 14.2 describes how they work now.
+
+- **`/learn`: the model writes, code does the bookkeeping.** In the tests for 0.14.0, models wrote good pages. But they forgot the line in the index, wrote it twice or put it in the place of another one, and named no source. So `save_page` takes a title, a sentence and the text, and code does the rest.
+- **A tool for one message.** One that is always there would take room in every request, and small models would save something unasked. 232 ordinary requests were compared with those before, and they are the same letter by letter.
+- **A second page about the same thing** was what the first version led to. Since the request says that the title of the page that is there should be taken, the new text went to that page in 16 of 17 chats. In one, the model gave a part of the topic a page of its own.
+- **Tried with a large model on a server,** in 15 kinds of chats: with German notes, with two brains, with a password in the chat, with nothing worth saving, and with tool calls as text. The pages were good and in the right language, the password wasn't in them, and sources that the model had made up were left out. "Good morning" in a project led to a page about the project, and there the card is what protects the user.
+- **Tried with a small model too,** one of about 4B with 8,192 tokens. It took the right brain in every run, and `@homelab` led it to the right page 3 of 3 times. But its page only held what stood in a file of the project, and the thing that the user had said was missing in 3 of 3 pages. Since the request asks for that first, it was there in 3 of 3. The large model wrote as well as before. With nothing worth saving, the small one still offers a page about `git status`.
+- **`@homelab` brings the whole index.** The search only finds pages that share words with the message, and the headings in the Main Brain only say which topics there are. Who names a brain knows that the answer is in there, so the model gets what says best what a brain holds.
+- **Not built:** a search in `inbox/`, because every chat would then get what nobody has read yet, and a way for the model to name a brain itself, because it can open every page of a brain that is on.
+
+### Replies without end (0.19.0)
+Since 0.8.0 AutomCode ends a script or a command whose list counts up without end. A small model can also say the same lines over and over in its reply, in its thinking or in a file, and only the output limit of the server ended that. Section 8 describes the check.
+
+- **Why 30,000 characters:** what a user wants can repeat itself too. In HTML, 30 equal cards have 12,000 characters, and the 361 squares of a Go board 11,000. The first try ended a reply after 8,000 and cut such pages. A page that is cut is worse than a few minutes more, in which Stop ends the reply as well.
+- **Why to the letter:** rows of a table differ only in their numbers, and so does a list that counts up without end. In a reply nobody can tell them apart, so there AutomCode ends only what is the same. The same goes for calls that a model writes as text.
+- **The chat keeps one round.** With all of the repetition in the chat, the model takes it as an example and goes on like that in its next reply.
+- **Tried with a large model on a server,** which was asked to write a sentence 2,000 times: the reply ended after 31,009 characters and 29 seconds. The server stopped too, because the next question was answered in 0.1 seconds.
+
+### Everyday use, tried with a large model (0.19.0)
+155 chats with 402 messages were played on a small project with a history, a brain and files that Git ignores, and each reply was read. The faults were small ones that no test had asked for.
+
+- **What Git ignores is named.** The lists left such files out without a word, so the model took them for missing. Asked to turn on `debug` in the local settings of the kitchen, it changed `config/default.json` in 4 of 4 chats, because it didn't hear of `config/kitchen.local.json`. Asked for an idea in the notes, it wrote a new file over the old ones in 8 of 8. A sentence that such files can exist helped with `.env` only. With their names below the tree, all 14 chats changed the right file, in 2 seconds instead of 6 to 11.
+- **A file that wasn't read isn't replaced.** The names don't cover what is deeper than the tree, so the tool refuses it too.
+- **The model went by its own earlier replies.** After "I can't run commands in this mode" it said the same in Build. One line about the change of the mode was enough: 10 of 10 chats went on with the right tools.
+- **The code in an answer isn't always a change.** In Build, a reply that shows code and changes nothing gets a reminder. "What do I type to commit this?" got one too, and with it a second answer. Up to six lines for a shell count as something to type now.
+- **It made up features of AutomCode,** such as `private: true` in a page of a brain, which would have looked like protection. No description of AutomCode fits into a small context, so it says that it doesn't know, and where to look.
+- **A call that the server didn't understand** stood in the chat as text in 2 of 40 chats with `/learn`. It is read like the other forms now. A broken one goes back to the model and isn't repaired, or half a file could be written.
