@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { copyFile, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
@@ -82,7 +82,7 @@ test('a chat comes back as it was saved, and its record writes the same transcri
 test('a chat that 0.8.1 saved opens in every later version, and writes the same transcript', async () => {
   // Both files are from 0.8.1 itself, with every kind of row, card and notice. They never change: users have such chats
   const file = path.join(await tempDir(), 'chat.json');
-  await copyFile('test/fixtures/chat-0.8.1.json', file);
+  await writeFile(file, (await readFile('test/fixtures/chat-0.8.1.json', 'utf8')).replace(/"\{(?:project|home)\}(?:\\\\[^"\\]+)+"/g, (p) => p.replaceAll('\\\\', JSON.stringify(path.sep).slice(1, -1))));
   const [entry] = await listChats([path.dirname(file)]);
   assert.deepEqual([entry?.title, entry?.mode], ['How would you add a cache to readConfig?', 'plan']);
   const { items, record } = await readChat(file);

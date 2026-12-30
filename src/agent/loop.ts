@@ -11,6 +11,8 @@ import { normalizeToolName, parseLenient } from './validate';
 export type ConvMessage = ChatMessage & {
   /** one line that replaces an old tool result when the history is trimmed */
   summary?: string;
+  /** the file whose text the model has with this result: read_file showed it, or write_file has written it */
+  path?: string;
   /** the thread item an assistant message belongs to */
   itemId?: string;
   /** a request the user typed, as opposed to a nudge or a note: compaction keeps the latest two, or only the latest */
@@ -35,6 +37,8 @@ export interface ModelReply {
 export interface ToolRun {
   content: string;
   summary: string;
+  /** the file whose text the model has now */
+  path?: string;
   /** counts toward the correction-retry limit */
   failed: boolean;
   /** the user turned down a change, or pressed Stop. Or /learn has saved its page, or can't */
@@ -165,7 +169,7 @@ export async function runTurn(h: TurnHost): Promise<void> {
       if (h.mode === 'diag' && !run.failed && /^run_/.test(normalizeToolName(call.name))) checks++;
       emptyChecks = run.empty ? emptyChecks + 1 : 0;
       const hint = emptyChecks > 1 ? foundNothingAgain(emptyChecks) : checks >= MANY_CHECKS && !run.failed ? manyChecks(checks) : '';
-      h.remember({ role: 'tool', callId: call.id, name: call.name, content: hint ? `${run.content}\n${hint}` : run.content, summary: run.summary });
+      h.remember({ role: 'tool', callId: call.id, name: call.name, content: hint ? `${run.content}\n${hint}` : run.content, summary: run.summary, path: run.path });
       if (run.failed) {
         // the model sees the errors of one reply together, so they count as one try
         if (!failedHere) failures++;

@@ -1,9 +1,24 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { ConvMessage } from '../src/agent/loop';
-import { compactionCut, dropOlderIndexes, giveWay, SUMMARY_MARK, summaryInput, summaryMessage } from '../src/context/compact';
+import { compactionCut, dropOlderIndexes, giveWay, inSight, shortResult, SUMMARY_MARK, summaryInput, summaryMessage } from '../src/context/compact';
 import { charsThatFit, messageChars, promptChars, TokenMeter, weight } from '../src/context/tokens';
 import { MASK } from '../src/secrets/filter';
+
+// ---------- what the model has in front of it ----------
+
+test('a file counts as read while its text stands in front of the model', () => {
+  const ask = (content: string, files?: ConvMessage['files']): ConvMessage => ({ role: 'user', content, request: true, files });
+  const read = (path: string, content = 'text'): ConvMessage[] => [
+    { role: 'assistant', content: '', toolCalls: [{ id: path, name: 'read_file', args: { path } }] },
+    { role: 'tool', callId: path, name: 'read_file', content, summary: `Read ${path}`, path },
+  ];
+  const file = (path: string, text?: string) => ({ path, name: path, what: 'text file', text });
+  const conv = [ask('1', [file('attached', 'x'), file('too long')]), ...read('old'), ask('2'), ...read('a'), ask('3'), ...read('gave way', shortResult('Read gave way')), ask('4'), ...read('now')];
+  assert.deepEqual(inSight(conv), ['attached', 'a'], 'the last reply can write the file that it reads, without its text');
+  assert.deepEqual(inSight([...conv, { role: 'assistant', content: 'I have read it.' }]), ['attached', 'a', 'now']);
+  assert.deepEqual(inSight([]), []);
+});
 
 // ---------- tokens ----------
 

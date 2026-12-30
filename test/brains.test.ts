@@ -8,7 +8,7 @@ import { brokenHead, createBrain, repairHead, rulesOf } from '../src/brains/conn
 import { BrainGate, FOUND, heldIn, heldLine } from '../src/brains/gate';
 import { countWords, likeness, WordSearch } from '../src/brains/search';
 import { isInside } from '../src/context/paths';
-import { walk } from '../src/context/tree';
+import { renderTree, walk } from '../src/context/tree';
 import { MASK } from '../src/secrets/filter';
 import { takesNoTime } from './cpu';
 import { beforeFiles, blockServers, failure, spellings } from './network-share';
@@ -825,7 +825,7 @@ test('a brain whose server goes away during a turn cannot be used for the rest o
   assert.equal(await gate.leftToDo(), undefined);
   await gate.look();
   // both are on the same server, or here on the same drive
-  assert.deepEqual([gate.brains, gate.stateOf('homelab'), gate.stateOf('garden'), touched], [[], 'unusable', 'unusable', [dir]]);
+  assert.deepEqual([gate.brains, gate.stateOf('homelab'), gate.stateOf('garden'), touched], [[], 'unusable', 'unusable', process.platform === 'win32' ? [dir] : [dir, other]]);
   assert.match(gate.main(4000) ?? '', /\n- brains\/homelab can't be used right now, so you can't read it: the folder can't be reached\. /);
   // its local notes stay local
   assert.equal(await gate.pass(path.join(dir, 'wiki', 'network', 'Logins.md'), HOMELAB['wiki/network/Logins.md']), undefined);
@@ -867,6 +867,26 @@ test('a local note that Git ignores is not named for a server outside the networ
     return (await gate.visible(dir, await walk(dir, { maxDepth: 5, maxEntries: 100 }))).ignored.map((e) => e.rel);
   };
   assert.deepEqual([await named(true), await named(false)], [['raw/Garden.own.md'], ['raw/Dentist.own.md', 'raw/Garden.own.md']]);
+});
+
+test('the notes of a listing are read together, of those that Git ignores only as many as are named, and none after Stop', async (t) => {
+  const many = (name: string, count: number, text: (i: number) => string): Record<string, string> => Object.fromEntries(Array.from({ length: count }, (_, i) => [`raw/${name}${1000 + i}.md`, text(i)]));
+  const files = { ...HOMELAB, 'BRAIN.md': `${HEAD}\n- Logins get the tag #private.\n`, '.gitignore': 'old*\n', ...many('note', 100, () => 'x'), ...many('old', 300, (i) => (i < 30 ? '#private\n' : 'x')) };
+  const { gate, dir } = await gateOf(true, await folder(files));
+  const tree = await walk(dir, { maxDepth: 5, maxEntries: 400 });
+  let [now, most, all] = [0, 0, 0];
+  beforeFiles(t, async (p) => {
+    if (!p.endsWith('.md')) return;
+    all++;
+    most = Math.max(most, ++now);
+    await new Promise(setImmediate);
+    now--;
+  });
+  const stopped = await gate.visible(dir, tree, AbortSignal.abort());
+  assert.deepEqual([stopped.entries, stopped.ignored, all], [[], [], 0]);
+  const lines = renderTree(await gate.visible(dir, tree)).split('\n');
+  assert.equal(lines.at(-1), `(also there, but ignored by Git: ${Array.from({ length: 20 }, (_, i) => `raw/old${1030 + i}.md`).join(', ')} and 250 more)`);
+  assert.deepEqual([lines.filter((l) => /^ +note\d+\.md$/.test(l)).length, most > 10, all < 200], [100, true, true], `${most} at once, ${all} read`);
 });
 
 test('the names of local notes outside the wiki stay in the network too, wherever they lie', async () => {

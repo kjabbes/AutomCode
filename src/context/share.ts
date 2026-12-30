@@ -47,24 +47,47 @@ const lost = new Set<string>();
  * there. The first time, a server has three seconds to answer, because the connection has to be made. While it stays
  * out of reach, that is one second.
  */
-export async function outOfReach(dir: string): Promise<'blocked' | 'away' | undefined> {
-  // on macOS and Linux, a share is a folder like any other. Brains often lie next to each other, so the folder around it stands for the server
-  const { root } = path.parse(dir);
-  const server = (serverOf(dir) ?? (root === '/' ? path.dirname(dir) : root)).toLowerCase();
-  const look = readOnce(`look ${server}`, () =>
+export const outOfReach = (dir: string): Promise<State> => look(standsFor(dir, path.dirname(dir)), dir); // brains often lie next to each other
+
+type State = 'blocked' | 'away' | undefined;
+
+/** What answers for a place: its server or its drive. On macOS and Linux a share is a folder like any other, so there it is `folder`. */
+function standsFor(place: string, folder: string): string {
+  const { root } = path.parse(place);
+  const server = serverOf(place) ?? (root === '/' ? undefined : root);
+  return server?.toLowerCase() ?? folder;
+}
+
+async function look(server: string, dir: string): Promise<State> {
+  const answer = readOnce(`look ${server}`, () =>
     stat(dir).then(
       () => undefined,
       (e: NodeJS.ErrnoException) => (isBlocked(e) ? 'blocked' : ['ENOENT', 'ENOTDIR', 'ENAMETOOLONG', 'EACCES'].includes(e.code ?? '') ? undefined : 'away'),
     ),
   );
-  const state = await within(look, lost.has(server) ? 1000 : 3000, 'away');
+  const state = await within(answer, lost.has(server) ? 1000 : 3000, 'away');
   if (state === 'away') lost.add(server);
   else lost.delete(server);
   return state;
 }
 
-/** Those of these places that are out of reach. The checks of a command look at each place at once, and there that would stop all extensions for half a minute. */
+/**
+ * Those of these places that are out of reach. The checks of a command look at each place at once, and there that would stop
+ * all extensions for half a minute. Two of them are asked at a time. After two that don't answer, the others count as out of
+ * reach too: the command needs an OK by then, and each look holds a thread.
+ */
 export async function placesAway(places: readonly string[]): Promise<Set<string>> {
-  const states = await Promise.all(places.map(outOfReach));
-  return new Set(places.filter((_, i) => states[i] === 'away'));
+  const servers = [...Map.groupBy(places, (p) => standsFor(p, p))];
+  const away = new Set<string>();
+  let silent = 0;
+  for (let i = 0; i < servers.length; i += 2) {
+    const two = servers.slice(i, i + 2);
+    const states = await Promise.all(two.map(([server, [dir]]) => (silent < 2 ? look(server, dir) : 'away')));
+    for (const [j, [, there]] of two.entries()) {
+      if (states[j] !== 'away') continue;
+      silent++;
+      for (const p of there) away.add(p);
+    }
+  }
+  return away;
 }

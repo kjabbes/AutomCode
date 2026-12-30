@@ -4,9 +4,7 @@ import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promis
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
-import { Focus, isInside, realPathOrUndefined } from '../src/context/paths';
-import { Place } from '../src/context/place';
-import { CheckpointStore } from '../src/edits/checkpoints';
+import { isInside, realPathOrUndefined } from '../src/context/paths';
 import { classifyCommand, classifyDiagCommand, DEFAULT_DENIED_COMMANDS, DEFAULT_SAFE_COMMANDS, isGitView, tokenize, Verdict } from '../src/exec/policy';
 import { rateScript } from '../src/diag/rate';
 import { DIAG_SYSTEM_COMMANDS, readOnlyForms } from '../src/exec/reads';
@@ -15,6 +13,7 @@ import { plainText, psQuoted, runCommand, runProgram, systemVariable, systemVari
 import { MASK, maskSecrets } from '../src/secrets/filter';
 import type { Approval } from '../src/shared/protocol';
 import { executeTool, HostHooks, ToolEnv, toolTitle } from '../src/tools/execute';
+import { toolEnvFor } from './tool-env';
 
 const base = path.resolve('/work/project');
 const policy = { safe: DEFAULT_SAFE_COMMANDS, denied: DEFAULT_DENIED_COMMANDS };
@@ -167,7 +166,7 @@ test('chaining, redirection and expansion always ask', () => {
   }
 });
 
-test('paths outside the focus, URLs, the home folder and secret files ask', () => {
+test('paths outside the focus, URLs, the home folder and secret files ask', { skip: process.platform !== 'win32' && 'Windows paths' }, () => {
   assert.match(verdict('Get-Content ..\\..\\other\\file.txt').reason, /outside the focus/);
   assert.match(verdict('git diff ../x.patch').reason, /outside the focus/);
   assert.match(verdict('git show https://example.com/x').reason, /URL/);
@@ -186,7 +185,7 @@ test('an argument is judged by the file it names on disk: a short name or a link
     [path.join(base, 'docs')]: path.join(base, 'docs'),
     [path.join(base, 'package.json')]: path.join(base, 'package.json'),
   };
-  const onDisk = (command: string) => classifyCommand(command, policy, { base, inside: (p) => isInside(p, base), realPath: (p) => disk[p] });
+  const onDisk = (command: string) => classifyCommand(command, policy, { base, inside: (p) => isInside(p, base), realPath: (p) => disk[p], windows: true });
   assert.match(onDisk('type CREDEN~1.JSO').reason, /CREDEN~1\.JSO is credentials\.json, which may contain secrets/);
   assert.match(onDisk('Get-Content notes.txt').reason, /notes\.txt leads to .*secret\.txt, outside the focus/);
   for (const c of ['Get-Content package.json', 'dir docs', 'git log HEAD~1', 'git status']) assert.equal(onDisk(c).safe, true, `${c}: ${onDisk(c).reason}`);
@@ -777,33 +776,16 @@ async function toolEnv(hooks: HostHooks = {}): Promise<{ dir: string; env: ToolE
   const dir = await mkdtemp(path.join(tmpdir(), 'automcode-tools-'));
   temps.push(dir);
   const asked: Approval[] = [];
-  const env = {
-    place: new Place({ pins: [], roots: [dir] }),
-    trusted: true,
-    skills: [],
-    focus: await Focus.create([dir]),
-    denied: [],
+  const env = await toolEnvFor(dir, path.join(dir, '.checkpoints'), {
     auto: true,
-    autoScope: 'editsAndSafeCommands',
     policy,
-    home: path.join(dir, '.checkpoints'),
-    readOnly: false,
-    shell: 'powershell',
-    excludes: [],
-    newFileEol: '\n',
-    signal: new AbortController().signal,
-    checkpoints: new CheckpointStore(path.join(dir, '.checkpoints')),
     hooks,
-    ask: async (a: Approval) => {
+    ask: async (a) => {
       asked.push(a);
       return { choice: 'apply' };
     },
-    update: () => undefined,
-    addToFocus: async () => undefined,
-    rememberDiff: () => undefined,
-    seen: ['config.yaml', 'app.js'].map((f) => path.join(dir, f)),
-    changed: [],
-  } as unknown as ToolEnv;
+    inSight: ['config.yaml', 'app.js'].map((f) => path.join(dir, f)),
+  });
   return { dir, env, asked };
 }
 
@@ -817,7 +799,7 @@ test('the result budget ends a read where the model can read on, and keeps the e
   assert.match(read.content, /^long\.txt \(lines 1-20 of 100\)/);
   assert.match(read.content, /Lines 21-100 not shown\. Call read_file with offset=21 to read on\./);
   assert.equal(read.meta, 'lines 1-20 of 100');
-  const ran = await executeTool({ name: 'run_command', args: { command: '1..400 | ForEach-Object { "row $_" }' } }, env);
+  const ran = await executeTool({ name: 'run_command', args: { command: `node -e "for (let i = 1; i < 401; i++) console.log('row ' + i)"` } }, env);
   assert.equal(ran.state, 'done', ran.content);
   assert.match(ran.content, /^Exit code 0 \(only the end of the output is shown\)\n/);
   assert.match(ran.content, /row 400$/);
@@ -930,7 +912,7 @@ test('the line with a password can be replaced, and an edit or a new text that l
   assert.equal(done.content, 'Changed config.js (+1 −1).\n1 secret value is no longer in the file.');
   assert.equal(await readFile(file, 'utf8'), 'const PASSWORD = process.env.PASSWORD;\nconst PORT = 80;\n');
   await writeFile(file, code);
-  const whole = await executeTool({ name: 'write_file', args: { path: 'config.js', content: 'const PORT = 80;\n' } }, { ...env, seen: [file] });
+  const whole = await executeTool({ name: 'write_file', args: { path: 'config.js', content: 'const PORT = 80;\n' } }, { ...env, inSight: [file] });
   assert.equal(whole.content, 'Changed config.js (+0 −1).\n1 secret value is no longer in the file.');
 });
 

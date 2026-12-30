@@ -120,6 +120,22 @@ export function dropOlderIndexes(conv: readonly ConvMessage[]): void {
 
 /** What the model sees of a tool result that had to give way. */
 export const shortResult = (summary: string): string => `[${summary} · output removed to save space]`;
+
+/** Where the user's last 3 requests begin. Of a tool result from before that, the model gets one line. */
+export const wholeFrom = (conv: readonly ConvMessage[]): number => conv.flatMap((m, i) => (m.request ? [i] : [])).at(-3) ?? 0;
+
+/**
+ * The files whose text the model has in front of it, so it can write them anew. What comes behind its last reply doesn't
+ * count, because it wrote the reply without that.
+ */
+export function inSight(conv: readonly ConvMessage[]): string[] {
+  const reply = conv.findLastIndex((m) => m.role === 'assistant');
+  const from = wholeFrom(conv);
+  return conv.flatMap((m, i) => {
+    if (m.role !== 'tool') return (m.files ?? []).flatMap((f) => (f.text ? [f.path] : []));
+    return m.path && i >= from && i < reply && m.content !== shortResult(m.summary ?? '') ? [m.path] : [];
+  });
+}
 const END_REMOVED = '\n[The rest of this output was removed to leave room for the answer.]';
 /** The first four fifths of a tool result. */
 const withoutItsEnd = (content: string): string => {

@@ -46,7 +46,7 @@ test('a name that ends in a dot or a space is refused on Windows, which would op
   assert.equal(pathProblem('key.pem.', { windows: false }), undefined, 'other systems keep the dot');
 });
 
-test('isInside is exact about folder boundaries and case on Windows', () => {
+test('isInside is exact about folder boundaries and case on Windows', { skip: process.platform !== 'win32' && 'Windows paths' }, () => {
   assert.equal(isInside('C:\\proj\\src\\a.ts', 'C:\\proj', true), true);
   assert.equal(isInside('c:\\PROJ\\src', 'C:\\proj', true), true);
   assert.equal(isInside('C:\\project2\\a.ts', 'C:\\proj', true), false, 'a common prefix is not a parent');
@@ -152,6 +152,11 @@ test('what Git ignores is named below the tree, without build folders and what .
   const result = await walk(root, { maxDepth: 3, maxEntries: 100, excludes: ['**/tmp'] });
   assert.deepEqual(result.ignored, [{ rel: 'notes', dir: true }, { rel: 'config/kitchen.local.json', dir: false }]);
   assert.match(renderTree(result, './'), /\n {2}\.gitignore\n {2}\(also there, but ignored by Git: notes\/, config\/kitchen\.local\.json\)$/);
+
+  // also when a .gitignore nearer to it ignores the same
+  const nested = await tree({ '.automcodeignore': 'customers/\n*.draft\n', 'app/.gitignore': 'customers/\nold.draft\nlocal.json\n!new.draft\n', 'app/customers/a.txt': '', 'app/old.draft': '', 'app/new.draft': '', 'app/local.json': '' });
+  const inApp = await walk(nested, { maxDepth: 3, maxEntries: 100 });
+  assert.deepEqual([inApp.ignored.map((e) => e.rel), inApp.entries.map((e) => e.rel).filter((rel) => /draft/.test(rel))], [['app/local.json'], ['app/new.draft']]);
 
   const logs = await tree({ '.gitignore': '*.log', ...Object.fromEntries(Array.from({ length: 25 }, (_, i) => [`${String(i).padStart(2, '0')}.log`, ''])) });
   assert.match(renderTree(await walk(logs, { maxDepth: 2, maxEntries: 100 })), /\(also there, but ignored by Git: 00\.log, .+, 19\.log and 5 more\)$/);

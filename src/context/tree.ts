@@ -130,16 +130,19 @@ class IgnoreStack {
       if (parent === folder) break;
       folder = parent;
     }
+    let byGit = false;
     for (const f of chain) {
       const rules = await this.forDir(f);
       if (!rules) continue;
       const rel = `${path.relative(f, abs).split(path.sep).join('/')}${dir ? '/' : ''}`;
-      // the nearest one decides, as in git: its "!name" brings back what a folder above ignores
       const { ignored, unignored } = rules.all.test(rel);
-      if (ignored) return rules.own?.ignores(rel) ? 'silent' : 'byGit';
-      if (unignored) return undefined;
+      // the nearest one decides, as in git: its "!name" brings back what a folder above ignores
+      if (unignored && !byGit) return undefined;
+      byGit ||= ignored;
+      // but what the user hides from AutomCode anywhere isn't named, also when a .gitignore nearer to it ignores it too
+      if (byGit && rules.own?.ignores(rel)) return 'silent';
     }
-    return undefined;
+    return byGit ? 'byGit' : undefined;
   }
 }
 

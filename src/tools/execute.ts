@@ -102,8 +102,10 @@ export interface ToolEnv {
   chatHosts: Set<string>;
   /** what the user wrote in this chat: a link in it is one the user gave */
   written: readonly string[];
-  /** the files that this chat has read, changed or got: only these can be the source of a page, and only these can be written anew */
+  /** the files that this chat has read, changed or got: only these can be the source of a page */
   seen: readonly string[];
+  /** the ones whose text the model has in front of it (context/compact.ts): only these can be written anew */
+  inSight: readonly string[];
   /** the ones it has changed, as long as the change stands: the user has allowed that, so nobody is asked again if the chat may go there */
   changed: readonly string[];
   /** the hosts the settings allow */
@@ -275,10 +277,10 @@ function aboutOthers(raw: string, { brains, place }: ToolEnv, creating: boolean)
 
 /**
  * The folders behind a path that stands for several: all brains for "brains", and all attached files for "attached", unless
- * the project has a folder of that name. Without a project, no path means the brains too.
+ * the project has a folder of that name. Without a project, no path means what the scripts of this chat printed, or the brains.
  */
 async function severalFolders(raw: string | undefined, env: ToolEnv): Promise<Resolved[]> {
-  const { place, brains } = env;
+  const { place, brains, scratch } = env;
   if (isAllAttached(raw)) {
     const meant = place.resolve(raw as string);
     if (!('abs' in meant) || !place.attached.some((dir) => samePath(dir, meant.abs))) return [];
@@ -286,7 +288,9 @@ async function severalFolders(raw: string | undefined, env: ToolEnv): Promise<Re
     return place.attached.filter((_, i) => there[i]).map((abs) => ({ abs, rel: 'attached', label: 'attached' }));
   }
   const own = isAllBrains(raw) ? place.resolve(raw as string) : undefined;
-  const all = own ? !('abs' in own && (await statOrUndefined(own.abs))) : isEverything(raw) && place.folders.length === 0 && !env.scratch;
+  const nowhere = isEverything(raw) && place.folders.length === 0;
+  if (nowhere && scratch) return [at(scratch.dir, place)];
+  const all = own ? !('abs' in own && (await statOrUndefined(own.abs))) : nowhere;
   return all ? (brains?.brains ?? []).map((b) => at(b.dir, place)) : [];
 }
 
@@ -402,8 +406,10 @@ async function mayHoldSecrets(abs: string): Promise<boolean> {
  */
 export async function alwaysAsks(abs: string, env: ToolEnv): Promise<boolean> {
   const real = await canonical(abs);
-  const inProject = (p: string): string => path.relative(env.place.projectOf(p) ?? path.parse(p).root, p);
-  return (await mayHoldSecrets(abs)) || [abs, real].some((p) => isToolSetting(p, inProject(p))) || isInside(real, await canonical(env.home));
+  // both of its names count from the project, which can lie below a folder such as .vscode itself, or behind a link
+  const project = env.place.projectOf(abs);
+  const names = [[abs, project], [real, project && (await canonical(project))]] as const;
+  return (await mayHoldSecrets(abs)) || names.some(([p, from]) => isToolSetting(p, path.relative(from ?? path.parse(p).root, p))) || isInside(real, await canonical(env.home));
 }
 
 async function statOrUndefined(p: string): Promise<Stats | undefined> {
@@ -491,8 +497,9 @@ function headOf(lines: readonly string[], from: number): string {
 
 async function listFilesTool(args: ToolArgs['list_files'], env: ToolEnv): Promise<ToolOutcome> {
   // without a folder, all the chat works in, so a model that only looks around needs no card
-  let folders = isEverything(args.path) ? env.place.folders.map((f) => at(f, env.place)) : [];
-  if (folders.length === 0) folders = await severalFolders(args.path, env);
+  const everything = isEverything(args.path);
+  let folders = everything ? env.place.folders.map((f) => at(f, env.place)) : [];
+  if (folders.length === 0) folders = [...(await severalFolders(args.path, env)), ...(everything ? await severalFolders('attached', env) : [])];
   if (folders.length === 0) {
     const r = await resolvePath(args.path ?? '.', env, 'read');
     if (isOutcome(r)) return r;
@@ -512,7 +519,7 @@ async function listFilesTool(args: ToolArgs['list_files'], env: ToolEnv): Promis
     } else {
       result = await walk(abs, { maxDepth: depth, maxEntries, ignoreBase: env.place.projectOf(abs) ?? abs, excludes: env.excludes, signal: env.signal });
     }
-    if (env.brains) result = await env.brains.visible(abs, result);
+    if (env.brains) result = await env.brains.visible(abs, result, env.signal);
     trees.push(renderTree(result, rel === '.' ? './' : `${rel}/`));
     const waiting = pages && (await env.brains?.waitingIn(abs));
     if (waiting) trees.push(`  ${INBOX}/ (${plural(waiting, 'new note')}, which you can't open until the user has moved ${waiting === 1 ? 'it' : 'them'} to ${WIKI}/)`);
@@ -529,11 +536,12 @@ async function searchCodeTool(args: ToolArgs['search_code'], env: ToolEnv): Prom
   } catch (e) {
     return fail(`Invalid regular expression: ${(e as Error).message}`);
   }
-  const everywhere = !args.path || isEverything(args.path);
+  const everywhere = isEverything(args.path);
   let roots = everywhere ? [...env.focus.roots] : [];
-  // with no folder open and nothing pinned, there is only what the scripts of this chat printed
-  if (everywhere && roots.length === 0 && env.scratch) roots = [env.scratch.dir];
   if (roots.length === 0) roots = (await severalFolders(args.path, env)).map((b) => b.abs);
+  // the files that the user attached in this chat belong to it. Those of other chats are only searched when the path names them
+  const attached = everywhere ? env.seen.filter((f) => env.place.attached.some((dir) => isInside(f, dir))) : [];
+  roots.push(...attached);
   if (roots.length === 0 && !everywhere) {
     const r = await resolvePath(args.path as string, env, 'read');
     if (isOutcome(r)) return r;
@@ -612,7 +620,7 @@ async function searchCodeTool(args: ToolArgs['search_code'], env: ToolEnv): Prom
       if (!st) continue;
       if (st.isFile()) {
         // a path the model named: by its real name too (an 8.3 short name or a link)
-        await searchFile(root, await mayHoldSecrets(root), true);
+        await searchFile(root, await mayHoldSecrets(root), !attached.includes(root));
         continue;
       }
       let files = (await brainPages(root, env))?.map((p) => p.file);
@@ -652,7 +660,7 @@ async function searchCodeTool(args: ToolArgs['search_code'], env: ToolEnv): Prom
   if (total === 0 && everywhere && env.focus.roots.length > 0 && env.brains?.brains.some((b) => !env.focus.containsLexically(b.dir))) content += '\n[The user\'s brains weren\'t searched: that takes the path "brains".]';
   if (total === 0 && documents.length > 0) content += `\n[PDF and Office files are only searched when the path names them: ${few(documents, 5)}.]`;
   if (total === 0) {
-    const names = await Promise.all(ignored.map(async ([root, found]) => ((await env.brains?.visible(root, found)) ?? found).ignored.map((e) => `${env.place.show(path.join(root, ...e.rel.split('/')))}${e.dir ? '/' : ''}`)));
+    const names = await Promise.all(ignored.map(async ([root, found]) => ((await env.brains?.visible(root, found, env.signal)) ?? found).ignored.map((e) => `${env.place.show(path.join(root, ...e.rel.split('/')))}${e.dir ? '/' : ''}`)));
     if (names.flat().length > 0) content += `\n[Git ignores these, so they are only searched when the path names them: ${few(names.flat(), MAX_IGNORED)}.]`;
   }
   if (more) content += `\n[${MAX_HITS} of ${counted} shown. ${incomplete || 'Narrow the query or the path.'}]`;
@@ -827,9 +835,9 @@ async function writeFileTool(args: ToolArgs['write_file'], env: ToolEnv): Promis
   if (seen !== dec.text) return fail(`Refused: some lines of ${r.rel} stay in the user's network, and a new text for the whole file would lose them. Change the other lines with replace_in_file.`, 'not all shown');
   if (dec.text.endsWith('\n') && afterText !== '' && !afterText.endsWith('\n')) afterText += '\n';
   if (afterText === dec.text) return { content: `${r.rel} already has exactly this content.`, state: 'done', meta: 'no change' };
-  // the lists leave out what Git ignores, so models take such a file for missing
-  if (st.size > 0 && !env.seen.some((f) => samePath(f, r.abs))) {
-    return fail(`${r.rel} exists already, and you haven't read it in this chat. Nothing was changed. Read it first, then change it with replace_in_file, or write all of it again with what has to stay.`, 'not read yet');
+  // models take a file that no list shows for missing, or they have read it long ago and write what they still remember
+  if (st.size > 0 && !env.inSight.some((f) => samePath(f, r.abs))) {
+    return fail(`${r.rel} exists already, and you don't have its text in front of you. Nothing was changed. Read it with read_file first. Then change it with replace_in_file, or write all of it again with what has to stay.`, 'not read yet');
   }
   return applyChange({ ...r, before: buf, beforeText: dec.text, afterText, format: dec }, env);
 }

@@ -493,6 +493,9 @@ test('a file that is there already is written anew only after the chat has read 
   const row = toolRows(session).find((t) => t.tool === 'write_file');
   assert.deepEqual([row?.state, row?.meta, asked.length], ['error', 'not read yet', 0]);
   assert.equal(await readFile(file, 'utf8'), '- a band\n');
+  // of what it has read four messages ago, the model gets only one line
+  for (const text of ['read notes/ideas.md', 'one', 'two', 'create notes/ideas.md']) await session.send(text, 'build');
+  assert.deepEqual([toolRows(session).at(-1)?.meta, await readFile(file, 'utf8')], ['not read yet', '- a band\n']);
   await session.send('read notes/ideas.md\ncreate notes/ideas.md', 'build');
   assert.equal(await readFile(file, 'utf8'), 'Created by the AutomCode mock.\n');
 });
@@ -1910,6 +1913,27 @@ test('the model hears that the mode has changed, with the first message after it
   await session.send('hello again', 'plan');
   assert.equal(userTexts().at(-1), 'hello again');
   assert.deepEqual(session.items.flatMap((i) => (i.kind === 'user' ? [i.text] : [])), ['hello', 'hello', 'hello again'], 'the user sees none of it');
+
+  // Retry in another mode belongs to the same message, and after an Undo the model hears of that too
+  await session.send('an error please', 'plan');
+  await session.retry('build');
+  const inBuild = 'an error please\n\n[The mode is Build now, no longer Plan: you have other tools and rules than before.]';
+  assert.equal(userTexts().at(-1), inBuild);
+  await session.retry('build');
+  assert.equal(userTexts().at(-1), inBuild, 'once is enough');
+  await session.send('hello', 'build');
+  assert.equal(userTexts().at(-1), `${inBuild}\n\nhello`);
+  assert.match(await transcriptText(session), /· You · Build\n\nan error please\n/);
+});
+
+test('Retry after an Undo tells the model what is gone', async () => {
+  let cards = 0;
+  const { session } = await makeSession({ root: await project({ 'src/app.js': ORIGINAL }), decide: (_, s) => (cards++ === 0 ? 'apply' : void setTimeout(() => s.stop(), 0)) });
+  await session.send('edit src/app.js\nedit src/app.js', 'build');
+  assert.deepEqual(toolRows(session).filter((t) => t.tool === 'replace_in_file').map((t) => t.state), ['done', 'stopped']);
+  await session.undoAll();
+  await session.retry('build');
+  assert.ok(userTexts().includes('[The user undid your change to src/app.js; it is back to how it was before that step.]'), userTexts().join('\n---\n'));
 });
 
 test('without a folder or trust, the tools are off', async () => {
@@ -3950,7 +3974,7 @@ test('the history has the chats of the projects in this window, and those withou
 /** Puts a chat that an earlier version saved into the history of a project. test/saved.test.ts says more about these files. */
 async function savedBy(version: string, root: string, home: string): Promise<void> {
   const inJson = (dir: string): string => JSON.stringify(dir).slice(1, -1);
-  const text = (await readFile(`test/fixtures/chat-${version}.json`, 'utf8')).replaceAll('{project}', inJson(root)).replaceAll('{home}', inJson(home));
+  const text = (await readFile(`test/fixtures/chat-${version}.json`, 'utf8')).replace(/"\{(?:project|home)\}(?:\\\\[^"\\]+)+"/g, (p) => p.replaceAll('\\\\', JSON.stringify(path.sep).slice(1, -1))).replaceAll('{project}', inJson(root)).replaceAll('{home}', inJson(home));
   const chats = chatsDir(home, root);
   await mkdir(chats, { recursive: true });
   await writeFile(path.join(chats, 'chat.json'), text);
@@ -4429,7 +4453,7 @@ test('in Build, a new page has one card and hears of the index, and for a brain 
   assert.deepEqual([asked, await exists(path.join(root, 'brains')), await exists(path.join(brain, 'wiki', 'NAS.md'))], [[], false, false]);
 });
 
-test('a brain that cannot be used says so once in a chat and in the log, and the other one still works', async (t) => {
+test('a brain that cannot be used says so once in a chat and in the log, and the other one still works', { skip: process.platform !== 'win32' && 'Windows paths' }, async (t) => {
   const other = await project({ 'wiki/a.md': 'x' }, 'other');
   const [blocked, off] = ['\\\\session-blocked\\notes\\garden', '\\\\session-blocked\\notes\\kitchen'];
   blockServers(t);
@@ -4892,11 +4916,20 @@ test('/learn saves a page with one card, also in Auto and in every mode, and onl
     assert.equal(await indexIn(brain), `${index}\n## Copies\n\n- [[Backup time]]: When the copies are made.\n`);
 
     await session.send('and now?', mode);
-    assert.doesNotMatch(JSON.stringify([lastBody().tools, sentMessages()[0], userTexts()]), /save_page|With \/learn/, mode);
+    assert.doesNotMatch(JSON.stringify([lastBody().tools, sentMessages()[0], userTexts()]), /save_page|With \/learn|The mode is/, mode);
     assert.ok(userTexts().includes(SAVE), 'the chat goes on with what the user wrote');
     await session.undoLast();
     assert.deepEqual([await exists(page), await indexIn(brain)], [false, index], mode);
   }
+
+  // it goes like Ask from every mode, so only the message behind it says that the mode has changed
+  const { session } = await makeSession({ root, settings: { brains: [brain] }, decide: () => 'reject' });
+  await session.send('read src/copies.ts', 'ask');
+  await session.send(SAVE, 'build');
+  assert.match(userTexts().at(-1) ?? '', /\]\n\n\/learn save \{/);
+  assert.doesNotMatch(userTexts().join('\n'), /The mode is/);
+  await session.send('and now?', 'plan');
+  assert.match(userTexts().at(-1) ?? '', /\[The mode is Plan now, no longer Ask: [^\n]+\]\n\nand now\?$/);
 });
 
 test('without /learn no model can save a page, whatever the mode, Auto and the form of its tools', async () => {
@@ -4999,16 +5032,15 @@ test('/learn needs a brain, trust and something to save, and says so without ask
   const told = async (text: string, opts: Options): Promise<string> => {
     const { session } = await makeSession(opts);
     await session.send(text, 'ask');
-    assert.deepEqual(session.items.map((i) => i.kind), ['notice'], 'it is no message');
+    assert.deepEqual(session.items.map((i) => i.kind), ['user', 'notice']);
     return lastNotice(session);
   };
   const NO_BRAIN = 'No second brain is on: type /brains to connect one, then send /learn again.';
   assert.equal(await told('/learn', {}), NO_BRAIN);
   const ALL_OFF = 'Your second brains are switched off: type /brains to switch one on, or name the one that gets the page, as in "/learn @homelab".';
   assert.equal(await told('/learn', { settings: { brainsOff: [brain] } }), ALL_OFF);
-  assert.equal(await told('/learn the time', { settings: { brainsOff: [brain] } }), `Not saved: "the time". ${ALL_OFF}`);
-  assert.equal(await told(`/learn how the\n backup runs, with ${SECRET}`, {}), `Not saved: "how the backup runs, with ghp_${MASK}". ${NO_BRAIN}`);
-  assert.match(await told('/learn the time', { root: await project(), trusted: false, settings: { brains: [brain] } }), /^Not saved: "the time"\. This workspace isn't trusted/);
+  assert.equal(await told('/learn the time', { settings: { brainsOff: [brain] } }), ALL_OFF);
+  assert.match(await told('/learn the time', { root: await project(), trusted: false, settings: { brains: [brain] } }), /^This workspace isn't trusted/);
   for (const text of ['/learn', '/learn @homelab', '/learn @homelab.', '/learn **@homelab**, @garden!']) assert.equal(await told(text, { settings: { brains: [brain] } }), 'There is nothing to save yet. Send /learn when a chat has found something out, or write behind it what the page should say.');
   assert.equal(mock.stats.bodies.length, from);
 

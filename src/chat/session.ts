@@ -13,7 +13,7 @@ import { BrainGate, FOUND, heldIn } from '../brains/gate';
 import { linksIn, MAX_LINKS_PER_MESSAGE } from '../link/read';
 import { pagePromptText } from '../page/page';
 import { aboutOf, ATTACHED, attachedFolder, attachedIndex, cleanName, describeFile, documentNote, fileBlock, keepFile, keptFiles, KeptFile, limitsFor, MessageFile, noteFiles, pictureOf, readyPicture, startOf, THUMB, tooSmallToRead } from '../context/attached';
-import { compactionCut, dropOlderIndexes, giveWay, KEEP_TURNS, shortResult, SUMMARY_END, SUMMARY_SYSTEM, summaryInput, summaryMessage } from '../context/compact';
+import { compactionCut, dropOlderIndexes, giveWay, inSight, KEEP_TURNS, shortResult, SUMMARY_END, SUMMARY_SYSTEM, summaryInput, summaryMessage, wholeFrom } from '../context/compact';
 import { COMPARE_SYSTEM, comparison, flaggedIn, FlaggedNote, missingPaths, Note, NOTES_FILE, NOTES_FILES, NOTES_LINES, notesFrom, notesIn } from '../context/notes';
 import { type Kind, kindOf, pictureSize } from '../context/kinds';
 import { expandFolder, Focus, folderLabel, isInside, pinLabel, samePath, withoutHome } from '../context/paths';
@@ -449,15 +449,8 @@ export class ChatSession {
    * of their message, neighbouring user messages merge, and it always starts with a user message.
    */
   private historyOf(chat: Chat, conv = chat.conversation): ChatMessage[] {
-    let requests = 0;
-    let latest = -1;
-    let cut = 0;
-    for (let i = conv.length - 1; i >= 0 && requests < 3; i--) {
-      if (!conv[i].request) continue;
-      requests++;
-      if (requests === 1) latest = i;
-      if (requests === 3) cut = i;
-    }
+    const latest = conv.findLastIndex((m) => m.request);
+    const from = wholeFrom(conv);
     /** the last message that names a picture is the one that shows it */
     const shows = new Map(conv.flatMap((m) => (m.files ?? []).map((f) => [f.path, m] as const)));
     const out: ChatMessage[] = [];
@@ -465,7 +458,7 @@ export class ChatSession {
       const last = out[out.length - 1];
       let msg: ChatMessage;
       if (m.role === 'tool') {
-        msg = { role: 'tool', callId: m.callId, name: m.name, content: i < cut && m.summary ? shortResult(m.summary) : m.content };
+        msg = { role: 'tool', callId: m.callId, name: m.name, content: i < from && m.summary ? shortResult(m.summary) : m.content };
       } else if (m.role === 'assistant') {
         msg = m.toolCalls?.length ? { role: 'assistant', content: m.content, toolCalls: m.toolCalls } : { role: 'assistant', content: m.content };
       } else {
@@ -522,16 +515,24 @@ export class ChatSession {
   private async start(content: string, mode: Mode, files: readonly Waiting[] = []): Promise<void> {
     const { chat } = this;
     this.startRecord(chat, content, mode);
-    const before = this.lastMessage(chat)?.mode ?? mode;
-    if (before !== mode) chat.notes.push(`The mode is ${MODE_LABEL[mode]} now, no longer ${MODE_LABEL[before]}: you have other tools and rules than before.`);
+    this.noteMode(chat, chat.items.findLast((i): i is UserItem => i.kind === 'user' && !isLearn(i.text)), content, mode);
     const item: UserItem = { kind: 'user', id: randomUUID(), text: content, mode };
     if (files.length > 0) item.files = files.map(chipOf);
     this.add(chat, item);
     if (files.length > 0) this.emitAttachments(); // the field is empty, and the chat has the files
-    const notes = chat.notes.splice(0);
-    const message: ConvMessage = { role: 'user', content: notes.length ? `${notes.map((n) => `[${n}]`).join('\n')}\n\n${content}` : content, request: true };
+    const message: ConvMessage = { role: 'user', content: [this.notesFor(chat), content].filter(Boolean).join('\n\n'), request: true };
     this.remember(chat, message);
     await this.turn(mode, files.length > 0 ? { item, message, files } : undefined);
+  }
+
+  /** With its next request, the model hears that the mode has changed. /learn goes like Ask in every mode, and says itself what is different. */
+  private noteMode(chat: Chat, before: UserItem | undefined, text: string, mode: Mode): void {
+    if (before && before.mode !== mode && !isLearn(text)) chat.notes.push(`The mode is ${MODE_LABEL[mode]} now, no longer ${MODE_LABEL[before.mode]}: you have other tools and rules than before.`);
+  }
+
+  /** What the model doesn't know yet, such as an Undo. It is told once. */
+  private notesFor(chat: Chat): string {
+    return chat.notes.splice(0).map((n) => `[${n}]`).join('\n');
   }
 
   /** Runs a command; undefined when the text is none, so it goes to the model. */
@@ -547,8 +548,6 @@ export class ChatSession {
         return this.compact();
       case 'handoff':
         return this.handoffCommand();
-      case 'learn':
-        return this.cannotLearn(command.text);
       case 'remember':
         return this.addNotes(command.text);
       case 'skills':
@@ -558,28 +557,23 @@ export class ChatSession {
       case 'mode':
         this.emit({ type: 'mode', mode: command.mode });
         return Promise.resolve();
+      case 'learn': // a message like any other, and its turn says why when nothing can be saved
       case undefined:
         return undefined;
     }
   }
 
-  /** Why /learn can't save anything, as far as the settings show it. */
+  /** Why /learn can't save anything, as far as the chat and the settings show it. */
   private noLearning(chat: Chat, what: string): string | undefined {
     const { brains, brainsOff } = this.deps.settings();
     const isNamed = namesIn(what).size > 0; // one of the names can be a brain that is off
     if (brains.length === 0 && !(isNamed && brainsOff.length > 0)) return brainsOff.length > 0 ? ALL_OFF : NO_BRAIN;
-    return this.toolsOffReason(chat, 'ask', isNamed);
-  }
-
-  /** Says why /learn can't save anything, without asking a model. Undefined when it can: then it is a message like any other. */
-  private cannotLearn(what: string): Promise<void> | undefined {
-    const { chat } = this;
-    const isText = saysMore(what);
-    const isEmpty = !isText && this.waiting.length === 0 && !this.lastMessage(chat);
-    const why = this.noLearning(chat, what) ?? (isEmpty ? NOTHING_YET : undefined);
-    if (!why) return undefined;
-    this.notice(chat, isText ? `Not saved: "${oneLine(maskSecrets(what).text)}". ${why}` : why);
-    return Promise.resolve();
+    const holds = (i: ThreadItem): boolean => {
+      if (i.kind !== 'user') return false;
+      const said = commandIn(i.text);
+      return i.files !== undefined || said?.name !== 'learn' || saysMore(said.text);
+    };
+    return this.toolsOffReason(chat, 'ask', isNamed) ?? (chat.items.some(holds) ? undefined : NOTHING_YET);
   }
 
   private async handoffCommand(): Promise<void> {
@@ -600,6 +594,14 @@ export class ChatSession {
     }
     const lastConv = chat.conversation[chat.conversation.length - 1];
     if (!lastConv || lastConv.role === 'assistant') return;
+    const asked = this.lastMessage(chat);
+    if (asked && asked.mode !== mode) {
+      this.noteMode(chat, asked, asked.text, mode);
+      asked.mode = mode;
+      this.update(chat, asked);
+    }
+    const notes = this.notesFor(chat);
+    if (notes) this.remember(chat, { role: 'user', content: notes });
     await this.turn(mode);
   }
 
@@ -1337,8 +1339,9 @@ export class ChatSession {
     const trees: string[] = [];
     const pinned = this.pinsOf(chat).some((p) => p.kind === 'folder');
     for (const folder of pinned ? place.folders : place.folders.slice(0, 3)) {
-      const tree = await walk(folder, { ...(pinned ? PINNED_TREE : { maxDepth: 2, maxEntries: 150 }), ignoreBase: place.projectOf(folder), excludes: this.deps.workspace().excludes });
-      trees.push(...fitting(renderTree((await this.current.brains?.visible(folder, tree)) ?? tree, `${place.show(folder)}/`)));
+      const signal = this.controller?.signal;
+      const tree = await walk(folder, { ...(pinned ? PINNED_TREE : { maxDepth: 2, maxEntries: 150 }), ignoreBase: place.projectOf(folder), excludes: this.deps.workspace().excludes, signal });
+      trees.push(...fitting(renderTree((await this.current.brains?.visible(folder, tree, signal)) ?? tree, `${place.show(folder)}/`)));
     }
     return [files.length > 0 && `The user pinned:\n\n${files.join('\n\n')}`, trees.length > 0 && `Project files:\n${trees.join('\n')}`].filter(Boolean).join('\n\n') || undefined;
   }
@@ -1617,7 +1620,7 @@ export class ChatSession {
       this.log(`The brain in ${brain.dir} isn't used: ${fault.problem}.`);
     }
     // a quarter of the context, at 4 characters per token, as for a skill. With /learn, a name only says where the page goes
-    if (message && this.current.namesBrain && commandIn(text)?.name !== 'learn') message.indexes = await gate.indexes(this.models.contextSizeOf(route));
+    if (message && this.current.namesBrain && !isLearn(text)) message.indexes = await gate.indexes(this.models.contextSizeOf(route));
     return gate;
   }
 
@@ -2216,6 +2219,7 @@ export class ChatSession {
     return {
       content,
       summary: `${item.title} · ${outcome.meta ?? outcome.state}`,
+      path: outcome.state === 'done' && (v.call.name === 'read_file' || v.call.name === 'write_file') ? item.path : undefined,
       failed: Boolean(outcome.failed),
       endTurn: Boolean(outcome.endTurn) || outcome.state === 'stopped',
       empty: outcome.empty,
@@ -2262,6 +2266,7 @@ export class ChatSession {
       chatHosts: chat.chatHosts,
       written: chat.items.flatMap((i) => (i.kind === 'user' ? [i.text] : [])),
       seen: [...where.place.files, ...chat.items.flatMap((i) => (i.kind === 'user' ? (i.files ?? []).map((f) => f.path) : i.kind === 'tool' && i.state === 'done' ? [i.path] : []))].filter((f) => f !== undefined),
+      inSight: [...where.place.files, ...inSight(chat.conversation)],
       changed: chat.items.flatMap((i) => (i.kind === 'tool' && i.undo === 'available' && i.path ? [i.path] : [])),
       allowedHosts: allowedHostsFor(s),
       shell: s.shell,
@@ -2871,6 +2876,8 @@ const chipOf = ({ label, what, picture, thumb }: FileChip): FileChip => ({ label
 const tokensOf = (pictures: ReadonlyMap<string, Picture>): number => [...pictures.values()].reduce((n, p) => n + p.tokens, 0);
 
 const runsScripts = (mode: Mode): boolean => toolsFor(mode).includes('run_command');
+
+const isLearn = (text: string): boolean => commandIn(text)?.name === 'learn';
 
 /** Compaction starts once a request would fill this much of the context. */
 const AUTO_COMPACT = 0.85;

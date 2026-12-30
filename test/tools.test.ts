@@ -90,11 +90,11 @@ test("a file that the model hasn't read isn't written anew, because the lists le
   const listed = await run({ name: 'list_files', args: {} });
   assert.doesNotMatch(listed.content, /ideas/);
   const blind = await run(write('notes/ideas.md', '- ask Mia\n'));
-  assert.match(blind.content, /^Error: notes\/ideas\.md exists already, and you haven't read it in this chat\. Nothing was changed\. Read it first/);
+  assert.match(blind.content, /^Error: notes\/ideas\.md exists already, and you don't have its text in front of you\. Nothing was changed\. Read it with read_file first\./);
   assert.deepEqual([blind.meta, asked, await readFile(file, 'utf8')], ['not read yet', [], '- a band\n- a cake\n']);
   // an empty file has nothing to lose
   assert.equal((await run(write('notes/empty.md', 'x\n'))).state, 'done');
-  env.seen = [file];
+  env.inSight = [file];
   assert.equal((await run(write('notes/ideas.md', '- a band\n- ask Mia\n'))).state, 'done');
 });
 
@@ -169,7 +169,13 @@ test('attached files are read, listed and searched without a card; a change in t
   assert.equal((await run(read('attached/report.txt'))).content, 'attached/report.txt (lines 1-2 of 2)\none\nneedle');
   assert.equal((await run({ name: 'list_files', args: { path: 'attached' } })).content, 'attached/\n  picture-1.png\nattached/\n  .env\n  report.txt');
   assert.equal((await run({ name: 'search_code', args: { query: 'needle', path: 'attached' } })).content, 'attached/report.txt:2: needle\n[1 file that may hold secrets was not searched.]');
-  assert.equal((await run({ name: 'search_code', args: { query: 'needle' } })).content, 'src/a.ts:1: needle', 'a search in the project leaves them out');
+  const search = async (seen: string[]): Promise<string> => {
+    env.seen = seen.map((f) => path.join(kept, f));
+    return (await run({ name: 'search_code', args: { query: 'needle' } })).content;
+  };
+  assert.equal(await search([]), 'src/a.ts:1: needle', 'a search in the project leaves out the files of other chats');
+  assert.equal(await search(['demo/report.txt', 'chat/picture-1.png', 'demo/gone.txt', 'elsewhere/private.txt']), 'src/a.ts:1: needle\nattached/report.txt:2: needle', 'but not those of this one');
+  assert.match(await search(['demo/.env']), /\n\[1 file that may hold secrets was not searched\.\]$/);
   assert.equal((await run(read('attached/picture-1.png'))).content, 'shown');
   assert.deepEqual(opened, [[path.join(kept, 'chat', 'picture-1.png'), 'attached/picture-1.png']]);
   assert.deepEqual(asked, []);
@@ -186,6 +192,22 @@ test('attached files are read, listed and searched without a card; a change in t
   // a new file is one of the project
   assert.equal((await run({ name: 'write_file', args: { path: 'attached/new.txt', content: 'x\n' } })).state, 'done');
   assert.equal(await readFile(path.join(root, 'attached/new.txt'), 'utf8'), 'x\n');
+
+  // without a folder, they are all there is, and in Diag what the scripts printed
+  const printed = new ChatFolder(kept);
+  await mkdir(printed.dir, { recursive: true });
+  await writeFile(path.join(printed.dir, 'disks.txt'), 'needle\n');
+  const nowhere = { place: new Place({ pins: [], roots: [], scratch: printed.dir, attached: { pictures: path.join(kept, 'chat'), of: () => path.join(kept, 'demo') } }), focus: await Focus.create([]), seen: [path.join(kept, 'demo/report.txt')], home: kept };
+  for (const [scratch, files, hits] of [
+    [undefined, 'attached/\n  picture-1.png\nattached/\n  .env\n  report.txt', 'attached/report.txt:2: needle'],
+    [printed, './\n  disks.txt\nattached/\n  picture-1.png\nattached/\n  .env\n  report.txt', 'disks.txt:1: needle\nattached/report.txt:2: needle'],
+  ] as const) {
+    const { run: there } = await toolEnv(root, () => 'deny', { ...nowhere, scratch });
+    for (const args of [{}, { path: '.' }]) {
+      assert.equal((await there({ name: 'list_files', args })).content, files);
+      assert.equal((await there({ name: 'search_code', args: { query: 'needle', ...args } })).content, hits);
+    }
+  }
 
   // a folder of the project with this name comes first
   const own = await project({ 'attached/own.txt': 'needle\n' });
@@ -493,8 +515,8 @@ async function withBrain({ dir, outside = false, root, isProject = false, answer
   const brains = new BrainGate(await new BrainReader().read([dir, ...broken], off), outside, given);
   const roots = isProject ? [dir] : root ? [root] : [];
   const place = new Place({ pins: [], roots, brains: brains.brains });
-  const seen = Object.keys(BRAIN).map((f) => path.join(dir, f));
-  return { dir, given, ...(await toolEnv(dir, answer, { place, focus: await Focus.create(roots), brains, seen, ...over })) };
+  const inSight = Object.keys(BRAIN).map((f) => path.join(dir, f));
+  return { dir, given, ...(await toolEnv(dir, answer, { place, focus: await Focus.create(roots), brains, inSight, ...over })) };
 }
 
 test('the pages of a brain are read without a card, by the paths models use for them', async () => {
@@ -503,7 +525,7 @@ test('the pages of a brain are read without a card, by the paths models use for 
     const { run, asked } = await withBrain(over);
     const read = async (file: string): Promise<string> => (await run({ name: 'read_file', args: { path: file } })).content;
     const page = 'brains/homelab/wiki/Backups.md (lines 1-4 of 4)\n# Backups';
-    for (const file of ['brains/homelab/wiki/Backups.md', '/brains/homelab/wiki/Backups.md', '../brains/HomeLab/wiki/backups.md', 'brains\\homelab\\wiki\\Backups.md', 'brains/homelab/Backups', 'brains/homelab/wiki/people/Backups.md']) assert.equal((await read(file)).slice(0, page.length).toLowerCase(), page.toLowerCase(), file);
+    for (const file of ['brains/homelab/wiki/Backups.md', '/brains/homelab/wiki/Backups.md', '../brains/HomeLab/wiki/backups.md', 'brains\\homelab\\wiki\\Backups.md'.replaceAll('\\', path.sep), 'brains/homelab/Backups', 'brains/homelab/wiki/people/Backups.md']) assert.equal((await read(file)).slice(0, page.length).toLowerCase(), page.toLowerCase(), file);
     assert.match(await read('brains/homelab/BRAIN.md'), /A page has one topic/);
     assert.match(await read('brains/homelab/wiki/people/Logins.md'), /in the safe/, 'the model is inside the network');
     assert.equal(await read('brains/homelab/wiki/gone.md'), "Error: brains/homelab/wiki/gone.md doesn't exist. The brains are brains/homelab. brains/<name>/wiki/index.md has one line for each page.");
@@ -1103,6 +1125,7 @@ test('a Diag script that names a server or a drive that is off asks, and nothing
     if (named.includes(script)) assert.match(card?.problem ?? '', windows ? /^Q:\\ can't be reached\.$/ : /^\/away\/.* can't be reached\.$/, script);
     else assert.ok(card?.problem || card?.unknown.length, script);
   }
+  await run({ name: 'run_diag_script', args: { purpose: 'Look', script: windows ? 'Get-Content a.txt' : 'cat a.txt' } });
   assert.ok(looks.length > 0);
   assert.deepEqual(looks.filter((p) => p.startsWith(off) || p.startsWith(drive)), []);
 });
@@ -1211,8 +1234,8 @@ test('what git hands on in its own variable stays, and AutomCode adds to it', as
   const home = path.join(root, 'home');
   const env = await onlyReading(home, { ...process.env, GIT_CONFIG_PARAMETERS: "'user.name=Bea'" });
   const value = (name: string): string => execFileSync('git', ['config', name], { cwd: root, encoding: 'utf8', env }).trim();
-  assert.deepEqual([value('user.name'), value('core.hooksPath')], ['Bea', '/dev/null']);
   const list = value('core.attributesFile');
+  assert.deepEqual([value('user.name'), value('core.hooksPath')], ['Bea', list]);
   assert.match(await readFile(list, 'utf8'), /^\.\[eE\]\[nN\]\[vV\]\* -diff\n/);
   // the list of an older AutomCode is replaced
   await writeFile(list, 'old');
@@ -1299,7 +1322,7 @@ test('in a folder that Git takes for a repository without .git, every command as
 
 test('in Auto, a change of what can make Git or VS Code start a program asks', async (t) => {
   const root = await project({ '.git/config': 'x', '.vscode/settings.json': '{}', 'notes/HEAD': 'x', 'tree/HEAD': 'x', 'store/objects/x': '' });
-  const { run, asked } = await toolEnv(root, () => 'reject', { ...AUTO, seen: ['.git/config', 'link/config', '.vscode/settings.json'].map((f) => path.join(root, f)) });
+  const { run, asked } = await toolEnv(root, () => 'reject', { ...AUTO, inSight: ['.git/config', '.GIT/config', 'link/config', '.vscode/settings.json'].map((f) => path.join(root, f)) });
   const asks = async (file: string): Promise<boolean> => {
     await run({ name: 'write_file', args: { path: file, content: 'new\n' } });
     return asked.splice(0).length > 0;
@@ -1321,15 +1344,21 @@ test('in Auto, a change of what can make Git or VS Code start a program asks', a
 
   // the folder of a project can lie in such a folder itself, as an installed extension does
   const inside = await project({ '.vscode/extensions/mine/a.ts': 'x\n' });
-  const own = await toolEnv(path.join(inside, '.vscode', 'extensions', 'mine'), () => 'reject', AUTO);
-  await own.run({ name: 'write_file', args: { path: 'b.ts', content: 'x\n' } });
-  assert.deepEqual(own.asked, []);
+  const mine = path.join(inside, '.vscode', 'extensions', 'mine');
+  const asksIn = async (dir: string): Promise<string[]> => {
+    const own = await toolEnv(dir, () => 'reject', AUTO);
+    await own.run({ name: 'write_file', args: { path: 'b.ts', content: 'x\n' } });
+    return own.asked;
+  };
+  assert.deepEqual(await asksIn(mine), []);
 
   try {
+    await symlink(mine, path.join(inside, 'mine'), 'junction');
     await symlink(path.join(root, '.git'), path.join(root, 'link'), 'junction');
     await symlink(path.join(root, 'store'), path.join(root, 'notes', '.vscode'), 'junction');
   } catch {
     return t.skip('no links here');
   }
   for (const file of ['link/config', 'notes/.vscode/tasks.json']) assert.equal(await asks(file), true, `${file}: by its real name, and by the one it has in the project`);
+  assert.deepEqual(await asksIn(path.join(inside, 'mine')), [], 'the project is opened through a link');
 });

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { outOfReach, readOnce, serverOf, within } from '../src/context/share';
+import { outOfReach, placesAway, readOnce, serverOf, within } from '../src/context/share';
 import { asShare, beforeFiles, blockServers, failure, NO_SHARE } from './network-share';
 
 // Folders on a network share: what VS Code blocks, and servers that don't answer. Each test has servers of its own,
@@ -80,6 +80,38 @@ test('on macOS and Linux, a share that is off takes the folders next to it along
   assert.equal(await garden, undefined);
   t.mock.timers.tick(3000);
   assert.deepEqual([await homelab, await work, looks], ['away', 'away', ['/Volumes/off/homelab']]);
+});
+
+test('each place of a command stands for its server, its drive or itself, and one that is off does not hide behind its neighbour', async (t) => {
+  const looks: string[] = [];
+  beforeFiles(t, (p) => {
+    looks.push(p);
+    if (/^(?:\/Volumes\/nas2|\\\\nas2|Q:)/i.test(p)) throw failure('EHOSTUNREACH');
+    if (serverOf(p)) throw failure('ENOENT');
+  });
+  for (const places of [['/Volumes/data', '/Volumes/nas2'], ['/Volumes/nas2/a', '/Volumes/data/a', '/Volumes/nas2/b']]) {
+    assert.deepEqual([...(await placesAway(places))], places.filter((p) => p.includes('nas2')), places.join(' '));
+    assert.deepEqual(looks.splice(0), places);
+  }
+  if (process.platform !== 'win32') return;
+  assert.deepEqual([...(await placesAway(['C:\\a', 'Q:\\a', 'q:\\b', 'C:\\b', '\\\\nas1\\a', '\\\\NAS2\\a', '\\\\nas2\\b']))], ['Q:\\a', 'q:\\b', '\\\\NAS2\\a', '\\\\nas2\\b']);
+  assert.deepEqual(looks, ['C:\\a', 'Q:\\a', '\\\\nas1\\a', '\\\\NAS2\\a']);
+});
+
+test('of many servers that do not answer, a command asks two', { timeout: 10_000 }, async (t) => {
+  const looks: string[] = [];
+  beforeFiles(t, (p) => {
+    looks.push(p);
+    if (p.includes('dead')) return new Promise(() => undefined);
+    if (serverOf(p)) throw failure('ENOENT');
+    return undefined;
+  });
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const dead = [1, 2, 3, 4, 5].map((n) => `\\\\dead${n}\\notes`);
+  const all = placesAway([process.cwd(), '\\\\well\\notes', ...dead]);
+  for (let i = 0; i < 20; i++) await settle();
+  t.mock.timers.tick(3000);
+  assert.deepEqual([[...(await all)], looks], [dead, [process.cwd(), '\\\\well\\notes', ...dead.slice(0, 2)]]);
 });
 
 test('a read is joined while it runs, also by somebody who waits less, and starts anew after that', async () => {

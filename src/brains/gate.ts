@@ -5,12 +5,12 @@ import { startOf } from '../context/attached';
 import { canonical, IS_WINDOWS, isInside } from '../context/paths';
 import { listed } from '../context/place';
 import { outOfReach, serverOf } from '../context/share';
-import type { Entry, WalkResult } from '../context/tree';
+import { type Entry, MAX_IGNORED, type WalkResult } from '../context/tree';
 import { toLf } from '../edits/text';
 import { MASK, maskSecrets } from '../secrets/filter';
 import { withoutNames } from '../shared/slash';
 import { cut } from '../shared/text';
-import { awayFault, Brain, BrainSet, Fault, HEAD_FILE, INBOX, INDEX, LOG, Page, WIKI, withBreaks } from './brain';
+import { awayFault, BATCH, Brain, BrainSet, Fault, HEAD_FILE, INBOX, INDEX, LOG, Page, WIKI, withBreaks } from './brain';
 import { rulesOf } from './connect';
 
 /** A page that the chat has already, by its line in front of a message or by the first line of read_file. */
@@ -424,8 +424,8 @@ export class BrainGate {
     return seen;
   }
 
-  /** The listing of a folder without the names of notes that stay in the user's network. */
-  async visible(root: string, found: WalkResult): Promise<WalkResult> {
+  /** The listing of a folder without the names of notes that stay in the user's network. After Stop, nothing else is read. */
+  async visible(root: string, found: WalkResult, signal?: AbortSignal): Promise<WalkResult> {
     const { guarded } = this;
     if (guarded.length === 0) return found;
     const same = (p: string): string => (IS_WINDOWS ? p.toLowerCase() : p);
@@ -440,13 +440,22 @@ export class BrainGate {
       const text = await readFile(file, 'utf8').then(toLf, () => undefined);
       return near.find((b) => text === undefined || b.isLocal(text))?.name;
     };
-    const local = new Map<Entry, string>();
-    for (const entry of [...found.entries, ...found.ignored]) {
-      const name = await brainOf(entry);
-      if (name) local.set(entry, name);
-    }
-    if (this.outside) return { ...found, entries: found.entries.filter((e) => !local.has(e)), ignored: found.ignored.filter((e) => !local.has(e)) };
-    for (const name of local.values()) this.given.add(`the names of notes in brains/${name}`);
+    const local = new Set<string>();
+    /** Those the model may hear of. With `enough` of them, the rest isn't read, because of that only the number is said. */
+    const open = async (entries: Entry[], enough = Infinity): Promise<Entry[]> => {
+      const seen: Entry[] = [];
+      let i = 0;
+      for (; i < entries.length && seen.length < enough && !signal?.aborted; i += BATCH) {
+        const some = entries.slice(i, i + BATCH);
+        const names = await Promise.all(some.map(brainOf));
+        for (const name of names) if (name) local.add(name);
+        seen.push(...some.filter((_, j) => !names[j]));
+      }
+      return signal?.aborted ? [] : [...seen, ...entries.slice(i)];
+    };
+    const seen = { ...found, entries: await open(found.entries), ignored: await open(found.ignored, MAX_IGNORED) };
+    if (this.outside) return seen;
+    for (const name of local) this.given.add(`the names of notes in brains/${name}`);
     return found;
   }
 

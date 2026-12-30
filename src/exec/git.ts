@@ -156,6 +156,7 @@ export async function onlyReading(home: string, env: NodeJS.ProcessEnv = process
     await makeFolder(path.dirname(file));
     await writeAtomic(file, text);
   }
-  const settings = [`core.attributesFile=${file}`, 'core.hooksPath=/dev/null', 'diff.submodule=short'].map(shQuoted);
+  // below a file there can be no hook. With /dev/null, some versions of Git for Windows print a warning each time
+  const settings = [`core.attributesFile=${file}`, `core.hooksPath=${file}`, 'diff.submodule=short'].map(shQuoted);
   return { ...env, PATH: programFolders(env).join(path.delimiter) || undefined, NoDefaultCurrentDirectoryInExePath: '1', GIT_CONFIG_PARAMETERS: [env.GIT_CONFIG_PARAMETERS, ...settings].filter(Boolean).join(' ') };
 }

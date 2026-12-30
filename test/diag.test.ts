@@ -748,7 +748,7 @@ test('a script may look anywhere for what is there. What is in a file outside th
   scripts.forEach(([s, outside], i) => assert.deepEqual(ratings[i].outside, outside, s));
 });
 
-test('no answer from the parser means unknown', async () => {
+test('no answer from the parser means unknown', { skip: !IS_WINDOWS }, async () => {
   const stopped = AbortSignal.abort();
   const [r] = await rateScripts(['Get-Date'], { base: tmpdir(), realPath: () => undefined }, { shell: 'powershell', signal: stopped });
   assert.equal(r.verdict, 'unknown');

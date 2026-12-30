@@ -233,6 +233,18 @@ test('a call with <function=…> that the server passed on as text runs, and a b
   const read = 'Let me look.\r\n\r\n<tool_call>\r\n<function=read_file>\r\n<parameter=path>\r\nsrc/a.ts\r\n<parameter=offset>\r\n5\r\n</parameter>\r\n</function>';
   assert.deepEqual(parseTextToolCalls(read), { visible: 'Let me look.', calls: [{ name: 'read_file', args: { path: 'src/a.ts', offset: '5' } }] }, 'an end tag is missing');
   assert.deepEqual(parseTextToolCalls('<function=list_files>\n</function>').calls, [{ name: 'list_files', args: {} }]);
+  // the arguments as JSON, as Llama models write them, and a second call behind the first one, which doesn't run
+  for (const [first, second] of [['{"path": "a.ts"}', '{"path": "b.ts"}'], ['\n<parameter=path>\na.ts\n</parameter>\n', '\n<parameter=path>\nb.ts\n</parameter>\n'], ['\n<parameter=path>\na.ts\n', '\n<parameter=path>\nb.ts\n']]) {
+    const one = `<function=read_file>${first}</function>`;
+    for (const text of [one, `${one}\nI have read it.`, `${one}\n<function=read_file>${second}</function>`, `<tool_call>\n${one}\n</tool_call>\n<tool_call>\n<function=read_file>${second}</function>\n</tool_call>`]) {
+      assert.deepEqual(parseTextToolCalls(text), { visible: '', calls: [{ name: 'read_file', args: { path: 'a.ts' } }] }, text);
+    }
+  }
+  // a file about such calls stays whole, or the model hears that it is broken
+  const about = (text: string): unknown => parseTextToolCalls(`<function=write_file>\n<parameter=path>\nab.md\n</parameter>\n<parameter=content>\n${text}\n</parameter>\n</function>`).calls[0].args;
+  const lines = 'A call:\n<function=read_file>{"path": "a.ts"}</function>\n<function=list_files></function>\nThat is all.';
+  assert.deepEqual(about(lines), { path: 'ab.md', content: lines });
+  assert.equal(typeof about('A call:\n<function=read_file>\n<parameter=path>\na.ts\n</parameter>\n</function>\n<function=list_files>\n</function>\nThat is all.'), 'string');
   // half of a file is no file, and neither is one with a part that belongs nowhere
   const file = '<function=write_file>\n<parameter=path>\na.xml\n</parameter>\n<parameter=content>\n<a>\n';
   for (const text of [file, `${file}</parameter>\n</a>\n</parameter>\n</function>`]) {

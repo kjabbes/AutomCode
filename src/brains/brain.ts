@@ -63,7 +63,7 @@ const MAX_BYTES = 20 * 1024 * 1024;
 /** The words of a page count up to here, in characters. */
 const MAX_COUNTED = 1_000_000;
 /** So many files are read at once. */
-const BATCH = 64;
+export const BATCH = 64;
 /** In place of a tag in local-only: every note counts as local. */
 const EVERY = '*';
 

@@ -103,6 +103,17 @@ function tryCall(raw: string, strict: boolean): RawCall | undefined {
 /** <parameter=path>src/app.ts</parameter>, with the value on lines of its own or not. Models lose the word at times, <=path>, or the end tag. */
 const PARAMETER = /<(?:parameter)?=([\w.-]+)>\r?\n?([\s\S]*?)\r?\n?(?:<\/parameter>|(?=\n[ \t]*<parameter=)|$)/g;
 
+/** The arguments between the two tags of a call: a tag for each, or one JSON object. Undefined when anything else is in there. */
+function argumentsIn(body: string): object | undefined {
+  if (body.replace(PARAMETER, '').trim() === '') return Object.fromEntries([...body.matchAll(PARAMETER)].map(([, key, value]) => [key, value]));
+  if (!/^\s*\{[\s\S]*\}\s*$/.test(body)) return undefined;
+  try {
+    return parseLenient(body) as object;
+  } catch {
+    return undefined;
+  }
+}
+
 /**
  * The form of Qwen and others: <function=read_file>, a tag for each argument, </function>. The server passes it on as
  * text when it is broken. If something can't be read here either, or the end is missing, the model hears that.
@@ -111,9 +122,11 @@ function functionCall(text: string): ParsedText | undefined {
   const at = functionTag(text);
   const [call = '', name = ''] = at < 0 ? [] : (/<function=([\w.-]+)>[\s\S]*/.exec(text.slice(at)) ?? []);
   if (!TOOL_NAMES.has(normalizeToolName(name))) return undefined;
-  const body = /^[^>]*>([\s\S]*)<\/function>/.exec(call)?.[1];
-  const isWhole = body?.replace(PARAMETER, '').trim() === '';
-  const args = isWhole ? Object.fromEntries([...body.matchAll(PARAMETER)].map(([, key, value]) => [key, value])) : call;
+  const body = call.slice(call.indexOf('>') + 1);
+  // the last end counts, because a file can hold such tags as well, or the one in front of a second call
+  const [last, next] = [body.lastIndexOf('</function>'), body.search(/<\/function>\s*(?:<\/?tool_call>\s*)*<function=/)];
+  const first = next < 0 || body.slice(0, next).includes('<function=') ? undefined : argumentsIn(body.slice(0, next));
+  const args = first ?? (last < 0 ? undefined : argumentsIn(body.slice(0, last))) ?? call;
   return { visible: text.slice(0, at).replace(/<tool_call>\s*$/, '').trim(), calls: [{ name, args }] };
 }
 
