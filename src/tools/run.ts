@@ -136,6 +136,7 @@ export async function runCommandTool(args: ToolArgs['run_command'], env: ToolEnv
     // not masked: the user approves what runs, and a part that looks like a secret could be the harmful one
     const { command } = args;
     const purpose = args.purpose && maskSecrets(args.purpose).text;
+    env.update({ meta: undefined }); // the check is over
     const d = await env.ask({ type: 'command', purpose, command, cwd: folder, reason: verdict.reason }, () => (mayInAuto() ? 'run' : undefined));
     if (d.choice === 'stop') return stopped();
     if (d.choice !== 'run') return { content: "The user didn't run this command.", state: 'rejected', meta: 'not run', details: all, endTurn: true };
@@ -336,7 +337,7 @@ export async function runDiagScriptTool({ purpose, script, computer }: ToolArgs[
   const target = at.name ? knownComputer(env.computers, at.name) : undefined;
   if (at.name && !target) {
     // the script was written without knowing the system, so it waits: the model gets the commands that fit
-    env.update({ title: `System check: ${at.name}`, details: undefined });
+    env.update({ title: `System check: ${at.name}`, meta: undefined, details: undefined });
     const check = await checkSystemTool({ computer: at.name }, env);
     return check.state === 'done' ? { ...check, content: `Your script didn't run yet, because the system had to be checked first. ${check.content}` } : check;
   }
@@ -402,6 +403,7 @@ export async function runDiagScriptTool({ purpose, script, computer }: ToolArgs[
     const { changing, problem } = rating;
     const folder = command && (command.foreign ? `${command.folder} (outside the workspace)` : command.folder);
     const unknown = notes ? [...rating.unknown, `${folder ?? cwd}: notes there stay in your network`] : rating.unknown;
+    env.update({ meta: undefined }); // the check is over
     const d = await env.ask({ type: 'script', purpose, script, changing, unknown, problem, ...(there && { computer: there.name }), ...(folder && { folder }), ...(outside.length > 0 && { outside }) }, () => (mayInAuto() ? 'run' : undefined));
     if (d.choice === 'stop') return { ...stopped(), details: script };
     if (d.choice !== 'run') return { content: "The user didn't run this script.", state: 'rejected', meta: 'not run', details: script, endTurn: true };

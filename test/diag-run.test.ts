@@ -3,7 +3,8 @@ import { execFileSync } from 'node:child_process';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { test } from 'node:test';
-import type { Mode } from '../src/shared/protocol';
+import type { ChatSession } from '../src/chat/session';
+import type { Approval, Mode, ToolItem } from '../src/shared/protocol';
 import { block, chat, mock, offered, replies, rows, RUN, script, sent, tempDir, WINDOWS } from './diag-chat';
 
 /** Scripts in a chat: which ones ask, which ones run, and what the model hears about it. */
@@ -24,6 +25,19 @@ test('with no folder open, Diag examines this PC: card, run, answer from the out
     assert.match(replies(session).at(-1)?.text ?? '', /^Done\./, model);
     assert.deepEqual((await files()).map((f) => path.basename(f)).sort(), ['01-works-out-the-answer.out.txt', '01-works-out-the-answer.ps1'], model);
   }
+});
+
+test('while a card waits for the user, its row no longer says that the check runs', WINDOWS, async () => {
+  const seen: unknown[] = [];
+  const decide = (card: Approval, s: ChatSession): string => {
+    seen.push([card.type, s.items.findLast((i): i is ToolItem => i.kind === 'tool')?.meta]);
+    return card.type === 'connect' ? 'deny' : 'reject';
+  };
+  const { session } = await chat({ root: await tempDir('project'), decide });
+  await session.send(script('Get-Date'), 'diag');
+  await session.send(script('Get-Date', 'Look at it', 'srv1'), 'diag');
+  await session.send('run git log --oneline | Get-Random', 'build');
+  assert.deepEqual(seen, [['script', undefined], ['connect', undefined], ['command', undefined]]);
 });
 
 test('the row of a script says all that it is for only if the title had to cut it', WINDOWS, async () => {
