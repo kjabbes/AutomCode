@@ -73,7 +73,9 @@ const EVERYWHERE: Examples = {
   'node --version': [['node --version'], ['node --version src/app.js', 'node --version --run test']],
   'node -v': [['node -v'], ['node -v -e 1']],
   'python --version': [['python --version'], ['python --version x.py', 'python x.py', 'python -c 1']],
+  'python -V': [['python -V'], ['python -v', 'python -V x.py', 'python -Vc 1']],
   'python3 --version': [['python3 --version'], ['python3 --version x.py', 'python3 -m http.server']],
+  'python3 -V': [['python3 -V'], ['python3 -v', 'python3 -V x.py']],
 };
 
 const POWERSHELL: Examples = {

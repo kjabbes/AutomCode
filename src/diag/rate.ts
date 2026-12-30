@@ -2,7 +2,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { behindWildcard, IS_WINDOWS, isInside, pathProblem, placeOfWord, placesOf } from '../context/paths';
 import { classifyCommand, CommandPolicy, deniedIn, DIAG_POLICY, isRemoteParameter, notToCheck, PathCheck, tokenize, Verdict, withoutEnding } from '../exec/policy';
-import { DIAG_SYSTEM_COMMANDS, entryFor, SHOWS_NAMES } from '../exec/reads';
+import { DIAG_SYSTEM_COMMANDS, entryFor, LISTED_PROGRAMS, SHOWS_NAMES } from '../exec/reads';
 import type { RunOptions } from '../exec/run';
 import { pipesIn } from '../exec/sh';
 import { isSensitiveFile } from '../secrets/filter';
@@ -112,23 +112,21 @@ const SHAPERS = lower([
 
 /**
  * Programs that only show something, each with all that may stand behind its name, as it is written in the script:
- * `ipconfig /release` changes something, `netstat -a` asks the network for names, and a variable never fits.
+ * `ipconfig /release` changes something, `netstat -a` asks the network for names, and a variable never fits. Git, Node and
+ * Python are on the list for single commands (exec/reads.ts).
  */
 const SHOWING_PROGRAMS = new Map([
   ['docker', /^(?:--version|(?:version|info|ps|images|(?:container|image|network|volume) ls)(?: (?:-a|--all|-q|--no-trunc|--format (?:json|(["'])[^"'`$]*\1)))*)$/],
   ['dotnet', /^--list-(?:runtimes|sdks)$/],
-  ['git', /^--version$/],
   ['hostname', /^$/],
   ['ipconfig', /^(?:\/all)?$/i],
   ['java', /^--?version$/],
   ['netstat', /^(?=.*-\w*n)-[abenoqrst]+(?: -[abenoqrst]+)*(?: -p (?:tcp|udp)(?:v6)?)?$/i],
   // wlan show profile name=x key=clear shows a password
   ['netsh', /^(?:winhttp show proxy|wlan show (?:interfaces|networks(?: mode=bssid)?|profiles))$/i],
-  ['node', /^(?:--version|-v)$/],
   ['nvidia-smi', /^(?:-L|-q|--query-(?:gpu|compute-apps)=[\w.,]+ --format=[\w,]+)?$/],
   // its reports write a file
   ['powercfg', /^[-/](?:a|devicequery \w+|getactivescheme|l|lastwake|list|q(?:uery)?(?: \w[\w-]*){0,3}|requests|waketimers)$/i],
-  ['python', /^(?:--version|-V)$/],
   ['sc', /^(?:query(?:ex)?|qc|qdescription|qfailure|qtriggerinfo)(?: [\w.-]+)?$/i],
   ['systeminfo', /^(?:\/fo (?:csv|list|table)(?: \/nh)?)?$/i],
   ['tasklist', /^(?:(?:^| )\/(?:svc|v|nh|fo (?:csv|list|table)|fi (["'])[\w .*-]+\1))*$/i],
@@ -139,6 +137,7 @@ const SHOWING_PROGRAMS = new Map([
 ]);
 /** How the list has a program; one with a folder in front isn't on it. */
 const programOf = (name: string): string => withoutEnding(name).toLowerCase();
+const isShowing = (program: string): boolean => SHOWING_PROGRAMS.has(program) || LISTED_PROGRAMS.has(program);
 
 /** Those that look at the PC and not at a project. */
 const FOR_THE_SYSTEM = lower([...DIAG_SYSTEM_COMMANDS, 'Get-CimInstance', 'docker', 'ipconfig', 'netsh', 'netstat', 'nvidia-smi', 'powercfg', 'sc', 'systeminfo', 'tasklist', 'w32tm']);
@@ -565,8 +564,8 @@ class Check {
     const label = `${operator}${name}${real.toLowerCase() === name.toLowerCase() ? '' : ` (${real})`}`;
     if (!this.policy.system && FOR_THE_SYSTEM.has(programOf(real))) return this.ask(n, this.text(n), 'about the PC, not the project');
     const denied = this.denied(n, [name, real]);
-    const program = SHOWING_PROGRAMS.get(programOf(real));
-    const why = denied ?? (program && !operator ? this.whyMore(n, program, real) : '');
+    const program = isShowing(programOf(real));
+    const why = denied ?? (program && !operator ? this.whyMore(n, programOf(real)) : '');
     if (why === undefined) return;
     const key = real.toLowerCase();
     const { values, parameters: shown } = this.script.wordsOf(n);
@@ -603,11 +602,11 @@ class Check {
 
   /**
    * Why a program can do more than show something: undefined when it is on the list above with all its words, or the rules for a
-   * single command let it through, as with git and node --check. Without a reason, its name says enough.
+   * single command let it through. Without a reason, its name says enough.
    */
-  private whyMore(n: ScriptNode, harmless: RegExp, name: string): string | undefined {
+  private whyMore(n: ScriptNode, program: string): string | undefined {
     const rest = this.script.all(n, 'CommandElements').slice(1).map((e) => this.script.written(e)).join(' ');
-    return harmless.test(rest) ? undefined : whyNot(`${programOf(name)} ${rest}`, DIAG_POLICY, forGit(this.place, true));
+    return SHOWING_PROGRAMS.get(program)?.test(rest) ? undefined : whyNot(`${program} ${rest}`, DIAG_POLICY, forGit(this.place, true));
   }
 
   /**
@@ -619,7 +618,7 @@ class Check {
     if (!before) return true;
     const key = command.toLowerCase();
     const last = commandName(before);
-    if (key === 'select-string') return ['get-content', 'out-string'].includes(last) || SHOWING_PROGRAMS.has(programOf(last));
+    if (key === 'select-string') return ['get-content', 'out-string'].includes(last) || isShowing(programOf(last));
     const input = this.script.known(before);
     if (TAKES_OBJECTS.has(key)) return input?.every((k) => SYSTEM_COMMANDS.has(k.from ?? '')) === true;
     return key in PATH_COMMANDS && this.judgeKnown(n, command, input, this.showsContent(n, key));

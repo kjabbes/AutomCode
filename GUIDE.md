@@ -472,7 +472,7 @@ These are on AutomCode's own list, each in the forms that only read. So `git bra
 
 | System | Commands |
 |---|---|
-| All | `git status`, `git diff`, `git log`, `git show`, `git blame`, `git branch`, `git tag`, `git remote`, `git reflog`, `git stash list`, `git stash show`, `git ls-files`, `git describe`, `git shortlog`, `git rev-list`, `git rev-parse`, `git for-each-ref`, `git check-ignore`, `git config user.name`, `git config user.email`, `git --version`, `node --version`, `node -v`, `node --check`, `python --version`, `python3 --version`, `dir`, `ls`, `type` |
+| All | `git status`, `git diff`, `git log`, `git show`, `git blame`, `git branch`, `git tag`, `git remote`, `git reflog`, `git stash list`, `git stash show`, `git ls-files`, `git describe`, `git shortlog`, `git rev-list`, `git rev-parse`, `git for-each-ref`, `git check-ignore`, `git config user.name`, `git config user.email`, `git --version`, `node --version`, `node -v`, `node --check`, `python --version`, `python -V`, `python3 --version`, `python3 -V`, `dir`, `ls`, `type` |
 | Windows | `Get-ChildItem`, `Get-Content`, `Select-String`, and what the [check of scripts](#diag-find-problems) knows, such as `cat`, `Test-Path`, `Sort-Object`, `whoami` and `where.exe` |
 | macOS and Linux | `cat`, `head`, `tail`, `wc`, `grep`, `sort`, `uniq`, `find`, `file`, `stat`, `du`, `xargs wc`, `xargs -0 wc`, `pwd`, `echo`, `which`, `command -v`, `whoami`, `hostname`, `uname` |
 

@@ -82,7 +82,7 @@ test('a program runs in Auto only with what is known to show something', WINDOWS
     'netsh winhttp show proxy', 'netsh wlan show interfaces', 'netsh.exe wlan show networks mode=bssid', 'netsh wlan show profiles',
     'powercfg /a', 'powercfg -list', 'powercfg /q', 'powercfg /query SCHEME_CURRENT SUB_SLEEP', 'powercfg /requests', 'powercfg /lastwake', 'powercfg /devicequery wake_armed', 'powercfg.exe /getactivescheme',
     'w32tm /query /status', 'w32tm /query /source', 'dotnet --list-sdks', 'dotnet --list-runtimes',
-    'git --version', 'git --version 2>$null', 'node --version', 'node -v', 'git status; node --check src/a.js', 'python --version', 'java -version 2>&1',
+    'git --version', 'git --version 2>$null', 'node --version', 'node -v', 'git status; node --check src/a.js', 'python --version', 'python -V', 'python3 --version; git status', 'java -version 2>&1',
     // git as for a single command
     'git status', 'git log --oneline -5', 'git diff --stat -- src/a.ts', 'git branch --list', 'git rev-parse HEAD', 'git log -5 --format=%h', 'git log -5 --pretty=format:"%h %s"', 'git show HEAD:src/a.ts',
     // their output is text

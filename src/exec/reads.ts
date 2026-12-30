@@ -60,8 +60,12 @@ const EVERYWHERE: Forms = {
   'node --version': ALONE,
   'node -v': ALONE,
   'python --version': ALONE,
+  'python -V': ALONE,
   'python3 --version': ALONE,
+  'python3 -V': ALONE,
 };
+/** The programs in it. The check of a script for PowerShell knows others itself, and asks this list about these. */
+export const LISTED_PROGRAMS: ReadonlySet<string> = new Set(Object.keys(EVERYWHERE).map((start) => start.split(' ')[0]));
 
 /** With -Wait it never ends. PowerShell takes any beginning of the name that fits no other parameter. */
 const NO_WAIT = /^(?!-wai)/i;
