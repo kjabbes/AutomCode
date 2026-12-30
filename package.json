@@ -2,7 +2,7 @@
   "name": "automcode",
   "displayName": "AutomCode",
   "description": "A coding agent for VS Code that runs against your own LLM server, or an online API you choose. Any chat model, second brains for your own notes, approvals for every change, no telemetry.",
-  "version": "0.19.0",
+  "version": "0.19.1",
   "publisher": "visualgate",
   "license": "MIT",
   "icon": "media/icon.png",

@@ -22,7 +22,7 @@ AutomCode is a coding agent for VS Code that runs against an LLM server you cont
 - **Only to [build it yourself](#build-it-yourself):** Node.js 22 or later and git.
 
 ## 2. Install
-AutomCode is on the [VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=visualgate.automcode). The current version is 0.19.0.
+AutomCode is on the [VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=visualgate.automcode). The current version is 0.19.1.
 - **In VS Code:** open the Extensions view (**Ctrl+Shift+X**), search for **AutomCode** and click **Install**. The extension ID is `visualgate.automcode`.
 - **On the command line:** `code --install-extension visualgate.automcode`
 
@@ -137,7 +137,7 @@ Choose the mode in the composer's footer before you send, or type it: `/plan add
 | **Ask** | Read, list and search files, read links, ask you questions. It changes nothing. |
 | **Plan** | The same as Ask. A plan ends with a **Build this plan** card. |
 | **Build** | Everything: edit, create and delete files, run commands. |
-| **Diag** | Find problems: security issues, overengineering, the cause of a fault on this PC or on another computer. It changes no file, and runs its checks after your OK (see [Diag](#diag-find-problems)). |
+| **Diag** | Find problems: security issues, overengineering, the cause of a fault on this PC or on another computer. It changes no file, and each of its scripts waits for your OK. In Auto, those that only read run by themselves (see [Diag](#diag-find-problems)). |
 
 What a mode may do is fixed in AutomCode, and no text can change it. What the model is told in a mode is a text file: type `/skills` and click the mode to read or change it (see [Skills](#skills)).
 
@@ -448,13 +448,15 @@ The model can read a skill's other files (for example `references/api.md`) with 
 ### Manual and Auto
 Every new chat starts in **Manual**: each edit, delete, command and script waits for you in a card. If the card is out of view, **Waiting for you ↓** at the lower edge of the chat leads to it. The icon of the chat and the one in the Activity Bar show a 1 as long as a card waits, also while another view covers the chat.
 
-**Auto**, the **Ⓐ** button next to Send, lets AutomCode apply edits inside the focus and run commands that only read, such as `git status` or `ls`, without asking. Build and test commands such as `npm test` ask in Auto too, because they run the project's own code; you can [let Auto run them](#let-auto-run-more-or-less). If a card is open when you switch Auto on, and Auto needs none for that step, the step runs right away. If you have made the focus smaller in the meantime, the card waits for you. In Diag, Auto also runs scripts that only read (see [Diag](#diag-find-problems)). These always ask, even in Auto:
-- `git push`, `git reset`, installs, deletes, network and system commands (`automcode.auto.deniedCommands`)
+**Auto**, the **Ⓐ** button next to Send, lets AutomCode change, create and delete files inside the focus and run commands that only read, such as `git status` or `ls`, without asking. Build and test commands such as `npm test` ask in Auto too, because they run the project's own code; you can [let Auto run them](#let-auto-run-more-or-less). If a card is open when you switch Auto on, and Auto needs none for that step, the step runs right away. If you have made the focus smaller in the meantime, the card waits for you. In Diag, Auto also runs scripts that only read (see [Diag](#diag-find-problems)). These always ask, even in Auto:
+- `git push`, `git reset`, installs, network and system commands, and commands that delete something, such as `rm` (`automcode.auto.deniedCommands`)
 - several commands in one line, unless all of them only read, all of them are [entries of yours](#let-auto-run-more-or-less), or one of those has filters behind it
 - commands that write to a file, show the files that a wildcard matches, because one can hold secrets, or have quotes in unusual places. What a Git command has in quotes is only text, so `git log --format="%h | %an"` needs no card
 - changes outside the focus, and every command in a folder outside the workspace
 - changes of the settings that Git and VS Code read in a project: all of `.git` and `.vscode`, `.gitattributes`, `.gitconfig` and workspace files. They can name a program, and the next `git status` would start it. For the same reason, changes in `node_modules` and in a folder of the project that is in `PATH` ask
 - commands of Git in a repository without `.git`, such as one from `git init --bare`, because its settings are ordinary files
+- a [link](#links) from a host that you haven't allowed yet
+- changes of a file that you have edited and not saved yet: a card offers to save it first
 - connecting to another computer, and every script for it
 - commands in or around a second brain with [notes that must not leave your network](#second-brains), when the model is outside it
 - more than one older note that `/remember` would replace

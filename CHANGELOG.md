@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.19.1
+The README says what 0.19.0 brought, two of its pictures are new, and it and the guide say more exactly what asks in Auto.
+
+**Chat**
+- **A row that waits for your OK no longer says "checking…".** The check of the script or command is over when the card comes up, so the row says only "waiting for you" now.
+
 ## 0.19.0
 In Auto, many more commands and Diag scripts that only read run without a card. `/learn` saves what a chat found out as a page in a second brain, and `@homelab` in a message asks this brain. More passwords are masked, and some gaps in the check of commands are closed. Long replies, big web pages and paths with many slashes can't stop VS Code any more.
 
