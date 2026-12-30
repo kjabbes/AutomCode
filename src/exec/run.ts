@@ -163,16 +163,23 @@ export function runOwnPowerShell(code: string, input: string, opts: Pick<RunOpti
   });
 }
 
+/** Until then, Git isn't asked again: it gave no answer, and a script can have many lines for it. */
+let quietUntil = 0;
+
+/** The folder of a chat comes only with its first script. Until then, the one above it is asked about. */
+const existing = (dir: string): string => (isThere(dir) || path.dirname(dir) === dir ? dir : existing(path.dirname(dir)));
+
 /**
  * Asks Git something for AutomCode itself, over stdin, and returns what it prints: nothing outside a repository, where Git
- * gives up with 128, and undefined when it doesn't answer in time. It reaches no server for that: a clone that isn't complete
- * would fetch what is missing.
+ * gives up with 128, and undefined when it doesn't answer in time. Everything waits for the answer. It reaches no server for
+ * that: a clone that isn't complete would fetch what is missing.
  */
 export function askGit(args: readonly string[], question: string, cwd: string): string | undefined {
-  const exe = onPath(process.env, IS_WINDOWS ? 'git.exe' : 'git');
+  const exe = Date.now() < quietUntil ? undefined : onPath(process.env, IS_WINDOWS ? 'git.exe' : 'git');
   if (!exe) return undefined;
   const env = { ...process.env, GIT_ALLOW_PROTOCOL: 'none' };
-  const { status, stdout } = spawnSync(exe, args, { cwd, input: question, env, encoding: 'utf8', timeout: 3000, windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'] });
+  const { status, stdout } = spawnSync(exe, args, { cwd: existing(cwd), input: question, env, encoding: 'utf8', timeout: 3000, windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'] });
+  if (status === null) quietUntil = Date.now() + 10_000;
   return status === 0 || status === 128 ? stdout : undefined;
 }
 

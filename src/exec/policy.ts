@@ -1,7 +1,7 @@
 import path from 'node:path';
 import { IS_WINDOWS } from '../context/paths';
 import { isSecretFolder, isSensitiveFile } from '../secrets/filter';
-import { canNameFiles, gitAsks, gitShows } from './git';
+import { canNameFiles, gitAsks, gitDiffs, gitShows } from './git';
 import { startsScript } from './run';
 
 /**
@@ -326,6 +326,7 @@ function classifyWords(command: string, policy: CommandPolicy, opts: PathCheck):
     if (!extended) return { safe: false, reason: `Needs your OK: "${deny.join(' ')}" always asks.` };
   }
   if (allowed.length === 0) return { safe: false, reason: `Needs your OK: "${tokens[0]}" isn't on the list of safe commands.` };
+  const diffs = gitDiffs(tokens);
   for (const t of canNameFiles(tokens)) {
     // --output=x and PowerShell's -Path:x carry a path after the separator
     const value = /^--?[\w-]+[=:]/.test(t) ? t.slice(t.search(/[=:]/) + 1) : t;
@@ -347,16 +348,21 @@ function classifyWords(command: string, policy: CommandPolicy, opts: PathCheck):
     // judged by its real place on disk too: a short name (CREDEN~1.JSO), a link, or a bare name
     // such as notes.txt that sits outside a narrower focus
     const abs = path.resolve(opts.base, value);
-    const real = opts.realPath?.(abs);
-    // in a diff of main:.kube, or of a folder that leads to .kube under another name, .kube/config is only config for Git
-    const withoutFolder = gitShows(tokens) && [...named, real ?? abs].some(isSecretFolder) && (value.includes(':') || !isSecretFolder(value));
-    if (withoutFolder || named.some((f) => isSensitiveFile(f))) return { safe: false, reason: `Needs your OK: ${value} may contain secrets.` };
+    // Windows takes a .. away first. Elsewhere it goes up from where a link leads: docs/.. can be any folder
+    const real = opts.realPath?.((opts.windows ?? IS_WINDOWS) ? abs : path.isAbsolute(value) ? value : `${opts.base}/${value}`);
+    // git diff doesn't always see that config is in .kube: for main:.kube the name is config, and for server\.kube it is "server\.kube"/config
+    const folder = diffs && [...named, real ?? abs].some(isSecretFolder);
+    if (folder || named.some((f) => isSensitiveFile(f))) return { safe: false, reason: `Needs your OK: ${value} may contain secrets.` };
     if (!real) continue;
     if (!opts.inside(real)) {
       const leads = path.relative(abs, real) !== '' ? ` leads to ${real}` : '';
       return { safe: false, reason: leads ? `Needs your OK: ${value}${leads}, outside the focus.` : `Needs your OK: ${value} is outside the focus.` };
     }
     if (isSensitiveFile(real)) return { safe: false, reason: `Needs your OK: ${value} is ${path.basename(real)}, which may contain secrets.` };
+    // of a folder and a file, git diff compares the file with folder/<what stands behind its last />. For ..\config or CONFIG~1 that can be any file
+    if (diffs && /[\\/]\.\.$|(?:^|[\\/])\.\.\\[^/]*$|~\d[^/]*$/.test(value)) {
+      return { safe: false, reason: `Needs your OK: for ${value}, git diff can take another file.` };
+    }
   }
   return { safe: true, reason: 'Safe: on the list of commands Auto may run by itself.' };
 }

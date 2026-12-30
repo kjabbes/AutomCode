@@ -66,10 +66,10 @@ export async function canonical(p: string): Promise<string> {
   }
 }
 
-/** The same at once, for what exists: one quick lookup. */
+/** The same at once, for what exists: one quick lookup. Windows leaves out a dot or a blank at the end of a name: "link.\key.pem." is link\key.pem. */
 export function realPathOrUndefined(p: string): string | undefined {
   try {
-    return realpathSync.native(p);
+    return realpathSync.native(IS_WINDOWS ? p.replace(/(?<=[^\\/. ])[. ]+(?=[\\/]|$)/g, '') : p);
   } catch {
     return undefined;
   }

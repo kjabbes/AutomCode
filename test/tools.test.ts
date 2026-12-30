@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { chmod, mkdir, mkdtemp, readFile, rm, symlink, unlink, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -771,9 +771,9 @@ test('a command that can print local notes asks when the model is outside the ne
 const git = (cwd: string, ...args: string[]): string =>
   execFileSync('git', args, { cwd, encoding: 'utf8', env: { ...process.env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: path.join(tmpdir(), 'automcode-no-such-file') } });
 
-/** A repository with these files in its first commit. */
-async function repository(files: Record<string, string>): Promise<string> {
-  const root = await project(files);
+/** A repository with these files in its first commit, in a new folder, or in one of this name there. */
+async function repository(files: Record<string, string>, name = ''): Promise<string> {
+  const root = path.join(await project(Object.fromEntries(Object.entries(files).map(([f, text]) => [path.join(name, f), text]))), name);
   git(root, 'init', '-q');
   for (const [name, value] of [['user.name', 'Ann'], ['user.email', 'ann@example.com'], ['commit.gpgsign', 'false'], ['core.autocrlf', 'false']]) git(root, 'config', name, value);
   git(root, 'add', '-Af');
@@ -819,7 +819,7 @@ test('in Auto, git says of a file that may hold secrets only that it changed, an
 });
 
 test('in Auto, git asks when a word stands for a file without its name: the ID of what is in it, a tag on that, or a folder', async () => {
-  const root = await repository({ '.env': 'note: walrus 1\n', 'server/.kube/config': 'note: walrus 1\n', 'app.ts': 'one\n' });
+  const root = await repository({ '.env': 'note: walrus 1\n', 'server/.kube/config': 'note: walrus 1\n', 'server/.kube/cache/a.txt': 'one\n', 'src/b.ts': 'one\n', 'app.ts': 'one\n' });
   await Promise.all(['.env', 'server/.kube/config'].map((f) => writeFile(path.join(root, f), 'note: walrus 2\n')));
   await writeFile(path.join(root, 'app.ts'), 'two\n');
   git(root, 'commit', '-qam', 'second');
@@ -834,15 +834,17 @@ test('in Auto, git asks when a word stands for a file without its name: the ID o
     `git show ${env}`, `git show ${id('HEAD:.env')}`, `git show ${env.toUpperCase()}`, 'git show light', 'git show refs/tags/note', `git show v1.0-1-g${env}`, `git show HEAD ${env}`, `git show ^${env} --no-walk`,
     `git show ${env}..${short('HEAD:app.ts')} --no-walk`, `git show --default ${env}`, `git show --default -x-1-g${env}`, `git show --decorate-refs -- ${env}`, `git show -S -n ${env}`, `git diff ${env} ${short('HEAD:app.ts')}`, `git diff ${env} app.ts`, 'git diff light..note',
     `git diff ${short('HEAD~1:server/.kube')} ${short('HEAD:server/.kube')}`, `git diff HEAD~1:server/.kube HEAD:server/.kube`, `git show ${short('HEAD:server/.kube')}:config`, 'git show --all', 'git show --tags', 'git show --indexed-objects',
+    // there, a name with a \ or a .. in it doesn't fit the list of names that Git has
+    ...(process.platform === 'win32' ? ['git diff --no-index server\\.kube src', 'git diff --no-index server/.kube app.ts/.', 'git diff --no-index server/.kube/cache app.ts/x/..'] : []),
   ];
   const reasons: string[] = [];
   const { run, asked } = await toolEnv(root, (card) => (card.type === 'command' && reasons.push(card.reason), 'reject'), AUTO);
   // to show that each of them is worth a question, they run in the environment that hides files by their name
   const hiding = await onlyReading(await project({}));
   for (const c of shows) {
-    assert.match(execFileSync('git', c.split(' ').slice(1), { cwd: root, encoding: 'utf8', env: hiding }), /walrus/, `Git shows it: ${c}`);
+    assert.match(spawnSync('git', c.split(' ').slice(1), { cwd: root, encoding: 'utf8', env: hiding }).stdout, /walrus/, `Git shows it: ${c}`);
     assert.equal((await run(command(c))).meta, 'not run', c);
-    assert.match(reasons.pop() ?? '', /^Needs your OK: \S+ (?:can show a file without its name, and it may be one with secrets|may contain secrets)\.$|with --default, Git reads other names/, c);
+    assert.match(reasons.pop() ?? '', /^Needs your OK: (?:\S+ (?:can show a file without its name, and it may be one with secrets|may contain secrets)|for \S+, git diff can take another file)\.$/, c);
   }
   assert.equal(asked.splice(0).length, shows.length);
 
@@ -850,6 +852,8 @@ test('in Auto, git asks when a word stands for a file without its name: the ID o
   for (const c of [
     'git show', 'git show HEAD~1', `git show ${first}`, `git show ${id('HEAD~1')}`, 'git show v1.0', 'git show v2.0', 'git diff v1.0 v2.0', 'git show --stat HEAD~0 -- app.ts', 'git show HEAD:app.ts', `git show ${first}:app.ts`, 'git show -s --format="%h: %s" HEAD',
     'git diff', 'git diff HEAD~1', `git diff ${first}..HEAD`, 'git diff v1.0...HEAD', 'git diff ..HEAD~1', 'git diff app.ts', 'git diff HEAD~1 HEAD -- app.ts server', 'git diff HEAD~1:server HEAD:server', 'git diff --no-index app.ts app.ts', `git log -p ${env}`, 'git log -n 1000 --all',
+    // behind a --, a file can have the name of an ID. And with an empty folder, all is new
+    `git diff --stat HEAD~1 -- ${env}`, `git show HEAD -- ${env}`, 'git diff 4b825dc642cb6eb9a060e54bf8d69288fbee4904 HEAD',
   ]) {
     const r = await run(command(c));
     assert.match(r.meta ?? '', /^exit [01]$/, `${c}: ${r.content}`);
@@ -857,19 +861,31 @@ test('in Auto, git asks when a word stands for a file without its name: the ID o
   }
   assert.deepEqual(asked, []);
 
-  // outside a repository there is nothing to show, but a server could still have what a whole ID stands for
+  // outside a repository there is nothing to show
   const words = (c: string): string[] => c.split(' ');
   const none = await project({});
-  for (const c of ['git show HEAD', `git show ${env}`, 'git diff --no-index a b']) assert.equal(namelessContent(words(c), none), undefined, c);
-  assert.match(namelessContent(words(`git show HEAD ${id('HEAD:.env')}`), none) ?? '', /^[\da-f]{40} can show/);
+  for (const c of ['git show HEAD', `git show ${id('HEAD:.env')}`, 'git diff --no-index a b']) assert.equal(namelessContent(words(c), none), undefined, c);
+  // a folder that isn't there yet, as the one of a chat before its first script, counts like the one above it
+  assert.equal(namelessContent(words('git show HEAD'), path.join(none, 'new', 'chat')), undefined);
+  assert.match(namelessContent(words(`git show ${env}`), path.join(root, 'new')) ?? '', /can show a file/);
+  // what follows a colon is a path. And a server could still have what a whole ID stands for
+  assert.equal(namelessContent(words(`git show HEAD:${env}`), root), undefined);
+  assert.match(namelessContent(words(`git show HEAD ${'12345'.repeat(8)}`), root) ?? '', /^(?:12345){8} can show/);
   // an older Git goes only by the end of such a word
-  for (const c of ['x-1-g', 'x..-g', ':-g', '^-g']) assert.match(namelessContent(words(`git show ${c}${env}`), root) ?? '', new RegExp(`^(?:x-1-g)?${env} can show`), c);
-  // and when Git gives no answer at all, nobody knows
-  assert.match(namelessContent(words('git --no-such-option show HEAD'), root) ?? '', /^HEAD can show/);
+  for (const c of ['x-1-g', 'x..-g', ':-g', 'HEAD:x-g', '^-g']) assert.match(namelessContent(words(`git show ${c}${env}`), root) ?? '', new RegExp(`${env} can show`), c);
+  // and without an answer nobody knows. Git can also give up halfway: there is no such old entry, or a commit is damaged
+  const damaged = await repository({ '.env': 'note: walrus\n' });
+  git(damaged, 'tag', 'light', 'HEAD:.env');
+  const commit = path.join(damaged, '.git', 'objects', git(damaged, 'rev-parse', 'HEAD').trim().replace(/^../, '$&/'));
+  await chmod(commit, 0o600);
+  await writeFile(commit, 'junk');
+  for (const [c, where] of [['git --no-such-option show HEAD', root], [`git show --grep HEAD@{999} ${env}`, root], ['git show --grep HEAD light', damaged]] as const) {
+    assert.match(namelessContent(words(c), where) ?? '', /^Git didn't say what HEAD\S* stands for, and it may be a file with secrets\.$/, c);
+  }
   const PATH = process.env.PATH;
   process.env.PATH = '';
   try {
-    assert.match(namelessContent(words('git show HEAD'), root) ?? '', /^HEAD can show/);
+    assert.match(namelessContent(words('git show HEAD'), root) ?? '', /^Git didn't say what HEAD stands for/);
     for (const c of ['git log HEAD', 'git status', 'git show', 'git diff --stat', 'node HEAD']) assert.equal(namelessContent(words(c), root), undefined, `${c} needs no answer`);
   } finally {
     process.env.PATH = PATH;
@@ -880,6 +896,51 @@ test('in Auto, git asks when a word stands for a file without its name: the ID o
   const away = await toolEnv(root, (card) => (card.type === 'command' && reasons.push(card.reason), 'reject'), { ...AUTO, focus: await Focus.create([root, site]) });
   await away.run(command(`git show ${git(site, 'rev-parse', 'HEAD:.env').trim()}`, site));
   assert.deepEqual(reasons, ['Needs your OK: the folder is outside the workspace.']);
+});
+
+test('in a repository that is .docker itself, and in a submodule, Git does not see that config.json is .docker/config.json, so it asks', async () => {
+  const own = await repository({ 'config.json': 'note: walrus 1\n', 'cache/a.txt': 'one\n' }, '.docker');
+  await writeFile(path.join(own, 'config.json'), 'note: walrus 2\n');
+  git(own, 'commit', '-qam', 'second');
+  const root = await repository({ 'a.txt': 'one\n' });
+  git(root, 'clone', '-q', own, '.docker');
+  for (const at of ['HEAD~1', 'HEAD']) {
+    git(root, 'update-index', '--add', '--cacheinfo', `160000,${git(own, 'rev-parse', at).trim()},.docker`);
+    git(root, 'commit', '-qm', at);
+  }
+  const hiding = await onlyReading(await project({}));
+  const shown = (cwd: string, c: string): string => execFileSync('git', c.split(' ').slice(1), { cwd, encoding: 'utf8', env: hiding });
+  const itself = /^Needs your OK: \.docker is a repository of its own, and what Git shows of it may contain secrets\.$/;
+  for (const [folder, c, why] of [[own, 'git show', itself], [path.join(own, 'cache'), 'git log -p', itself], [root, 'git diff HEAD~1 HEAD --submodule=diff', /--submodule=diff also shows/]] as const) {
+    assert.match(shown(folder, c), /walrus/, `Git shows it: ${c}`);
+    const { run, asked } = await toolEnv(folder, (card) => (assert.match(card.type === 'command' ? card.reason : '', why), 'reject'), AUTO);
+    await run(command(c));
+    assert.deepEqual(asked, ['command'], c);
+  }
+  // a setting that asks for the same doesn't count
+  git(root, 'config', 'diff.submodule', 'diff');
+  assert.match(git(root, 'diff', 'HEAD~1', 'HEAD'), /walrus/);
+  assert.doesNotMatch(shown(root, 'git diff HEAD~1 HEAD'), /walrus/);
+});
+
+test('a Git that gives no answer is left alone for a while, so a script with many lines for it waits only once', async () => {
+  const root = await repository({ 'a.txt': 'one\n' });
+  const broken = await project({ 'git.exe': '', git: '' });
+  const ask = (): string | undefined => namelessContent(['git', 'show', 'HEAD'], root);
+  const { PATH } = process.env;
+  const { now } = Date;
+  // a minute ago, so that the pause is over for the tests behind this one
+  Date.now = () => now() - 60_000;
+  try {
+    process.env.PATH = broken;
+    assert.match(ask() ?? '', /^Git didn't say what HEAD stands for/);
+    process.env.PATH = PATH;
+    assert.match(ask() ?? '', /^Git didn't say what HEAD stands for/, 'it would know by now');
+  } finally {
+    Date.now = now;
+    process.env.PATH = PATH;
+  }
+  assert.equal(ask(), undefined, 'later it is asked again');
 });
 
 test('a clone that is not complete fetches nothing before the OK', async () => {
@@ -893,7 +954,7 @@ test('a clone that is not complete fetches nothing before the OK', async () => {
   const missing = (): boolean => git(root, 'rev-list', '--objects', '--all', '--missing=print').includes(`?${id}`);
   assert.equal(missing(), true, 'the clone came without it');
   for (const c of [`git show ${id}`, `git diff ${id} app.ts`, `git show HEAD ${id}`]) {
-    assert.match(namelessContent(c.split(' '), root) ?? '', new RegExp(`^${id} can show a file without its name`), c);
+    assert.match(namelessContent(c.split(' '), root) ?? '', new RegExp(`${id} (?:stands for|can show a file)`), c);
     assert.equal(missing(), true, `${c}: asking fetched it`);
   }
   assert.equal(namelessContent(['git', 'show', 'HEAD~1'], root), undefined);

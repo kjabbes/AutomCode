@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import { realpathSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
-import { Focus, isInside } from '../src/context/paths';
+import { Focus, isInside, realPathOrUndefined } from '../src/context/paths';
 import { Place } from '../src/context/place';
 import { CheckpointStore } from '../src/edits/checkpoints';
 import { classifyCommand, classifyDiagCommand, DEFAULT_DENIED_COMMANDS, DEFAULT_SAFE_COMMANDS, DIAG_COMMANDS, DIAG_SYSTEM_COMMANDS, isGitView, tokenize, Verdict } from '../src/exec/policy';
@@ -190,6 +190,17 @@ test('an argument is judged by the file it names on disk: a short name or a link
   assert.equal(classifyDiagCommand('type CREDEN~1.JSO', { base, inside: (p) => isInside(p, base), realPath: (p) => disk[p] }).safe, false, 'Diag too');
 });
 
+test('outside Windows, a .. behind a link goes up from where the link leads', () => {
+  const here = base.replaceAll('\\', '/');
+  // docs leads to /elsewhere/docs
+  const realPath = (p: string): string => path.resolve(p.replace(`${here}/docs/..`, '/elsewhere'));
+  const check = (c: string, windows: boolean): Verdict => classifyCommand(c, policy, { base: here, inside: (p) => isInside(p, base), realPath, windows });
+  for (const name of ['docs/../notes.txt', `${here}/docs/../notes.txt`]) {
+    assert.match(check(`type ${name}`, false).reason, /notes\.txt leads to .*elsewhere.notes\.txt, outside the focus/, name);
+    assert.equal(check(`type ${name}`, true).safe, true, name);
+  }
+});
+
 test('a bare file name outside a narrower focus asks, even when it is not a link', () => {
   // the focus is src/, so README.md at the project root is outside it
   const src = path.join(base, 'src');
@@ -232,7 +243,7 @@ test('a version check takes no other argument, so node --version cannot run a sc
 });
 
 test('git -O reads an order file, so it asks', () => {
-  assert.match(verdict('git diff -O..\\outside\\order.txt').reason, /order file/);
+  for (const c of ['git diff -O..\\outside\\order.txt', 'git diff -wO../outside/order.txt', 'git log -p -sO order.txt']) assert.match(verdict(c).reason, /order file/, c);
 });
 
 test("git's own options in front of a command do not hide what it is", () => {
@@ -246,10 +257,12 @@ test("git's own options in front of a command do not hide what it is", () => {
 });
 
 test('options of git that show files with secrets again, or make a listing change branches, ask', () => {
-  for (const c of ['git diff --text', 'git diff -a', 'git log -p -a', 'git show -wa HEAD', 'git log -aU1 -p', 'git diff --binary']) {
+  // without a repository, Git takes the first letters of --binary for it
+  for (const c of ['git diff --text', 'git diff -a', 'git log -p -a', 'git show -wa HEAD', 'git log -aU1 -p', 'git diff --binary', 'git diff --no-index --bi old new', 'git show --submodule=diff']) {
     assert.match(verdict(c).reason, /^Needs your OK: -\S+ also shows what is in files that may hold secrets\.$/, c);
     assert.equal(diag(c).safe, false, c);
   }
+  for (const c of ['git log -L:main:src/app.ts', 'git log -L "1,2:a.ts"', 'git log -qL5:a.ts']) assert.match(verdict(c).reason, /-L also shows what a file held under an old name, such as \.env/, c);
   for (const c of ['git branch --list --no-list -D x', 'git branch --list --no-l --delete --force x']) assert.match(verdict(c).reason, /lets git branch change branches|always asks/, c);
   assert.match(verdict('git branch --list --no-list --delete --force x').reason, /--no-list lets git branch change branches/);
   // the same letter in another place, or in another command
@@ -257,7 +270,7 @@ test('options of git that show files with secrets again, or make a listing chang
     const v = verdict(c);
     assert.doesNotMatch(v.reason, /may hold secrets|change branches/, `${c}: ${v.reason}`);
   }
-  for (const c of ['git status -uall', 'git branch --list -a', 'git log --all', 'git log -Sabc', 'git log --author=ann', 'git show -w']) assert.equal(verdict(c).safe, true, c);
+  for (const c of ['git status -uall', 'git branch --list -a', 'git log --all', 'git log -Sabc', 'git log --author=ann', 'git show -w', 'git log --bisect']) assert.equal(verdict(c).safe, true, c);
 });
 
 test('the stop-parsing token and splatting ask, in Auto and in Diag: PowerShell expands what follows them', () => {
@@ -308,13 +321,13 @@ test("git's rev:path names a file after the colon, so HEAD~0:.env asks, in Auto 
 test('what Git shows may have a colon behind a word: it is no PowerShell drive there', () => {
   for (const c of [
     'git log --pretty=format:"%h %s" -5', "git log --pretty=format:'%h %ad %an: %s' --date=short", 'git log --date=format:%Y-%m-%d', 'git log --oneline --grep=feat:',
-    'git show HEAD:src/app.ts', 'git show --format=format:%b HEAD', 'git diff HEAD:src/app.ts main:src/app.ts', 'git log -L:main:src/app.ts',
+    'git show HEAD:src/app.ts', 'git show --format=format:%b HEAD', 'git diff HEAD:src/app.ts main:src/app.ts',
   ]) {
     assert.equal(verdict(c).safe, true, c);
     assert.equal(diag(c).safe, true, c);
   }
   // the name behind the colon still counts, with a folder, as an option's value and in capitals
-  for (const c of ['git show HEAD:.env', 'git show HEAD:./.env', 'git show HEAD:sub/.ENV', 'git show main:id_rsa', 'git show HEAD:credentials.json', 'git show HEAD:.aws/config', 'git log -L:main:.env', 'git diff id_rsa:x src/app.ts']) {
+  for (const c of ['git show HEAD:.env', 'git show HEAD:./.env', 'git show HEAD:sub/.ENV', 'git show main:id_rsa', 'git show HEAD:credentials.json', 'git show HEAD:.aws/config', 'git diff id_rsa:x src/app.ts']) {
     assert.match(verdict(c).reason, /may contain secrets/, c);
     assert.equal(diag(c).safe, false, c);
   }
@@ -331,7 +344,7 @@ test('what Git shows may have a colon behind a word: it is no PowerShell drive t
 test('a range names a file on each side, and Git tidies a path that begins with ./: both count as the files they name', () => {
   const asks = [
     'git show HEAD:.pgpass..HEAD:README.md --no-walk', 'git show HEAD~0:.netrc...HEAD~0:README.md --no-walk', 'git show HEAD:README.md..HEAD:.env', 'git show HEAD:.pgpass..HEAD --no-walk',
-    'git show HEAD:./.kube/./config', 'git show HEAD:./.kube//config', 'git show HEAD~0:./.kube/x/../config', 'git show :./.aws/./config', 'git show :0:./.kube/./config', 'git log -L:main:./.docker/./config.json',
+    'git show HEAD:./.kube/./config', 'git show HEAD:./.kube//config', 'git show HEAD~0:./.kube/x/../config', 'git show :./.aws/./config', 'git show :0:./.kube/./config',
   ];
   for (const c of asks) {
     assert.match(verdict(c).reason, /may contain secrets/, c);
@@ -369,7 +382,7 @@ test('a command whose words PowerShell or a program can read in another way asks
   }
   // what models usually write runs, and PowerShell's own commands get a quote in a word as it is
   for (const c of [
-    'git log --pretty=format:"%h %s" -5', "git log '--pretty=format:%h %an: %s'", 'git show HEAD:"src/my file.ts"', 'git log --grep "it\'s"', 'git log -S"a.b" -5', 'git log -L:main:src/app.ts', 'git diff -M90%',
+    'git log --pretty=format:"%h %s" -5', "git log '--pretty=format:%h %an: %s'", 'git show HEAD:"src/my file.ts"', 'git log --grep "it\'s"', 'git log -S"a.b" -5', 'git diff -M90%',
     "Select-String -Pattern '\"version\"' -Path package.json", 'Select-String "^import" src/app.ts', 'dir "my folder\\"', 'Get-Content -Path:"my file.ts"', 'npm test',
   ]) assert.equal(classifyCommand(c, own, place).safe, true, `${c}: ${classifyCommand(c, own, place).reason}`);
   // /bin/sh hands the words over as they are
@@ -392,7 +405,7 @@ test('for Git, a sign such as | in quotes is text, so the formats that models wr
       'git log --pretty=format:"* %s [%h]" -20', 'git log -3 --pretty=format:"%h [%an] %s" --name-only', 'git show --format="https://example.com/%h ~ ../%s" --stat', "git branch --list --format='%(if)%(HEAD)%(then)* %(end)%(refname)'",
       'git log --date=format:"[%H:%M]" -5', 'git log --format="%h [%an]" -- src/app.ts',
       // what Git looks for, and a path that it leaves out
-      'git log --oneline --grep="feat(ui)" --grep="fix" --all', 'git log --oneline -S "listen(port)" --all', 'git log --author="Ann <ann@example.com>"', 'git diff HEAD~2 HEAD -- . ":(exclude)README.md"', 'git log -L "1,2:src/server.js"',
+      'git log --oneline --grep="feat(ui)" --grep="fix" --all', 'git log --oneline -S "listen(port)" --all', 'git log --author="Ann <ann@example.com>"', 'git diff HEAD~2 HEAD -- . ":(exclude)README.md"',
     ]) for (const v of both(c, windows)) assert.equal(v.safe, true, `${c}: ${v.reason}`);
 
     for (const [c, why] of [
@@ -410,7 +423,7 @@ test('for Git, a sign such as | in quotes is text, so the formats that models wr
       ['git log -- "src/*.ts"', /wildcard/], ['git log --grep="[a]"', /wildcard/], ['git diff "--format=[a]"', /wildcard/], ['git log --stat "--output=a|b"', /writes a file/],
       // behind --, a word like a format is no option: Git takes it for a file
       ['git log -p -- --format=x/../.env', /may contain secrets/], ['git show HEAD -- a.ts --date=../../x.ts', /outside the focus/], ['git log --format="[%h]" -- "--pretty=[a]"', /wildcard/],
-      ['git log -p -- ":(top).env"', /may contain secrets/], ['git log -p -- ":(top,icase)sub/.ENV"', /may contain secrets/], ['git log -L "1,5:.env"', /may contain secrets/], ['git show "HEAD:a (1)/.env"', /may contain secrets/],
+      ['git log -p -- ":(top).env"', /may contain secrets/], ['git log -p -- ":(top,icase)sub/.ENV"', /may contain secrets/], ['git show "HEAD:a (1)/.env"', /may contain secrets/],
     ] as [string, RegExp][]) for (const v of both(c, windows)) assert.match(v.reason, why, c);
   }
   // after an OK, Git hides what is in files with secrets here too
@@ -423,21 +436,31 @@ test('for Git, a sign such as | in quotes is text, so the formats that models wr
 test('git asks where it could show a file without its name, or with only a part of it', () => {
   const reason = (c: string): string => (assert.equal(diag(c).safe, verdict(c).safe, c), verdict(c).reason);
   // these take names that the command doesn't show, or a word such as --format=… for one
-  for (const c of ['git show --end-of-options --format=x-1-g1a2b3c4:.env', 'git log -5 --end-of-options main', 'git show --stdin', 'git log -p --stdin', 'git show --default -x-1-g1a2b3c4']) assert.match(reason(c), /with --(?:default|end-of-options|stdin), Git reads other names/, c);
+  const names = ['git show --end-of-options --format=x-1-g1a2b3c4:.env', 'git log -5 --end-of-options main', 'git show --stdin', 'git log -p --stdin', 'git show --default -x-1-g1a2b3c4'];
   const many = ['--all', '--alternate-refs', '--glob=tags', '--glob tags', '--indexed-objects', '--reflog', '--remotes', '--tags', '--tags=v1'].flatMap((o) => [`git show ${o}`, `git diff --stat ${o}`]);
-  for (const c of many) assert.match(reason(c), /--[a-z-]+(?:=\w+)? can show a file without its name, and it may be one with secrets/, c);
+  for (const c of [...names, ...many]) assert.match(reason(c), /--[a-z-]+(?:=\w+)? can show a file without its name, and it may be one with secrets/, c);
   // log shows only commits with them
   for (const c of ['git log --all --oneline', 'git log --tags -p', 'git log --branches --remotes', 'git show --stat --no-walk HEAD', 'git diff --stat', 'git log --glob=tags']) assert.equal(reason(c), 'Safe: on the list of commands Auto may run by itself.', c);
 
-  // of .kube in a commit, a diff gives config, and only .kube/config is a name that may hold secrets
-  for (const c of ['git diff HEAD~1:.kube HEAD:.kube', 'git diff HEAD~1:server/.docker/ HEAD:server/.docker/', 'git diff main:.aws..dev:.aws', 'git diff main:./src/../.kube dev:src', 'git diff "HEAD:my app/.kube" HEAD:src']) assert.match(reason(c), /\.(?:kube|docker|aws)\/?(?:\.\.dev:\.aws)? may contain secrets/, c);
-  for (const c of ['git diff HEAD~1:src HEAD:src', 'git diff -- .docker', 'git log -p -- server/.kube', 'git status .docker', 'git diff --relative=.docker', 'git diff main:.docker/Dockerfile dev:.docker/Dockerfile', 'dir .kube']) assert.equal(verdict(c).safe, true, `${c}: ${verdict(c).reason}`);
-  // the same for a folder that leads there under another name, and in that folder itself
-  const place = { base, inside: (p: string) => isInside(p, base), realPath: (p: string) => (/^(?:linked|KUBE~1|\.kube)$/.test(path.basename(p)) ? path.join(base, '.kube') : undefined) };
-  for (const c of ['git diff --no-index linked empty', 'git diff --no-index KUBE~1 empty']) assert.match(classifyCommand(c, policy, place).reason, /may contain secrets/, c);
-  for (const c of ['git diff --no-index .kube empty', 'dir linked']) assert.equal(classifyCommand(c, policy, place).safe, true, c);
+  // for a diff of main:.kube, .kube/config is only config, and for one of server\.kube it has a name that no list knows. So such a folder asks there, however it is written
+  const place = {
+    base, windows: true, inside: (p: string) => isInside(p, base),
+    realPath: (p: string) => (/^(?:linked|KUBE~1|\.kube)$/.test(path.basename(p)) ? path.join(base, '.kube') : /config$|README|CONFIG~1/.test(p) ? path.join(base, 'config') : undefined),
+  };
+  const asks = [
+    'git diff HEAD~1:.kube HEAD:.kube', 'git diff HEAD~1:server/.docker/ HEAD:server/.docker/', 'git diff main:.aws..dev:.aws', 'git diff main:./src/../.kube dev:src', 'git diff "HEAD:my app/.kube" HEAD:src',
+    'git diff --no-index server\\.kube empty', 'git diff --no-index server/.kube README.md/.', 'git diff --no-index server/.kube/. empty', 'git diff --no-index linked empty', 'git diff --no-index KUBE~1 empty', 'git diff -- .docker', 'git diff .docker/nginx/..',
+  ];
+  for (const c of asks) assert.match(classifyCommand(c, policy, place).reason, /\.(?:kube|docker|aws)\S* may contain secrets|(?:linked|KUBE~1) may contain secrets/, c);
   const there = { ...place, base: path.join(base, '.kube') };
   for (const c of ['git diff --no-index . ../empty', 'git diff HEAD~1:./ HEAD:./']) assert.match(classifyCommand(c, policy, there).reason, /may contain secrets/, c);
+  // of a folder and a file, it compares the file with the one that has this name in the folder: .kube/cache/..\config
+  for (const c of ['git diff --no-index .kube/cache ..\\project\\config', 'git diff --no-index .kube/cache README.md/x/..', 'git diff --no-index web CONFIG~1']) assert.match(classifyCommand(c, policy, place).reason, /git diff can take another file/, c);
+  // the other commands know the whole names, and show only the names of what is in a folder
+  for (const c of [
+    'git diff HEAD~1:src HEAD:src', 'git diff main:.docker/Dockerfile dev:.docker/Dockerfile', 'git diff HEAD~1 config', 'git diff ../project/config', 'git log -p -- server/.kube/', 'git status .docker/', 'git show HEAD --stat -- .aws/', 'git show HEAD:.kube', 'dir linked', 'type ..\\project\\config',
+  ]) assert.equal(classifyCommand(c, policy, place).safe, true, `${c}: ${classifyCommand(c, policy, place).reason}`);
+  for (const c of ['git status .', 'git log -p -- .']) assert.equal(classifyCommand(c, policy, there).safe, true, c);
 });
 
 test('where git is a batch file, Windows reads the words once more, so a format asks', async () => {
@@ -517,6 +540,22 @@ test('a command runs in the given folder with UTF-8 output', async () => {
   // compare the real paths, which name each folder once
   assert.equal(realpathSync.native(cwd).toLowerCase(), realpathSync.native(dir).toLowerCase());
   assert.equal(text, 'grüße ✓');
+});
+
+test('a dot or a blank at the end of a name, which Windows drops, hides no link', windowsOnly, async () => {
+  const dir = realpathSync.native(await mkdtemp(path.join(tmpdir(), 'automcode-ends-')));
+  temps.push(dir);
+  const root = path.join(dir, 'project');
+  await Promise.all([root, path.join(dir, 'outside')].map((d) => mkdir(d)));
+  await writeFile(path.join(dir, 'outside', 'a.txt'), 'walrus');
+  await symlink(path.join(dir, 'outside'), path.join(root, 'linked'), 'junction');
+  const names = ['linked.\\a.txt', 'linked\\a.txt.', '.\\linked./a.txt', '"linked\\a.txt . "', '"linked.\\.\\a.txt.. "'];
+  for (const n of [...names, 'linked.']) {
+    const { reason } = classifyCommand(`type ${n}`, policy, { base: root, inside: (p) => isInside(p, root), realPath: realPathOrUndefined });
+    assert.match(reason, /linked.* leads to .*outside.*, outside the focus/, n);
+  }
+  const r = await run(names.map((n) => `type ${n}`).join('; '), { cwd: root });
+  assert.equal(r.output.match(/walrus/g)?.length, names.length, `PowerShell opens each of them: ${r.output}`);
 });
 
 test("the command's own exit code is reported", windowsOnly, async () => {

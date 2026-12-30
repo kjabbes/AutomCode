@@ -2,7 +2,7 @@ import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { isInside, realPathOrUndefined } from '../context/paths';
 import { cacheFolder, makeFolder } from '../home';
-import { secretFilesForGit } from '../secrets/filter';
+import { isSecretFolder, secretFilesForGit } from '../secrets/filter';
 import { writeAtomic } from '../transcript/writer';
 import { askGit, isThere } from './run';
 
@@ -23,8 +23,9 @@ function partsOf(tokens: readonly string[]): { own: readonly string[]; name: str
   return { own: tokens.slice(1, at), name: (tokens[at] ?? '').toLowerCase(), rest: tokens.slice(at + 1) };
 }
 
-/** Whether Git would show what is in files. */
+/** Whether Git would show what is in files, and whether it would compare them. */
 export const gitShows = (tokens: readonly string[]): boolean => /^(?:status|diff|log|show)$/.test(partsOf(tokens)?.name ?? '');
+export const gitDiffs = (tokens: readonly string[]): boolean => partsOf(tokens)?.name === 'diff';
 
 /**
  * The words of a command that can name a file. A format of git log, show or branch can't, so a [ or * in it is no wildcard:
@@ -50,25 +51,38 @@ export function gitAsks(tokens: readonly string[], base: string): string | undef
   if (config) return `git ${config} can name a program to run.`;
   // behind a link, an old Git looks for the repository above the path as it is written, and a newer one above the real one
   const dir = own.reduce((d, t, i) => (own[i - 1] === '-C' ? path.resolve(d, t) : d), base);
-  if ([dir, realPathOrUndefined(dir) ?? dir].some((d) => inBareRepository(d))) return 'it runs in a Git repository without .git, whose settings can name programs to run.';
+  const dirs = [dir, realPathOrUndefined(dir) ?? dir];
+  if (dirs.some((d) => inBareRepository(d))) return 'it runs in a Git repository without .git, whose settings can name programs to run.';
+  // the options of one letter, also several in a word: -wa. Behind -S and -G comes a text to look for
+  const letters = rest.map((t) => /^-(?![SG])\w+/.exec(t)?.[0] ?? '').join('');
   // -O<file> reads an order file, which can be outside the focus
-  if (rest.some((t) => /^-O/.test(t))) return '-O reads an order file.';
+  if (letters.includes('O')) return '-O reads an order file.';
   // behind --end-of-options or --default, a word such as --format=… is a name, and --stdin takes names from a pipe
   const names = rest.find((t) => /^--(?:default|end-of-options|stdin)$/.test(t));
-  if (names) return `with ${names}, Git reads other names than the check does.`;
+  if (names) return nameless(names);
   // a tag can be on the content of a file, and the index has the content of every file
   const many = /^(?:diff|show)$/.test(name) && rest.find((t) => /^--(?:all|alternate-refs|glob|indexed-objects|reflog|remotes|tags)(?:=|$)/.test(t));
   if (many) return nameless(many);
   // after `git branch --list`, --no-list and its short forms make -D or -m count again
   const change = name === 'branch' && rest.find((t) => /^--no-l/.test(t));
   if (change) return `${change} lets git branch change branches.`;
-  // -a can stand between other letters: -wa. Behind -S, -G and -L comes a text to look for
-  const all = gitShows(tokens) && name !== 'status' && rest.find((t) => /^(?:--text|--binary|-(?![SGL])\w*a\w*)$/.test(t));
+  if (!gitShows(tokens)) return undefined;
+  // in a repository that is .kube itself, .kube/config is only config for Git
+  const top = dirs.map(topOf).find(isSecretFolder);
+  if (top) return `${path.basename(top)} is a repository of its own, and what Git shows of it may contain secrets.`;
+  if (letters.includes('L')) return '-L also shows what a file held under an old name, such as .env.';
+  // of two folders, git diff also takes --bin for --binary. And in a submodule, the name of .kube/config can be only config
+  const all = name !== 'status' && (letters.includes('a') ? '-a' : rest.find((t) => /^--(?:text|bi(?:n\w*)?|submodule=diff)$/.test(t)));
   return all ? `${all} also shows what is in files that may hold secrets.` : undefined;
 }
 
+/** The top folder of the repository around this one, or of the drive. */
+const topOf = (dir: string): string => (isThere(path.join(dir, '.git')) || path.dirname(dir) === dir ? dir : topOf(path.dirname(dir)));
+
 /** These show nothing of a file that they don't name, whatever their words stand for. */
 const ONLY_NAMED = /^(?:branch|log|rev-parse|status)$/;
+/** The ID of a folder with nothing in it. A diff with it shows all files, with their whole names. */
+const EMPTY = '4b825dc642cb6eb9a060e54bf8d69288fbee4904';
 
 /**
  * Why a command of Git asks because of what a word in it stands for: `git show 1a2b3c4` prints the .env of an old commit if
@@ -78,15 +92,21 @@ const ONLY_NAMED = /^(?:branch|log|rev-parse|status)$/;
 export function namelessContent(tokens: readonly string[], base: string): string | undefined {
   const git = partsOf(tokens);
   if (!git || ONLY_NAMED.test(git.name)) return undefined;
-  // each side of a..b, what follows a ^ or stands before a colon, and the ID in v1-2-g1a2b3c4, which git describe writes
-  const parts = git.rest.filter((t) => !t.startsWith('-')).flatMap((t) => t.split(/^\^|\.{2,}|:/));
-  const words = [...new Set(parts.flatMap((p) => [p, p.replace(/^.*-g(?=[\da-f]+$)/i, '')]))].filter(Boolean);
+  // behind a --, git diff and show take each word for a path. But --decorate-refs takes a -- for its value
+  const end = gitShows(tokens) ? git.rest.findIndex((t, i) => t === '--' && !git.rest[i - 1]?.startsWith('--decorate-refs')) : -1;
+  // each side of a..b, without a ^ in front and what follows a colon, and the ID in v1-2-g1a2b3c4, which git describe writes
+  const sides = git.rest.filter((t, i) => !t.startsWith('-') && (end < 0 || i < end)).flatMap((t) => t.split(/^\^|\.{2,}/));
+  const words = [...new Set(sides.flatMap((s) => [s.split(':')[0], /-g([\da-f]+)$/i.exec(s)?.[1] ?? '']))].filter(Boolean);
   if (words.length === 0) return undefined;
-  const types = askGit([...git.own, 'cat-file', '--batch-check=%(objecttype)'], words.map((w) => `${w}^{}\n`).join(''), base)?.split('\n');
+  // every repository knows the empty folder, so without any answer there is no repository, and each word can only be a path
+  const answer = askGit([...git.own, 'cat-file', '--batch-check=%(objecttype)'], [EMPTY, ...words].map((w) => `${w}^{}\n`).join(''), base);
+  if (answer === '') return undefined;
+  const types = answer?.split('\n').slice(1) ?? [];
   // what is missing under its whole ID can still come from the server when the command runs
-  const passes = (word: string, type = ''): boolean => type === 'commit' || (/^$| missing$/.test(type) && !/^[\da-f]{40,64}$/i.test(word));
-  const word = types ? words.find((w, i) => !passes(w, types[i])) : words[0];
-  return word && nameless(word);
+  const passes = (word: string, type = ''): boolean => type === 'commit' || word === EMPTY || (type.endsWith(' missing') && !/^[\da-f]{40,64}$/i.test(word));
+  const at = words.findIndex((w, i) => !passes(w, types[i]));
+  if (at < 0) return undefined;
+  return types[at] ? nameless(words[at]) : `Git didn't say what ${words[at]} stands for, and it may be a file with secrets.`;
 }
 
 /**
@@ -123,5 +143,5 @@ export async function onlyReading(home: string, env: NodeJS.ProcessEnv = process
     await writeAtomic(file, text);
   }
   const set = (setting: string): string => `'${setting.replace(/'/g, "'\\''")}'`;
-  return { ...env, GIT_CONFIG_PARAMETERS: [env.GIT_CONFIG_PARAMETERS, set(`core.attributesFile=${file}`), set('core.hooksPath=/dev/null')].filter(Boolean).join(' ') };
+  return { ...env, GIT_CONFIG_PARAMETERS: [env.GIT_CONFIG_PARAMETERS, set(`core.attributesFile=${file}`), set('core.hooksPath=/dev/null'), set('diff.submodule=short')].filter(Boolean).join(' ') };
 }
