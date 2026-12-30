@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
 import { lstat, mkdir, readdir, readFile, rm, symlink, utimes, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { defaultModeText } from '../src/agent/prompts';
 import { diagScriptIn } from '../src/agent/toolText';
 import { validateCall } from '../src/agent/validate';
-import { IS_WINDOWS, isInside } from '../src/context/paths';
+import { IS_WINDOWS, isInside, samePath } from '../src/context/paths';
 import { ChatFolder, pruneChatFolders } from '../src/diag/folder';
 import { squeeze, squeezeWideTables } from '../src/diag/output';
 import { rateScripts, Rating, ScriptPlace } from '../src/diag/rate';
@@ -17,12 +17,18 @@ import { exists, tempDir, WINDOWS } from './diag-chat';
 
 // ---------- the check: what a script would do ----------
 
-/** Expects one verdict for all scripts. One start of PowerShell parses them all. */
-async function expectAll(want: Rating['verdict'], scripts: readonly string[], place: ScriptPlace = { base: 'C:\\work', realPath: () => undefined }): Promise<Rating[]> {
-  const ratings = await rateScripts(scripts, place, { shell: 'powershell', signal: new AbortController().signal });
-  scripts.forEach((s, i) => assert.equal(ratings[i].verdict, want, `${s}\n${JSON.stringify(ratings[i])}`));
-  return ratings;
+/** Expects these verdicts. One start of PowerShell parses all scripts. */
+async function expectEach<V extends Rating['verdict']>(scripts: Record<V, readonly string[]>, place: ScriptPlace = { base: 'C:\\work', realPath: () => undefined }): Promise<Record<V, Rating[]>> {
+  const verdicts = Object.keys(scripts) as V[];
+  const all = verdicts.flatMap((v) => scripts[v].map((s) => ({ v, s })));
+  const ratings = await rateScripts(all.map(({ s }) => s), place, { shell: 'powershell', signal: new AbortController().signal });
+  all.forEach(({ v, s }, i) => assert.equal(ratings[i].verdict, v, `${s}\n${JSON.stringify(ratings[i])}`));
+  return Object.fromEntries(verdicts.map((v) => [v, ratings.filter((_, i) => all[i].v === v)])) as Record<V, Rating[]>;
 }
+
+/** Expects one verdict for all scripts. */
+const expectAll = async (want: Rating['verdict'], scripts: readonly string[], place?: ScriptPlace): Promise<Rating[]> =>
+  (await expectEach({ [want]: scripts } as Record<Rating['verdict'], readonly string[]>, place))[want];
 
 test('scripts that only read and shape text are rated read-only', WINDOWS, async () => {
   const ratings = await expectAll('readonly', [
@@ -42,6 +48,8 @@ test('scripts that only read and shape text are rated read-only', WINDOWS, async
     '$n = 0; while ($n -lt 3) { $n++; Start-Sleep -Milliseconds 5 }; for ($i = 0; $i -lt 2; $i++) { $i }',
     '[math]::Round((Get-Volume -DriveLetter C).SizeRemaining / 1GB, 1); [pscustomobject]@{ When = [datetime]::Now.ToString("yyyy-MM-dd") } | ConvertTo-Json',
     'gsv | ? Status -eq Running | % { $_.Name } | sort | select -First 5',
+    // not the beginning of -InformationVariable
+    "Get-Service | Where-Object Name -in 'Spooler', 'BITS'",
     'Get-Process | Sort-Object CPU -Descending | Select-Object -First 10 Name, Id, @{ n = "MB"; e = { [math]::Round($_.WorkingSet64 / 1MB) } }',
     '$log = "C:\\Windows\\WindowsUpdate.log"; if (Test-Path $log) { Get-Content $log -Tail 50 | Select-String "err.*" }',
     'Get-NetTCPConnection -State Listen 2>$null | Sort-Object LocalPort | Select-Object LocalPort, OwningProcess',
@@ -70,11 +78,14 @@ test('a program runs in Auto only with what is known to show something', WINDOWS
     // why a service is stopped: what it needs, what starts it, and what happens when it fails
     'sc.exe query', 'sc.exe query Spooler', 'sc.exe queryex Spooler', 'sc.exe qc W32Time', 'sc.exe qtriggerinfo W32Time', 'SC.EXE qfailure Spooler', 'sc.exe qdescription Spooler',
     'nvidia-smi', 'nvidia-smi --query-gpu=name,memory.total,memory.used --format=csv,noheader',
+    'netsh winhttp show proxy', 'netsh wlan show interfaces', 'netsh.exe wlan show networks mode=bssid', 'netsh wlan show profiles',
+    'powercfg /a', 'powercfg -list', 'powercfg /q', 'powercfg /query SCHEME_CURRENT SUB_SLEEP', 'powercfg /requests', 'powercfg /lastwake', 'powercfg /devicequery wake_armed', 'powercfg.exe /getactivescheme',
+    'w32tm /query /status', 'w32tm /query /source', 'dotnet --list-sdks', 'dotnet --list-runtimes',
     'git --version', 'git --version 2>$null', 'node --version', 'node -v', 'git status; node --check src/a.js', 'python --version', 'java -version 2>&1',
     // git as for a single command
     'git status', 'git log --oneline -5', 'git diff --stat -- src/a.ts', 'git branch --list', 'git rev-parse HEAD', 'git log -5 --format=%h', 'git log -5 --pretty=format:"%h %s"', 'git show HEAD:src/a.ts',
     // their output is text
-    "ipconfig /all | Select-String 'DNS'", 'netstat -ano | Select-String ":5432" | Select-Object -First 3', '$lines = git log --oneline | Select-String fix; $lines.Count',
+    "ipconfig /all | Select-String 'DNS'", "netsh wlan show interfaces | Select-String 'Signal'", 'netstat -ano | Select-String ":5432" | Select-Object -First 3', '$lines = git log --oneline | Select-String fix; $lines.Count',
   ];
   await expectAll('readonly', shows);
   const asks = [
@@ -82,6 +93,9 @@ test('a program runs in Auto only with what is known to show something', WINDOWS
     // without -n it asks the network for names, and a number at the end repeats it
     'netstat -a', 'netstat -anf', 'netstat -ano 5',
     'docker', 'docker rm web', 'docker run alpine', 'docker exec web ls', 'docker -H tcp://srv1 ps', 'docker ps; docker stop web', 'docker ps --format "$(calc)"',
+    // reports that write a file, another computer, and what the global.json of a project names
+    'powercfg', 'powercfg /batteryreport', 'powercfg /energy', 'powercfg /sleepstudy', 'powercfg /srumutil', 'powercfg /hibernate off', 'powercfg /h', 'powercfg /setactive x',
+    'powercfg /query "$x"', 'w32tm /query /status /computer:srv1', 'w32tm /query /configuration /computer:$x', 'w32tm /resync', 'w32tm /stripchart /computer:srv1', 'dotnet --version', 'dotnet --info', 'dotnet run',
     'wsl --list', 'wsl ls', 'nvidia-smi -r', 'nvidia-smi -pl 200',
     'node a.js', 'node -v a.js', 'node -e "1"', 'node --check -r x', 'node --check $x', 'node --check C:\\other\\a.js', '& node --check a.js', 'npm -v', 'npm.cmd --version', 'npm test', 'npm install', 'python a.py', 'python -c "1"', 'java -jar a.jar', 'yarn --version',
     'git push', 'git fetch', 'git -c core.fsmonitor=calc status', 'git --exec-path=. status', 'git log --output=x', 'git -C ..\\other status', 'git diff C:\\other\\a.txt', 'git show HEAD:.env', 'git $x', 'git log > x.txt',
@@ -93,12 +107,14 @@ test('a program runs in Auto only with what is known to show something', WINDOWS
     // the program itself has to be the one on the path
     '& git status', '.\\git.exe --version', 'C:\\work\\whoami.exe', 'function whoami { calc }; whoami', '"a.txt" | git status --stdin $x',
     // without .exe, where is a filter, and it can write a variable like every command
-    'Get-Service | where Name -eq x -OutVariable PSDefaultParameterValues',
+    'Get-Service | where Name -eq x -OutVariable PSDefaultParameterValues', 'Get-Date -ov x', 'Get-Date -OutV x', 'Get-Date -InformationV x', 'Get-Date -pi x',
   ];
   const ratings = await expectAll('unknown', asks);
   assert.deepEqual(ratings[1].unknown, ['ipconfig /release'], 'the card says what it is about');
   // a change stays one, also behind a program. In PowerShell 5.1, sc without .exe writes a file
   await expectAll('changing', ['Set-Alias git Stop-Service; git Spooler', 'git status; net stop Spooler', 'docker ps | ForEach-Object { Stop-Service $_ }', 'sc.exe config W32Time start= disabled', 'sc.exe start W32Time', 'sc.exe \\\\srv1 query', 'sc.exe query $x', 'sc query x']);
+  // so does every other form of netsh. One shows the password of a Wi-Fi network
+  await expectAll('changing', ['netsh wlan show profile name=x key=clear', 'netsh wlan show profiles name=x key=clear', 'netsh wlan show profiles x', 'netsh wlan export profile', 'netsh -r srv1 winhttp show proxy', 'netsh -f x.txt', 'netsh', 'netsh advfirewall set allprofiles state off']);
   // what a word stands for is looked up in the folder where the script runs
   const lookedUp: string[] = [];
   const place: ScriptPlace = { base: 'C:\\work', realPath: () => undefined, namelessContent: (tokens, base) => (lookedUp.push(`${base}: ${tokens.join(' ')}`), tokens.includes('1a2b3c4') ? 'why' : undefined) };
@@ -113,7 +129,7 @@ test('what a look at commands, modules and rights can reach beyond this PC, or s
     'Get-Command $x',
     'Get-Command Get-ChildItem -ArgumentList Cert:',
     'Get-Command C:\\work\\.env',
-    '"git" | Get-Command',
+    '$x | Get-Command',
     'Get-Module -PSSession $s',
     'Get-Module -ListAvailable \\\\srv1\\modules',
     'Get-Help Get-Service -Online',
@@ -134,6 +150,55 @@ test('what a look at commands, modules and rights can reach beyond this PC, or s
   // a file is judged like every other one, and a name is none
   const [file, name] = await rateScripts(['Get-Command C:\\other\\x.ps1', 'Get-Command x; Get-Help x; Get-Module x'], { base: 'C:\\work', realPath: () => undefined, inside: (p) => isInside(p, 'C:\\work\\src') }, { shell: 'powershell', signal: new AbortController().signal });
   assert.deepEqual([file.verdict, file.outside, name.verdict, name.outside], ['readonly', ['C:\\other\\x.ps1'], 'readonly', []]);
+});
+
+test('the code of a command never runs as a block that is handed over', WINDOWS, async () => {
+  const code = '(Get-Command Clear-Host).ScriptBlock';
+  const runsIt = [
+    `1 | Where-Object ${code}`,
+    `1 | Sort-Object -Property:${code}`,
+    `1 | Where-Object ([object]${code})`,
+    `$list = @('x') + ${code}; 1 | Select-Object $list; 1 | Where-Object $list[1]`,
+    `$list = @(${code}); 1 | Where-Object $list[0]`,
+    `$list = @(${code}); $parts = $list.GetEnumerator(); 1 | Select-Object $parts`,
+    `1 | Select-Object Name, @{ n = 'x'; e = ${code} }`,
+    `Compare-Object 1 2 -Property ${code}`,
+    // in a pipe also as any other value
+    `1 | Write-Output -InputObject ${code}`,
+    `switch (1) { ${code} { } }`,
+    `'a b' -split ${code}`,
+    `'a b' -replace 'a', ${code}`,
+    `[regex]::Replace('a', 'a', ${code})`,
+    // also through a variable, by a name that hides it, and from a script file, a module or an alias
+    `$c = Get-Command Clear-Host; $t = @{ e = $c.ScriptBlock }; 1 | Group-Object $t`,
+    'Get-Command Clear-Host | Select-Object -ExpandProperty Scr* | ForEach-Object { 1 | Measure-Object $_ }',
+    '$b = (Get-Command C:\\work\\x.ps1).ScriptBlock; Where-Object -InputObject 1 $b',
+    "1 | Where-Object (Get-Module x).ExportedFunctions['y'].ScriptBlock",
+    '1 | Where-Object (Get-Module x).OnRemove',
+    '1 | Where-Object (Get-Alias x).ResolvedCommand.ScriptBlock',
+    // every error has it as well, in a script without any of these commands
+    '1 | Where-Object $Error[0].InvocationInfo.MyCommand.ScriptBlock',
+    'try { Get-Disk -Number 999 -ErrorAction Stop } catch { 1 | Sort-Object $_.InvocationInfo.MyCommand.ScriptBlock }',
+    '$x = Get-Disk -Number 999 2>&1; 1 | Where-Object $x.InvocationInfo.MyCommand.ScriptBlock',
+    '$Error[0] | Select-Object -ExpandProperty Invo* | ForEach-Object { 1 | Where-Object $_ }',
+  ];
+  for (const { unknown } of await expectAll('unknown', runsIt)) assert.match(unknown.join(), /\(could run the code of a command\)$/);
+  await expectAll('readonly', [
+    // what is written in the script was looked at, and to show the code runs nothing
+    `Get-Command git | Select-Object Name, Source, @{ n = 'Version'; e = { $_.Version } } | Sort-Object Name | Format-Table -AutoSize; ${code}`,
+    "Get-Module -ListAvailable | Group-Object Name | Where-Object Count -gt 1 | ForEach-Object { $_.Group | Sort-Object Version -Descending | Select-Object -First 1 }",
+    "$c = Get-Command git; $dir = $c.Source -replace '\\\\git\\.exe$', ''; Write-Output $dir; switch ($c.CommandType) { 'Application' { $c.Source } default { \"$_\" } }",
+    // two lists that are parts of each other
+    '$a = $b, 1; $b = $a, 1; Get-Command git | Select-Object $a',
+    // what is calculated, and what any other command found, with one property
+    '$since = (Get-Date).AddDays(-7); $limit = 100 * 1MB; Get-ChildItem | Where-Object LastWriteTime -gt $since | Where-Object Length -gt $limit',
+    '[int]$top = "5"; $rest = [int]$top; Get-Process | Select-Object -First $top -Skip $rest; Get-ChildItem | Where-Object LastWriteTime -gt ([datetime]::Today)',
+    'foreach ($p in Get-Process) { Get-NetTCPConnection | Where-Object OwningProcess -eq $p.Id }; Get-LocalUser | Where-Object Enabled -eq $true',
+    '$n = 5; if (Test-Path x) { $n = 10 }; $columns = @("Name", @{ n = "MB"; e = { $_.Length / 1MB } }); Get-ChildItem | Select-Object $columns -First $n',
+    // the Replace of a text, and what Compare-Object compares, run nothing
+    'Get-ChildItem | ForEach-Object { $_.FullName.Replace($PWD.Path, "") }',
+    '$a = git show HEAD:a.txt; Compare-Object $a (Get-Content a.txt)',
+  ]);
 });
 
 test("in Build, several commands in one line follow the user's lists, and what looks at the PC asks", WINDOWS, async () => {
@@ -157,6 +222,227 @@ test("in Build, several commands in one line follow the user's lists, and what l
   assert.deepEqual(ratings.map((r) => r.unknown[0]), Object.values(asks));
   // a script of Diag looks at the PC, and has no such list
   await expectAll('readonly', ['git log -5; docker ps; Get-Process | sort CPU']);
+});
+
+/** A script of Diag: names may come from everywhere, the content of files only from the focus. */
+const wholePc: ScriptPlace = { base: 'C:\\work', realPath: () => undefined, inside: (p) => isInside(p, 'C:\\work'), everywhere: true };
+const inBuild: ScriptPlace = { ...wholePc, everywhere: false, policy: { safe: DEFAULT_SAFE_COMMANDS, denied: [] } };
+
+test('the folders of Windows from the environment are judged like any other path. Every other variable there can hold a key', WINDOWS, async () => {
+  const { readonly } = await expectEach({
+    readonly: [
+      'Get-Content "$env:SystemRoot\\win.ini"',
+      'Get-ChildItem $env:USERPROFILE; Get-ChildItem "$env:USERPROFILE\\Downloads", "${env:ProgramFiles(x86)}\\x"; Get-ChildItem $env:TEMP\\*.log',
+      '$env:Path -split ";"; "$env:COMPUTERNAME runs $env:OS"',
+      '$folders = @("$env:TEMP", "$env:SystemRoot\\Temp"); foreach ($f in $folders) { if (Test-Path $f) { Get-ChildItem $f -Recurse } }',
+    ],
+    unknown: [
+      'Get-ChildItem "$env:API_KEY\\x"',
+      '$env:TEMP = "C:\\x"',
+      '[string]$env:TEMP = "C:\\x"',
+      'Get-Content "$env:SystemDrive\\work\\.env"',
+      // `N is an N, so this is .env too
+      'Get-Content "$env:SystemDrive\\work\\.e`NV"',
+      // $x is empty before it is set, and then this is a network path
+      'Get-ChildItem "$x\\\\server\\share"; $x = "C:"',
+    ],
+  }, wholePc);
+  assert.deepEqual(readonly.map((r) => [r.outside, r.unset]), [[[`${process.env.SystemRoot}\\win.ini`], []], [[], []], [[], []], [[], []]], 'what is in a file there is still outside the focus');
+  const { PUBLIC: before } = process.env;
+  process.env.PUBLIC = '\\\\server\\public';
+  try {
+    const [moved] = await expectAll('unknown', [
+      'Get-ChildItem "$env:PUBLIC\\Documents"', 'Get-CimInstance Win32_BIOS -Namespace "$env:PUBLIC\\root"', 'Get-Counter "$env:PUBLIC\\x"', 'Get-PrintJob $env:PUBLIC',
+    ], wholePc);
+    assert.deepEqual(moved.unknown, ['Get-ChildItem \\\\server\\public\\Documents (a network path)']);
+  } finally {
+    if (before === undefined) delete process.env.PUBLIC;
+    else process.env.PUBLIC = before;
+  }
+});
+
+test('a variable stands for every value that the script gives it, also in a loop. Each one is judged', WINDOWS, async () => {
+  const { unknown } = await expectEach({
+    readonly: [
+      '$p = $null; if (Test-Path b.txt) { $p = "b.txt" }; Get-Content $p',
+      'foreach ($p in "a.txt", "b.txt") { Get-Content $p }',
+      '$list = @("a.txt"; "b.txt"); $list | ForEach-Object { Get-Content $_ }; $list | Get-Item',
+      '$n = @{}; foreach ($p in Get-Process) { $n[$p.Name] += $p.WorkingSet64 }; $n["x"] = 1; $n',
+    ],
+    unknown: [
+      'foreach ($p in "a.txt", ".env") { Get-Content $p }',
+      '"a.txt", ".env" | ForEach-Object { Get-Content $_ }',
+      '$p = ".env"; Get-Content $p; $p = "a.txt"',
+      // PowerShell doesn't let a script set this one, and joins the parts of such a list to one text
+      '$HOME = "a.txt"; Get-Content $HOME',
+      '$OFS = ""; Get-Item ("\\", "\\server\\share"), "x"',
+      '$OFS = ""; $a = "\\", "\\server\\share"; Get-Item $a, "x"',
+      '$OFS = ""; [string]$a = "\\", "\\server\\share"; Get-Item $a',
+      // to itself, and in more ways than anybody can look at
+      '$a = $b; $b = $a; Get-Item $a',
+      ['$a0 = "x"', ...Array.from({ length: 40 }, (_, i) => `$a${i + 1} = $a${i}; $a${i + 1} = $a${i}`), 'Get-Item $a40'].join('\n'),
+      // a table that gets another entry, or isn't one
+      '$h = @{ LogName = "System" }; $h["Path"] = "C:\\other\\x.evtx"; Get-WinEvent -FilterHashtable $h',
+      '$k = "Level"; $k = "Path"; Get-WinEvent -FilterHashtable @{ $k = "$x" }',
+      '$h = @{}; $h = (Get-Command Get-Item).Parameters; $h["a"] = 1',
+      '$h = @{}; [object]$h = (Get-Command Get-Item).Parameters; $h["a"] = 1',
+      '$x["a"] = 1',
+    ],
+  }, wholePc);
+  assert.deepEqual(unknown.slice(0, 2).map((r) => r.unknown), [['Get-Content .env (may hold secrets)'], ['Get-Content .env (may hold secrets)']]);
+});
+
+test('what a command found itself may be looked at, by name. A text from a file or another object can be anything', WINDOWS, async () => {
+  const { readonly } = await expectEach({
+    readonly: [
+      'Get-ChildItem D:\\ -Directory | Where-Object Name -ne x | Sort-Object Name | ForEach-Object { (Get-ChildItem $_.FullName -Recurse | Measure-Object Length -Sum).Sum }',
+      'foreach ($d in Get-ChildItem D:\\) { Test-Path $d.FullName }; $f = Get-Item D:\\x; Get-Acl $f.FullName; (Get-ChildItem D:\\).FullName | Get-Item',
+      'Get-ChildItem D:\\ | Where-Object { Test-Path $_.FullName } | Get-Item',
+      'Get-Process | ForEach-Object { (Get-Item $_.Path).VersionInfo }; Get-CimInstance Win32_UserProfile | ForEach-Object { Get-ChildItem $_.LocalPath }; Get-AppxPackage | ForEach-Object { Get-ChildItem $_.InstallLocation }',
+      'Get-Printer | Get-PrintJob; Get-Printer | ForEach-Object { Get-PrintJob -PrinterName $_.Name }',
+    ],
+    unknown: [
+      'Get-Content list.txt | ForEach-Object { Get-Item $_ }',
+      'Get-Content list.txt | Get-Item',
+      'Get-ChildItem D:\\ | ForEach-Object { Get-Item $_.Target }',
+      // with -Name these are texts, and a key of the registry can be named //server/share/x
+      'Get-ChildItem HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall -Name | Get-Item',
+      'Get-ChildItem D:\\ | Select-Object @{ n = "FullName"; e = { "\\" + "\\server" } } | ForEach-Object { Get-Item $_.FullName }',
+      'Get-CimInstance Win32_Service | ForEach-Object { Get-Item $_.PathName }',
+      'Get-SmbMapping | ForEach-Object { Get-ChildItem $_.RemotePath }',
+      // here $_ is something else than what comes through the last pipe
+      '$t | ForEach-Object { Get-ChildItem | ForEach-Object { Get-Item $_ } { } }',
+      '$t | ForEach-Object { Get-ChildItem | ForEach-Object { Get-Item $_ } -InputObject C:\\other }',
+      '$t | ForEach-Object { Get-ChildItem | Sort-Object -InputObject C:\\other | ForEach-Object { Get-Item $_ } }',
+      'Get-ChildItem | ForEach-Object { switch ($t) { default { Get-Item $_ } } }',
+      'Get-ChildItem | ForEach-Object { try { Get-Date } catch { Get-Item $_ } }',
+      'Get-ChildItem | ForEach-Object { $PSItem = $t; Get-Item $_ }',
+      'Get-ChildItem | ForEach-Object { $_ = $t; Get-Item $_ }',
+      'Get-ChildItem | Group-Object { Get-Item $_ }',
+    ],
+  }, wholePc);
+  for (const r of readonly) assert.deepEqual(r.outside, []);
+  // programs and profiles can be anywhere on the drive: outside the project of a command, and where notes are that stay in the network
+  const programs = ['Get-Process | ForEach-Object { Get-Item $_.Path }'];
+  const root = path.parse(homedir()).root;
+  const [command] = await expectAll('readonly', programs, { ...wholePc, everywhere: false });
+  assert.deepEqual(command.outside, [root]);
+  const [notes] = await expectAll('unknown', programs, { ...wholePc, guards: (p) => samePath(p, root) });
+  assert.match(notes.unknown.join(), /notes there stay in your network/);
+});
+
+test('an object of the system may go through the pipe to another command for the system, and nothing else may', WINDOWS, async () => {
+  await expectEach({
+    readonly: [
+      'Get-Disk | Get-Partition; Get-PhysicalDisk | Sort-Object Size | Get-StorageReliabilityCounter',
+      'Get-NetAdapter | Where-Object Status -eq Up | Get-NetAdapterStatistics; Get-NetFirewallRule | Get-NetFirewallPortFilter',
+      'Get-ScheduledTask | ForEach-Object { $info = $_ | Get-ScheduledTaskInfo; $info.LastRunTime }',
+    ],
+    unknown: [
+      // Windows PowerShell takes ComputerName from an object for these
+      'Get-Process | Get-Service',
+      'Get-ScheduledTask | Get-Process',
+      '[pscustomobject]@{ CimSession = "srv1" } | Get-Partition',
+      'Import-Csv x.csv | Get-Partition',
+      'Get-Content x.txt | Get-NetFirewallRule',
+      '"\\", "x" | Get-Partition',
+      'Get-Partition | Get-Volume',
+      'Get-Disk | ForEach-Object { $_ } | Get-Partition',
+    ],
+  });
+});
+
+test('a computer in front of a counter or a printer is asked, so only names of this PC run', WINDOWS, async () => {
+  await expectEach({
+    readonly: [
+      "Get-Counter '\\Processor(_Total)\\% Processor Time' -SampleInterval 1 -MaxSamples 5; Get-Counter -ListSet Memory; Get-PrintJob -PrinterName 'a printer' -ID 3",
+      'Get-WindowsOptionalFeature -Online -FeatureName x; Get-AppxPackage -Name x -AllUsers',
+    ],
+    unknown: [
+      "Get-Counter -Counter '\\\\srv1\\Memory\\Available MBytes'", 'Get-Counter $x', 'Get-PrintJob "\\\\srv1\\x"', 'Get-PrintJob $x', 'Get-Counter -Continuous', 'Get-Counter -ComputerName srv1',
+      // a log and an image of Windows are files, and the apps on a volume can lie on another computer
+      'Get-WindowsOptionalFeature -Online -LogPath C:\\work\\x', 'Get-WindowsOptionalFeature -Path C:\\work', 'Get-AppxPackage -Volume $x',
+    ],
+  });
+});
+
+test('of the registry, Auto reads only keys that are known to hold no secret, and what is below them', WINDOWS, async () => {
+  const uninstall = 'SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall';
+  const { unknown } = await expectEach({
+    readonly: [
+      `Get-ItemProperty HKLM:\\${uninstall}\\*, "HKCU:\\${uninstall}\\*", 'hklm:\\software\\wow6432node\\microsoft\\windows\\currentversion\\uninstall\\*' | Select-Object DisplayName`,
+      `Get-ChildItem HKLM:\\${uninstall} | ForEach-Object { Get-ItemProperty $_.PSPath }; Get-ChildItem HKLM:\\${uninstall} -Recurse | Get-ItemProperty`,
+      "(Get-ItemProperty 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\FileSystem' -Name LongPathsEnabled).LongPathsEnabled; Test-Path HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Run",
+      // certificates are public. Their private keys come only through methods
+      'Get-ChildItem Cert:\\LocalMachine\\My -Recurse | Where-Object NotAfter -lt (Get-Date)',
+    ],
+    unknown: [
+      'Get-ItemProperty HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion',
+      'Get-ChildItem HKLM:\\SOFTWARE\\Microsoft -Recurse',
+      `Get-ItemProperty HKLM:\\${uninstall}Other`,
+      `Get-ItemProperty HKLM:\\${uninstall}\\..\\..\\..\\Windows NT\\CurrentVersion\\Winlogon`,
+      `Get-ItemProperty HKLM:\\${uninstall}\\x/../../Group Policy`,
+      `Get-ItemProperty Registry::HKLM\\${uninstall}`,
+      `Get-ItemProperty HKU:\\${uninstall}`,
+      `Get-Content HKLM:\\${uninstall}`,
+      'Get-ItemProperty "HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon"',
+      'Get-ChildItem HKCU:\\Environment',
+      '(Get-Item Cert:\\CurrentUser\\My\\x).PrivateKey.ExportParameters($true)',
+    ],
+  }, wholePc);
+  assert.deepEqual(unknown[0].unknown, ['Get-ItemProperty HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion (a PowerShell drive)']);
+});
+
+test('in a project, content that is only counted is like a name, so it may come from every file. What prints a line of one asks', WINDOWS, async () => {
+  for (const place of [inBuild, { ...wholePc, everywhere: false }]) {
+    const { readonly } = await expectEach({
+      readonly: [
+        'Get-ChildItem -Recurse -File src | ForEach-Object { "{0}: {1}" -f $_.FullName, (Get-Content $_.FullName | Measure-Object -Line).Lines }',
+        'Get-ChildItem -Recurse -File | ForEach-Object { [pscustomobject]@{ Lines = (Get-Content $_.FullName).Count; Path = $_.FullName.Replace((Get-Location).Path + "\\", "") } }',
+        '$files = Get-ChildItem -Recurse -Include *.js; "Total: $(($files | Get-Content).Count)"; @($files | Get-Content).Length',
+        'Get-ChildItem -Recurse | Get-Content | Measure-Object -Line -Word -Character -IgnoreWhiteSpace; Get-Content src\\*.ts | Measure-Object',
+        'Get-ChildItem -Recurse -File | Get-FileHash; foreach ($e in "*.ts", "*.pem") { (Get-ChildItem -Recurse -Filter $e).Count }',
+      ],
+      unknown: [
+        'Get-ChildItem -Recurse | Get-Content',
+        'Get-ChildItem -Recurse | Select-String x',
+        'Get-ChildItem -Recurse | ForEach-Object { Get-Content $_.FullName -Raw }',
+        'Get-ChildItem -Recurse | ForEach-Object { [IO.File]::ReadAllBytes($_.FullName) }',
+        'Get-ChildItem -Recurse | Get-Content | Measure-Object -Maximum',
+        'Get-ChildItem -Recurse | Get-Content | Measure-Object Length',
+        'Get-ChildItem -Recurse | Get-Content | Sort-Object | Measure-Object -Line',
+        'Get-ChildItem -Recurse | ForEach-Object { (Get-Content $_.FullName)[0].Length }',
+        'Get-ChildItem -Recurse | ForEach-Object { (Get-Content $_.FullName).ToString() }',
+        'Get-ChildItem -Recurse | ForEach-Object { (Get-Content $_.FullName).SyncRoot }',
+        // whether a text is in a file is more than its name
+        'Get-ChildItem -Recurse | ForEach-Object { (Select-String "KEY=a" $_.FullName).Count }',
+        // where a text parts the content, the count tells whether it is there
+        'Get-ChildItem -Recurse | ForEach-Object { (Get-Content $_.FullName -Delimiter "KEY=a").Count }',
+        '(Get-Content .env).Count',
+        'Get-Content list.txt | ForEach-Object { (Get-Content $_).Count }',
+        // on a file, Replace overwrites another one
+        'Get-ChildItem | ForEach-Object { $_.Replace("C:\\work\\a", "b") }',
+        'Get-ChildItem | ForEach-Object { $_.Directory.Replace("a", "b") }',
+        // in PowerShell 7, a filter can lead out of the folder
+        "Get-ChildItem -Filter '..\\other\\*' | Get-FileHash",
+        'Get-ChildItem -Filter:../other/*',
+        '$up = ".."; Get-ChildItem -Filter "$up\\..\\*"',
+      ],
+    }, place);
+    for (const r of readonly) assert.deepEqual(r.outside, []);
+  }
+});
+
+test('a script of Diag asks before it reads all files that it finds, also for a number: it would download those that are only in the cloud', WINDOWS, async () => {
+  const { readonly } = await expectEach({
+    readonly: ['Get-FileHash C:\\other\\a.iso', '(Get-Content C:\\other\\a.log).Count', 'Get-FileHash a.iso; Get-Content a.log | Measure-Object -Line'],
+    unknown: ['Get-ChildItem D:\\ -Recurse -File | Get-FileHash', 'Get-ChildItem D:\\ -Recurse -File | ForEach-Object { (Get-Content $_.FullName).Count }', 'Get-FileHash D:\\*'],
+  }, wholePc);
+  assert.deepEqual(readonly.map((r) => r.outside), [['C:\\other\\a.iso'], ['C:\\other\\a.log'], []]);
+});
+
+test('in Build, the registry, the environment and what looks at the PC ask', WINDOWS, async () => {
+  await expectAll('unknown', ['"$env:USERNAME"; git status', 'Get-ItemProperty HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Run', 'Get-ChildItem Cert:\\', 'git status; netsh wlan show interfaces', 'powercfg /a; git status', 'w32tm /query /status; git status'], inBuild);
 });
 
 test('commands that change something are named, by their real name too', WINDOWS, async () => {
@@ -205,7 +491,6 @@ test('what the check does not know is unknown: methods, properties, types, progr
     '$m = "Kill"; (Get-Process x).$m()',
     '(Get-Service Spooler).StartType = "Disabled"',
     '$x.Count++',
-    '$h = @{}; $h["a"] = 1',
     // .NET types, and ways to them
     '[IO.File]::ReadAllText("C:\\work\\x")',
     '[System.Diagnostics.Process]::Start("calc")',
@@ -272,9 +557,8 @@ test('remote parameters, drives, network paths and files with secrets are unknow
     '"srv1" | Get-Service',
     // drives other than disks
     'Get-ChildItem Env:',
-    '$env:PATH',
-    '"$env:PATH"',
-    'Get-ChildItem Cert:\\LocalMachine\\My',
+    '$env:API_KEY',
+    '"$env:API_KEY"',
     'Get-ItemProperty HKLM:\\Software\\x',
     'Get-Item Registry::HKLM\\x',
     'Get-Content function:prompt',
@@ -392,6 +676,10 @@ test('a script the parser refuses, or that can look different from what runs, is
   assert.deepEqual(ratings[3].unknown, ['#Requires']);
   assert.match(ratings[4].problem ?? '', /"configuration"/);
   await expectAll('readonly', ['# Query the services using CIM\nGet-CimInstance Win32_Service']);
+  // each of these lines makes the check look at all the others
+  const [long, shorter] = await rateScripts([1500, 100].map((lines) => '$x = "//a"; [void]$y.SelectNodes($x)\n'.repeat(lines)), wholePc, { shell: 'powershell', signal: new AbortController().signal });
+  assert.match(long.problem ?? '', /longer than AutomCode can follow/);
+  assert.equal(shorter.problem, undefined);
 });
 
 test('a syntax error is named with its place, also in one long line', WINDOWS, async () => {

@@ -11,7 +11,7 @@ import { classifyCommand, classifyDiagCommand, DEFAULT_DENIED_COMMANDS, DEFAULT_
 import { rateScript } from '../src/diag/rate';
 import { DIAG_SYSTEM_COMMANDS, readOnlyForms } from '../src/exec/reads';
 import type { ValidCall } from '../src/agent/validate';
-import { plainText, psQuoted, runCommand, runProgram, systemVariables } from '../src/exec/run';
+import { plainText, psQuoted, runCommand, runProgram, systemVariable, systemVariables } from '../src/exec/run';
 import { MASK, maskSecrets } from '../src/secrets/filter';
 import type { Approval } from '../src/shared/protocol';
 import { executeTool, HostHooks, ToolEnv, toolTitle } from '../src/tools/execute';
@@ -39,6 +39,8 @@ test("Diag also reads the system, and Auto's default list for Build doesn't grow
     assert.equal(verdict(c).safe, false, `${c} asks in Build`);
   }
   assert.equal(diag('Get-WinEvent -LogName System -MaxEvents 20').safe, true);
+  // without an end, with a file for its log, and on a volume that can be on another computer
+  for (const c of ['Get-Counter -Continuous', 'Get-WindowsOptionalFeature -Online -LogPath x', 'Get-AppxPackage -Volume x']) assert.equal(diag(c).safe, false, c);
   // a script can ask for a class that does more than read, so this one goes through the check of scripts
   assert.equal(diag('Get-CimInstance Win32_OperatingSystem').safe, false);
 });
@@ -708,6 +710,8 @@ test('live output arrives while the command runs', async () => {
 test('a script that nobody approved gets the variables of the system, and none that can hold a key', () => {
   const system = { Path: 'a', HOME: 'b', TMPDIR: 'c', USERPROFILE: 'd', LANG: 'e' };
   assert.deepEqual(systemVariables({ ...system, API_KEY: 'x', GITHUB_TOKEN: 'x', DATABASE_URL: 'x', NODE_OPTIONS: 'x', HOME_TOKEN: 'x' }), system);
+  // the check of a script puts in what the script gets
+  for (const name of ['PATH', 'npm_config_x', 'AUTOMCODE_TEST']) assert.equal(systemVariable(name), Object.entries(systemVariables()).find(([n]) => n.toUpperCase() === name)?.[1]);
 });
 
 test('the output has no codes for colours, also where one comes in two pieces, and a link keeps its text', async () => {

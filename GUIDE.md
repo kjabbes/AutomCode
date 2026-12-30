@@ -343,9 +343,12 @@ Choose **Diag** and name what to look at: a file, a folder, or a fault ("the log
 
 **Scripts in Auto.** A script runs without a card only when the check rates it as reading only:
 - The check takes the script apart with PowerShell's own parser and compares every part with a fixed list of harmless commands, such as `Get-Service`, `Get-WinEvent`, `Get-CimInstance`, `Where-Object` and `Format-List`.
-- Some programs that only show something are on it too, such as `ipconfig /all`, `whoami`, `netstat -ano`, `sc.exe qc`, `docker ps` and `git log`. Each is listed with what may stand behind its name, so `ipconfig /release` asks.
-- Everything else asks: commands that change something, other programs, network commands, other computers, network paths such as `\\nas\notes`, environment variables, most .NET calls, files that may hold secrets.
+- Some programs that only show something are on it too, such as `ipconfig /all`, `whoami`, `netstat -ano`, `netsh wlan show interfaces`, `sc.exe qc`, `docker ps` and `git log`. Each is listed with what may stand behind its name, so `ipconfig /release` asks.
+- Everything else asks: commands that change something, other programs, network commands, other computers, network paths such as `\\nas\notes`, most .NET calls, files that may hold secrets.
+- **Folders of Windows, loops and pipes:** the check follows `$env:USERPROFILE`, the variable of a loop and what `Get-ChildItem` finds, and looks at each path. When only running the script would tell a path, it asks.
+- **What can hold a password or a key asks:** every key of the registry that the check doesn't know, and every environment variable that Windows doesn't set itself. It knows the keys for installed programs, for what starts with Windows, and a few more.
 - **Files outside the focus:** a script can look up their names, sizes and dates, as it can with services, event logs and disks. Before it reads what is in one, it asks, and the card names the file. In a chat without a folder, that goes for every file.
+- **All files of a folder:** a script that reads each file it finds asks, also when it only counts lines or looks for duplicates. In a cloud folder such as OneDrive, it would download each one that isn't on this PC.
 - After you denied access to a folder, every script asks until your next message, because it could read that folder too.
 - On macOS and Linux there is no such parser for `sh`. So there, a script may only have commands from [AutomCode's list](#let-auto-run-more-or-less) and for the system, one after another or in a pipe, such as `df -h; ps -eo pid,comm | head`. With a variable, a loop or `$(…)` it asks.
 - With `automcode.auto.scope` set to `edits` every script asks.
@@ -437,6 +440,7 @@ These are on AutomCode's own list, each in the forms that only read. So `git bra
 - **Your own entries** can stand one after another (`npm run build; npm test`), or one of them with filters behind it (`npm test 2>&1 | tail -40`). Any other line with one asks, such as `npm test; git diff`.
 - **A `cd` to the folder where the command runs anyway** is left out, because models like to put one in front. Any other `cd` asks.
 - **A list that you already have** works as before, and its entries count only alone. Add `read-only commands` to it, and take out what this entry covers.
+- **On Windows, a line with a loop runs too** when it only counts or shows names and sizes, such as `Get-ChildItem src -Recurse -File | ForEach-Object { "$($_.Name): $((Get-Content $_.FullName).Count)" }`.
 
 Commands in `automcode.auto.deniedCommands`, such as `git push` and `npm install`, always ask. To let Auto change files but ask before every command and script, set its scope:
 

@@ -83,6 +83,9 @@ export function systemVariables(env: NodeJS.ProcessEnv = process.env): NodeJS.Pr
   return Object.fromEntries(Object.entries(env).filter(([name]) => SYSTEM_VARIABLES.has(name.toUpperCase())));
 }
 
+/** The value of one of them, for the check of a script. The script gets the same. */
+export const systemVariable = (name: string): string | undefined => (SYSTEM_VARIABLES.has(name.toUpperCase()) ? process.env[name] : undefined);
+
 const system32 = (...parts: string[]): string => path.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', ...parts);
 
 /** Whether something has this name. A link counts as it is, also one that leads nowhere: Git takes such a HEAD too. */

@@ -134,8 +134,22 @@ export const DIAG_SYSTEM_COMMANDS: readonly string[] = [
   'Get-MpComputerStatus',
   'Get-ScheduledTask',
   'Get-ScheduledTaskInfo',
+  'Confirm-SecureBootUEFI', 'Export-ScheduledTask', 'Get-AppxPackage', 'Get-ComputerRestorePoint', 'Get-Counter', 'Get-Culture', 'Get-LocalGroupMember',
+  'Get-LocalUser', 'Get-MpPreference', 'Get-MpThreatDetection', 'Get-NetAdapterBinding', 'Get-NetAdapterStatistics', 'Get-NetConnectionProfile',
+  'Get-NetFirewallApplicationFilter', 'Get-NetFirewallPortFilter', 'Get-NetFirewallRule', 'Get-NetNeighbor', 'Get-NetUDPEndpoint', 'Get-Printer',
+  'Get-PrintJob', 'Get-SmbConnection', 'Get-SmbMapping', 'Get-SmbServerConfiguration', 'Get-SmbShare', 'Get-SmbShareAccess', 'Get-StorageReliabilityCounter',
+  'Get-TimeZone', 'Get-VpnConnection', 'Get-WinDefaultInputMethodOverride', 'Get-WindowsOptionalFeature', 'Get-WinHomeLocation', 'Get-WinSystemLocale',
+  'Get-WinUserLanguageList',
 ];
-const POWERSHELL_SYSTEM: Forms = Object.fromEntries(DIAG_SYSTEM_COMMANDS.map((c) => [c, ANY]));
+const POWERSHELL_SYSTEM: Forms = {
+  ...Object.fromEntries(DIAG_SYSTEM_COMMANDS.map((c) => [c, ANY])),
+  // -Volume can be on another computer
+  'Get-AppxPackage': /^(?!-v)/i,
+  // with -Continuous it never ends
+  'Get-Counter': /^(?!-con)/i,
+  // it writes a log where -LogPath says, and unpacks into -ScratchDirectory. With -Path it looks into the image of another Windows
+  'Get-WindowsOptionalFeature': /^(?!-[lpsw])/i,
+};
 
 /** The columns of ps without args and command, which show how each program was started, with a password in it or not. */
 const COLUMN = '(?:pid|ppid|user|uid|[%p]cpu|[%p]mem|rss|vsz|u?comm|etimes?|time|l?start|stat|state|nice|pri|tty|nlwp)=?';

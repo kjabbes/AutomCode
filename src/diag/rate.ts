@@ -1,3 +1,5 @@
+import os from 'node:os';
+import path from 'node:path';
 import { behindWildcard, IS_WINDOWS, isInside, pathProblem, placeOfWord, placesOf } from '../context/paths';
 import { classifyCommand, CommandPolicy, deniedIn, DIAG_POLICY, isRemoteParameter, notToCheck, PathCheck, tokenize, Verdict } from '../exec/policy';
 import { DIAG_SYSTEM_COMMANDS, entryFor, SHOWS_NAMES } from '../exec/reads';
@@ -5,6 +7,7 @@ import type { RunOptions } from '../exec/run';
 import { pipesIn } from '../exec/sh';
 import { isSensitiveFile } from '../secrets/filter';
 import { Parsed, parsePowerShell, ScriptNode } from './parse';
+import { AUTOMATIC_VARIABLES, commandName, fold, Known, realName, Script, systemValue, Value, variableName } from './values';
 
 /**
  * What a diagnostic script would do (ARCHITECTURE.md, section 11), or several commands in one line. It decides whether
@@ -29,6 +32,9 @@ export interface Rating {
   outside?: string[];
 }
 
+/** A script with more parts isn't checked: that would hold up VS Code. The longest one that a model wrote for the tests had 429. */
+const MAX_PARTS = 5_000;
+
 /** The rating of a script that can't be checked. */
 const unchecked = (problem: string, broken?: boolean): Rating => ({ verdict: 'unknown', changing: [], unknown: [], problem, broken });
 
@@ -43,7 +49,7 @@ export interface ScriptPlace {
   inside?(p: string): boolean;
   /** outside the focus, only what is in a file counts, and not its name: a script looks at the whole PC */
   everywhere?: boolean;
-  /** true when there are notes that the model may not have */
+  /** true when notes that the model may not have are at or around this path */
   guards?(p: string): boolean;
   /** in Build, the user's lists: what is denied there asks, and so does what looks at the PC. Missing in Diag */
   policy?: CommandPolicy;
@@ -68,6 +74,7 @@ const READERS = lower([
   'Get-Item',
   'Get-ItemProperty',
   'Get-Acl',
+  'Get-FileHash',
   'Get-CimInstance',
   'Get-Command',
   'Get-Module',
@@ -111,17 +118,24 @@ const SHAPERS = lower([
  */
 const SHOWING_PROGRAMS = new Map([
   ['docker', /^(?:--version|(?:version|info|ps|images|(?:container|image|network|volume) ls)(?: (?:-a|--all|-q|--no-trunc|--format (?:json|(["'])[^"'`$]*\1)))*)$/],
+  ['dotnet', /^--list-(?:runtimes|sdks)$/],
   ['git', /^--version$/],
   ['hostname', /^$/],
   ['ipconfig', /^(?:\/all)?$/i],
   ['java', /^--?version$/],
   ['netstat', /^(?=.*-\w*n)-[abenoqrst]+(?: -[abenoqrst]+)*(?: -p (?:tcp|udp)(?:v6)?)?$/i],
+  // wlan show profile name=x key=clear shows a password
+  ['netsh', /^(?:winhttp show proxy|wlan show (?:interfaces|networks(?: mode=bssid)?|profiles))$/i],
   ['node', /^(?:--version|-v)$/],
   ['nvidia-smi', /^(?:-L|-q|--query-(?:gpu|compute-apps)=[\w.,]+ --format=[\w,]+)?$/],
+  // its reports write a file
+  ['powercfg', /^[-/](?:a|devicequery \w+|getactivescheme|l|lastwake|list|q(?:uery)?(?: \w[\w-]*){0,3}|requests|waketimers)$/i],
   ['python', /^(?:--version|-V)$/],
   ['sc', /^(?:query(?:ex)?|qc|qdescription|qfailure|qtriggerinfo)(?: [\w.-]+)?$/i],
   ['systeminfo', /^(?:\/fo (?:csv|list|table)(?: \/nh)?)?$/i],
   ['tasklist', /^(?:(?:^| )\/(?:svc|v|nh|fo (?:csv|list|table)|fi (["'])[\w .*-]+\1))*$/i],
+  // /computer:x asks another one
+  ['w32tm', /^\/query \/(?:configuration|source|status)$/i],
   ['where', /^[\w.-]+(?: [\w.-]+)*$/],
   ['whoami', /^(?:\/(?:all|groups|priv|user)(?: \/fo (?:csv|list|table)(?: \/nh)?)?)?$/i],
 ]);
@@ -129,10 +143,7 @@ const SHOWING_PROGRAMS = new Map([
 const programOf = (name: string): string => name.toLowerCase().replace(/\.(?:exe|cmd)$/, '');
 
 /** Those that look at the PC and not at a project. */
-const FOR_THE_SYSTEM = lower([...DIAG_SYSTEM_COMMANDS, 'Get-CimInstance', 'docker', 'ipconfig', 'netstat', 'nvidia-smi', 'sc', 'systeminfo', 'tasklist']);
-
-/** The two aliases of modules that models use. PowerShell loads those modules only when a script runs. */
-const MODULE_ALIASES = new Map([['gcim', 'Get-CimInstance'], ['gip', 'Get-NetIPConfiguration']]);
+const FOR_THE_SYSTEM = lower([...DIAG_SYSTEM_COMMANDS, 'Get-CimInstance', 'docker', 'ipconfig', 'netsh', 'netstat', 'nvidia-smi', 'powercfg', 'sc', 'systeminfo', 'tasklist', 'w32tm']);
 
 /** A command with one of these verbs changes something. */
 const CHANGING_VERBS = lower([
@@ -167,10 +178,10 @@ const HARMLESS_NODES = new Set([
 /** Types whose static methods only calculate. Without "System." and "[]". */
 const CALCULATING_TYPES = [
   'bool', 'boolean', 'byte', 'char', 'datetime', 'datetimeoffset', 'decimal', 'double', 'float', 'guid', 'int', 'int16', 'int32', 'int64', 'long', 'math', 'sbyte',
-  'single', 'string', 'timespan', 'uint', 'uint16', 'uint32', 'uint64', 'ulong', 'version',
+  'single', 'string', 'timespan', 'uint', 'uint16', 'uint32', 'uint64', 'ulong', 'version', 'management.managementdatetimeconverter',
 ];
 /** Types that are harmless to convert to; Win32Exception turns the number of an error into its text. [array]::Copy changes an array in place, so their static methods aren't. */
-const HARMLESS_TYPES = new Set([...CALCULATING_TYPES, 'array', 'componentmodel.win32exception', 'hashtable', 'object', 'ordered', 'pscustomobject', 'psobject', 'regex', 'void']);
+const HARMLESS_TYPES = new Set([...CALCULATING_TYPES, 'array', 'componentmodel.win32exception', 'hashtable', 'object', 'ordered', 'pscustomobject', 'psobject', 'regex', 'void', 'xml']);
 /** The static methods that are harmless, as "type" or "type::method". */
 const HARMLESS_STATICS = new Set([...CALCULATING_TYPES, ...['escape', 'ismatch', 'match', 'matches', 'replace', 'split', 'unescape'].map((m) => `regex::${m}`)]);
 
@@ -178,9 +189,14 @@ const HARMLESS_STATICS = new Set([...CALCULATING_TYPES, ...['escape', 'ismatch',
 const HARMLESS_METHODS = lower([
   'AddDays', 'AddHours', 'AddMilliseconds', 'AddMinutes', 'AddMonths', 'AddSeconds', 'AddYears', 'CompareTo', 'Contains', 'ContainsKey', 'EndsWith', 'Equals',
   'GetEnumerator', 'GetType', 'IndexOf', 'LastIndexOf', 'PadLeft', 'PadRight', 'Split', 'StartsWith', 'Substring', 'Subtract', 'ToLocalTime', 'ToLongDateString',
-  'ToLongTimeString', 'ToLower', 'ToLowerInvariant', 'ToShortDateString', 'ToShortTimeString', 'ToString', 'ToUniversalTime', 'ToUpper', 'ToUpperInvariant', 'Trim',
-  'TrimEnd', 'TrimStart',
+  'ToLongTimeString', 'ToLower', 'ToLowerInvariant', 'ToShortDateString', 'ToShortTimeString', 'ToString', 'ToUniversalTime', 'ToUpper', 'ToUpperInvariant', 'ToXml',
+  'Trim', 'TrimEnd', 'TrimStart',
 ]);
+
+/** What these find has code in a property: a function or a script file in ScriptBlock, and a module in OnRemove. */
+const HANDS_OUT_CODE = lower(['Get-Command', 'Get-Module']);
+/** They run a block that they get as a value. Compare-Object does so only behind -Property. */
+const RUNS_BLOCKS = lower(['ForEach-Object', 'Format-List', 'Format-Table', 'Group-Object', 'Measure-Object', 'Select-Object', 'Sort-Object', 'Where-Object']);
 
 /** With one of these in a script, a command can exist once it runs. */
 const BRINGS_COMMANDS = lower(['Add-PSSnapin', 'Import-Module', 'Install-Module', 'Invoke-Expression', 'New-Alias', 'New-Item', 'Set-Alias', 'Set-Content', 'Set-Item']);
@@ -188,22 +204,14 @@ const BRINGS_COMMANDS = lower(['Add-PSSnapin', 'Import-Module', 'Install-Module'
 /** Variables that change what later commands do, or that run code. */
 const POWERFUL_VARIABLES = lower(['PSDefaultParameterValues', 'ExecutionContext']);
 
-/** Variables PowerShell sets by itself, so an assignment in the script doesn't tell their value. */
-const AUTOMATIC_VARIABLES = lower([
-  '_', 'args', 'error', 'false', 'foreach', 'home', 'host', 'input', 'lastexitcode', 'matches', 'myinvocation', 'null', 'pid', 'profile', 'psboundparameters',
-  'pscmdlet', 'pscommandpath', 'pshome', 'psitem', 'psscriptroot', 'psversiontable', 'pwd', 'stacktrace', 'switch', 'this', 'true',
-]);
-
 /** The other variables that PowerShell sets, besides the ones that end in "Preference". */
 const PRESET_VARIABLES = lower([
   '?', '$', '^', 'EnabledExperimentalFeatures', 'Event', 'EventArgs', 'EventSubscriber', 'FormatEnumerationLimit', 'IsCoreCLR', 'IsLinux', 'IsMacOS', 'IsWindows',
   'NestedPromptLevel', 'OFS', 'OutputEncoding', 'PSCulture', 'PSEdition', 'PSSenderInfo', 'PSSessionOption', 'PSStyle', 'PSUICulture', 'Sender', 'ShellId',
 ]);
 
-/** These parameters write a variable by its name, past every other check. */
-const VARIABLE_PARAMETERS = ['outvariable', 'errorvariable', 'warningvariable', 'informationvariable', 'pipelinevariable'];
-const VARIABLE_ALIASES = new Set(['ov', 'ev', 'wv', 'iv', 'pv']);
-const writesVariable = (p: string): boolean => VARIABLE_ALIASES.has(p) || (p !== 'wa' && p.length > 1 && VARIABLE_PARAMETERS.some((v) => v.startsWith(p)));
+/** -OutVariable and its like write a variable by its name, past every other check. A shorter -in or -err could be -InformationAction or -ErrorAction too, so PowerShell refuses it. */
+const WRITES_VARIABLE = /^(?:[eiopw]v$|(?:error|information|out|warning)v|pi)/;
 
 /** Every command takes these, and their values name nothing. */
 const COMMON_VALUES = ['erroraction', 'ea', 'warningaction', 'wa', 'informationaction', 'infa'];
@@ -215,6 +223,10 @@ const PATH_COMMANDS: Record<string, readonly string[]> = {
   'get-item': ['exclude', 'filter', 'include'],
   'get-itemproperty': ['exclude', 'filter', 'include', 'name'],
   'get-acl': ['exclude', 'filter', 'include'],
+  'get-filehash': ['algorithm'],
+  // \\server\printer asks that computer, and a counter can have one in front too
+  'get-counter': ['listset', 'maxsamples', 'sampleinterval'],
+  'get-printjob': ['id'],
   'get-command': [],
   'get-help': [],
   'get-module': [],
@@ -226,8 +238,55 @@ const PATH_COMMANDS: Record<string, readonly string[]> = {
 const READS_CONTENT = new Set(['get-content', 'select-string', 'get-command', 'get-help', 'get-module']);
 /** These take names of commands and modules too. Only what has a folder or a drive in front is a path. */
 const TAKES_NAMES = new Set(['get-command', 'get-help', 'get-module']);
-/** Parameters that open a window or the browser, run a part of the command that is asked about, or wait for more text without an end. */
-const DOES_MORE: Record<string, RegExp> = { 'get-help': /^(?:on|s)/, 'get-command': /^ar/, 'get-content': /^wai/ };
+/** Parameters that open a window or the browser, or run a part of the command that is asked about. For the commands of exec/reads.ts, their forms say which ones ask. */
+const DOES_MORE: Record<string, RegExp> = { 'get-help': /^(?:on|s)/, 'get-command': /^ar/ };
+
+/**
+ * Objects that a command found and that stand for a path or a printer, or have one in a property, each with the folder to judge in its place:
+ * a script can't make up what is found. Where Get-ChildItem and Get-Item look is judged there. Programs, apps and profiles can be anywhere on the drive.
+ */
+const FOUND = new Map([
+  ...[...['get-childitem', 'get-item'].flatMap((c) => [c, `${c}.fullname`, `${c}.pspath`]), 'get-printer', 'get-printer.name'].map((c) => [c, ''] as const),
+  ...['get-appxpackage.installlocation', 'get-ciminstance.localpath', 'get-process.path'].map((c) => [c, path.parse(os.homedir()).root] as const),
+]);
+/** These may take the objects of the other commands for the system from the pipe: none of their parameters that do so names a computer, a session or a file. */
+const TAKES_OBJECTS = lower([
+  'Get-NetAdapterStatistics', 'Get-NetFirewallApplicationFilter', 'Get-NetFirewallPortFilter', 'Get-NetFirewallRule', 'Get-Partition', 'Get-ScheduledTaskInfo',
+  'Get-StorageReliabilityCounter',
+]);
+const SYSTEM_COMMANDS = lower(DIAG_SYSTEM_COMMANDS);
+
+/**
+ * Keys of the registry that hold no secret, and neither does any key below them. Others do: Winlogon can have the password of an
+ * automatic sign-in, Services the environment of a service, and Windows NT\CurrentVersion the product key.
+ */
+const HARMLESS_KEYS = [
+  'Keyboard Layout',
+  'SOFTWARE\\Microsoft\\NET Framework Setup\\NDP',
+  'SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Component Based Servicing',
+  'SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved',
+  'SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Internet Settings',
+  'SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System',
+  'SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run',
+  'SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\RunOnce',
+  'SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall',
+  'SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\WindowsUpdate\\Auto Update',
+  'SYSTEM\\CurrentControlSet\\Control\\CrashControl',
+  'SYSTEM\\CurrentControlSet\\Control\\DeviceGuard',
+  'SYSTEM\\CurrentControlSet\\Control\\FileSystem',
+  'SYSTEM\\CurrentControlSet\\Control\\Keyboard Layouts',
+  'SYSTEM\\CurrentControlSet\\Control\\Power',
+  'SYSTEM\\CurrentControlSet\\Control\\SecureBoot',
+  'SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Power',
+  'SYSTEM\\CurrentControlSet\\Control\\TimeZoneInformation',
+  'SYSTEM\\CurrentControlSet\\Services\\W32Time',
+].map((key) => key.toLowerCase());
+
+/** One of these keys, or the certificates. A slash, or a part that begins with a dot, could lead out of the key. */
+function isHarmlessKey(p: string): boolean {
+  const key = /^hk(?:lm|cu):\\(?!.*(?:\/|\\\.))(.*)$/.exec(p.toLowerCase())?.[1].replace(/^software\\wow6432node\\/, 'software\\');
+  return /^cert:/i.test(p) || HARMLESS_KEYS.some((k) => key === k || key?.startsWith(`${k}\\`));
+}
 
 /**
  * CIM classes that only read. Asking for Win32_Product repairs every installed program on the way, and so do
@@ -247,7 +306,8 @@ const CIM_CLASSES = lower([
   ].map((n) => `Win32_${n}`),
   'MSFT_Disk', 'MSFT_MpComputerStatus', 'MSFT_NetAdapter', 'MSFT_NetIPAddress', 'MSFT_NetTCPConnection', 'MSFT_Partition', 'MSFT_PhysicalDisk',
   'MSFT_ScheduledTask', 'MSFT_StorageReliabilityCounter', 'MSFT_Volume', 'AntiVirusProduct', 'FirewallProduct', 'MSAcpi_ThermalZoneTemperature',
-  'MSStorageDriver_FailurePredictStatus',
+  'MSStorageDriver_FailurePredictStatus', 'BatteryCycleCount', 'BatteryFullChargedCapacity', 'BatteryStaticData', 'BatteryStatus',
+  'Msvm_ComputerSystem', 'SoftwareLicensingProduct', 'WmiMonitorBasicDisplayParams', 'WmiMonitorConnectionParams', 'WmiMonitorID',
 ]);
 const isReadingClass = (name: string): boolean => CIM_CLASSES.has(name.toLowerCase()) || /^win32_perf(?:formatted|raw)data_\w+$/i.test(name);
 
@@ -255,8 +315,6 @@ const isReadingClass = (name: string): boolean => CIM_CLASSES.has(name.toLowerCa
 const CIM_VALUES = new Set(['filter', 'property', 'operationtimeoutsec', 'querydialect', ...COMMON_VALUES]);
 const EVENT_VALUES = new Set(['maxevents', 'logname', 'providername', 'listlog', 'listprovider', 'filterxpath', ...COMMON_VALUES]);
 
-/** Names compare without case. Both ways, because some letters share only their capital: µ and μ. */
-const fold = (s: string): string => s.toUpperCase().toLowerCase();
 const typeName = (s: string): string => fold(s).replace(/(?:\[,*\])+$/, '').replace(/^system\./, '');
 
 function changesSomething(command: string): boolean {
@@ -267,27 +325,20 @@ function changesSomething(command: string): boolean {
   return CHANGING_VERBS.has(verb) || CHANGING_COMMANDS.has(name) || CHANGING_PROGRAMS.has(name);
 }
 
-/** A value on a command line, with the parameter in front of it. */
-interface Value {
-  parameter?: string;
-  node: ScriptNode;
-}
-
 class Check {
   readonly changing = new Set<string>();
   readonly unknown = new Set<string>();
   readonly outside = new Set<string>();
-  /** what the script assigns to each variable: the value of a plain `=`, or undefined for every other way */
-  private readonly writes = new Map<string, (ScriptNode | undefined)[]>();
   /** nodes that are reported as a whole, such as a function: what is inside isn't listed as unknown again */
   private readonly whole = new Set<number>();
+  private readonly script: Script;
 
   constructor(
-    private readonly script: string,
+    text: string,
     private readonly nodes: readonly ScriptNode[],
     private readonly place: ScriptPlace,
   ) {
-    for (const n of nodes) this.collectWrites(n);
+    this.script = new Script(text, nodes);
     nodes.forEach((n, i) => this.judge(n, i));
   }
 
@@ -305,7 +356,7 @@ class Check {
    * $_.Size, shows nothing. Only for a script that just reads, because every other way to set one asks.
    */
   unset(): string[] {
-    const uses = this.nodes.flatMap((n, i) => (n.type === 'VariableExpressionAst' ? [{ n, i, name: Check.variableName(n) }] : []));
+    const uses = this.nodes.flatMap((n, i) => (n.type === 'VariableExpressionAst' && !n.props.Drive ? [{ n, i, name: variableName(n) }] : []));
     const set = new Set(uses.filter(({ i }) => this.isSet(i)).map(({ name }) => name));
     const ownWords = (name: string): boolean => AUTOMATIC_VARIABLES.has(name) || PRESET_VARIABLES.has(name) || name.endsWith('preference');
     return [...new Set(uses.filter(({ name }) => !set.has(name) && !ownWords(name)).map(({ n }) => n.props.Variable))];
@@ -322,18 +373,8 @@ class Check {
     return false;
   }
 
-  // ---------- small helpers ----------
-
-  private one(n: ScriptNode, property: string): ScriptNode | undefined {
-    return this.nodes[n.refs[property]?.[0] ?? -1];
-  }
-
-  private all(n: ScriptNode, property: string): ScriptNode[] {
-    return (n.refs[property] ?? []).map((i) => this.nodes[i]);
-  }
-
   private text(n: ScriptNode | undefined): string {
-    return n ? short(this.script.slice(n.start, n.end)) : '';
+    return n ? short(this.script.written(n)) : '';
   }
 
   private insideWhole(n: ScriptNode): boolean {
@@ -343,68 +384,6 @@ class Check {
 
   private ask(n: ScriptNode, label: string, why?: string): void {
     if (!this.insideWhole(n)) this.unknown.add(why ? `${label} (${why})` : label);
-  }
-
-  // ---------- the value of an expression, when the script states it ----------
-
-  /** The name alone: $variable:x is $x, and $script:x can be it. */
-  private static variableName(n: ScriptNode): string {
-    return fold(n.props.Variable ?? '').replace(/^(?:variable:)?(?:(?:script|global|local|private):)?/, '');
-  }
-
-  private collectWrites(n: ScriptNode): void {
-    let target: ScriptNode | undefined;
-    let value: ScriptNode | undefined;
-    if (n.type === 'AssignmentStatementAst') {
-      target = this.assigned(n);
-      // a type in front converts the value: [string] joins an array to one text
-      if (n.props.Operator === 'Equals' && target === this.one(n, 'Left')) value = this.one(n, 'Right');
-    } else if (n.type === 'ForEachStatementAst') {
-      target = this.one(n, 'Variable');
-    } else if (n.type === 'UnaryExpressionAst' && /PlusPlus|MinusMinus/.test(n.props.TokenKind)) {
-      target = this.one(n, 'Child');
-    }
-    if (target?.type !== 'VariableExpressionAst') return;
-    const name = Check.variableName(target);
-    this.writes.set(name, [...(this.writes.get(name) ?? []), value]);
-  }
-
-  /** The left side of an assignment, without a type in front of it. */
-  private assigned(n: ScriptNode): ScriptNode | undefined {
-    const left = this.one(n, 'Left');
-    return left?.type === 'ConvertExpressionAst' ? this.one(left, 'Child') : left;
-  }
-
-  /** Looks through parentheses, and through a variable that the script sets exactly once. */
-  private resolve(n: ScriptNode | undefined, depth = 0): ScriptNode | undefined {
-    if (!n || depth > 10) return undefined;
-    switch (n.type) {
-      case 'ParenExpressionAst':
-        return this.resolve(this.one(n, 'Pipeline'), depth + 1);
-      case 'PipelineAst': {
-        const parts = this.all(n, 'PipelineElements');
-        return parts.length === 1 ? this.resolve(parts[0], depth + 1) : undefined;
-      }
-      case 'CommandExpressionAst':
-        return this.resolve(this.one(n, 'Expression'), depth + 1);
-      case 'VariableExpressionAst': {
-        const name = Check.variableName(n);
-        const writes = this.writes.get(name) ?? [];
-        if (n.props.Drive || n.props.Splatted === 'True' || AUTOMATIC_VARIABLES.has(name) || writes.length !== 1) return undefined;
-        return this.resolve(writes[0], depth + 1);
-      }
-      default:
-        return n;
-    }
-  }
-
-  /** The texts an expression stands for; undefined when only running the script would tell. */
-  private constants(node: ScriptNode | undefined): string[] | undefined {
-    const n = this.resolve(node);
-    if (n?.type === 'StringConstantExpressionAst' || n?.type === 'ConstantExpressionAst') return [n.props.Value ?? ''];
-    if (n?.type !== 'ArrayLiteralAst') return undefined;
-    const parts = this.all(n, 'Elements').map((e) => this.constants(e));
-    return parts.every((p): p is string[] => p !== undefined) ? parts.flat() : undefined;
   }
 
   // ---------- one part of the script ----------
@@ -425,19 +404,20 @@ class Check {
         if (n.props.Background === 'True') this.ask(n, `${this.text(n)} &`, 'runs in the background');
         return;
       case 'AssignmentStatementAst':
-        if (this.assigned(n)?.type !== 'VariableExpressionAst') this.ask(n, `${this.text(this.one(n, 'Left'))} = …`);
+        if (!this.isOwn(this.script.assigned(n))) this.ask(n, `${this.text(this.script.one(n, 'Left'))} = …`);
         return;
       case 'UnaryExpressionAst':
-        if (/PlusPlus|MinusMinus/.test(n.props.TokenKind) && this.one(n, 'Child')?.type !== 'VariableExpressionAst') this.ask(n, this.text(n));
+        if (/PlusPlus|MinusMinus/.test(n.props.TokenKind) && this.script.one(n, 'Child')?.type !== 'VariableExpressionAst') this.ask(n, this.text(n));
         return;
       case 'BinaryExpressionAst':
         // 'text' -as 'wmiclass' makes an object of any type the text names
-        if (/^(?:As|Is|IsNot)$/.test(n.props.Operator) && this.one(n, 'Right')?.type !== 'TypeExpressionAst') this.ask(n, this.text(n));
+        if (/^(?:As|Is|IsNot)$/.test(n.props.Operator) && this.script.one(n, 'Right')?.type !== 'TypeExpressionAst') this.ask(n, this.text(n));
+        if (/(?:split|replace)$/i.test(n.props.Operator)) this.judgeBlocks(n, this.script.all(n, 'Right'));
         return;
       case 'VariableExpressionAst':
-        if (n.props.Drive) this.ask(n, this.text(n), 'a PowerShell drive');
+        if (n.props.Drive && (this.place.policy || this.isSet(i) || systemValue(n) === undefined)) this.ask(n, this.text(n), 'a PowerShell drive');
         else if (n.props.Splatted === 'True') this.ask(n, this.text(n), 'hides its parameters');
-        else if (POWERFUL_VARIABLES.has(Check.variableName(n))) this.ask(n, this.text(n));
+        else if (POWERFUL_VARIABLES.has(variableName(n))) this.ask(n, this.text(n));
         return;
       case 'StringConstantExpressionAst':
       case 'ExpandableStringExpressionAst': {
@@ -453,25 +433,30 @@ class Check {
         return;
       case 'MemberExpressionAst':
         // $x::Name on an object reaches the static members of its type
-        if (this.one(n, 'Member')?.type !== 'StringConstantExpressionAst' || (n.props.Static === 'True' && this.one(n, 'Expression')?.type !== 'TypeExpressionAst')) {
+        if (this.script.one(n, 'Member')?.type !== 'StringConstantExpressionAst' || (n.props.Static === 'True' && this.script.one(n, 'Expression')?.type !== 'TypeExpressionAst')) {
           this.ask(n, this.text(n));
         }
         return;
       case 'InvokeMemberExpressionAst': {
-        const member = this.one(n, 'Member');
+        const member = this.script.one(n, 'Member');
         const method = fold(member?.props.Value ?? '');
-        if (member?.type !== 'StringConstantExpressionAst' || !(n.props.Static === 'True' ? this.harmlessStatic(n, method) : HARMLESS_METHODS.has(method))) this.ask(n, this.text(n));
+        const calculates = n.props.Static === 'True' ? this.harmlessStatic(n, method) : HARMLESS_METHODS.has(method) || (method === 'replace' && this.isText(this.script.one(n, 'Expression')));
+        if (member?.type !== 'StringConstantExpressionAst' || !calculates) this.ask(n, this.text(n));
+        // [regex]::Replace asks a block what to put in
+        else if (n.props.Static === 'True' && method === 'replace') this.judgeBlocks(n, this.script.all(n, 'Arguments'));
         return;
       }
       case 'SwitchStatementAst':
         if (/File|Parallel/.test(n.props.Flags ?? '')) this.ask(n, 'switch -File');
+        // a condition and what follows from it, by turns
+        this.judgeBlocks(n, this.script.all(n, 'Clauses').filter((_, at) => at % 2 === 0));
         return;
       case 'ForEachStatementAst':
         if ((n.props.Flags ?? 'None') !== 'None') this.ask(n, 'foreach -Parallel');
         return;
       case 'FileRedirectionAst': {
-        const to = this.one(n, 'Location');
-        if (to?.type !== 'VariableExpressionAst' || Check.variableName(to) !== 'null') this.ask(n, this.text(n), 'writes a file');
+        const to = this.script.one(n, 'Location');
+        if (to?.type !== 'VariableExpressionAst' || variableName(to) !== 'null') this.ask(n, this.text(n), 'writes a file');
         return;
       }
       default:
@@ -481,8 +466,55 @@ class Check {
     }
   }
 
+  /** A variable, or an entry in a table that the script made. */
+  private isOwn(n: ScriptNode | undefined): boolean {
+    return n?.type === 'IndexExpressionAst' ? this.script.isOwnTable(this.script.one(n, 'Target')) : n?.type === 'VariableExpressionAst';
+  }
+
+  /**
+   * Where PowerShell runs a block, the code of a command may not stand: `1 | Where-Object (Get-Command x).ScriptBlock` runs x.
+   * Every error has some too, in $Error[0].InvocationInfo.MyCommand, so this looks at each script and not only at those with Get-Command.
+   */
+  private judgeBlocks(n: ScriptNode, places: readonly ScriptNode[]): void {
+    if (!places.every((v) => this.isNoCode(v))) this.ask(n, this.text(n), 'could run the code of a command');
+  }
+
+  /** It stands in the script, it is calculated, or a command found it, by itself or with one property. */
+  private isNoCode(node: ScriptNode | undefined, seen = new Set<ScriptNode>()): boolean {
+    const isFound = ([command, ...properties]: readonly string[]): boolean => READERS.has(command) && !HANDS_OUT_CODE.has(command) && properties.length < 2;
+    if (this.script.known(node)?.every((k) => k.text !== undefined || isFound(k.from?.split('.') ?? []))) return true;
+    const n = this.script.resolve(node);
+    // through variables, a list can be a part of itself
+    if (!n || seen.has(n)) return n !== undefined;
+    seen.add(n);
+    switch (n.type) {
+      case 'ExpandableStringExpressionAst':
+      case 'ScriptBlockExpressionAst':
+        return true;
+      case 'ConvertExpressionAst':
+        return CALCULATING_TYPES.includes(typeName(this.script.one(n, 'Type')?.props.TypeName ?? ''));
+      case 'InvokeMemberExpressionAst': // the ones that don't ask by themselves calculate. This one hands out the parts of a list
+        return fold(this.script.one(n, 'Member')?.props.Value ?? '') !== 'getenumerator';
+      case 'MemberExpressionAst': // [datetime]::Today
+        return n.props.Static === 'True';
+      case 'ArrayExpressionAst':
+      case 'ArrayLiteralAst':
+      case 'BinaryExpressionAst':
+      case 'HashtableAst':
+      case 'StatementBlockAst':
+        return Object.values(n.refs).flat().every((part) => this.isNoCode(this.nodes[part], seen));
+      default:
+        return false;
+    }
+  }
+
+  /** A text for sure, and no file: $_.FullName.Replace('C:\work\', '') changes nothing. */
+  private isText(n: ScriptNode | undefined): boolean {
+    return this.script.known(n)?.every((k) => k.text !== undefined || /^get-(?:child)?item\.fullname$/.test(k.from ?? '')) === true;
+  }
+
   private harmlessStatic(n: ScriptNode, method: string): boolean {
-    const type = this.one(n, 'Expression');
+    const type = this.script.one(n, 'Expression');
     if (type?.type !== 'TypeExpressionAst') return false;
     const name = typeName(type.props.TypeName);
     return HARMLESS_STATICS.has(name) || HARMLESS_STATICS.has(`${name}::${method}`);
@@ -492,10 +524,10 @@ class Check {
   private onlySearches(i: number): boolean {
     // in $x = '//book' an expression stands between the text and the assignment
     const set = this.nodes[this.nodes[this.nodes[i].parent].parent];
-    const target = set?.type === 'AssignmentStatementAst' ? this.assigned(set) : undefined;
+    const target = set?.type === 'AssignmentStatementAst' ? this.script.assigned(set) : undefined;
     if (!target) return this.takesSearch(i);
-    const name = Check.variableName(target);
-    const uses = this.nodes.flatMap((n, at) => (n.type === 'VariableExpressionAst' && Check.variableName(n) === name && !this.isSet(at) ? [at] : []));
+    const name = variableName(target);
+    const uses = this.nodes.flatMap((n, at) => (n.type === 'VariableExpressionAst' && variableName(n) === name && !this.isSet(at) ? [at] : []));
     return uses.length > 0 && uses.every((at) => this.takesSearch(at));
   }
 
@@ -504,7 +536,7 @@ class Check {
     const n = this.nodes[this.nodes[i].parent];
     switch (n.type) {
       case 'InvokeMemberExpressionAst':
-        return /^select(?:nodes|singlenode)$/i.test(this.one(n, 'Member')?.props.Value ?? '') && n.refs.Arguments?.[0] === i;
+        return /^select(?:nodes|singlenode)$/i.test(this.script.one(n, 'Member')?.props.Value ?? '') && n.refs.Arguments?.[0] === i;
       case 'BinaryExpressionAst':
         return SEARCHES.test(n.props.Operator) && n.refs.Right[0] === i;
       case 'ArrayLiteralAst':
@@ -528,8 +560,8 @@ class Check {
   private judgeCommand(n: ScriptNode): void {
     const operator = { Ampersand: '& ', Dot: '. ' }[n.props.InvocationOperator] ?? '';
     const { Name: name } = n.props;
-    if (name === undefined) return this.ask(n, operator + this.text(this.all(n, 'CommandElements')[0]));
-    const real = MODULE_ALIASES.get(name.toLowerCase()) ?? n.props.Real;
+    if (name === undefined) return this.ask(n, operator + this.text(this.script.all(n, 'CommandElements')[0]));
+    const real = realName(n);
     const label = `${operator}${name}${real.toLowerCase() === name.toLowerCase() ? '' : ` (${real})`}`;
     const { policy } = this.place;
     if (policy && FOR_THE_SYSTEM.has(programOf(real))) return this.ask(n, this.text(n), 'about the PC, not the project');
@@ -537,34 +569,26 @@ class Check {
     const program = SHOWING_PROGRAMS.get(programOf(real));
     const why = denied ?? (program && !operator ? this.whyMore(n, program, real) : '');
     if (why === undefined) return;
+    const key = real.toLowerCase();
+    const { values, parameters: shown } = this.script.wordsOf(n);
+    const parameters = shown.map(fold);
     if (changesSomething(real)) return void this.changing.add(label);
     if (denied || program) return this.ask(n, this.text(n), why);
-    const key = real.toLowerCase();
     if (operator || (!READERS.has(key) && !SHAPERS.has(key))) return this.ask(n, label);
 
-    const values: Value[] = [];
-    const parameters: string[] = [];
-    let parameter: string | undefined;
-    for (const e of this.all(n, 'CommandElements').slice(1)) {
-      if (e.type !== 'CommandParameterAst') {
-        values.push({ parameter, node: e });
-        parameter = undefined;
-        continue;
-      }
-      const p = fold(e.props.ParameterName);
-      parameters.push(p);
-      if (isRemoteParameter(p)) this.ask(n, `${real} -${e.props.ParameterName}`, 'another computer or another user');
-      else if (writesVariable(p)) this.ask(n, `${real} -${e.props.ParameterName}`, 'writes a variable');
-      else if (DOES_MORE[key]?.test(p)) this.ask(n, `${real} -${e.props.ParameterName}`);
-      const attached = this.one(e, 'Argument');
-      if (attached) values.push({ parameter: p, node: attached });
-      parameter = attached ? undefined : p;
-    }
+    parameters.forEach((p, i) => {
+      if (isRemoteParameter(p)) this.ask(n, `${real} -${shown[i]}`, 'another computer or another user');
+      else if (WRITES_VARIABLE.test(p)) this.ask(n, `${real} -${shown[i]}`, 'writes a variable');
+      else if (DOES_MORE[key]?.test(p) || entryFor([real, `-${p}`], true, true)?.misfit) this.ask(n, `${real} -${shown[i]}`);
+    });
+    // behind another one in a pipe, every command runs a block to get a value from it
+    if (this.script.before(n) || RUNS_BLOCKS.has(key)) this.judgeBlocks(n, values.map((v) => v.node));
+    else if (key === 'compare-object') this.judgeBlocks(n, values.flatMap((v) => (v.parameter?.startsWith('p') ? [v.node] : [])));
     // the pattern comes first, unless it has its name
-    if (key === 'select-string' && values[0]?.node === this.all(n, 'CommandElements')[1] && !parameters.some((p) => /^patt/.test(p))) values.shift();
+    if (key === 'select-string' && values[0]?.node === this.script.all(n, 'CommandElements')[1] && !parameters.some((p) => /^patt/.test(p))) values.shift();
 
-    if (READERS.has(key) && !this.inputIsPlain(n, key)) this.ask(n, real, 'takes its input from the pipeline');
-    if (parameters.some((p) => isRemoteParameter(p) || writesVariable(p))) return; // reported, and no value makes it better
+    if (READERS.has(key) && !this.inputIsPlain(n, real)) this.ask(n, real, 'takes its input from the pipeline');
+    if (parameters.some((p) => isRemoteParameter(p) || WRITES_VARIABLE.test(p))) return; // reported, and no value makes it better
     if (key === 'foreach-object') this.judgeForEach(n, values, parameters);
     else if (key in PATH_COMMANDS) this.judgePaths(n, real, values);
     else if (key === 'get-winevent') this.judgeEvents(n, values);
@@ -573,7 +597,7 @@ class Check {
 
   /** Whether the user has this command on the list of what always asks, under one of its names. */
   private denied(n: ScriptNode, names: readonly string[], entries: readonly string[]): string | undefined {
-    const rest = this.all(n, 'CommandElements').slice(1).map((e) => e.props.Value ?? this.script.slice(e.start, e.end));
+    const rest = this.script.all(n, 'CommandElements').slice(1).map((e) => e.props.Value ?? this.script.written(e));
     const entry = names.map((name) => deniedIn([name, ...rest], entries)).find(Boolean);
     return entry && `"${entry}" always asks`;
   }
@@ -583,22 +607,48 @@ class Check {
    * single command let it through, as with git and node --check. Without a reason, its name says enough.
    */
   private whyMore(n: ScriptNode, harmless: RegExp, name: string): string | undefined {
-    const rest = this.all(n, 'CommandElements').slice(1).map((e) => this.script.slice(e.start, e.end)).join(' ');
+    const rest = this.script.all(n, 'CommandElements').slice(1).map((e) => this.script.written(e)).join(' ');
     return harmless.test(rest) ? undefined : whyNot(`${programOf(name)} ${rest}`, DIAG_POLICY, forGit(this.place, true));
   }
 
   /**
-   * An object from the pipeline can bring parameters along, such as ComputerName or Path. So a command that
-   * reads comes first in its pipeline, except where the input can only be text or a scheduled task.
+   * An object from the pipeline can bring parameters along, such as ComputerName or Path. So a command that reads comes first in
+   * its pipeline, except where the input can only be text, a path that was looked at, or an object that such a command made itself.
    */
-  private inputIsPlain(n: ScriptNode, key: string): boolean {
-    const pipeline = this.nodes[n.parent];
-    const elements = pipeline?.type === 'PipelineAst' ? this.all(pipeline, 'PipelineElements') : [n];
-    const before = elements.slice(0, elements.indexOf(n)).map((e) => (e.type === 'CommandAst' ? (e.props.Real ?? '').toLowerCase() : ''));
-    if (before.length === 0) return true;
-    const last = before[before.length - 1];
+  private inputIsPlain(n: ScriptNode, command: string): boolean {
+    const before = this.script.before(n);
+    if (!before) return true;
+    const key = command.toLowerCase();
+    const last = commandName(before);
     if (key === 'select-string') return ['get-content', 'out-string'].includes(last) || SHOWING_PROGRAMS.has(programOf(last));
-    return key === 'get-scheduledtaskinfo' && before[0] === 'get-scheduledtask' && before.slice(1).every((c) => c === 'where-object' || c === 'sort-object');
+    const input = this.script.known(before);
+    if (TAKES_OBJECTS.has(key)) return input?.every((k) => SYSTEM_COMMANDS.has(k.from ?? '')) === true;
+    return key in PATH_COMMANDS && this.judgeKnown(n, command, input, this.showsContent(n, key));
+  }
+
+  /**
+   * Whether the content of the files counts, and not only their names. A checksum or a number of lines says as little as a name. But to get
+   * it from files anywhere on the PC, a script reads them all, and that downloads each one that is only in the cloud.
+   */
+  private showsContent(n: ScriptNode, key: string): boolean {
+    const asNumber = key === 'get-filehash' || (key === 'get-content' && this.isCounted(n));
+    return asNumber ? this.place.everywhere === true : READS_CONTENT.has(key);
+  }
+
+  /** `Get-Content x | Measure-Object -Line` and (Get-Content x).Count show as little of a file as its name does. */
+  private isCounted(n: ScriptNode): boolean {
+    // with -Delimiter, the count would tell whether a text is in the file
+    if (this.script.wordsOf(n).parameters.some((p) => /^d/i.test(p))) return false;
+    const elements = this.script.all(this.nodes[n.parent], 'PipelineElements');
+    const next = elements[elements.indexOf(n) + 1];
+    if (next) {
+      const { values, parameters } = this.script.wordsOf(next);
+      // -Maximum and -Minimum print a line
+      return commandName(next) === 'measure-object' && values.length === 0 && parameters.every((p) => /^(?:line|word|character|ignorewhitespace)$/i.test(p));
+    }
+    let i = this.nodes[n.parent].parent;
+    while (/^(?:ParenExpression|ArrayExpression|StatementBlock)Ast$/.test(this.nodes[i].type)) i = this.nodes[i].parent;
+    return this.nodes[i].type === 'MemberExpressionAst' && /^(?:count|length)$/i.test(this.script.one(this.nodes[i], 'Member')?.props.Value ?? '');
   }
 
   /** ForEach-Object takes blocks; a name in their place can call a method, as in `ForEach-Object Kill`. */
@@ -614,20 +664,29 @@ class Check {
   private judgePaths(n: ScriptNode, command: string, values: readonly Value[]): void {
     const key = command.toLowerCase();
     for (const v of values) {
+      // in PowerShell 7, a filter such as ..\x\* leads out of the folder
+      if (v.parameter === 'filter' && !this.script.constants(v.node)?.every((filter) => !/[\\/]/.test(filter))) this.ask(n, `${command} -Filter ${this.text(v.node)}`, 'it can lead out of the folder');
       if (v.parameter && [...PATH_COMMANDS[key], ...COMMON_VALUES].includes(v.parameter)) continue;
-      this.judgePath(n, command, v.node, READS_CONTENT.has(key));
+      this.judgePath(n, command, v.node, this.showsContent(n, key));
     }
   }
 
   private judgePath(n: ScriptNode, command: string, node: ScriptNode, content: boolean): void {
-    const paths = this.constants(node);
-    if (!paths) return this.ask(n, `${command} ${this.text(node)}`, 'the path is only known when it runs');
-    for (const p of paths) {
-      if (TAKES_NAMES.has(command.toLowerCase()) && !/[\\/:]/.test(p)) continue;
+    if (!this.judgeKnown(n, command, this.script.known(node), content)) this.ask(n, `${command} ${this.text(node)}`, 'the path is only known when it runs');
+  }
+
+  /** Judges each path that a value can stand for. False when only running the script would tell one, or when it shows the content of a file that nobody named. */
+  private judgeKnown(n: ScriptNode, command: string, paths: readonly Known[] | undefined, content: boolean): boolean {
+    const key = command.toLowerCase();
+    for (const { text, from } of paths ?? []) {
+      const p = text ?? (content ? undefined : FOUND.get(from ?? ''));
+      if (p === undefined) return false;
+      if (!p || (TAKES_NAMES.has(key) && !/[\\/:]/.test(p)) || (!content && !this.place.policy && isHarmlessKey(p))) continue;
       const why = this.pathProblem(p, content);
       if (why) this.ask(n, `${command} ${p}`, why);
       else if (content || !this.place.everywhere) [p, ...behindWildcard(p, this.place.base)].filter((x) => this.isOutside(x)).forEach((x) => this.outside.add(x));
     }
+    return paths !== undefined;
   }
 
   private absolute(p: string): string {
@@ -655,18 +714,18 @@ class Check {
   private judgeEvents(n: ScriptNode, values: readonly Value[]): void {
     for (const v of values) {
       if (v.parameter && EVENT_VALUES.has(v.parameter)) continue;
-      const value = this.resolve(v.node);
+      const value = this.script.resolve(v.node);
       if (value?.type !== 'HashtableAst') {
         // XML can name a file or another computer
         if (v.parameter && 'filterxml'.startsWith(v.parameter)) this.ask(n, 'Get-WinEvent -FilterXml');
         else this.judgePath(n, 'Get-WinEvent', v.node, true);
         continue;
       }
-      const pairs = this.all(value, 'KeyValuePairs');
+      const pairs = this.script.all(value, 'KeyValuePairs');
       for (let i = 0; i < pairs.length; i += 2) {
-        const key = this.constants(pairs[i])?.[0]?.toLowerCase();
-        if (key === undefined) this.ask(n, `Get-WinEvent ${this.text(pairs[i])}`);
-        else if (key === 'path') this.judgePath(n, 'Get-WinEvent', pairs[i + 1], true);
+        const keys = this.script.constants(pairs[i]);
+        if (!keys) this.ask(n, `Get-WinEvent ${this.text(pairs[i])}`);
+        else if (keys.some((key) => /^path$/i.test(key))) this.judgePath(n, 'Get-WinEvent', pairs[i + 1], true);
       }
     }
   }
@@ -676,9 +735,10 @@ class Check {
     for (const v of values) {
       const p = v.parameter;
       if (p && CIM_VALUES.has(p)) continue;
-      const text = this.constants(v.node);
+      const text = this.script.constants(v.node);
       if (p === 'namespace') {
-        if (!text) this.ask(n, `Get-CimInstance -Namespace ${this.text(v.node)}`);
+        // \\server\root\cimv2 asks that computer
+        if (!text || text.some((t) => /^[\\/]{2}/.test(t))) this.ask(n, `Get-CimInstance -Namespace ${this.text(v.node)}`);
         continue;
       }
       // the class comes by name, by position, or in a query
@@ -706,6 +766,7 @@ function whyNot(command: string, policy: CommandPolicy, place: PathCheck): strin
 
 export function rateParsed(script: string, parsed: Parsed, place: ScriptPlace): Rating {
   if (!parsed.ok) return unchecked(parsed.problem, parsed.broken);
+  if (parsed.nodes.length > MAX_PARTS) return unchecked('It is longer than AutomCode can follow, so read this one.');
   const check = new Check(script, parsed.nodes, place);
   const changing = [...check.changing];
   const unknown = [...check.unknown];
