@@ -160,16 +160,16 @@ export async function runCommandTool(args: ToolArgs['run_command'], env: ToolEnv
   const output = masked.text.slice(masked.text.length - room) || '(no output)';
   const details = inRow(masked.text.slice(-DETAIL_CHARS) || '(no output)');
   const note = res.truncated || masked.text.length > room ? ' (only the end of the output is shown)' : '';
-  const held = reads && /Binary files .+ differ$|\| +Bin \d+ -> \d+ bytes$|^-\t-\t/m.test(output) ? `\n${HELD_BACK}` : '';
   if (res.stopped) return { content: `Stopped by the user. Output so far:\n${output}`, state: 'stopped', meta: 'stopped', details, masked: masked.count };
   if (res.timedOut) {
     return { content: `The command didn't finish within ${COMMAND_TIMEOUT_MS / 60000} minutes and was stopped. Output so far${note}:\n${output}`, state: 'error', meta: 'timed out', details, masked: masked.count };
   }
-  return { content: `Exit code ${res.exitCode ?? 'unknown'}${note}\n${output}${held}`, state: 'done', meta: `exit ${res.exitCode ?? '?'}`, details, masked: masked.count };
+  return { content: `Exit code ${res.exitCode ?? 'unknown'}${note}\n${output}${reads ? heldBack(output) : ''}`, state: 'done', meta: `exit ${res.exitCode ?? '?'}`, details, masked: masked.count };
 }
 
-/** For the model, which would tell the user that .env is a binary file. */
-const HELD_BACK = '[A file that may hold secrets counts as binary here. read_file asks the user before it shows one.]';
+/** For the model, which would tell the user that .env is a binary file: behind what Git prints with onlyReading. */
+const heldBack = (output: string): string =>
+  /Binary files .+ differ$|\| +Bin \d+ -> \d+ bytes$|^-\t-\t/m.test(output) ? '\n[A file that may hold secrets counts as binary here. read_file asks the user before it shows one.]' : '';
 
 /** Shows the end of a running command's output on its row, four times a second at most. */
 function liveOutput(env: ToolEnv, details: (output: string) => string): { add(text: string): void; end(): void } {
@@ -425,7 +425,7 @@ export async function runDiagScriptTool({ purpose, script, computer }: ToolArgs[
   const note = res.truncated ? ' (the output was longer than 1 MB, so its start is missing)' : '';
   // room for the exit code and the notes, so the session doesn't cut the result a second time
   const object = windows ? unshown(out.text) : undefined;
-  const hint = object ? objectShown(object) : '';
+  const hint = (object ? objectShown(object) : '') + (!there && rating.verdict === 'readonly' ? heldBack(out.text) : '');
   const output = out.text
     ? startOf(
         out.text,

@@ -228,6 +228,7 @@ test('in Diag, git is refused in a folder whose settings came with the project, 
     await session.send(`run ${c}`, 'diag');
     assert.match(sent(), /note: open/, c);
     assert.doesNotMatch(sent(), /walrus/, c);
+    assert.match(sent(), /A file that may hold secrets counts as binary here/, c);
   }
   assert.deepEqual([cards.length, rows(session).map((r) => r.meta)], [0, ['not in Diag', 'exit 0', 'exit 0']]);
   // the ID of what is in .env doesn't name it, so both ways are closed. With the ID of a commit they are open
