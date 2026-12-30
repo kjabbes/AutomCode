@@ -55,8 +55,6 @@ export class Chat {
   // ---------- only as long as it is open ----------
 
   auto = false;
-  /** the folders the user denied since the last message */
-  denied: string[] = [];
   /** the cards that wait for an answer, by the id of their item */
   readonly pending = new Map<string, { kind: keyof typeof CHOICES; finish(d: Decision): void; inAuto?(): string | undefined }>();
   /** both versions of each change, for the diff editor */

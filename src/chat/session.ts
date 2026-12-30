@@ -52,6 +52,7 @@ import { RecordFile, writeAtomic } from '../transcript/writer';
 import { Chat } from './chat';
 import { Models, type ModelsDeps, type ModelSettings, type Route, type ServerState, type ServerSummary } from './models';
 import { ChatEntry, listChats, newChatFile, readChat, renderChat, SavedChat, takeOver } from './saved';
+import { Turn } from './turn';
 import {
   Approval,
   AssistantItem,
@@ -197,20 +198,6 @@ function untilStop(work: Promise<void>, signal: AbortSignal): Promise<void> {
   });
 }
 
-/** What happened with scans in this turn. The next one may have another model, and tries again. */
-interface ScanTurn {
-  /** the pages that couldn't be read, by what is in their file */
-  failed: Map<string, Set<number>>;
-  /** how many of them one after the other */
-  inRow: number;
-  /** a page was read */
-  any: boolean;
-  /** why no other page is read in this turn; empty after "Answer now" */
-  over?: string;
-}
-
-const newScanTurn = (): ScanTurn => ({ failed: new Map(), inRow: 0, any: false });
-
 /** After so many pages that can't be read, a model isn't asked for another one. */
 const MAX_UNREADABLE = 3;
 
@@ -231,8 +218,6 @@ export class ChatSession {
   private readonly models: Models;
   /** Stop for what runs now; missing while nothing does */
   private controller?: AbortController;
-  /** a reply failed because its server didn't answer: look again once the turn is over */
-  private lostServer = false;
   private sink?: (event: SessionEvent) => void;
   /** more listeners for pin changes, such as the Focus view next to the chat */
   private readonly pinListeners = new Set<(pins: Pin[]) => void>();
@@ -241,23 +226,11 @@ export class ChatSession {
   /** the files that the open chat can look up again, for the Focus view */
   private kept: KeptFile[] = [];
   private readonly fileListeners = new Set<() => void>();
-  /** the skills the model may use in the current turn */
-  private catalog: Skill[] = [];
-  /** where the skills are, for the model, as read for the current turn */
-  private skillPlaces?: string;
-  /** the instructions of the current turn's mode, from the skills folder; undefined for the ones AutomCode comes with */
-  private modeText?: ModeText;
-  /** the mode's commands, in front of the latest question; empty when it has none, or no tools */
-  private commands = '';
-  /** the same for /learn. While it isn't empty, the model has save_page, and else never */
-  private learn = '';
+  /** the turn that runs, or the latest one */
+  private current = new Turn();
   private readonly brainReader = new BrainReader();
   private readonly documents: DocumentReader;
   readonly diagnostics: Diagnostics;
-  /** the second brains in the current turn, as its model may read them; missing when the tools are off */
-  private brains?: BrainGate;
-  /** the message of the current turn names a second brain */
-  private namesBrain = false;
   /** the default files for the skills folder, read once */
   private defaults?: Promise<Map<string, string>>;
   /** the running or last check of these files: one at a time */
@@ -267,17 +240,10 @@ export class ChatSession {
   private skillScans = 0;
   /** what the log last said about folders that hold no usable skill */
   private skillsLog = '';
-  /** the computers the user said no to in this turn, in small letters */
-  private readonly refused = new Set<string>();
   private readonly pinInfo = new Map<string, { kind: 'file' | 'folder'; tokens?: number }>();
   /** rows whose Undo is running */
   private readonly undoing = new Set<string>();
-  private scans = newScanTurn();
-  /** the server and model of the latest turn */
-  private turnRoute?: Route;
   private callSeq = 0;
-  /** the pins and the project notes, within `room` characters. `key` names the place it was made for */
-  private turnCache?: { key: string; room: number; focus?: string; memory?: string };
   /** what the chat was last busy with, and what is still written of the chats that were closed */
   private running?: Promise<unknown>;
   private closing: Promise<unknown> = Promise.resolve();
@@ -378,7 +344,7 @@ export class ChatSession {
 
   // ---------- tools on or off ----------
 
-  private toolsOffReason(chat: Chat, mode: Mode, namesBrain = this.namesBrain): string | undefined {
+  private toolsOffReason(chat: Chat, mode: Mode, namesBrain = this.current.namesBrain): string | undefined {
     // Diag examines the PC, and the user's brains can be read anywhere: none of them needs a folder. Nor does an attached
     // file, which can hold more than a message takes. A picture goes along as a whole
     const files = [...this.waiting, ...chat.items.flatMap((i) => (i.kind === 'user' ? (i.files ?? []) : []))];
@@ -503,7 +469,7 @@ export class ChatSession {
       } else if (m.role === 'assistant') {
         msg = m.toolCalls?.length ? { role: 'assistant', content: m.content, toolCalls: m.toolCalls } : { role: 'assistant', content: m.content };
       } else {
-        const text = i !== latest ? m.content : this.learn ? `${this.learn}\n\n${m.content}` : this.commands ? withCommands(this.commands, m.content) : m.content;
+        const text = i !== latest ? m.content : this.current.learn ? `${this.current.learn}\n\n${m.content}` : this.current.commands ? withCommands(this.current.commands, m.content) : m.content;
         const pictures: Picture[] = [];
         const before = last?.role === 'user' ? (last.pictures?.length ?? 0) : 0;
         const files = (m.files ?? []).map((f) => {
@@ -528,8 +494,8 @@ export class ChatSession {
 
   /** What stands in place of a picture from an earlier turn, or of a text that had to give way. */
   private notShown(chat: Chat, file: MessageFile): string {
-    if (file.picture && this.turnRoute && this.models.sees(this.turnRoute) === false) return "You can't see pictures, so you only know that it is there.";
-    if (file.picture && this.turnRoute && this.models.wasRefused(this.turnRoute, file.path)) return "The server doesn't take this picture, so you only know that it is there.";
+    if (file.picture && this.current.route && this.models.sees(this.current.route) === false) return "You can't see pictures, so you only know that it is there.";
+    if (file.picture && this.current.route && this.models.wasRefused(this.current.route, file.path)) return "The server doesn't take this picture, so you only know that it is there.";
     return this.toolsOffReason(chat, this.lastMode) ? "It isn't shown any more. If you need it, ask the user to attach it again." : "It isn't shown any more. To look at it, call read_file with this path.";
   }
 
@@ -786,7 +752,7 @@ export class ChatSession {
   /** Where a chat works, by the pins it has now. */
   private place(chat: Chat): Place {
     const attached = { pictures: chat.pictureFolder, of: (project: string | undefined) => attachedFolder(this.deps.home, project) };
-    return new Place({ pins: this.pinsOf(chat), roots: this.deps.workspace().roots, earlier: chat.worked, scratch: chat.scratch.dir, brains: this.brains?.brains, attached });
+    return new Place({ pins: this.pinsOf(chat), roots: this.deps.workspace().roots, earlier: chat.worked, scratch: chat.scratch.dir, brains: this.current.brains?.brains, attached });
   }
 
   /** The same for a tool, with what needs no question there. */
@@ -808,7 +774,7 @@ export class ChatSession {
   }
 
   private emitPins(): void {
-    this.turnCache = undefined;
+    this.current.context = undefined;
     this.notifyPins();
     this.refreshToolsNotes(); // without an open folder, a pinned one turns the tools on
     void this.refreshKept(); // another project has other files
@@ -1154,7 +1120,7 @@ export class ChatSession {
 
   /** What the model may have of a file's text. Without tools no brain is open, and then nobody can say which of its notes stay in the user's network. */
   private async passBrains(file: string, text: string): Promise<string | undefined> {
-    return this.brains ? this.brains.pass(file, text) : this.inBrain(file) ? undefined : text;
+    return this.current.brains ? this.current.brains.pass(file, text) : this.inBrain(file) ? undefined : text;
   }
 
   // ---------- scans ----------
@@ -1170,15 +1136,15 @@ export class ChatSession {
     const read = await this.documents.read(data, format, signal);
     if ('why' in read || !read.scans) return read;
     const id = idOf(data);
-    return withPages(read, (await writtenOf(this.scansOf(chat), id)).pages, this.scans.failed.get(id));
+    return withPages(read, (await writtenOf(this.scansOf(chat), id)).pages, this.current.scans.failed.get(id));
   }
 
   /** The same for the model of this turn, which also hears how it gets at the pages that are still pictures. */
   private async documentFor(chat: Chat, data: Buffer, format: DocumentFormat, signal: AbortSignal, tools = true): Promise<Reading> {
     const read = await this.readDocument(chat, data, format, signal);
     if ('why' in read) return read;
-    const sees = !this.turnRoute || this.models.sees(this.turnRoute) !== false;
-    return { ...read, missing: [read.missing, unreadNote(read, sees, tools && this.scans.over === undefined)].filter(Boolean).join(' ') || undefined };
+    const sees = !this.current.route || this.models.sees(this.current.route) !== false;
+    return { ...read, missing: [read.missing, unreadNote(read, sees, tools && this.current.scans.over === undefined)].filter(Boolean).join(' ') || undefined };
   }
 
   /**
@@ -1186,7 +1152,7 @@ export class ChatSession {
    * chats. "Answer now" goes on with the ones it has by then. False when the user stops here.
    */
   private async readScan(chat: Chat, mode: Mode, route: Route, file: string, signal: AbortSignal): Promise<boolean> {
-    const data = this.models.sees(route) === false || this.scans.over !== undefined || isSensitiveFile(file) ? undefined : await dataOf(file);
+    const data = this.models.sees(route) === false || this.current.scans.over !== undefined || isSensitiveFile(file) ? undefined : await dataOf(file);
     const kind = data && kindOf(data, file);
     if (!data || kind?.sort !== 'document') return true;
     const read = await this.readDocument(chat, data, kind.format, signal);
@@ -1204,8 +1170,8 @@ export class ChatSession {
       }
       const { pages: written, file: text } = await writtenOf(this.scansOf(chat), idOf(data));
       const got = pages.filter((p) => written.has(p)).length;
-      const failed = [...(this.scans.failed.get(idOf(data)) ?? [])];
-      const details = [failed.length > 0 && `${pagesNamed(failed)} couldn't be read: what ${route.model} wrote doesn't fit the picture. It may be too faint or too small.`, this.scans.over].filter(Boolean).join('\n');
+      const failed = [...(this.current.scans.failed.get(idOf(data)) ?? [])];
+      const details = [failed.length > 0 && `${pagesNamed(failed)} couldn't be read: what ${route.model} wrote doesn't fit the picture. It may be too faint or too small.`, this.current.scans.over].filter(Boolean).join('\n');
       env.update({ path: text });
       return { content: '', state: signal.aborted ? 'stopped' : got === 0 && details ? 'error' : 'done', meta: got === pages.length ? all : `${got} of ${all}`, details: details || undefined };
     });
@@ -1214,7 +1180,7 @@ export class ChatSession {
 
   /** Has the model of this turn write down a page that is a picture, and keeps the text. False when neither this nor any other page is read. */
   private async writeDown(chat: Chat, item: ToolItem, file: string, data: Buffer, page: number, stop: AbortSignal): Promise<boolean | ToolOutcome> {
-    const { turnRoute: route, scans } = this;
+    const { route, scans } = this.current;
     if (!route || scans.over !== undefined || this.models.sees(route) === false) return false;
     if (!(await this.maySee(chat, route, stop))) return { content: "The user didn't allow pictures to go to this server.", state: 'rejected', meta: 'not allowed', endTurn: true };
     const enough = new AbortController();
@@ -1304,7 +1270,7 @@ export class ChatSession {
 
   /** read_file on a picture: the model sees it with its next request, in a message behind the results of this step. */
   private async openPicture(chat: Chat, file: string, name: string, signal: AbortSignal): Promise<ToolOutcome> {
-    const route = this.turnRoute;
+    const route = this.current.route;
     if (!route || this.models.sees(route) === false) return { content: `${name} is a picture, and you can't see pictures.`, state: 'done', meta: 'not seen' };
     if (this.models.wasRefused(route, file)) return { content: `${name} is a picture that the server doesn't take, so you can't see it.`, state: 'done', meta: 'not seen' };
     if (chat.pictures.has(file)) return { content: `You see ${name} already: it is in one of the messages above.`, state: 'done', meta: 'seen already' };
@@ -1367,12 +1333,12 @@ export class ChatSession {
       return t === undefined ? [] : [t];
     };
     const files: string[] = [];
-    for (const file of place.files) files.push(...fitting(await pinnedFile(file, place.show(file), this.brains)));
+    for (const file of place.files) files.push(...fitting(await pinnedFile(file, place.show(file), this.current.brains)));
     const trees: string[] = [];
     const pinned = this.pinsOf(chat).some((p) => p.kind === 'folder');
     for (const folder of pinned ? place.folders : place.folders.slice(0, 3)) {
       const tree = await walk(folder, { ...(pinned ? PINNED_TREE : { maxDepth: 2, maxEntries: 150 }), ignoreBase: place.projectOf(folder), excludes: this.deps.workspace().excludes });
-      trees.push(...fitting(renderTree((await this.brains?.visible(folder, tree)) ?? tree, `${place.show(folder)}/`)));
+      trees.push(...fitting(renderTree((await this.current.brains?.visible(folder, tree)) ?? tree, `${place.show(folder)}/`)));
     }
     return [files.length > 0 && `The user pinned:\n\n${files.join('\n\n')}`, trees.length > 0 && `Project files:\n${trees.join('\n')}`].filter(Boolean).join('\n\n') || undefined;
   }
@@ -1570,8 +1536,8 @@ export class ChatSession {
 
   /** The mode's tools; read_skill only once a skill was called in this chat, and save_page only for /learn. */
   private toolsOf(mode: Mode): ToolName[] {
-    const names = toolsFor(mode).filter((n) => n !== 'read_skill' || this.catalog.length > 0);
-    return this.learn ? [...names, 'save_page'] : names;
+    const names = toolsFor(mode).filter((n) => n !== 'read_skill' || this.current.catalog.length > 0);
+    return this.current.learn ? [...names, 'save_page'] : names;
   }
 
   /** The skills the model may use in this turn: the ones this chat called with /name. */
@@ -1580,7 +1546,7 @@ export class ChatSession {
     // a message without a skill only says where they are, so it doesn't wait for a folder that doesn't answer
     const library = await this.readSkills(!call && chat.calledSkills.size === 0);
     if (signal.aborted) return [];
-    this.skillPlaces = skillPlaces(library);
+    this.current.skillPlaces = skillPlaces(library);
     if (call) {
       const found = library.skills.some((s) => s.name === call.name);
       if (found) chat.calledSkills.add(call.name);
@@ -1596,12 +1562,12 @@ export class ChatSession {
    * unless it is in the conversation already.
    */
   private async activateSkill(chat: Chat, route: Route, signal: AbortSignal): Promise<void> {
-    if (this.catalog.length === 0) return;
+    if (this.current.catalog.length === 0) return;
     const last = [...chat.conversation].reverse().find((m) => m.role === 'user' && m.request);
     if (!last || last.role !== 'user') return;
     // as typed: after Retry, `last` may hold the text of the skill already
     const call = callIn(this.lastMessage(chat)?.text ?? last.content);
-    const skill = this.catalog.find((s) => s.name === call?.name);
+    const skill = this.current.catalog.find((s) => s.name === call?.name);
     if (!skill) return;
     const present = this.historyOf(chat).map((m) => (typeof m.content === 'string' ? m.content : '')).join('\n');
     if (!hasBlock(present, skill)) {
@@ -1635,11 +1601,11 @@ export class ChatSession {
     const message = chat.conversation.filter((m) => m.role === 'user' && m.request).at(-1);
     // Retry gets each index anew: the model can be another one, and the brain can have changed
     if (message) message.indexes = undefined;
-    this.namesBrain = names.size > 0;
+    this.current.namesBrain = names.size > 0;
     if (this.toolFormat(chat, mode, route) === 'none') return undefined;
     const found = await this.brainReader.read(brains, brainsOff, names);
     const gate = new BrainGate(found, this.models.where(route.server).kind === 'remote', chat.localNotes);
-    this.namesBrain = gate.mentioned.length > 0;
+    this.current.namesBrain = gate.mentioned.length > 0;
     for (const { brain, fault } of found.others) {
       if (!fault) continue;
       const why = `The brain in ${brain.dir} isn't used: ${fault.problem}. Type /brains ${fault.repair ? 'and click the brain to repair it' : 'to see your brains'}.`;
@@ -1651,18 +1617,18 @@ export class ChatSession {
       this.log(`The brain in ${brain.dir} isn't used: ${fault.problem}.`);
     }
     // a quarter of the context, at 4 characters per token, as for a skill. With /learn, a name only says where the page goes
-    if (message && this.namesBrain && commandIn(text)?.name !== 'learn') message.indexes = await gate.indexes(this.models.contextSizeOf(route));
+    if (message && this.current.namesBrain && commandIn(text)?.name !== 'learn') message.indexes = await gate.indexes(this.models.contextSizeOf(route));
     return gate;
   }
 
   /** The pages that share words with the latest message go in front of it. They stay there, so the server doesn't have to read the chat again. */
   private lookUp(chat: Chat): void {
     const last = [...chat.conversation].reverse().find((m) => m.role === 'user' && m.request);
-    if (this.brains?.mentioned.length) this.noticeOnce(chat, `Brains for this message: ${this.brains.mentioned.map((b) => b.name).join(', ')}`);
-    if (!this.brains || !last || last.content.includes(FOUND)) return; // after Retry they are there
+    if (this.current.brains?.mentioned.length) this.noticeOnce(chat, `Brains for this message: ${this.current.brains.mentioned.map((b) => b.name).join(', ')}`);
+    if (!this.current.brains || !last || last.content.includes(FOUND)) return; // after Retry they are there
     const typed = chat.items.flatMap((i) => (i.kind === 'user' ? [callIn(i.text)?.rest ?? i.text] : []));
     const known = this.historyOf(chat).map((m) => m.content).join('\n');
-    const { lines, text, details } = this.brains.lookUp(typed.at(-1) ?? '', typed.at(-2) ?? '', known);
+    const { lines, text, details } = this.current.brains.lookUp(typed.at(-1) ?? '', typed.at(-2) ?? '', known);
     if (lines) last.content = `[${lines}]\n\n${last.content}`;
     if (text) this.noticeOnce(chat, text, { details, label: 'Show the pages' });
   }
@@ -1708,30 +1674,30 @@ export class ChatSession {
     const { shell, suggestNextStep } = this.deps.settings();
     // after a plan, its card is the next step, and without tools nothing can be carried out
     const suggestNext = suggestNextStep && mode !== 'plan' && format !== 'none' ? { changes: !this.toolsOffReason(chat, 'build') } : undefined;
-    const ctx: PromptContext = { mode, text: this.modeText, format, tools: this.toolsOf(mode), place, suggestNext };
+    const ctx: PromptContext = { mode, text: this.current.modeText, format, tools: this.toolsOf(mode), place, suggestNext };
     const system = knownComputer(chat.computers)?.system;
     const day = today();
     if (chat.hostText?.shell !== shell || chat.hostText.system !== system || chat.hostText.day !== day) chat.hostText = { shell, system, day, text: hostBlock(shell, findTools(), undefined, system, day) };
     ctx.host = chat.hostText.text;
-    ctx.skillPlaces = this.skillPlaces;
+    ctx.skillPlaces = this.current.skillPlaces;
     // a tenth of the context for the catalog, and as much for the brains
     const tenth = Math.floor(size * 0.4);
-    ctx.skills = catalogText(this.catalog, tenth, format !== 'none');
-    ctx.brains = this.brains?.main(tenth);
+    ctx.skills = catalogText(this.current.catalog, tenth, format !== 'none');
+    ctx.brains = this.current.brains?.main(tenth);
     if (format !== 'none') ctx.attached = await this.attachedBefore(chat, place, route, tenth);
     if (format === 'none') {
       ctx.toolsOff = this.noteFor(chat, mode, route);
     } else {
       const key = [place.named, ...place.folders].join('\n');
-      if (this.turnCache?.key !== key) {
-        this.turnCache = { key, room, ...(await this.projectContext(chat, place, room)) };
-      } else if (room < this.turnCache.room) {
+      if (this.current.context?.key !== key) {
+        this.current.context = { key, room, ...(await this.projectContext(chat, place, room)) };
+      } else if (room < this.current.context.room) {
         // they are read once per turn: with less room than before, the same text gets shorter
-        const focus = within(this.turnCache.focus, room);
-        this.turnCache = { key, room, focus, memory: within(this.turnCache.memory, room - (focus?.length ?? 0)) };
+        const focus = within(this.current.context.focus, room);
+        this.current.context = { key, room, focus, memory: within(this.current.context.memory, room - (focus?.length ?? 0)) };
       }
-      ctx.focus = this.turnCache.focus;
-      ctx.memory = this.turnCache.memory;
+      ctx.focus = this.current.context.focus;
+      ctx.memory = this.current.context.memory;
       room -= (ctx.focus?.length ?? 0) + (ctx.memory?.length ?? 0);
     }
     // loaded links always get a little room, so the model knows they are there
@@ -1819,8 +1785,7 @@ export class ChatSession {
       const began = Date.now();
       this.lastMode = mode;
       this.noteStart(chat, mode);
-      this.turnCache = undefined;
-      chat.denied = [];
+      this.current = new Turn();
       try {
         if (sent) await this.fileAway(chat, sent);
         return await this.answer(chat, mode, signal);
@@ -1831,7 +1796,7 @@ export class ChatSession {
         this.notice(chat, `Something went wrong: ${messageOf(e).replace(/[^.?!]$/, '$&.')} To report it, run "AutomCode: Report a Problem".`);
         return undefined;
       } finally {
-        this.learn = '';
+        this.current.learn = '';
         if (signal.aborted) this.sayStopped(chat, mode, start);
         // a picture goes along for one turn: each further request would send all of it again
         if (chat.pictures.size > 0) {
@@ -1839,20 +1804,17 @@ export class ChatSession {
           this.emitContext(chat);
         }
         chat.opened.length = 0;
-        if (this.namesBrain) {
-          this.namesBrain = false;
+        if (this.current.namesBrain) {
+          this.current.namesBrain = false;
           this.refreshToolsNotes();
         }
         this.noteEnd(chat, began, signal.aborted);
       }
     });
-    // also after a refused reply: LM Studio loads the model first, maybe with less context than the prompt needs
-    if (route && !this.lostServer) void this.checkContext(route);
     // the header should say so now, not at the next message
-    if (this.lostServer) {
-      this.lostServer = false;
-      void this.findServer();
-    }
+    if (this.current.lostServer) void this.findServer();
+    // also after a refused reply: LM Studio loads the model first, maybe with less context than the prompt needs
+    else if (route) void this.checkContext(route);
   }
 
   /** What a turn starts with, for the diagnostics. */
@@ -1885,8 +1847,8 @@ export class ChatSession {
         `Server: ${route.provider.endpoint.flavor}, ${this.models.where(route.server).kind}. Context: ${this.models.contextSizeOf(route)} tokens`,
         `API template: ${this.models.templateOf(route)?.name ?? 'none'}`,
         `Tools: ${format}${format === 'native' ? '' : ` (${this.noteFor(chat, mode, route)})`}`,
-        `Instructions of the mode: ${this.modeText ? "from skills/ in AutomCode's own folder, where the user can change them" : 'the ones in the code'}`,
-        `Skills: ${this.catalog.map((k) => k.name).join(', ') || 'none'}. Second brains: ${this.brains?.brains.length ? 'yes' : 'none'}`,
+        `Instructions of the mode: ${this.current.modeText ? "from skills/ in AutomCode's own folder, where the user can change them" : 'the ones in the code'}`,
+        `Skills: ${this.current.catalog.map((k) => k.name).join(', ') || 'none'}. Second brains: ${this.current.brains?.brains.length ? 'yes' : 'none'}`,
       ].join('\n');
     });
   }
@@ -1903,25 +1865,23 @@ export class ChatSession {
       const text = `The file with the API templates can't be used (${this.models.apisProblem}), so AutomCode takes its own. "AutomCode: Edit API Templates" opens it.`;
       if (!chat.items.some((i) => i.kind === 'notice' && i.text === text)) this.notice(chat, text);
     }
-    this.catalog = await this.loadCatalog(chat, signal);
-    this.modeText = await this.readModeText(chat, mode, signal);
+    this.current.catalog = await this.loadCatalog(chat, signal);
+    this.current.modeText = await this.readModeText(chat, mode, signal);
     const route = this.models.routeFor(chosen);
     if (signal.aborted) return route;
     if (!route) {
       this.add(chat, { kind: 'assistant', id: randomUUID(), text: '', status: 'error', mode, error: this.models.noRouteProblem() });
       return undefined;
     }
-    this.turnRoute = route;
-    this.scans = newScanTurn();
+    this.current.route = route;
     this.recordRoute(chat, route);
-    this.refused.clear();
-    this.brains = await this.openBrains(chat, mode, route);
-    this.commands = this.toolFormat(chat, mode, route) === 'none' ? '' : ((this.modeText ?? defaultModeText(mode)).commands ?? '');
+    this.current.brains = await this.openBrains(chat, mode, route);
+    this.current.commands = this.toolFormat(chat, mode, route) === 'none' ? '' : ((this.current.modeText ?? defaultModeText(mode)).commands ?? '');
     this.noteRoute(chat, mode, route);
     const coming = await this.notesComing(chat, mode, route);
     /** Says why /learn can't save a page of this chat, with what comes along. */
     const noPage = (): boolean => {
-      const why = command?.name === 'learn' ? (this.noLearning(chat, command.what) ?? noTaker(this.brains, chat.localNotes.size + coming.length > 0)) : undefined;
+      const why = command?.name === 'learn' ? (this.noLearning(chat, command.what) ?? noTaker(this.current.brains, chat.localNotes.size + coming.length > 0)) : undefined;
       if (!why) return false;
       this.notice(chat, why);
       // unanswered, it would go along with the next message, and that model would write the page by other means
@@ -1942,7 +1902,7 @@ export class ChatSession {
     this.lookUp(chat);
     // what was attached or found can be a note that stays in the network
     if (noPage()) return undefined;
-    if (command?.name === 'learn' && this.brains) this.learn = maskSecrets(learnRequest(await this.brains.aboutTakers(), saysMore(command.what))).text;
+    if (command?.name === 'learn' && this.current.brains) this.current.learn = maskSecrets(learnRequest(await this.current.brains.aboutTakers(), saysMore(command.what))).text;
     await this.activateSkill(chat, route, signal);
     const host: TurnHost = {
       mode,
@@ -1955,14 +1915,14 @@ export class ChatSession {
         if (m.role === 'user') this.diagnostics.note(chat, 'AutomCode asks the model again', () => block('It writes in the name of the user', m.content));
         this.remember(chat, m);
       },
-      leftToDo: async (said) => (!this.learn ? this.brains?.leftToDo() : savesNothing(said) ? undefined : LEARN_NUDGE),
+      leftToDo: async (said) => (!this.current.learn ? this.current.brains?.leftToDo() : savesNothing(said) ? undefined : LEARN_NUDGE),
       pause: (text) => this.pause(chat, text, signal),
       planCard: () => this.planCard(chat),
     };
     await runTurn(host);
     const last = chat.items.at(-1);
     // small models say that they have saved it
-    if (this.learn && last?.kind === 'assistant' && last.status === 'done' && !savesNothing(visibleText(last.text).text)) this.notice(chat, 'No page was saved.');
+    if (this.current.learn && last?.kind === 'assistant' && last.status === 'done' && !savesNothing(visibleText(last.text).text)) this.notice(chat, 'No page was saved.');
     return route;
   }
 
@@ -2015,7 +1975,7 @@ export class ChatSession {
       toolsChars,
       size,
       requested: this.models.contextWindowOf(route),
-      memory: Boolean(this.turnCache?.memory),
+      memory: Boolean(this.current.context?.memory),
     };
     const item: AssistantItem = { kind: 'assistant', id: randomUUID(), text: '', status: 'streaming', mode, model, server: route.server.entry.name };
     if (route.routed) item.routed = true;
@@ -2042,7 +2002,7 @@ export class ChatSession {
         fields: this.models.fieldsOf(route),
       };
       // the diagnostics are there to be handed on, so of the brains they get what a server outside would
-      const forFile = { ...request, ...this.systemFor(route, this.brains?.asOutside(system) ?? system, messages) };
+      const forFile = { ...request, ...this.systemFor(route, this.current.brains?.asOutside(system) ?? system, messages) };
       const events = this.diagnostics.request(chat, `For the answer in ${MODE_LABEL[mode]}`, forFile, provider.chat(request, signal));
       for await (const ev of events) {
         if (ev.type === 'text') {
@@ -2064,7 +2024,7 @@ export class ChatSession {
           status = 'error';
           error = ev.message;
           cause = ev.cause;
-          if (ev.code === 'unreachable') this.lostServer = true;
+          if (ev.code === 'unreachable') this.current.lostServer = true;
         } else if (ev.reason === 'length') {
           note = ev.message ?? 'The reply stopped at the length limit.';
           cutOff = ev.message ? 'loop' : 'limit';
@@ -2200,7 +2160,7 @@ export class ChatSession {
     const began = Date.now();
     if (call.cut) {
       this.diagnostics.note(chat, 'A tool call: not run, the reply was cut off in it', () => block('Its name', call.name));
-      const content = `Not run: ${cutOffAnswer(call, commandsOf(knownComputer(chat.computers, chat.elsewhere), this.commands))}`;
+      const content = `Not run: ${cutOffAnswer(call, commandsOf(knownComputer(chat.computers, chat.elsewhere), this.current.commands))}`;
       this.add(chat, { kind: 'tool', id: randomUUID(), tool: 'unknown', title: call.name || 'Tool call', state: 'error', meta: 'cut off', details: content });
       return { content, summary: `${call.name} · cut off`, failed: true, endTurn: false };
     }
@@ -2250,7 +2210,7 @@ export class ChatSession {
     const s = settings();
     const ws = this.deps.workspace();
     const { scratch } = chat;
-    await this.brains?.look();
+    await this.current.brains?.look();
     const where = await this.placeAndFocus(chat);
     // without a project, relative paths and commands start there
     if (mode === 'diag' && ws.trusted && where.place.projects.length === 0) await scratch.create();
@@ -2258,9 +2218,9 @@ export class ChatSession {
       ...where,
       resultChars: this.resultChars(chat),
       trusted: ws.trusted,
-      skills: this.catalog,
-      brains: this.brains,
-      denied: chat.denied,
+      skills: this.current.catalog,
+      brains: this.current.brains,
+      denied: this.current.denied,
       get auto() {
         return chat.auto;
       },
@@ -2272,9 +2232,9 @@ export class ChatSession {
       readOnly: !toolsFor(mode).includes('write_file'),
       scratch: mode === 'diag' ? scratch : undefined,
       computers: chat.computers,
-      commands: this.commands,
+      commands: this.current.commands,
       doubted: chat.doubted,
-      refused: this.refused,
+      refused: this.current.refused,
       ssh: this.deps.ssh,
       links: chat.links,
       chatHosts: chat.chatHosts,
@@ -2367,7 +2327,7 @@ export class ChatSession {
       old.choice = 'keep';
       this.update(chat, old);
     }
-    const card: CardItem = { kind: 'card', id: randomUUID(), card: 'plan', state: 'open', brains: this.brains?.mentioned.map((b) => b.name) };
+    const card: CardItem = { kind: 'card', id: randomUUID(), card: 'plan', state: 'open', brains: this.current.brains?.mentioned.map((b) => b.name) };
     this.add(chat, card);
     this.awaitPlan(chat, card);
   }
@@ -2551,9 +2511,9 @@ export class ChatSession {
    * whatever else gives way. That is so after a message that was too long by itself.
    */
   private async turnsToKeep(chat: Chat, mode: Mode, route: Route, toolsChars: number): Promise<number> {
-    const whole = this.turnCache;
+    const whole = this.current.context;
     const least = await this.buildSystemPrompt(chat, mode, this.toolFormat(chat, mode, route), route, this.place(chat), 100);
-    this.turnCache = whole;
+    this.current.context = whole;
     const fit = (keep: number): boolean => {
       const rest = structuredClone(chat.conversation.slice(compactionCut(chat.conversation, keep)));
       giveWay(rest, mode === 'diag', () => true);
@@ -2595,7 +2555,7 @@ export class ChatSession {
     }
     chat.conversation.splice(0, cut, summaryMessage(summary, this.pinsOf(chat).map((p) => p.label)));
     chat.attachedIndex = undefined; // it names the files of the messages that are gone now
-    this.turnCache = undefined; // the pins may have become shorter for them
+    this.current.context = undefined; // the pins may have become shorter for them
     const after = this.contextInfo(chat)?.used;
     const sizes = before && after ? ` (≈${tokensLabel(before)} → ≈${tokensLabel(after)} tokens)` : '';
     const lead = autoAt ? `The context was ${autoAt} % full, so AutomCode compacted it` : 'Compacted the context';

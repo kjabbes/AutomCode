@@ -85,7 +85,8 @@ AutomCode/
 │  │                          APIs) and templates.ts (reads the user's copy of it)
 │  ├─ chat/                   session.ts (the conversation: history, pins, Auto, approvals, checkpoints and Undo),
 │  │                          models.ts (the servers, the model of each mode, and what is known about a model),
-│  │                          chat.ts (all the data of one chat), saved.ts (chats on disk, to open them again)
+│  │                          chat.ts (all the data of one chat), turn.ts (what one turn finds out),
+│  │                          saved.ts (chats on disk, to open them again)
 │  ├─ agent/                  loop.ts, prompts.ts, tools.ts, validate.ts, toolText.ts
 │  ├─ tools/                  execute.ts (the tools: path checks, approvals, results for the model),
 │  │                          remember.ts (a note of /remember: the comparison, the card, the change), learn.ts (a
@@ -181,6 +182,8 @@ AutomCode/
 4. The provider streams. Text deltas go straight to the webview; tool calls are collected.
 5. Each tool call is validated, checked for repetition, checked against the policy (auto or ask), executed, secret-filtered and truncated. The result goes back into the history.
 6. The loop repeats until the model answers without tool calls, the user stops it, or a guard trips.
+
+**Where a new feature keeps its data:** what ends with a chat is a field of `Chat` (`chat/chat.ts`), and what ends with a turn is one of `Turn` (`chat/turn.ts`). New chat and each turn start with a new object, so nothing has to be set back.
 
 ## 7. Network guard (`net/guard.ts`)
 `guardedFetch(url, init)` is the only function that opens connections. It checks every request against these rules:
