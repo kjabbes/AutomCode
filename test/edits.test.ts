@@ -5,9 +5,9 @@ import path from 'node:path';
 import { after, test } from 'node:test';
 import { CheckpointStore, pruneCheckpoints } from '../src/edits/checkpoints';
 import { diffLines, summarizeDiff } from '../src/edits/diff';
-import { applyEdits } from '../src/edits/matcher';
+import { applyEdits, type EditBlock, secretsAfter } from '../src/edits/matcher';
 import { countLines, decodeText, encodeText, findMaskedLines, findPlaceholders } from '../src/edits/text';
-import { MASK } from '../src/secrets/filter';
+import { MASK, maskSecrets } from '../src/secrets/filter';
 
 const temps: string[] = [];
 after(async () => {
@@ -113,7 +113,7 @@ test('a missing search text shows the closest region, without line numbers to co
   assert.doesNotMatch(error, /\d\|/);
 });
 
-test('the closest region is masked, a private key body above it too, and masked lines are to be left out', () => {
+test('the closest region is masked, a private key body above it too, and masked lines are to be copied whole or left out', () => {
   const file = [
     '-----BEGIN PRIVATE KEY-----',
     'MIIEvQIBADANBgkqhkiG9w0BAQEFAASC',
@@ -124,13 +124,112 @@ test('the closest region is masked, a private key body above it too, and masked 
     'DB_PORT=5432',
     '',
   ].join('\n');
-  // the model copied the masked line it was shown, so the search misses; the region starts below the BEGIN line
-  const r = applyEdits(file, [{ search: `DB_PASSWORD=${MASK}\nDB_PORT=5432`, replace: `DB_PASSWORD=${MASK}\nDB_PORT=5433` }]);
-  assert.equal(r.ok, false);
-  const error = !r.ok ? r.error : '';
+  const errorOf = (text: string): string => {
+    // the port is wrong, so the search misses
+    const r = applyEdits(text, [{ search: `DB_PASSWORD=${MASK}\nDB_PORT=5431`, replace: `DB_PASSWORD=${MASK}\nDB_PORT=5433` }]);
+    assert.equal(r.ok, false);
+    return !r.ok ? r.error : '';
+  };
+  // the region starts below the BEGIN line. The model saw the key in one line, and an edit takes it that way too
+  const error = errorOf(file);
   assert.match(error, /closest match is at lines 6-7\. Lines 4-8 as they are in the file:\n«masked»\n-----END PRIVATE KEY-----\nDB_PASSWORD=«masked»\nDB_PORT=5432\n/);
-  assert.match(error, /«masked» hides a secret value: leave its line out of the search text\.$/);
+  assert.match(error, /The lines that are only «masked» are a private key\. Take it into the search text in one line, as read_file shows it, or leave it out\.$/);
   for (const raw of ['hunter2', 'c2VjcmV0', 'MIIEvQ']) assert.doesNotMatch(error, new RegExp(raw), raw);
+  assert.match(errorOf('A=1\nB=2\nDB_PASSWORD=hunter2-secret\nDB_PORT=5432\n'), /«masked» hides a secret value: take its line whole into the search text, or leave it out\.$/);
+});
+
+test('an edit can stand next to a secret: a line that the model copied with «masked» in it keeps its value', () => {
+  const secret = "  password: 'hunter2-secret',  "; // the blanks at the end stay too
+  const file = `const login = {\n  user: 'anna',\n${secret}\n};\n`;
+  const added = applyEdits(file, [{ search: `  password: '${MASK}',\n};`, replace: `  password: '${MASK}',\n  port: 5432,\n};` }]);
+  assert.equal(added.ok && added.text, `const login = {\n  user: 'anna',\n${secret}\n  port: 5432,\n};\n`);
+  // it moves with the lines around it, as every line does
+  const moved = applyEdits(file, [{ search: `user: 'anna',\npassword: '${MASK}',`, replace: `db: {\n  user: 'anna',\n  password: '${MASK}',\n},` }]);
+  assert.equal(moved.ok && moved.text, `const login = {\n  db: {\n    user: 'anna',\n  ${secret}\n  },\n};\n`);
+  // the name of this value stands on the line above, so only the whole file shows that it is one; and no line break ends the file
+  const list = '- name: DB_PASSWORD\n  value: hunter2-secret';
+  const next = applyEdits(list, [{ search: `  value: ${MASK}`, replace: `  value: ${MASK}\n- name: PORT\n  value: "5432"` }]);
+  assert.equal(next.ok && next.text, `${list}\n- name: PORT\n  value: "5432"`);
+});
+
+test('a private key is one line for the model, and an edit can stand next to it, move it or take it out', () => {
+  const key = '-----BEGIN PRIVATE KEY-----\n    MIIEvQIBADANBgkqhkiG9w0BAQEFAASC\n    c2VjcmV0LWtleS1ib2R5LWxpbmUtMQ==\n    -----END PRIVATE KEY-----';
+  const file = `tls:\n  key: |\n    ${key}\n  port: 443\n`;
+  const seen = `-----BEGIN PRIVATE KEY-----${MASK}-----END PRIVATE KEY-----`;
+  assert.ok(maskSecrets(file).text.includes(`    ${seen}\n`));
+  const edit = (search: string, replace: string): string => {
+    const r = applyEdits(file, [{ search, replace }]);
+    return r.ok ? r.text : r.error;
+  };
+  assert.equal(edit(`    ${seen}\n  port: 443`, `    ${seen}\n  port: 8443`), file.replace('443', '8443'));
+  assert.equal(edit(`  key: |\n    ${seen}\n`, '  keyFile: /run/key\n'), 'tls:\n  keyFile: /run/key\n  port: 443\n');
+  // all of its rows get the new indentation
+  assert.equal(edit(`  key: |\n    ${seen}`, `  files:\n    key: |\n      ${seen}`), `tls:\n  files:\n    key: |\n      ${key.replaceAll('\n    ', '\n      ')}\n  port: 443\n`);
+  // the line number in an answer is the one of the file
+  assert.match(edit('port: 80', ''), /^The search text wasn't found/);
+});
+
+test('an edit can take a masked line out or put another in its place, but it cannot change the line around the value', () => {
+  const file = 'db:\n  password: hunter2-secret\n  port: 5432\nmail:\n  password: other-secret-1\n  port: 25\n';
+  const errorOf = (search: string, replace: string): string => {
+    const r = applyEdits(file, [{ search, replace }]);
+    assert.equal(r.ok, false, replace);
+    return r.ok ? '' : r.error;
+  };
+  const edit = (search: string, replace: string): string => {
+    const r = applyEdits(file, [{ search, replace }]);
+    return r.ok ? r.text : r.error;
+  };
+  const line = `password: ${MASK}`;
+  assert.equal(edit(`  ${line}\n  port: 5432`, '  port: 5432'), file.replace('  password: hunter2-secret\n', ''));
+  assert.equal(edit(`  ${line}\n  port: 5432`, '  password: ${DB_PASSWORD}\n  port: 5432'), file.replace('hunter2-secret', () => '${DB_PASSWORD}'));
+  // the model doesn't know the value, so it can't write it into a line of another kind
+  assert.match(errorOf(`  ${line}\n  port: 5432`, `  dbPassword: ${MASK}\n  port: 5432`), /^The new text has the line "password: «masked»" in another way, .*leave it out and it goes out of the file\. To change another part of it, search only for that part\.$/);
+  // which of the two values belongs to which line isn't known any more
+  assert.match(errorOf(`  ${line}\n  port: 5432\nmail:\n  ${line}`, `  ${line}\n  port: 5433\nmail:\n  ${line}`), /^The search text has the line "password: «masked»" twice, /);
+  // a second copy is a new line: it keeps the mark, and applyChange refuses it
+  const twice = applyEdits(file, [{ search: `  ${line}\n  port: 25`, replace: `  ${line}\n  port: 25\nftp:\n  ${line}` }]);
+  assert.equal(twice.ok && twice.text, `${file}ftp:\n  ${line}\n`);
+});
+
+test('next to a masked line, a line that the model copied stays as it is in the file, and one with other blanks changes', () => {
+  // the file is masked without its codes for colours, so the model doesn't know that there are some
+  const file = '\x1b[1mTitle\x1b[0m\n\x1b[36mpassword\x1b[0m=hunter2-secret\na:  1\nb:  2\n';
+  const r = applyEdits(file, [{ search: `Title\npassword=${MASK}\na:  1\nb:  2`, replace: `Title\npassword=${MASK}\na: 1\nb:  2` }]);
+  assert.equal(r.ok && r.text, file.replace('a:  1', 'a: 1'));
+});
+
+test('an edit after which the model could read a masked value is noticed', () => {
+  const after = (before: string, ...edits: EditBlock[]): { shown: boolean; gone: number } => {
+    const r = applyEdits(before, edits);
+    assert.ok(r.ok, r.ok ? '' : r.error);
+    return secretsAfter(before, r.text, edits);
+  };
+  const code = "const ADMIN_PASSWORD = 'pizza4ever!2026';\nconst PORT = 80;\n";
+  // only the words in front of the value change
+  assert.deepEqual(after(code, { search: 'const ADMIN_PASSWORD =', replace: 'const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD; //' }), { shown: true, gone: 1 });
+  assert.equal(after(code, { search: 'ADMIN_PASSWORD', replace: 'ADMIN' }).shown, true);
+  assert.deepEqual(after(code, { search: 'ADMIN_PASSWORD', replace: 'STAFF_PASSWORD' }), { shown: false, gone: 0 });
+  assert.deepEqual(after(code, { search: `const ADMIN_PASSWORD = '${MASK}';`, replace: 'const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD;' }), { shown: false, gone: 1 });
+  // the name on the line above, the title of a table, the first line of a key, and one of two values in a line
+  assert.equal(after('- name: DB_PASSWORD\n  value: hunter2-secret\n', { search: '- name: DB_PASSWORD', replace: '- name: DB' }).shown, true);
+  assert.equal(after('name,password\nNAS,hunter2-secret\nPC,hunter3-secret\n', { search: 'name,password', replace: 'name,note' }).shown, true);
+  assert.equal(after('-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASC\n-----END PRIVATE KEY-----\n', { search: '-----BEGIN PRIVATE KEY-----\n', replace: '' }, { search: '-----END PRIVATE KEY-----', replace: '' }).shown, true);
+  assert.equal(after('{"password": "hunter2-a", "token": "hunter2-b"}\n', { search: '"token"', replace: '"t"' }).shown, true);
+  // both edits together show nothing, and the model knows what it writes itself or could read before
+  assert.equal(after('- name: DB_PASSWORD\n  value: hunter2-secret\n', { search: '- name: DB_PASSWORD\n', replace: '' }, { search: `  value: hunter2-secret\n`, replace: '' }).shown, false);
+  assert.equal(after('password: admin\nuser: ann\n', { search: 'user: ann', replace: 'user: admin' }).shown, false);
+  assert.equal(after('password: admin\nuser: admin\n', { search: 'user:', replace: 'login:' }).shown, false);
+  assert.deepEqual(after('a: 1\n', { search: 'a: 1', replace: 'a: 2' }), { shown: false, gone: 0 });
+  // without edits, the model wrote all of the text itself
+  assert.deepEqual(secretsAfter('password: admin\n', 'user: admin\n'), { shown: false, gone: 1 });
+  // the file is masked without its codes for colours
+  assert.equal(after('\x1b[36mpassword\x1b[0m=hunter2-secret\n', { search: 'password', replace: 'note' }).shown, true);
+});
+
+test('a line of the file that really says «masked» can be changed like any other', () => {
+  const r = applyEdits(`const a = 1;\n    const MARK = '${MASK}';\n`, [{ search: `const a = 1;\nconst MARK = '${MASK}';`, replace: "const a = 1;\nconst MARK = '***';" }]);
+  assert.equal(r.ok && r.text, "const a = 1;\nconst MARK = '***';\n");
 });
 
 test('a miss can leave the closest region out, for a file that may hold secrets', () => {

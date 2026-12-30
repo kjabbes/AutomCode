@@ -808,7 +808,7 @@ test('read_file cuts a line longer than 2,000 characters, and masks before it cu
 test('a failed edit shows the closest lines masked, and none of a file that may hold secrets', async () => {
   const { dir, env, asked } = await toolEnv();
   await writeFile(path.join(dir, 'config.yaml'), 'host: db.internal\npassword: hunter2-secret\nport: 5432\n');
-  const near = await executeTool({ name: 'replace_in_file', args: { path: 'config.yaml', edits: [{ search: `password: ${MASK}\nport: 5432`, replace: `password: ${MASK}\nport: 5433` }] } }, env);
+  const near = await executeTool({ name: 'replace_in_file', args: { path: 'config.yaml', edits: [{ search: `password: ${MASK}\nport: 5431`, replace: `password: ${MASK}\nport: 5433` }] } }, env);
   assert.equal(near.state, 'error');
   assert.match(near.content, new RegExp(`closest match is at lines 2-3[\\s\\S]*\\npassword: ${MASK}\\nport: 5432\\n`));
   assert.doesNotMatch(near.content, /hunter2/);
@@ -829,13 +829,42 @@ test('new text with a masked value is refused before any card, so the mask never
   // in Auto inside the focus no card would show the change: the model wrote back what it was shown
   const rewrite = await executeTool({ name: 'write_file', args: { path: 'config.yaml', content: `password: ${MASK}\nport: 5433\n` } }, env);
   assert.equal(rewrite.state, 'error');
-  assert.match(rewrite.content, /Refused: "password: «masked»" contains «masked», the mark for a secret value you weren't shown/);
+  assert.match(rewrite.content, /Refused: "password: «masked»" contains «masked», the mark for a secret value you weren't shown.* Change only the other lines, with replace_in_file\.$/);
   const edit = await executeTool({ name: 'replace_in_file', args: { path: 'config.yaml', edits: [{ search: 'port: 5432', replace: `token: ${MASK}\nport: 5433` }] } }, env);
-  assert.match(edit.content, /Refused: "token: «masked»"/);
+  assert.match(edit.content, /Refused: "token: «masked»".* Write a value of your own in the new line, or leave it out\.$/);
   // a copy into a new file would hold the mark instead of the value
   const created = await executeTool({ name: 'write_file', args: { path: 'copy.ini', content: `API_KEY=${MASK}\n` } }, env);
   assert.match(created.content, /Refused: "API_KEY=«masked»"/);
   assert.equal(await readFile(file, 'utf8'), original);
+  assert.equal(asked.length, 0);
+});
+
+test('the line with a password can be replaced, and an edit or a new text that loses one says so', async () => {
+  const { dir, env, asked } = await toolEnv();
+  const file = path.join(dir, 'config.js');
+  const code = "const PASSWORD = 'pizza4ever!2026';\nconst PORT = 80;\n";
+  await writeFile(file, code);
+  const edit = (search: string, replace: string) => executeTool({ name: 'replace_in_file', args: { path: 'config.js', edits: [{ search, replace }] } }, env);
+  // only the words in front of it: the model would read the password the next time
+  const shown = await edit('const PASSWORD =', 'const PASSWORD = process.env.PASSWORD; //');
+  assert.equal(shown.content, `Error: Refused: after this change, a secret value that you weren't shown would stand in config.js without its name, and so in clear text. Take its whole line, with ${MASK} in it, into the search text, and write into the new text what shall stand there instead.`);
+  assert.equal(await readFile(file, 'utf8'), code);
+  assert.equal(asked.length, 0);
+  const done = await edit(`const PASSWORD = '${MASK}';`, 'const PASSWORD = process.env.PASSWORD;');
+  assert.equal(done.content, 'Changed config.js (+1 −1).\n1 secret value is no longer in the file.');
+  assert.equal(await readFile(file, 'utf8'), 'const PASSWORD = process.env.PASSWORD;\nconst PORT = 80;\n');
+  await writeFile(file, code);
+  const whole = await executeTool({ name: 'write_file', args: { path: 'config.js', content: 'const PORT = 80;\n' } }, env);
+  assert.equal(whole.content, 'Changed config.js (+0 −1).\n1 secret value is no longer in the file.');
+});
+
+test('a line copied with a masked value stays as it is, and the model never gets the value', async () => {
+  const { dir, env, asked } = await toolEnv();
+  const file = path.join(dir, 'config.yaml');
+  await writeFile(file, 'password: hunter2-secret\r\nport: 5432\r\n');
+  const out = await executeTool({ name: 'replace_in_file', args: { path: 'config.yaml', edits: [{ search: `password: ${MASK}\nport: 5432`, replace: `user: app\npassword: ${MASK}\nport: 5433` }] } }, env);
+  assert.equal(out.content, 'Changed config.yaml (+2 −1).');
+  assert.equal(await readFile(file, 'utf8'), 'user: app\r\npassword: hunter2-secret\r\nport: 5433\r\n');
   assert.equal(asked.length, 0);
 });
 

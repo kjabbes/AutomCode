@@ -1,4 +1,4 @@
-import { MASK, maskSecretsKeepingLines } from '../secrets/filter';
+import { countMasked, MASK, maskSecrets, maskSecretsKeepingLines, secretsIn } from '../secrets/filter';
 import { toLf } from './text';
 
 export interface EditBlock {
@@ -59,6 +59,67 @@ function reindent(replace: string[], search: string[], found: string[]): string[
   });
 }
 
+/** The lines at which these lines stand in the file, whatever their indentation and spacing. */
+function placesOf(search: string[], file: string[]): number[] {
+  const wanted = search.map(norm);
+  const have = file.map(norm);
+  return have.flatMap((_, i) => (i + wanted.length <= have.length && wanted.every((l, j) => have[i + j] === l) ? [i] : []));
+}
+
+/**
+ * The lines of a file as the model saw them, with «masked» for each secret, and what each of them stands for in the file: a
+ * private key is one line for all of its rows.
+ */
+function asSeen(text: string): { seen: string[]; own: string[] } {
+  const rows = text.split('\n');
+  const seen = maskSecrets(text).text.split('\n');
+  let next = 0;
+  const own = seen.map((line) => {
+    const from = next++;
+    if (line.includes(`${MASK}-----END `)) while (next < rows.length && !rows[next - 1].includes('-----END ')) next++;
+    return rows.slice(from, next).join('\n');
+  });
+  return next === rows.length ? { seen, own } : { seen: [], own: [] };
+}
+
+/**
+ * The new text with the file's own line for each line that the model copied, so a line with «masked» in it keeps its value.
+ * One that the new text leaves out goes out of the file. One that it changes can't be written, because the model doesn't know
+ * the value: then the answer is what to do instead.
+ */
+function withValues(replace: string[], search: string[], found: string[]): string[] | string {
+  const own = new Map<string, string>();
+  for (const [i, line] of search.entries()) {
+    if (line.includes(MASK) && own.has(line.trim())) return `The search text has the line "${line.trim()}" twice, and their secret values can't be told apart. Make an edit for each of them.`;
+    own.set(line.trim(), found[i]);
+  }
+  const lines = replace.map((l) => {
+    const line = own.get(l.trim());
+    if (l.includes(MASK)) own.delete(l.trim()); // a second copy is a new line and keeps the mark: applyChange refuses it
+    // the rows of a private key move together
+    return line === undefined ? l : `\n${line}`.replaceAll(`\n${lead(line)}`, `\n${lead(l)}`).slice(1);
+  });
+  const changed = [...own.keys()].find((l) => l.includes(MASK));
+  if (changed === undefined || !lines.some((l) => l.includes(MASK))) return lines;
+  return `The new text has the line "${changed}" in another way, but you don't know its secret value. Copy the line as it is, or leave it out and it goes out of the file. To change another part of it, search only for that part.`;
+}
+
+/**
+ * What a change does to the secret values of a file. `gone`: how many are no longer there. `shown`: the model could read one now,
+ * because its edits took away what the value was masked for, such as its name. What it wrote itself isn't news to it, so new
+ * text for the whole file, which has no edits, shows nothing.
+ */
+export function secretsAfter(before: string, after: string, edits: EditBlock[] = []): { shown: boolean; gone: number } {
+  const seen = maskSecretsKeepingLines(before);
+  if (seen === before) return { shown: false, gone: 0 };
+  const now = maskSecretsKeepingLines(after);
+  const known = new Set(seen.split('\n'));
+  const fresh = now.split('\n').filter((l) => !known.has(l)).join('\n');
+  const isNews = (value: string): boolean => fresh.includes(value) && !seen.includes(value) && !edits.some((e) => toLf(e.replace).includes(value));
+  const shown = edits.length > 0 && secretsIn(before, seen).some((value) => value.trim().length > 3 && isNews(value));
+  return { shown, gone: countMasked(seen) - countMasked(now) };
+}
+
 /**
  * Shows the region of the file most like the search text, so the model can retry. The file is
  * masked first, as everywhere the model reads it (a private key's body too, whose BEGIN line may
@@ -85,7 +146,11 @@ function closest(text: string, search: string[]): string {
   const from = Math.max(0, best - 2);
   const to = Math.min(fileLines.length, best + search.length + 2);
   const region = fileLines.slice(from, to).join('\n');
-  const masked = region.includes(MASK) ? `\n${MASK} hides a secret value: leave its line out of the search text.` : '';
+  const masked = region.split('\n').some((l) => l.trim() === MASK)
+    ? `\nThe lines that are only ${MASK} are a private key. Take it into the search text in one line, as read_file shows it, or leave it out.`
+    : region.includes(MASK)
+      ? `\n${MASK} hides a secret value: take its line whole into the search text, or leave it out.`
+      : '';
   return `\nThe closest match is at lines ${best + 1}-${Math.min(fileLines.length, best + search.length)}. Lines ${from + 1}-${to} as they are in the file:\n${region}${masked}`;
 }
 
@@ -104,26 +169,22 @@ function applyOne(text: string, block: EditBlock, showClosest: boolean): OneResu
     return { ok: false, error: `The search text appears ${hits.length} times (lines ${lines.join(', ')}). Include more surrounding lines so it matches once.` };
   }
 
-  // 2. line by line, ignoring indentation and spacing
-  const fileLines = text.split('\n');
+  // 2. line by line, ignoring indentation and spacing, also in the file as the model saw it: with «masked» for each secret
+  let fileLines = text.split('\n');
   const searchLines = trimBlankEdges(search.split('\n'));
-  const have = fileLines.map(norm);
-  const wanted = searchLines.map(norm);
-  const matches: number[] = [];
-  for (let i = 0; i + wanted.length <= have.length; i++) {
-    let all = true;
-    for (let j = 0; j < wanted.length; j++) {
-      if (have[i + j] !== wanted[j]) {
-        all = false;
-        break;
-      }
-    }
-    if (all) matches.push(i);
+  let matches = placesOf(searchLines, fileLines);
+  const masked = matches.length === 0 && search.includes(MASK);
+  if (masked) {
+    const { seen, own } = asSeen(text);
+    fileLines = own;
+    matches = placesOf(searchLines, seen);
   }
   if (matches.length === 1) {
     const start = matches[0];
     const found = fileLines.slice(start, start + searchLines.length);
-    const replaceLines = reindent(trimBlankEdges(replace.split('\n')), searchLines, found);
+    const moved = reindent(trimBlankEdges(replace.split('\n')), searchLines, found);
+    const replaceLines = masked ? withValues(moved, searchLines, found) : moved;
+    if (typeof replaceLines === 'string') return { ok: false, error: replaceLines };
     const out = [...fileLines.slice(0, start), ...replaceLines, ...fileLines.slice(start + searchLines.length)];
     return { ok: true, text: out.join('\n') };
   }

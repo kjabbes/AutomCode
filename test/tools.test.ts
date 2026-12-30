@@ -411,6 +411,24 @@ test('a private key inside an ordinary file stays masked when the excerpt begins
   assert.match(all.content, new RegExp(`^config\\.yaml \\(lines 1-25 of 25\\)\nname: demo\ntls: \\|\n {2}-----BEGIN PRIVATE KEY-----${MASK}-----END PRIVATE KEY-----\nport: 443\n\\[1 secret value masked\\.\\]$`));
 });
 
+test('a value stays masked when its name stands above the part that is read or behind a code for a colour, and no search finds it', async () => {
+  const root = await project({
+    'build.log': '\x1b[32mok\x1b[0m start\n\x1b[36mpassword\x1b[0m=hunter2-xy\n',
+    'deploy.yaml': 'env:\n  - name: DB_PASSWORD\n    value: correcthorse\n  - name: TZ\n    value: Europe/Zurich\n',
+    'logins.csv': `name,user,password\n${'NAS,ann,hunter2-xy\n'.repeat(4)}`,
+  });
+  const { run } = await toolEnv(root, () => 'stop');
+  const read = async (file: string, offset: number, limit: number): Promise<string> => (await run({ name: 'read_file', args: { path: file, offset, limit } })).content;
+  assert.equal(await read('deploy.yaml', 3, 1), `deploy.yaml (lines 3-3 of 5)\n    value: ${MASK}\n[Lines 4-5 not shown. Call read_file with offset=4 to read on.]\n[1 secret value masked.]`);
+  assert.equal(await read('logins.csv', 4, 2), `logins.csv (lines 4-5 of 5)\nNAS,ann,${MASK}\nNAS,ann,${MASK}\n[2 secret values masked.]`);
+  assert.equal(await read('build.log', 1, 9), `build.log (lines 1-2 of 2)\nok start\npassword=${MASK}\n[1 secret value masked.]`);
+  // a query that guesses the beginning of the value learns nothing
+  const search = async (query: string): Promise<string> => (await run({ name: 'search_code', args: { query } })).content;
+  for (const query of ['correct', 'value: c', 'hunter2', 'ann,h']) assert.equal(await search(query), `No matches for "${query}".`);
+  assert.match(await search('value:'), new RegExp(`^deploy\\.yaml:3: value: ${MASK}\ndeploy\\.yaml:5: value: Europe/Zurich\n`));
+  assert.equal(await search('ok start'), 'build.log:1: ok start');
+});
+
 test('a search says what it left out', async () => {
   const root = await project({
     'many.txt': 'needle\n'.repeat(1200),

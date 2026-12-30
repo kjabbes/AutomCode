@@ -28,14 +28,14 @@ import type { DocumentReader } from '../documents/reader';
 import { partOf, type DocumentText } from '../documents/text';
 import { CheckpointStore, readIfExists } from '../edits/checkpoints';
 import { DiffSummary, summarizeDiff } from '../edits/diff';
-import { applyEdits } from '../edits/matcher';
+import { applyEdits, type EditBlock, secretsAfter } from '../edits/matcher';
 import { countLines, decodeText, encodeText, findMaskedLines, findPlaceholders, TextFormat, toLf } from '../edits/text';
 import { isToolSetting, namelessContent, onlyReading } from '../exec/git';
 import { classifyCommand, classifyDiagCommand, CommandPolicy, isGitView, PathCheck, tokenize, Verdict } from '../exec/policy';
 import { computerIn, connectionProblem, runThere, There, Via } from '../exec/remote';
 import { plainText, runCommand, RunResult, systemVariables } from '../exec/run';
 import { classifyHost, createGuardedFetch, isAllowlisted } from '../net/guard';
-import { isSensitiveFile, MASK, maskKeyBlocks, maskSecrets, maskSecretsKeepingLines, maskTexts } from '../secrets/filter';
+import { countMasked, isSensitiveFile, MASK, maskSecrets, maskSecretsKeepingLines, maskTexts } from '../secrets/filter';
 import { escapeRegExp, plural } from '../shared/text';
 import { bodyForModel, escapeTags, loadSkill, MAX_FILE, parseSkill, SkillMeta } from '../skills/skills';
 import { type Approval, MAX_FILE_BYTES, type ToolItem } from '../ui/protocol';
@@ -441,8 +441,8 @@ async function partOfFile(r: Resolved, data: Buffer, args: ToolArgs['read_file']
   if (typeof text !== 'string') return text;
   if (kind.sort === 'picture' && env.openPicture) return env.openPicture(r.abs, r.rel);
   if (kind.sort !== 'text' && !doc) return { content: `${r.rel} can't be shown as text (${kind.label}).${read && 'why' in read ? ` ${read.why}` : ''}`, state: 'done', meta: kind.label };
-  // private keys are masked in the whole file first: an excerpt can begin in the middle of one
-  const lines = text === '' ? [] : maskKeyBlocks(text).split('\n');
+  // the whole file is masked first: the name of a value can stand above the part, and so can the beginning of a private key
+  const lines = text === '' ? [] : maskSecretsKeepingLines(text).split('\n');
   if (text.endsWith('\n')) lines.pop();
   const total = lines.length;
   if (total === 0) return { content: `${r.rel} is empty.`, state: 'done', meta: 'empty' };
@@ -458,9 +458,10 @@ async function partOfFile(r: Resolved, data: Buffer, args: ToolArgs['read_file']
     used += size;
   }
   const end = offset - 1 + slice.length;
-  const masked = maskSecrets(slice.join('\n'));
-  const count = masked.count + (lines[offset - 1] !== text.split('\n', offset)[offset - 1] ? 1 : 0);
-  const shown = masked.text
+  // once more for a private key that is in the part as a whole: it takes one line
+  const masked = maskSecrets(slice.join('\n')).text;
+  const count = countMasked(masked) - countMasked(text.split('\n').slice(offset - 1, end).join('\n'));
+  const shown = masked
     .split('\n')
     .map((l) => (l.length > MAX_LINE_CHARS ? `${l.slice(0, MAX_LINE_CHARS)}… [line cut at ${MAX_LINE_CHARS} of ${l.length} characters]` : l))
     .join('\n');
@@ -478,7 +479,7 @@ function headOf(lines: readonly string[], from: number): string {
   const at = partOf(lines, from);
   if (at === undefined || at === from) return '';
   const head = lines.slice(at, lines[at].startsWith('[Sheet ') ? Math.min(at + 3, from) : at + 1);
-  return `${maskSecrets(head.join('\n')).text}\n…\n`;
+  return `${head.join('\n')}\n…\n`;
 }
 
 async function listFilesTool(args: ToolArgs['list_files'], env: ToolEnv): Promise<ToolOutcome> {
@@ -585,7 +586,7 @@ async function searchCodeTool(args: ToolArgs['search_code'], env: ToolEnv): Prom
       if (passed[i] !== originals[i]) continue;
       if (hits.length < MAX_HITS) {
         const line = lines[i].trim();
-        if (line !== originals[i].trim()) maskedHits++;
+        if (countMasked(line) > countMasked(originals[i])) maskedHits++;
         const part = doc === undefined ? undefined : partOf(lines, i);
         const where = part === undefined || part === i ? '' : ` (${lines[part].replace(/^\[|\]$|^#+ /g, '')})`;
         hits.push(`${rel}:${i + 1}${where}: ${line.length > 200 ? `${line.slice(0, 197)}…` : line}`);
@@ -676,6 +677,8 @@ export interface Change extends Resolved {
   before: Buffer | undefined;
   beforeText: string;
   afterText: string;
+  /** the edits that made it. Without them, the model wrote all of the text (write_file) */
+  edits?: EditBlock[];
   format: TextFormat;
 }
 
@@ -716,7 +719,13 @@ async function applyChange(given: Change, env: ToolEnv): Promise<ToolOutcome> {
   // in Auto inside the focus there is no card, so without this check the mask would overwrite the real secret unseen
   const masked = findMaskedLines(c.afterText, c.beforeText)[0];
   if (masked) {
-    return fail(`Refused: "${masked}" contains ${MASK}, the mark for a secret value you weren't shown, and writing it would put the mark in place of the real value. Don't write lines with ${MASK}: change only the other lines with replace_in_file.`, 'masked');
+    // in a whole file the line can stand for one that is there. In an edit such a line has its value again, so this one is new
+    const how = c.before && !c.edits ? 'Change only the other lines, with replace_in_file.' : 'Write a value of your own in the new line, or leave it out.';
+    return fail(`Refused: "${masked}" contains ${MASK}, the mark for a secret value you weren't shown, and writing it would put the mark in place of the real value. ${how}`, 'masked');
+  }
+  const { shown, gone } = secretsAfter(c.beforeText, c.afterText, c.edits);
+  if (shown) {
+    return fail(`Refused: after this change, a secret value that you weren't shown would stand in ${c.rel} without its name, and so in clear text. Take its whole line, with ${MASK} in it, into the search text, and write into the new text what shall stand there instead.`, 'shows a secret');
   }
   const isNew = c.before === undefined;
   const dropped = isNew ? undefined : await env.brains?.droppedFrom(c.abs, c.beforeText, c.afterText);
@@ -738,6 +747,8 @@ async function applyChange(given: Change, env: ToolEnv): Promise<ToolOutcome> {
   if ('state' in written) return written;
 
   let content = isNew ? `Created ${c.rel} (${plural(countLines(c.afterText), 'line')}).` : `Changed ${c.rel} (+${sum.added} −${sum.removed}).`;
+  // the model may only have forgotten the line, and in Auto nobody saw a card
+  if (gone > 0) content += `\n${plural(gone, 'secret value')} ${gone === 1 ? 'is' : 'are'} no longer in the file.`;
   const left = await env.brains?.missingLines(c.abs, isNew);
   if (left) content += `\n${left}`;
   if (env.hooks.errors) {
@@ -774,7 +785,7 @@ async function replaceInFileTool(args: ToolArgs['replace_in_file'], env: ToolEnv
     return fail(`${which} failed in ${r.rel}: ${result.error}\nNothing was changed. Read the file again and copy the search text exactly.`, 'no match');
   }
   if (result.text === dec.text) return fail(`The edits leave ${r.rel} unchanged.`, 'no change');
-  return applyChange({ ...r, before: buf, beforeText: dec.text, afterText: result.text, format: dec }, env);
+  return applyChange({ ...r, before: buf, beforeText: dec.text, afterText: result.text, edits: args.edits, format: dec }, env);
 }
 
 async function writeFileTool(args: ToolArgs['write_file'], env: ToolEnv): Promise<ToolOutcome> {

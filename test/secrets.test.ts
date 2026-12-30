@@ -4,7 +4,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
-import { isSensitiveFile, MASK, maskKeyBlocks, maskSecrets, maskSecretsKeepingLines, secretFilesForGit } from '../src/secrets/filter';
+import { countMasked, isSensitiveFile, MASK, maskSecrets, maskSecretsKeepingLines, secretFilesForGit } from '../src/secrets/filter';
 import { cpuMs } from './cpu';
 
 test('files that typically hold secrets are recognized', () => {
@@ -61,6 +61,7 @@ test('well-known token formats are masked, keeping the prefix', () => {
   assert.equal(masked('sk-proj-abcdefghijklmnop1234'), `sk-proj-${MASK}`);
   assert.equal(masked('xoxb-1234567890-abcdefghij'), `xoxb-${MASK}`);
   assert.equal(masked('AIzaSyA1234567890abcdefghijklmnopqrstu'), `AIza${MASK}`);
+  assert.equal(masked(`AGE-SECRET-KEY-1${'QPZRY9X8GF2TVDW0S3JN54KHCE6MUA7L'.repeat(2).slice(0, 58)}`), `AGE-SECRET-KEY-1${MASK}`);
   assert.equal(masked('eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U'), `eyJ${MASK}`);
 });
 
@@ -157,6 +158,16 @@ test('code and prose that only look like secrets stay readable', () => {
     '(`DB_PASS=`, `bypass`)',
     'Clients use Bearer OAuth2.0 flows.',
     'const SORT_KEY = "name";',
+  ];
+  for (const text of readable) assert.equal(masked(text), text, text);
+});
+
+test('what stands behind a pipe, or in an f-string, does not make a secret harmless', () => {
+  for (const text of ['API_KEY=a1b2c3d4e5 | user=ann | read', 'password: Winter2026! | required', 'password: hunter2x | role: admin', 'token=a1b2c3d4|write']) assert.equal(masked(text), text.replace(/([:=] ?).*/, `$1${MASK}`), text);
+  hides('Winter2026!', [`{"password":"${MASK}"}`, `DB_PASSWORD = f"${MASK}"`, `password = $"${MASK}"`, `login(password=f"${MASK}")`]);
+  assert.equal(masked("password = f'Winter2026!{env}'"), `password = f'${MASK}'`);
+  const readable = [
+    "'password' => 'required|string|min:8|confirmed',", "'password' => 'nullable|max:255',", 'token = f"{user}.{time}"', 'token = f"Bearer {token}"', 'secret = f"projects/{project}/secrets/{name}"', 'password = $"{user}:{word}"', 'login(password=f"{user}-1", b=1)',
   ];
   for (const text of readable) assert.equal(masked(text), text, text);
 });
@@ -263,6 +274,238 @@ test('code that handles a password stays readable: a masked line could not be ed
   assert.equal(masked('password = supersecret; // todo'), `password = ${MASK}; // todo`);
 });
 
+/** Masks each text with this secret in place of its «masked». */
+function hides(secret: string, texts: readonly string[]): void {
+  for (const text of texts) assert.equal(masked(text.replaceAll(MASK, () => secret)), text, `${secret} in ${text}`);
+}
+/** Behind a sign any value is masked. Without one, only a value that looks like a secret. */
+const WORD = 'correcthorse';
+const SECRET = 'hunter2-xy';
+
+test('a secret is masked behind whatever a tool puts in front of its line', () => {
+  const fronts = [
+    // grep, Select-String and git grep, with a line around the hit too
+    ...['config/app.yaml:12:', 'config/app.yaml-13-', 'C:\\my app\\app.yaml:12:', 'HEAD~1:config/app.yaml:12:', 'config/app.yaml:', '12:', '12-', '> app.yaml:12:'],
+    // cat -n, nl and PowerShell
+    ...['    12\t', '    12  ', '12. ', '  12: '],
+    // git blame, git diff, diff, and a text that quotes one
+    ...['1a2b3c4d (Ann Lee 2026-12-30 10:00:00 +0100 12) ', '^1a2b3c4 app.yaml (Ann Lee 2026-12-30 10:00:00 +0100   12) ', '@@ -1,2 +1,3 @@ ', '+', '-', '!  ', '< ', '> ', '| ', '+  - '],
+  ];
+  for (const front of fronts) {
+    const lines = [`DB_PASSWORD=${MASK}`, `  password: ${MASK}`, `export API_TOKEN=${MASK}`, `$env:API_TOKEN=${MASK}`, `api-key = ${MASK}`, `MY_KEY: ${MASK} # old`, `//registry.npmjs.org/:_authToken=${MASK}`];
+    for (const secret of [WORD, SECRET]) hides(secret, lines.map((line) => front + line));
+  }
+  // an ID of AWS has a sign too, and no secret behind it
+  assert.equal(masked('arn:aws:secretsmanager:eu-west-1:123456789012:secret:prod/db-AbCdEf'), 'arn:aws:secretsmanager:eu-west-1:123456789012:secret:prod/db-AbCdEf');
+});
+
+test('the name can stand in one field and the value in the next, in both orders', () => {
+  for (const secret of [WORD, SECRET]) {
+    hides(secret, [
+      // Kubernetes, CloudFormation, Azure and AWS
+      `- name: DB_PASSWORD\n  value: ${MASK}\n- name: TZ\n  value: Europe/Zurich-2`,
+      `- name: "DB_PASSWORD"\n  value: "${MASK}"`,
+      `- value: "${MASK}"\n  name: DB_PASSWORD`,
+      `- ParameterKey: DbPassword\n  ParameterValue: ${MASK}`,
+      `{ "name": "DB_PASSWORD", "slotSetting": false, "value": "${MASK}" }`,
+      `{\n  "value": "${MASK}",\n  "name": "DB_PASSWORD"\n}`,
+      `{"body": "{\\"Key\\": \\"API_KEY\\", \\"Value\\": \\"${MASK}\\"}"}`,
+      // .NET and HTML
+      `<add key="Smtp:Password" value="${MASK}" />`,
+      `<add value='${MASK}' key='DbPassword'/>`,
+      // Format-List of PowerShell, Terraform
+      `Name  : DB_PASSWORD\nValue : ${MASK}`,
+      `variable "db_password" {\n  type    = string\n  default = "${MASK}"\n}`,
+      // behind grep -n, and the old and the new value in git diff
+      `12:- name: DB_PASSWORD\n13:  value: ${MASK}`,
+      `   - name: DB_PASSWORD\n-    value: ${MASK}\n+    value: ${MASK}`,
+      `   {"name": "DB_PASSWORD",\n-   "value": "${MASK}"\n+   "value": "${MASK}"`,
+    ]);
+  }
+  hides(SECRET, [
+    `<property><name>db.password</name><value>${MASK}</value></property>`, `<property name="hibernate.connection.password">${MASK}</property>`,
+    `<entry key='db.password'>${MASK}</entry>\n<entry key='db.user'>app-1</entry>`, `<string name="maps_key" translatable="false">${MASK}</string>`,
+  ]);
+  const readable = [
+    // the value belongs to another object, or it is a label or code
+    '- name: DB_PASSWORD\n  valueFrom:\n    secretKeyRef: {name: db, key: password}\n- name: TZ\n  value: Europe/Zurich-2',
+    '[{ "name": "DB_PASSWORD" }, { "name": "TZ", "value": "Europe/Zurich-2" }]',
+    '- name: DB_PASSWORD\n  valueFrom: vault\n- name: TZ\n  value: Europe/Zurich-2',
+    '<add key="DbPassword" />\n<add key="TZ" value="Europe/Zurich-2" />',
+    '- name: password\n\n  value: first-1',
+    '- name: TOKEN_TTL\n  value: 3600s',
+    '<data name="Password"><value>Kennwort</value></data>', '<string name="password">Kennwort</string>', '<entry key="db.password">${db.password1}</entry>',
+    '<string name="no_token">No token 1!</string>', '<param name="token">The token, 1 to 9</param>', '<input name="password"> user1-a',
+    '{\n  name  = "DB_PASSWORD"\n  value = random_password.db.result\n}',
+    'variable "db_password" {\n  type    = string\n  default = null\n}',
+    "Token { type: 'String', value: '…' }",
+    'name: "token", value: count + 1',
+    '- name: DB_PASSWORD\n  value: ${DB_PASSWORD}',
+  ];
+  for (const text of readable) assert.equal(masked(text), text, text);
+});
+
+test('the signs of other languages stand between a name and a value too', () => {
+  for (const secret of [WORD, SECRET]) {
+    hides(secret, [
+      `'password' => '${MASK}',`, `:password => "${MASK}"`, `password := "${MASK}"`, `config["password"] = "${MASK}"`, `password: str = "${MASK}"`, `let password: String = "${MASK}"`,
+      `SECRET_KEY = b'${MASK}'`, `login(password=u'${MASK}')`, `$password = @"${MASK}"`,
+      `<password>${MASK}</password>`, `<db:password kind="x">${MASK}</db:password>`, `<ns-1:ApiKey>${MASK}</ns-1:ApiKey>`,
+      `<AdministratorPassword>\n  <Value>${MASK}</Value>`, `<Password><Value>${MASK}</Value></Password>`, `<keyMaterial>${MASK}</keyMaterial>`,
+      `password: |\n  ${MASK}`, `api_key: >-\n    ${MASK}\nport: 1`, `+password: |\n+  ${MASK}`,
+      `"SecretString": "${MASK}"`, `passphrase: "${MASK}"`, `wifi_psk = "${MASK}"`, `wifi_psk: ${MASK}`, `passcode: ${MASK}`, `secret_key_base: ${MASK}`, `signing-key: ${MASK}`, `private.key=${MASK}`,
+    ]);
+  }
+  assert.equal(masked('password=xY7(k)9'), `password=${MASK}`);
+  // the whole text of a secret in JSON inside JSON
+  assert.equal(masked('"SecretString": "{\\"username\\":\\"ann\\",\\"password\\":\\"hunter2-xy\\"}"'), `"SecretString": "${MASK}"`);
+  const readable = [
+    'publicKeyToken="b77a5c561934e089"', '<publicKeyToken>b77a5c561934e089</publicKeyToken>', "x ? 'password' : 'other text'", 'password: f"{user}-{number}"', '$password = $"{user}-1"',
+    '<password>string</password>', '<token>${env.TOKEN}</token>', '<secret>clientSecret</secret>',
+  ];
+  for (const text of readable) assert.equal(masked(text), text, text);
+});
+
+test('pass alone is a name only behind a sign, and only with a value that looks like a secret', () => {
+  hides(SECRET, [
+    `auth: { user: 'ann', pass: '${MASK}' }`, `{"user": "ann", "pass": "${MASK}"}`, `$config['pass'] = '${MASK}';`, `user=ann\npass=${MASK}`, `smtp:\n  pass: ${MASK}`, `12:mail.pass = ${MASK}`, `PASS=${MASK}`,
+    `<Pass encoding="base64">${MASK}</Pass>`, `http://cam.example.com/?user=ann&pass=${MASK}`,
+  ]);
+  const readable = [
+    'pass: 3', 'pass: 100%', 'step.pass: 100%', 'pass: true', "it('pass: test-1')", "pass: '12/12'", 'PASS: test_1', 'PASS src/a1.test.ts', 'pass = passes[0];', 'pass: account.pass,', "bypass: 'x1y2z3'", 'first-pass: x1y2z3', '<pass>render</pass>',
+  ];
+  for (const text of readable) assert.equal(masked(text), text, text);
+});
+
+test('a private key and a login are masked in base64 too, and so is the hash of a password behind its user', () => {
+  const base64 = (text: string): string => Buffer.from(text).toString('base64');
+  const pem = (kind: string): string => base64(`-----BEGIN ${kind}-----\nMIIEowIBAAKCAQEAq7Zp0c2VjcmV0\n-----END ${kind}-----\n`);
+  for (const kind of ['PRIVATE KEY', 'RSA PRIVATE KEY', 'EC PRIVATE KEY', 'ENCRYPTED PRIVATE KEY', 'OPENSSH PRIVATE KEY']) hides(pem(kind), [`client-key-data: ${MASK}`, `"tls.key": "${MASK}"`]);
+  hides(base64('{"auths":{"registry.example.com":{"auth":"eDp5"}}}'), [`  .dockerconfigjson: ${MASK}`]);
+  hides(base64('ann:correcthorse'), [`{"registry.example.com": {"auth": "${MASK}"}}`, `"{\\"auth\\": \\"${MASK}\\"}"`, `_auth=${MASK}`, `//registry.example.com/:_auth = "${MASK}"`]);
+  assert.equal(masked(`root:$6$salt1234$${'aB3.'.repeat(20)}:19000:0:99999:7:::`), `root:$6$${MASK}:19000:0:99999:7:::`);
+  assert.equal(masked('ann:$apr1$salt1234$Zk3bQ1x9vK2pZk3bQ1x9vK'), `ann:$apr1$${MASK}`);
+  const readable = [
+    ...['CERTIFICATE', 'PUBLIC KEY', 'RSA PUBLIC KEY'].map((kind) => `certificate-authority-data: ${pem(kind)}`),
+    '"auth": "basic"', 'auth: "azureActiveDirectory2"', 'auth = HTTPDigestAuth(name, x)', `hash = "$2b$12$${'aB3.'.repeat(13)}a"`, 'var this$1$1=this,reversedSequence=reverse(this)',
+  ];
+  for (const text of readable) assert.equal(masked(text), text, text);
+});
+
+test('a code for a colour between a name and its value hides nothing, and the codes go only then', () => {
+  const log = '\x1b[32mok\x1b[0m started\n\x1b[36mpassword\x1b[0m=hunter2-xy';
+  assert.deepEqual(maskSecrets(log), { text: `ok started\npassword=${MASK}`, count: 1 });
+  assert.equal(maskSecretsKeepingLines(log), `ok started\npassword=${MASK}`);
+  assert.equal(masked('\x1b[32mok\x1b[0m started\npassword=hunter2-xy'), `\x1b[32mok\x1b[0m started\npassword=${MASK}`);
+});
+
+test('what follows an option or a login is masked', () => {
+  hides(SECRET, [
+    `app --token ${MASK} --port 80`, `app --api-key=${MASK}`, `app -Password ${MASK}`, `app /pass:${MASK}`, `keytool -storepass ${MASK}`, `plink -pw ${MASK} host`,
+    `args:\n  - --token\n  - ${MASK}`, `CMD ["app", "--token", "${MASK}"]`, `setProperty("api_key", "${MASK}")`,
+    `docker login -u me -p ${MASK} registry.example.com`, `sshpass -p ${MASK} ssh host`, `sshpass -p${MASK} ssh host`, `mysql -u root -p${MASK} app`, `mysqldump -p${MASK} app`,
+    `machine git.example.com login ann password ${MASK}`,
+    `net use \\\\nas\\share ${MASK} /user:ann`, `net use Z: \\\\nas\\share /user:ann ${MASK} /persistent:no`,
+  ]);
+  // in quotes, any value
+  for (const secret of [WORD, SECRET, 'two words']) {
+    hides(secret, [
+      `app --password "${MASK}" --port 80`, `Connect-App -Password '${MASK}'`, `storePassword "${MASK}"`,
+      `CREATE USER app WITH PASSWORD '${MASK}';`, `CREATE USER app IDENTIFIED BY '${MASK}';`, `define('DB_PASSWORD', '${MASK}');`, `define( "AUTH_KEY", "${MASK}" );`,
+      `ConvertTo-SecureString "${MASK}" -AsPlainText -Force`, `ConvertTo-SecureString -AsPlainText -String '${MASK}' -Force`,
+    ]);
+  }
+  // a header whose name begins with X- is one in every place, and others are when the value looks like a secret
+  for (const secret of [WORD, SECRET]) {
+    hides(secret, [
+      `curl -H "X-Api-Key: ${MASK}" https://api.example.com`, `curl -H X-Functions-Key:${MASK} https://api.example.com`, `http POST https://api.example.com x-auth-token:${MASK} a=1`,
+      `run("curl -H \\"X-Api-Key: ${MASK}\\" https://api.example.com")`, `{ 'X-Functions-Key': '${MASK}' }`, `"{\\"X-Functions-Key\\": \\"${MASK}\\"}"`, `> X-Functions-Key: ${MASK}`,
+    ]);
+  }
+  hides(SECRET, [`curl -H 'PRIVATE-TOKEN: ${MASK}' https://git.example.com`, `print('New password: ${MASK}\\n')`, `"{\\"text\\": \\"New password: ${MASK}\\"}"`]);
+  hides('IQoJb3JpZ2lu12', [`https://b.example.com/a.txt?X-Amz-Security-Token=${MASK}&X-Amz-Date=20261230&X-Amz-Signature=${MASK}`]);
+  hides('aB3;x(9)k', [`New password: ${MASK}`]);
+  hides('ab12.cd34.ef56', [`{ "X-Api-Key": "${MASK}" }`]);
+  const readable = [
+    'Use --password without a value', '--password string   Password of the user', 'app --token $TOKEN', 'app --token "$TOKEN"', 'app --password <password>', 'app --token-file ./token-1.txt', 'app --token --port=8080', 'app --token /run/token-1', 'app --token ~/token-1', 'app --password @secret-1.txt', 'docker build --secret id=npmrc,src=npmrc-1.txt .',
+    'POST /token HTTP/1.1', '127.0.0.1:51234 - "POST /reset-password HTTP/1.1" 200 OK', 'read -s -p "Enter password " PASS && echo "ok"', 'getpass("Enter password ") or "none given"', 'app --max-token 128000',
+    'app --token ./token-1.txt', 'app --api-key 1.2.3', 'mysql -u root -p mydb2', 'docker run -p 8080:80 login', 'login -p 8022', 'net use Z: \\\\nas\\share1 /persistent:yes', '@click.option("--api-key", "api_key")', 'getItem("token", "name")',
+    'MySQL has "identified by "squash" commands', '$secure = ConvertTo-SecureString $text -AsPlainText -Force', "headers = {'X-CSRFToken': token}", "{ 'X-Api-Key': process.env.API_KEY }", 'connect(API_KEY=None)', 'connect(API_KEY=None, SECRET_KEY=null);', "{ 'X-Functions-Key': getKey(name) }", 'curl -H "X-Api-Key: $API_KEY"', "print('--password: (hidden)')", "f.write('db_secret: secret\\n')", "f('password: Promise<string>')", 'echo "Password: $password"', `print(f'token: {token}\\n')`,
+  ];
+  for (const text of readable) assert.equal(masked(text), text, text);
+});
+
+test('logins of curl and in addresses are masked, and fill-ins in them stay', () => {
+  hides(SECRET, [`curl -u ann:${MASK} https://x`, `curl -u "ann:${MASK}" https://x`, `redis-cli -u redis://default:${MASK}@localhost:6379/0`]);
+  const readable = [
+    'curl -u ann:$PASS https://x', 'curl -u "ann:<password>" https://x', 'docker run -u 1000:1000 app', 'docker run -u "$(id -u):$(id -g)" app', 'date -u +%Y-%m-%dT%H:%M:%SZ', 'git push -u https://git.example.com/a.git',
+    'postgres://ann:${DB_PASSWORD}@db/app', 'postgres://ann:<password>@db/app', 'https://%s:%s@db', 'https://ann:***@db', 'Authorization: Basic ${CREDENTIALS}', '"Authorization": "Bearer {{ token_of_the_service_account }}"',
+  ];
+  for (const text of readable) assert.equal(masked(text), text, text);
+});
+
+test('in a sentence, a table row or behind set, a value that looks like a secret is masked', () => {
+  hides(SECRET, [
+    `New password: ${MASK}`, `**API key:** ${MASK}`, `- Password: \`${MASK}\``, `The client secret: ${MASK}`, `AWS Secret Access Key: ${MASK}`, `    Key Content            : ${MASK}`, `Password:\u00a0${MASK}`,
+    `DB_PASSWORD                    ${MASK}`, `  password ${MASK}`, `Set password ${MASK}`,
+    `ansible_host=10.0.0.5 ansible_password=${MASK} ansible_port=22`, `vlan=1,authKey=${MASK},mtu=1500`,
+  ]);
+  for (const secret of ['12345678', 'HUNTER2026']) hides(secret, [`New password: ${MASK}`]);
+  for (const secret of [WORD, SECRET]) hides(secret, [`ENV DB_PASSWORD ${MASK}`, `setenv API_TOKEN ${MASK}`, `set -gx API_KEY ${MASK}`, `set password "${MASK}"`, `12:setx API_TOKEN ${MASK}`]);
+  for (const secret of ["xY7(k9)'z", '(xY7)k9z']) hides(secret, [`setx DB_PASSWORD ${MASK}`]);
+  const readable = [
+    'Password: required', 'API key: see below', 'The token: a short text.', 'Set password policy', '- name: Set credential parameter', '  password varchar(255),', 'password required', 'Cm2Token        uint32',
+    'Error: Missing secret: AUTH0_CLIENT_SECRET', 'Missing required API key: S3_KEY_ID', 'invalid credential: AADSTS50126', 'Unknown token: T_STRING2', 'Max token: 128000', 'max_input_token: 128000',
+    'DB_PASSWORD    required', 'Set API_KEY in your environment', '- CURLOPT_PASSWORD (10)', 'set string_key "$name"',
+    'x = f(token=make_jwt(exp=now + 86400), n=1)', 'a=1;token=b2.Token.is(c)', 'if (token===this.token1&&b)', 'AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE1/20261230/eu-west-1/s3/aws4_request', '$ API_KEY=<your key> ./run', 'run API_KEY=[your key] now',
+  ];
+  for (const text of readable) assert.equal(masked(text), text, text);
+});
+
+test('in a table, the cells under a title such as Password are masked, and so is the value next to a secret name', () => {
+  hides(SECRET, [
+    // Markdown, also as a new file in git show, psql and mysql
+    `| Name | Password |\n|------|:--------:|\n| NAS | \`${MASK}\` |\n| 5" disk | **${MASK}** |`,
+    `+| Name | API key |\n+|---|---|\n+| NAS | ${MASK} |`,
+    ` name | password \n------+----------\n nas  | ${MASK}\n(1 row)`,
+    `+------+------------+\n| name | password   |\n+------+------------+\n| nas  | ${MASK} |\n+------+------------+`,
+    // Get-ChildItem env: and Format-Table
+    `Name                           Value\n----                           -----\nDB_PASSWORD                    ${MASK}\nGithubToken                    ${MASK}\nPATH                           C:\\Tools-1`,
+    `\nUser Password   Port\n---- --------   ----\nann  ${MASK} 8080\n`,
+    // numbers stand on the right there, so they begin left of their title
+    `\n   Id Login Password   Port\n   -- ----- --------   ----\n 1001 ann   ${MASK} 8080\n20003 bob   ${MASK} 65001\nAll ids come from\nus`, `\nLogin  Password     Id\n-----  --------     --\nann    ${MASK}  1001\nbob    ${MASK} 1234567\neve9x            20003\n`,
+    // CSV, where PowerShell writes a type above the titles, and a cell in quotes can hold a comma
+    `name,password,note\nNAS,${MASK},old\nRouter,${MASK},"first, second"`,
+    `#TYPE System.Management.Automation.PSCustomObject\n"Name","Password"\n"Lee, Ann","${MASK}"`,
+    `name,password,note\nNAS,${MASK}\nRouter,${MASK},old,but works`,
+    `text above\n\nname;client secret\nNAS;${MASK}`, `name\ttoken\nNAS\t${MASK}`,
+  ]);
+  assert.equal(masked('name,password\nNAS,"hunter2,xy"\n'), `name,password\nNAS,"${MASK}"\n`);
+  const readable = [
+    '| Option | Password |\n|---|---|\n| length | at least 8 |\n| old | yes |', '| Key | Value |\n|---|---|\n| port | 8080-1 |', 'Name  Value\n----  -----\nPATH  C:\\Tools-1', 'name,password\nNAS,12345\nPC,none',
+    'import token, b1\nf(a1, b2)', 'a line\nname,password\nNAS,x-1-2-3',
+    // the names of design tokens, numbers of tokens, and names of secrets
+    '| Token | Value |\n|---|---|\n| duration-fast-01 | 70ms |\n| spacing-4 | 1rem |', 'model,input_token\nsmall,1280000', '| Secret | What for |\n|---|---|\n| `AUTH0_CLIENT_SECRET` | login |',
+  ];
+  for (const text of readable) assert.equal(masked(text), text, text);
+});
+
+test('more code and texts that only look like secrets stay readable', () => {
+  const readable = [
+    // rights, rules, versions, numbers and types
+    'id-token: write', "password: 'required|min:8'", "'password' => 'hashed',", '"registry-auth-token": "^3.0.1"', 'MY_KEY = 0x1F', 'password: bytes | bytearray', 'password: str = None', 'password: String!',
+    // fill-ins
+    'password: "[FILTERED]"', 'password: "#{secret}"', 'password = "%(password)s"', 'password: "%s"', 'password: !vault |', 'password: !Ref DbPassword', 'token: "https://auth.example.com/oauth/token"', 'token: "put-your-token-here"', 'password: "{0}"',
+    `log("token: " + token + " of " + name)`,
+    // parameters and arguments
+    'def login(self, password=None):', 'with open_box(password=pw):', 'foreign_key: :post_id', 'password: password, user: user', 'token = $script:token',
+    // expressions
+    'password = prefix + name', 'password = a ? b : c', 'token = a if b else c()', 'token = a or b.c', 'password = lambda: read_it(x)', 'token = function (a) {', 'token: args[1]', 'secret = creds->token', 'password = IntPtr.Zero;', 'token = Token::Reader.new(x)', 'token = @client.fetch(x)', 'Credential = @{ User = $user }',
+    'using System;\npassword = IntPtr.Zero;', 'token: function (a) {', 'var a=1;onPassword=null;onToken=null;', 'PWD: /home/me',
+  ];
+  for (const text of readable) assert.equal(masked(text), text, text);
+});
+
 test('a private key in a search keeps its line count: the body lines are masked, the numbering holds', () => {
   const pem = 'x\n-----BEGIN RSA PRIVATE KEY-----\nMIIEvQIBADANBg\nabcd\n-----END RSA PRIVATE KEY-----\ny';
   assert.equal(
@@ -283,18 +526,69 @@ test('the end of a private key is masked too when its start is missing', () => {
   for (const text of ['c2VjcmV0LWtleS1ib2R5\n-----END CERTIFICATE-----', 'The file ends with:\n-----END PRIVATE KEY-----']) assert.equal(masked(text), text);
 });
 
-test('maskKeyBlocks masks only the key blocks of a whole file, line by line', () => {
-  const file = `API_KEY=abcd1234efgh\n-----BEGIN PRIVATE KEY-----\nc2VjcmV0LWtleQ==\nabcd\n-----END PRIVATE KEY-----\n`;
-  assert.equal(maskKeyBlocks(file), `API_KEY=abcd1234efgh\n-----BEGIN PRIVATE KEY-----\n${MASK}\n${MASK}\n-----END PRIVATE KEY-----\n`);
+test('a private key is masked too where the text ends in the middle of it, and a BEGIN alone hides nothing', () => {
+  const row = 'MIIEowIBAAKCAQEAq7Zp0c2VjcmV0LWtleS1ib2R5LWxpbmUtMQabcdefghijkl';
+  const begin = '-----BEGIN RSA PRIVATE KEY-----';
+  // the first lines of a file, one with a head, and what follows after an empty line
+  assert.deepEqual(maskSecrets(`${begin}\n${row}\n${row}`), { text: `${begin}\n${MASK}\n${MASK}`, count: 1 });
+  const head = `${begin}\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,0A1B2C3D\n\n`;
+  assert.equal(masked(`${head}${row}\n${row}\n\ndone in 3 s`), `${head}${MASK}\n${MASK}\n\ndone in 3 s`);
+  // behind what a tool puts there, from both ends
+  for (const [first, second] of [['12:', '13-'], ['  12\t', '  13\t'], ['+', '+'], ['deploy/key.txt:12:', 'deploy/key.txt:13:']]) {
+    assert.equal(masked(`${first}${begin}\n${second}${row}\n${second}${row}`), `${first}${begin}\n${MASK}\n${MASK}`, first);
+    assert.equal(masked(`${first}${row}\n${second}-----END RSA PRIVATE KEY-----`), `${MASK}\n${second}-----END RSA PRIVATE KEY-----`, first);
+  }
+  // in one line of JSON
+  assert.equal(masked(`{"type": "x", "private_key": "-----BEGIN PRIVATE KEY-----\\n${row}\\n${row}`), `{"type": "x", "private_key": "-----BEGIN PRIVATE KEY-----${MASK}`);
+  const openVpn = '<tls-auth>\n-----BEGIN OpenVPN Static key V1-----\n';
+  assert.equal(maskSecretsKeepingLines(`${openVpn}6acef03f62675b4b1bbd03e53b187727\n423cea742242106cb2916a8a4c829756\n-----END OpenVPN Static key V1-----\n</tls-auth>`), `${openVpn}${MASK}\n${MASK}\n-----END OpenVPN Static key V1-----\n</tls-auth>`);
+  assert.equal(masked(`-----BEGIN PGP PRIVATE KEY BLOCK-----\n\n${row}\n=abcd\n-----END PGP PRIVATE KEY BLOCK-----`), `-----BEGIN PGP PRIVATE KEY BLOCK-----${MASK}-----END PGP PRIVATE KEY BLOCK-----`);
+  // what stands around a key stays, such as an ID below one in a single line
+  const around = `It begins with ${begin}\nand ends later.\n"key": "${begin}${row}-----END RSA PRIVATE KEY-----",\n"id": "${'0123456789'.repeat(4)}"`;
+  assert.equal(masked(around), around.replace(row, MASK));
+  // a program that reads keys, and a text about them
+  for (const text of [`case '${begin}':\n  break\ndefault:`, `if (!text.startsWith('${begin}')) return undefined;\nconst readTheKeyFromTheFile = () => 1;\nreturn text;`, `The file begins with\n${begin}\nand then the key follows.\nMore text.`]) assert.equal(masked(text), text);
+});
+
+test('several masked lines in a row count as one private key', () => {
+  assert.equal(countMasked(`-----BEGIN PRIVATE KEY-----\n${MASK}\n${MASK}\n${MASK}\n-----END PRIVATE KEY-----\nAPI_KEY=${MASK}\n{"token": "${MASK}", "secret": "${MASK}"}`), 4);
+  assert.equal(countMasked('no secret'), 0);
+});
+
+test('no rule changes the number of lines, whatever stands where', () => {
+  const pieces = ['password', 'DB_PASSWORD', 'token', 'API key', 'name', 'value', 'default', 'key', 'set ', '--', '-p', '-u ', 'login ', 'Bearer ', 'Authorization', ':', '=', '=>', ' ', '\n', '\n', '\n  ', '"', "'", '\\"', '|', ',', '-', '+', '(', ')', '{', '}', '<', '>', '/', 'pass', '<value>', 'net use ', 'auth', '\x1b[0m', 'hunter2-xy', 'x1', 'ann:pw12@db', '---', '-----BEGIN PRIVATE KEY-----', '-----END PRIVATE KEY-----', 'MIIEowIBAAKCAQEAabcdefghijklmnopqrstuv'];
+  let seed = 7;
+  const next = (n: number): number => {
+    seed ^= seed << 13;
+    seed ^= seed >>> 17;
+    seed ^= seed << 5;
+    return (seed >>> 0) % n;
+  };
+  let hidden = 0;
+  for (let i = 0; i < 20_000; i++) {
+    const text = Array.from({ length: 3 + next(16) }, () => pieces[next(pieces.length)]).join('');
+    const out = maskSecretsKeepingLines(text);
+    assert.equal(out.split('\n').length, text.split('\n').length, JSON.stringify(text));
+    if (out !== text) hidden++;
+  }
+  assert.ok(hidden > 1000, `only ${hidden} texts held a secret`);
 });
 
 test('a very long line is masked in no time, whatever it holds', () => {
   // one line of a hostile or generated file must not hang VS Code; these shapes took minutes at this size
-  const parts = ['x-key-', 'X-Key', 'a+b.c-', 'token[1]', 'API_KEY=a #', '-----BEGIN PRIVATE KEY-----', 'c2VjcmV0'];
+  const parts = ['x-key-', 'X-', 'X-Key', 'a+b.c-', 'token[1]', 'API_KEY=a #', '-----BEGIN PRIVATE KEY-----', 'c2VjcmV0'];
   parts.push('password=a;', 'password = a,', 'token:"', `"token": 'a\\`, 'API_KEY=a ', 'password: a|');
+  // a name and its value apart, tables, options, and what a tool puts in front
+  parts.push('- name: DB_PASSWORD\n', 'name: a_KEY ', 'value="abcd" ', '| password |\n|---|---|\n', 'a,token\n', '--token ', 'login ', '"password", ', '<password>', 'a:12:', 'API key: ', 'pass.', 'auth=', 'net use \\\\', 'LS0tLS1CRUdJTi', ':$6$', '\x1b[0m');
   const lines = parts.map((part): [string, string] => [part, part.repeat(Math.ceil(300_000 / part.length))]);
   // a value that is one long run of the same mark
   for (const mark of [',', ' ', ';', '(', '\\', '|', '"']) lines.push([`a run of ${mark}`, `password = a${mark.repeat(300_000)}x`], [`: and a run of ${mark}`, `token: a${mark.repeat(300_000)}x`]);
+  // a line can also begin behind U+2028, a cell of a table can be long, and the dashes below the titles can go on and on
+  for (const text of ['\u2028', 'An ordinary line.\u2028']) lines.push([JSON.stringify(text), text.repeat(300_000 / text.length)]);
+  // 600,000 characters, because the titles and the rows count only together
+  lines.push(['a long cell', `|password|\n|--|\n|a${' '.repeat(300_000)}b|`], ['dashes and short rows', `password\n${'-- '.repeat(50_000)}\n${'x1\n'.repeat(50_000)}`], ['a long title', `|${'token'.repeat(100_000)}|x|\n|--|--|\n${'|x1|y|\n'.repeat(75_000)}`]);
+  // the name of a parameter in an address, and blanks below the BEGIN of a key
+  lines.push(['& and a long name', `&${'APWD-U'.repeat(50_000)}`], ['BEGIN and blanks', `-----BEGIN PRIVATE KEY-----\n${' '.repeat(300_000)}x`]);
   for (const [part, line] of lines) {
     const from = cpuMs();
     maskSecrets(line);

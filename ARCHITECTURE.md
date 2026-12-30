@@ -574,6 +574,8 @@ Nothing is written before the last step. The key is stored right before the entr
   - Normalise line endings to `\n`.
   - Try an exact match first, then a whitespace-insensitive match (line by line, ignoring indentation and trailing spaces).
   - **Re-indenting:** when only the whitespace-insensitive match finds the block, the replacement is re-indented. Each indent of the search text maps to the indent found in the file. Indents that only the replacement uses follow the same offset or ratio, with tabs when the file uses tabs.
+  - **Next to a masked value:** the model copies a line with `«masked»` as it saw it, so the search text is also looked for in the masked file, where a private key is one line. A line that the new text has as well stays as it is in the file, with its value. One that the new text leaves out goes out of the file, and that is how a password gets out of the code. One that the new text changes is refused, because the model doesn't know the value (`withValues`). It can still change a part of the line, when it searches only for that part.
+  - **No edit shows a secret.** An edit can take away what a value was masked for, such as the name in front of it or the title of its column, and the next `read_file` would show it. So an edit is refused when a value could be read afterwards (`secretsAfter`). When a change takes a secret out of the file, the answer to the model says so, because it may only have forgotten the line.
   - The match must be unique.
   - All blocks of one call are applied, or none of them.
   - On failure the model gets the line numbers of the closest region and its text, masked, or the list of ambiguous locations. For a file that may hold secrets it gets no text.
@@ -913,18 +915,18 @@ The pages of a scan are pictures, so there is no text to take out. A model that 
 - **Reading a sensitive file:** a card asks "Share .env with the model?" with "Share" and "Skip". Values that look like secrets are masked either way. "Skip" tells the model that you chose not to share the file.
 - **Writing, deleting or naming one:** edits and deletes of sensitive files always get a card, even in Auto, and a command that names one is never safe (section 12).
 - **Pictures can't be masked.** A server outside the user's network gets one only after a card (section 14.4).
-- **Content rules**, applied to every file excerpt, search hit and command output before it reaches the model, and to everything written to a transcript. What the user types goes to the model as it is:
-  - Private-key blocks (`-----BEGIN … PRIVATE KEY-----`), also when the end is cut off.
-  - Token formats: `AKIA…`, `ghp_` / `gho_` / `ghs_` / `github_pat_`, `sk-…`, `xox[abprs]-…`, `AIza…`, JWTs (`eyJ….eyJ….…`).
-  - Assignments: a key such as `password`, `secret`, `token` or `api_key`, followed by `:` or `=` and a value; `Password=` in connection strings; an upper-case `KEY=value` inside a line, as in `docker run -e DB_PASSWORD=…`.
-  - **A password may hold any character.** A quoted value goes up to its own closing quote, so `"it's…"` and an escaped quote are masked whole. Inside another string, such as a command in JSON, the quotes around it have a backslash, and count all the same. In `KEY=value`, as in a `.env` file, all of the line is the value, with `;`, `,`, `#` or brackets in it.
-  - **Code stays readable.** A comparison, a call, an index, a type, an SQL parameter or a variable named for what it holds (`password = req.body.password`, `this.token = token`) is no secret, and the model couldn't edit a line it sees masked. A plain word stays masked (`password = supersecret`), because it can be the password.
-  - From 0.6.0: a key counts as secret when its name ends in a secret word (`apiKey`, `DB_PASS`, `client_secret`, `API_KEY_1`, `API_KEYS[0]`, and `_KEY` on a `.env`, YAML or INI line), so `token_type`, `tokenizer` and `pass_threshold` stay readable. JSON members (`"password": "…"`), a `Bearer` token with a digit or 30 characters or longer, `Authorization:` with Basic, Token, ApiKey or Digest, `curl -u user:password`, and a query-string parameter whose name ends in a secret word (`?token=`, `&X-Amz-Signature=`) with a value of 8 or more URL-safe characters.
-  - From 0.6.0: a trailing `# comment` stays and the value is masked; `set`, `setx`, `export`, `ENV` and `$env:` lines; `name:line:` prefixes (a `Select-String` hit); `AccountKey=`, `Passwd=` and `Pwd=` in connection strings; Stripe `sk_live_` and `rk_`/`pk_` keys, npm `_authToken` tokens and PGP private key blocks.
-  - Search hits are masked line by line before the `path:line:` prefix is added, because the rules match from the start of a line.
+- **Content rules** (`RULES`, each with an example) apply to everything the model reads, and to transcripts, handoffs and saved chats. What the user types goes to the model as it is.
+  - **Secrets with a shape of their own:** private keys, also those of age and OpenVPN, in base64, or when the start or the end is cut off. The tokens of AWS, GitHub, OpenAI, Anthropic, Google, Slack, Stripe and npm, and JWTs. A login in an address, in `Authorization:` or behind `curl -u`, and the hash of a password behind its user.
+  - **Names:** a name is secret when it ends in a secret word (`SECRET_WORD`), such as `apiKey`, `DB_PASS` or `API_KEYS[0]`. So `token_type` and `pass_threshold` are not. At the beginning of a line, `_KEY` at the end is enough.
+  - **Behind a sign** (`password: x`, `'password' => 'x'`, `KEY=x`), any value is masked that is no code, type or fill-in (`isCode`, `harmless`), also a plain word. It may hold any character: in quotes it goes up to its own closing quote, and in `KEY=value` to the end of the line. A `# comment` stays.
+  - **Without a sign** (`--password x`, a cell of a table, a sentence), ordinary text looks the same. So the value has to look like a secret, with a digit or a special character in it, and not be a path, a name such as `AUTH0_CLIENT_SECRET`, or a number behind `token` (`looksSecret`). In quotes (`--password "x"`, `WITH PASSWORD 'x'`), any value is masked there too.
+  - **Name and value apart:** the name can stand in the field above or below (`- name: DB_PASSWORD` and `value: …`), or be the title of a column.
+  - **What a tool adds** doesn't matter: `app.yaml:12:`, the author in `git blame`, the marks of a diff (`FRONT`), or codes for colours in a log. The model then gets the text without them, and an edit leaves them in the file.
+  - **A file is masked as a whole,** before `read_file` takes its part and `search_code` looks in it. The name can stand above the part, and a query can't probe a secret.
+- **Code stays readable.** A comparison, a call, a type, an SQL parameter or a variable named for what it holds (`password = req.body.password`) is no secret. What the model can do with a masked line is limited (section 13), so a rule that hits ordinary code does harm. Before a rule changes, compare both versions on a lot of public code and read each line that differs.
+- **Not every secret is found.** One without a name and without a shape of its own looks like any other text.
 - **Masking:** the key or prefix is kept and the value is replaced, for example `API_KEY=«masked»` or `ghp_«masked»`.
 - **Visibility:** the tool row shows "2 secrets masked". Transcripts and the output files of Diag scripts are always masked, with no exception. The cards of commands and scripts, and what their rows open to, show them as they are, because the user approves exactly what runs. The title of a row is masked.
-- **False positives** are accepted: masking too much is safer than masking too little.
 
 ## 16. AutomCode's folder, transcripts and handoff
 **One folder for everything** (`home.ts`): `%LOCALAPPDATA%\.automcode`, and `~/.local/share/.automcode` on macOS and Linux.
@@ -1874,7 +1876,7 @@ Open, not fixed in 0.6.0:
 - `--text-faint` is 3:1, below WCAG's 4.5:1 for small text, and it is used as text in about 15 places. Raising it changes the look, so it needs a design decision.
 - The VS Code look takes its colours from the editor theme, which `scripts/contrast.mjs` cannot read. (Since then, it checks the text colours with four themes of VS Code: section 19.1.)
 - `git` runs repository configuration: a `diff.external` or `core.fsmonitor` in the repo can start a program during a "safe" git command. AutomCode does not check the configuration. (Since then, a model can't change it without a card: section 12, rule 11.)
-- `mysql -pSECRET` puts a secret in the command line, which is not masked. A secret in a command output with no name or known shape is not masked either: masking recognizes secrets by name and by shape.
+- `mysql -pSECRET` puts a secret in the command line, which is not masked. (Since then, it is, when it looks like one: section 15.) A secret in a command output with no name or known shape is not masked either: masking recognizes secrets by name and by shape.
 - Not recognized yet: camelCase `Pass` (`dbPass: x`), `pw:`, and a value on the line after a bare `API_KEY=`.
 - The command tests drive Windows PowerShell, so they run only on Windows; on other systems they are skipped.
 

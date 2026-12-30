@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+A gap in the check of Git commands is closed, more passwords are masked, and a path with many slashes can't stop VS Code any more.
 Some gaps in the check of commands are closed, and long replies, big web pages and paths with many slashes can't stop VS Code any more.
 
 **Commands**
@@ -11,6 +12,10 @@ Some gaps in the check of commands are closed, and long replies, big web pages a
 - **The output of `sfc` and `wsl` is readable.** These programs of Windows print UTF-16, so the model got a zero byte behind each letter, and a secret in such an output wasn't masked.
 - **Git's list of files with secrets is never half there.** AutomCode writes it before the first command for Git. When two windows of VS Code did that at the same moment, it was empty for an instant, and a diff could show what is in a `.env`. All versions since 0.16.0 have this fault, and it is very rare.
 
+**Secrets**
+- **More passwords and keys are masked before the model reads them:** in the hits of `grep`, in `git blame`, in the tables of PowerShell, in files for Kubernetes, Terraform, Maven and .NET, and behind options such as `--password`. And less ordinary code is masked by mistake, so the model can read and change it. AutomCode still can't recognize every secret.
+- **The model can work next to a password.** It sees `«masked»` in place of the value, and a change that included such a line failed. Now the line stays as it is in your file, or goes as a whole. So "take the password out of the code" works too. A change after which the model could read the password is refused.
+
 **Diag**
 - **A correct script no longer goes back to the model because of its names.** Before a script runs, AutomCode looks up whether its commands, parameters and properties exist. It called many missing that do exist: what `Group-Object` or `Get-ScheduledTaskInfo` gives behind another command, the name and version of installed programs, the date of a certificate, `-File` of `Get-ChildItem`, and the properties of devices, VPN connections and shares. Of 129 scripts that a model wrote for everyday questions, 30 correct ones went back for another try. Now none of them does, and the ten with a real mistake still do.
 - **Diag reads the errors of PowerShell 7 like those of 5.1:** one line for each, with the line of the script. It also notices there that a script found nothing.
@@ -19,7 +24,7 @@ Some gaps in the check of commands are closed, and long replies, big web pages a
 **Chat**
 - **A path with many slashes in a row can't stop VS Code any more.** Small models sometimes write twice as many backslashes with each new try. With about 30 in a row, a check of the path took many seconds, with 40 it took hours, and all extensions of the window stood still meanwhile. All versions since 0.9.0 have this fault.
 - **A long reply with many blocks of JSON can't do it either.** One with 100 examples stopped VS Code for about three seconds, and one of a small model that repeats itself for up to half a minute.
-- **Other long rows are read fast now too,** such as tens of thousands of spaces in the output of a script or in a web page, empty lines in a reply, or brackets in the index of a second brain. In older versions of VS Code, such as 1.106, tens of thousands of spaces took long in any text.
+- **Other long rows are read fast now too,** such as tens of thousands of spaces in the output of a script or in a web page, a very long address, empty lines in a reply, or brackets in the index of a second brain. In older versions of VS Code, such as 1.106, tens of thousands of spaces took long in any text.
 
 **Links**
 - **Big web pages are read fast.** The specification of JavaScript stopped VS Code for more than 10 seconds, and the index of the Python documentation for more than 3. Now each takes less than one.
