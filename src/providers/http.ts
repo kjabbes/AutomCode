@@ -131,6 +131,12 @@ export async function requestJson<T>(net: NetFetch, url: string, req: JsonReques
   }
 }
 
+/**
+ * What goes to a server as JSON. A text that was cut in the middle of an emoji ends in half of one, which becomes "�" here: llama.cpp
+ * refuses the whole request for it, and with that text in the chat each one after it too.
+ */
+export const jsonOf = (body: unknown): string => JSON.stringify(body, (_key, value: unknown) => (typeof value === 'string' ? value.toWellFormed() : value));
+
 export interface StreamRequest {
   url: string;
   headers: Record<string, string>;
@@ -162,7 +168,7 @@ export async function* streamLines(net: NetFetch, req: StreamRequest): AsyncGene
       res = await net(req.url, {
         method: 'POST',
         headers: { 'content-type': 'application/json', ...req.headers },
-        body: JSON.stringify(req.body),
+        body: jsonOf(req.body),
         signal,
       });
     } catch (e) {

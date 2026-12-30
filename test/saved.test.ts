@@ -158,6 +158,8 @@ test('the title is the first message on one line, and it is masked before it is 
   assert.equal(title('y'.repeat(300)), `${'y'.repeat(99)}…`);
   assert.equal(title('y'.repeat(100)), 'y'.repeat(100), 'it just fits');
   assert.equal(title(`${'y'.repeat(98)} and more`), `${'y'.repeat(98)}…`, 'no blank before the dots');
+  assert.equal(title(`${'y'.repeat(97)} 😀 and more`), `${'y'.repeat(97)}…`, 'no half of an emoji');
+  assert.equal(title(`${'y'.repeat(97)}😀 and more`), `${'y'.repeat(97)}😀…`, 'a whole one stays');
   // cut first, too little of the key would be left to recognise it
   assert.equal(title(`${'x'.repeat(80)} ${SECRET}`), `${'x'.repeat(80)} ghp_«masked»`);
 });
@@ -229,7 +231,7 @@ test('the list has the latest chat first, and leaves out every file that is no c
       ['a.json', 'diag', 1000],
     ],
   );
-  assert.equal(chats[1].title.length, 100);
+  assert.equal(chats[1].title, `${'\u{1F600}'.repeat(49)}…`);
   // the id finds the folder with the pictures of a chat, so that one can be deleted with it
   assert.deepEqual(chats.map((c) => c.id), [ID, ID, ID]);
 });

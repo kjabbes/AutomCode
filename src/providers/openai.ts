@@ -1,5 +1,5 @@
 import { NetFetch } from '../net/guard';
-import { finish, joinUrl, requestJson, streamLines } from './http';
+import { finish, joinUrl, jsonOf, requestJson, streamLines } from './http';
 import { eventJson, notStreamed, readSse } from './stream';
 import {
   apiUrl,
@@ -64,7 +64,7 @@ function toOpenAiMessages(messages: ChatMessage[]): unknown[] {
           id: c.id,
           type: 'function',
           // always valid JSON: LM Studio answers 500 to a call with broken arguments, and to every request after it
-          function: { name: c.name, arguments: JSON.stringify(argsObject(c.args)) },
+          function: { name: c.name, arguments: jsonOf(argsObject(c.args)) },
         })),
       };
     }

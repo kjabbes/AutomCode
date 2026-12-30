@@ -630,6 +630,15 @@ for (const style of ['ollama', 'openai', 'anthropic'] as const) {
     assert.match(stripThinking(text).text, /^Here's what `readConfig` does/);
   });
 
+  test(`${style}: half an emoji goes out as a character that every server reads`, async () => {
+    const call = { id: 'c1', name: 'read_file', args: { path: 'src/\ud83d.ts' } };
+    await run(style, { ...request('hello'), messages: [{ role: 'user', content: 'Look at \ud83d' }, { role: 'assistant', content: 'I look.', toolCalls: [call] }, { role: 'tool', callId: 'c1', name: 'read_file', content: '\ude00 is in it, and 😀' }] });
+    // JSON.stringify writes only half of one as \ud83d
+    const sent = JSON.stringify(mock.stats.bodies.at(-1));
+    assert.doesNotMatch(sent, /\\ud[89a-f]/i);
+    for (const text of ['Look at �', 'src/�.ts', '� is in it, and 😀']) assert.ok(sent.includes(text), text);
+  });
+
   test(`${style}: a reply cut at the output limit ends as 'length'`, async () => {
     const { events, last } = await run(style, request('cut', { tools: [TOOL_SPECS.write_file] }));
     assert.deepEqual(last, { type: 'done', reason: 'length' });
