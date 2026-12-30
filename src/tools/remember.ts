@@ -4,7 +4,8 @@ import { decodeText } from '../edits/text';
 import { maskSecretsKeepingLines } from '../secrets/filter';
 import { FLAG_LABEL, ticked } from '../shared/protocol';
 import { plural } from '../shared/text';
-import { alwaysAsks, Change, fail, proposeChange, settleUnsaved, stopped, ToolEnv, ToolOutcome, writeChange } from './execute';
+import { alwaysAsks, fail, stopped, ToolEnv, ToolOutcome } from './env';
+import { Change, proposeChange, settleUnsaved, writeChange } from './change';
 
 /** In Auto, one older note is replaced without a card. Several at once can be a mistake of the model. */
 const MAX_IN_AUTO = 1;

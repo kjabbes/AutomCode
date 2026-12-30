@@ -18,7 +18,8 @@ import { inBareRepository, namelessContent, onlyReading, workingTrees } from '..
 import { DEFAULT_DENIED_COMMANDS, DEFAULT_SAFE_COMMANDS } from '../src/exec/policy';
 import { MASK } from '../src/secrets/filter';
 import type { Approval } from '../src/shared/protocol';
-import { Decision, executeTool, ToolEnv } from '../src/tools/execute';
+import { Decision, ToolEnv } from '../src/tools/env';
+import { executeTool } from '../src/tools/execute';
 import { takesNoTime } from './cpu';
 import { excelOf, para, pdfOf, type PdfPage, scanOf, wordOf } from './documents';
 import { asShare, beforeFiles, failure, looksAtOnce, NO_SHARE } from './network-share';

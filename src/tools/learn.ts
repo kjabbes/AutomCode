@@ -15,7 +15,8 @@ import { isSensitiveFile, maskSecrets } from '../secrets/filter';
 import { cut, firstOf, messageOf, oneLine, plural } from '../shared/text';
 import { closeFences } from '../transcript/record';
 import { day } from '../transcript/slug';
-import { type Change, fail, proposeChange, settleUnsaved, stopped, type ToolEnv, type ToolOutcome, writeChange } from './execute';
+import { type Change, proposeChange, settleUnsaved, writeChange } from './change';
+import { fail, stopped, type ToolEnv, type ToolOutcome } from './env';
 
 /**
  * /learn: saves what a chat found out as a page in a second brain (ARCHITECTURE.md, section 14.2). The model writes

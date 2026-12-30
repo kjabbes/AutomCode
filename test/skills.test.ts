@@ -9,7 +9,8 @@ import { problemWith, readLibrary, skillPlaces, skillSources } from '../src/skil
 import { readOnce } from '../src/context/share';
 import type { ValidCall } from '../src/agent/validate';
 import { MASK } from '../src/secrets/filter';
-import { executeTool, ToolEnv } from '../src/tools/execute';
+import { executeTool } from '../src/tools/execute';
+import { ToolEnv } from '../src/tools/env';
 import { blockServers } from './network-share';
 
 const temps: string[] = [];

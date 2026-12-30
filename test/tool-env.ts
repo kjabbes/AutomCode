@@ -2,7 +2,7 @@ import { Focus } from '../src/context/paths';
 import { Place } from '../src/context/place';
 import { readDocument } from '../src/documents/read';
 import { CheckpointStore } from '../src/edits/checkpoints';
-import type { ToolEnv } from '../src/tools/execute';
+import type { ToolEnv } from '../src/tools/env';
 
 /** What a tool gets in Manual mode with the whole project in focus, and what the test gives it. `home`: a folder for AutomCode's own files. */
 export async function toolEnvFor(root: string, home: string, own: Pick<ToolEnv, 'ask'> & Partial<ToolEnv>): Promise<ToolEnv> {

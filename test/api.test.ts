@@ -11,7 +11,7 @@ import { createGuardedFetch } from '../src/net/guard';
 import { maskSecrets } from '../src/secrets/filter';
 import type { Approval } from '../src/shared/protocol';
 import { executeTool } from '../src/tools/execute';
-import type { ToolEnv } from '../src/tools/execute';
+import type { ToolEnv } from '../src/tools/env';
 import { takesNoTime } from './cpu';
 
 const LINK = 'https://pets.example.com/openapi.json';

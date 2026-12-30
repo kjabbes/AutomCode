@@ -13,7 +13,7 @@ import { ProblemLog } from './problems';
 import { allowedHostsFor } from './providers/servers';
 import { ChatLocation, readCacheDays, readLocation, readSettings, readWorkspace } from './settings';
 import type { DroppedItems } from './shared/dropData';
-import type { HostHooks } from './tools/execute';
+import type { HostHooks } from './tools/env';
 import { manageBrains } from './ui/brains';
 import { DiffDocs } from './ui/diffDocs';
 import { byWorkspace, localPaths } from './ui/drops';

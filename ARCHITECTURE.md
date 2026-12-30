@@ -88,7 +88,9 @@ AutomCode/
 │  │                          chat.ts (all the data of one chat), turn.ts (what one turn finds out),
 │  │                          saved.ts (chats on disk, to open them again)
 │  ├─ agent/                  loop.ts, prompts.ts, tools.ts, validate.ts, toolText.ts
-│  ├─ tools/                  execute.ts (the tools: path checks, approvals, results for the model),
+│  ├─ tools/                  execute.ts (which tool a call starts, and the tools that read), change.ts (those that
+│  │                          change a file) and run.ts (commands and the scripts of Diag), each with its cards,
+│  │                          env.ts (what every tool gets and gives back, and the check of a path),
 │  │                          remember.ts (a note of /remember: the comparison, the card, the change), learn.ts (a
 │  │                          page of /learn: its text, its line in the index, the card),
 │  │                          lineMatch.ts (regex search in a worker thread, 2 s per file)
@@ -650,7 +652,7 @@ Nothing is written before the last step. The key is stored right before the entr
   - **Pending change:** the right side uses the `automcode-proposed` scheme. Only that scheme gets **Apply** and **Reject** in the editor title bar, next to the same buttons on the card in the chat.
   - **Decided change:** "Open diff" on a finished row uses the `automcode-applied` scheme, which has no buttons.
   - Deciding on the card closes an open diff tab for that change.
-- **Apply** (`tools/execute.ts`):
+- **Apply** (`tools/change.ts`):
   - **How:** after the checkpoint, the file is written with `fs`. VS Code reloads open editors that have no unsaved changes.
   - **Unsaved changes:** if the target is dirty in an editor, an unsaved card offers "Save and go on" or "Cancel" first, so neither your typing nor the change is lost.
   - **Changed meanwhile:** a file that changed on disk while the card was open isn't written. The model is told to read it again.

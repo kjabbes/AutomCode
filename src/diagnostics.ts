@@ -21,7 +21,10 @@ export const CODE_MAP: readonly (readonly [string, string])[] = [
   ['src/agent/prompts.ts', 'the system prompt; the text of each mode is in examples/skills'],
   ['src/agent/tools.ts', 'the tools as the model sees them'],
   ['src/agent/validate.ts', 'reads and repairs a tool call; src/agent/toolText.ts finds calls in the text of a reply'],
-  ['src/tools/execute.ts', 'what each tool does, and when it shows a card'],
+  ['src/tools/execute.ts', 'which tool a call starts, and the tools that read'],
+  ['src/tools/change.ts', 'the tools that change a file, and when they show a card'],
+  ['src/tools/run.ts', 'commands and the scripts of Diag, and when they show a card'],
+  ['src/tools/env.ts', 'what every tool gets, and the check of a path'],
   ['src/exec/policy.ts', 'which commands Auto runs; for scripts src/diag/rate.ts'],
   ['src/providers/servers.ts', 'which server and model a mode gets'],
   ['src/providers/templates.ts', "reads api/templates.json in AutomCode's own folder: the addresses of the known APIs, and what their models want otherwise"],
@@ -72,7 +75,7 @@ function sourceOf(bundle: string, line: number): string {
   return file;
 }
 
-/** The functions that led to a step, the nearest first: "src/tools/execute.ts · runCommandTool ← src/chat/session.ts · ChatSession.runRow". */
+/** The functions that led to a step, the nearest first: "src/tools/run.ts · runCommandTool ← src/chat/session.ts · ChatSession.runRow". */
 function callers(): string {
   const frames = (new Error().stack ?? '').split('\n').flatMap((text) => {
     const m = /^\s*at (?:async )?(?:(.+?) (?:\[as .*\] )?\()?(.+?):(\d+):\d+\)?$/.exec(text);

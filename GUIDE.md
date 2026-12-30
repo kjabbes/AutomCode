@@ -653,7 +653,7 @@ Each chat has one file. For every step it has the time and the functions in Auto
 ```text
 ## 08:56:16.231 May this command run without a card?
 
-Code: src/tools/execute.ts · runCommandTool ← src/chat/session.ts · ChatSession.runRow ← src/chat/session.ts · ChatSession.runTool
+Code: src/tools/run.ts · runCommandTool ← src/chat/session.ts · ChatSession.runRow ← src/chat/session.ts · ChatSession.runTool
 
 No. Auto is on, automcode.auto.scope is editsAndSafeCommands. Needs your OK: "git push" always asks.
 ```

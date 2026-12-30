@@ -52,9 +52,9 @@ test('it says why a command needed a card, how the card was answered, and which 
   await session.send('run git push origin main', 'build');
   const all = steps(await read(session));
   const why = all.find(([what]) => what.startsWith('May this command run'));
-  assert.match(why?.[1] ?? '', /^src\/tools\/execute\.ts · runCommandTool ← /);
+  assert.match(why?.[1] ?? '', /^src\/tools\/run\.ts · runCommandTool ← /);
   assert.match(why?.[2] ?? '', /No\. Auto is on, automcode\.auto\.scope is editsAndSafeCommands\. Needs your OK: "git push" always asks\./);
-  assert.match(all.find(([what]) => what === 'Card: command')?.[1] ?? '', / ← src\/tools\/execute\.ts · runCommandTool ← /);
+  assert.match(all.find(([what]) => what === 'Card: command')?.[1] ?? '', / ← src\/tools\/run\.ts · runCommandTool ← /);
   assert.ok(all.some(([what]) => /^Card: answered with "reject" after \d+ ms$/.test(what)));
 });
 
@@ -70,7 +70,7 @@ test('of a script it has the whole verdict', WINDOWS, async () => {
   const { session } = await chat({ settings: { diagnostics: true }, auto: true, decide: () => 'reject' });
   await session.send(script('Stop-Service Spooler -WhatIf'), 'diag');
   const why = steps(await read(session)).find(([what]) => what.startsWith('May this script run'));
-  assert.match(why?.[1] ?? '', /^src\/tools\/execute\.ts · runDiagScriptTool ← /);
+  assert.match(why?.[1] ?? '', /^src\/tools\/run\.ts · runDiagScriptTool ← /);
   assert.match(why?.[2] ?? '', /^No\. Auto is on[\s\S]*"verdict":"changing","changing":\["Stop-Service"\]/m);
 });
 

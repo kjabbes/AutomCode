@@ -12,7 +12,8 @@ import type { ValidCall } from '../src/agent/validate';
 import { plainText, psQuoted, runCommand, runOwnPowerShell, runProgram, systemVariable, systemVariables } from '../src/exec/run';
 import { MASK, maskSecrets } from '../src/secrets/filter';
 import type { Approval } from '../src/shared/protocol';
-import { executeTool, HostHooks, ToolEnv, toolTitle } from '../src/tools/execute';
+import { executeTool, toolTitle } from '../src/tools/execute';
+import { HostHooks, ToolEnv } from '../src/tools/env';
 import { toolEnvFor } from './tool-env';
 
 const base = path.resolve('/work/project');

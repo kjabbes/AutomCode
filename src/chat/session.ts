@@ -41,7 +41,8 @@ import { folderNotes, problemWith, readLibrary, Skill, SkillLibrary, skillPlaces
 import { activeBlock, catalogText, hasBlock, parseSkill, plain, readMode } from '../skills/skills';
 import { few, messageOf, oneLine, plural } from '../shared/text';
 import { splitNext, stripThinking, toolBlockIn, visibleText } from '../shared/think';
-import { Decision, executeTool, HostHooks, titleText, ToolEnv, ToolOutcome, toolTitle } from '../tools/execute';
+import { Decision, HostHooks, titleText, ToolEnv, ToolOutcome } from '../tools/env';
+import { executeTool, toolTitle } from '../tools/execute';
 import { noTaker } from '../tools/learn';
 import { rememberNote } from '../tools/remember';
 import { conversationText, HANDOFF_SYSTEM, renderHandoff } from '../transcript/handoff';
