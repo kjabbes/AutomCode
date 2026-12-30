@@ -1,7 +1,7 @@
 import { setTimeout as pause } from 'node:timers/promises';
 import { NetFetch, NetworkBlockedError } from '../net/guard';
 import { readLines } from './stream';
-import { isBusy, objectOf, ProviderError, StreamEvent, textOf } from './types';
+import { isBusy, objectOf, ProviderError, REPEATED, repeatsAt, ServerEvent, StreamEvent, textOf } from './types';
 
 export function joinUrl(baseUrl: string, path: string): string {
   return baseUrl.replace(/\/+$/, '') + path;
@@ -199,16 +199,24 @@ export function pauseFor(e: unknown, asked: number): number | undefined {
 
 /**
  * Wraps a provider's raw event stream so it ends with exactly one `done` event and never throws. While the server is busy,
- * `ask` sends the same request again after a pause, unless a part of the reply is there already.
+ * `ask` sends the same request again after a pause, unless a part of the reply is there already. A reply that only repeats
+ * itself is ended: small models can go on like that until the output limit, for many minutes.
  */
-export async function* finish(ask: () => AsyncGenerator<StreamEvent>, signal: AbortSignal): AsyncGenerator<StreamEvent> {
+export async function* finish(ask: () => AsyncGenerator<ServerEvent>, signal: AbortSignal): AsyncGenerator<StreamEvent> {
   for (let asked = 0; ; asked++) {
     let begun = false;
+    const said = { text: '', thought: '' };
     try {
       for await (const ev of ask()) {
         begun = true;
-        yield ev;
+        if (ev.type !== 'thought') yield ev;
         if (ev.type === 'done') return;
+        if (ev.type !== 'thought' && ev.type !== 'text') continue;
+        said[ev.type] += ev.delta;
+        const keep = repeatsAt(said[ev.type], ev.delta.length);
+        if (keep === undefined) continue;
+        yield { type: 'done', reason: 'length', message: REPEATED, ...(ev.type === 'text' ? { keep } : {}) };
+        return; // this closes the connection, and the server stops
       }
       yield { type: 'done', reason: signal.aborted ? 'aborted' : 'stop' };
       return;

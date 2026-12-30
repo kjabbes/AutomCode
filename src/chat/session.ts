@@ -2025,7 +2025,7 @@ export class ChatSession {
     let error: string | undefined;
     let cause: unknown;
     let note: string | undefined;
-    let cutOff = false;
+    let cutOff: ToolCall['cut'];
     let usage = '';
     const started = Date.now();
     try {
@@ -2065,7 +2065,9 @@ export class ChatSession {
           if (ev.code === 'unreachable') this.lostServer = true;
         } else if (ev.reason === 'length') {
           note = ev.message ?? 'The reply stopped at the length limit.';
-          cutOff = true;
+          cutOff = ev.message ? 'loop' : 'limit';
+          // the model would go on with what it finds repeated in the chat
+          raw = item.text = raw.slice(0, ev.keep);
         }
       }
     } catch (e) {
@@ -2120,7 +2122,7 @@ export class ChatSession {
     }
     if (status !== 'done') calls = [];
     calls = calls.map((c) => {
-      const cut = cutOff && typeof c.args === 'string';
+      const cut = typeof c.args === 'string' ? cutOff : undefined;
       // repaired here, so the conversation keeps the arguments the tool ran with
       return { ...c, id: this.uniqueCallId(chat, c.id), ...(cut ? { cut } : { args: parsedArgs(c.args) }) };
     });
@@ -2476,6 +2478,7 @@ export class ChatSession {
         this.add(chat, wait);
       } else if (ev.type === 'done' && ev.reason === 'aborted') failed = new Error('Stopped.');
       else if (ev.type === 'done' && ev.reason === 'error') failed = ev.cause instanceof Error ? ev.cause : new Error(ev.message ?? 'The request failed.');
+      else if (ev.type === 'done') raw = raw.slice(0, ev.keep);
     }
     // a request before the first message can be the one that finds this out
     const again = failed && this.models.learnFrom(route, { error: failed.message, cause: failed });
@@ -2894,10 +2897,10 @@ const AUTO_COMPACT = 0.85;
 const READ_AGAIN =
   'You got this result twice already, and a third time won\'t help. Look for the words you need with search_code and the same path, or answer with what you have and say what is missing.';
 
-/** Why a call that hit the output limit didn't run, and how to make it fit, in words that suit the tool. */
+/** Why a call that was cut off didn't run, and how to make it fit, in words that suit the tool. */
 function cutOffAnswer(call: ToolCall, commands: string): string {
   const tool = normalizeToolName(call.name);
-  const limit = 'your reply hit the output limit before this call was complete.';
+  const limit = call.cut === 'loop' ? 'you wrote the same text again and again without end.' : 'your reply hit the output limit before this call was complete.';
   if (tool === 'write_file' || tool === 'replace_in_file') return `${limit} Write large files in parts: write_file with the first part, then replace_in_file to add the rest.`;
   if (tool !== 'run_diag_script' && tool !== 'run_command') return `${limit} Make the same call with shorter arguments.`;
   const what = tool === 'run_command' ? 'command' : 'script';

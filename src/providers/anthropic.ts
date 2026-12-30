@@ -10,12 +10,14 @@ import {
   ChatRequest,
   countOf,
   declined,
+  endlessCall,
   Endpoint,
   listOf,
   ModelInfo,
   objectOf,
   parseArgs,
   Provider,
+  ServerEvent,
   streamError,
   StreamEvent,
   textOf,
@@ -119,7 +121,7 @@ export class AnthropicProvider implements Provider {
     return finish(() => this.stream(req, signal), signal);
   }
 
-  private async *stream(req: ChatRequest, signal: AbortSignal): AsyncGenerator<StreamEvent> {
+  private async *stream(req: ChatRequest, signal: AbortSignal): AsyncGenerator<ServerEvent> {
     const lines = streamLines(this.net, {
       url: apiUrl(this.endpoint, '/messages'),
       headers: this.headers(),
@@ -139,6 +141,7 @@ export class AnthropicProvider implements Provider {
       }),
     });
     let reason: 'stop' | 'length' | 'tool_calls' = 'stop';
+    let endless: string | undefined;
     let input: number | undefined;
     const tools = new Map<number, { id: string; name: string; json: string }>();
     const think = thinkMarkers();
@@ -160,7 +163,8 @@ export class AnthropicProvider implements Provider {
         }
         const delta = objectOf(data.delta);
         if (type === 'content_block_delta') {
-          if (delta?.type === 'thinking_delta' && textOf(delta.thinking)) yield* think.reasoning();
+          const thought = textOf(delta?.thinking);
+          if (delta?.type === 'thinking_delta' && thought) yield* think.reasoning(thought);
           const text = textOf(delta?.text);
           if (delta?.type === 'text_delta' && text) {
             yield* think.close();
@@ -169,7 +173,11 @@ export class AnthropicProvider implements Provider {
           const part = textOf(delta?.partial_json);
           if (delta?.type === 'input_json_delta' && part) {
             const tool = tools.get(index);
-            if (tool) tool.json += part;
+            if (tool) {
+              tool.json += part;
+              endless = endlessCall(tool.name, tool.json, part.length);
+              if (endless) break read; // this closes the connection, and the server stops
+            }
           }
         }
         if (type === 'content_block_stop') {
@@ -190,10 +198,11 @@ export class AnthropicProvider implements Provider {
       }
     }
     yield* think.close();
-    // a server that never sent the end of a block: the call is still there
+    // a block without an end, from the server or because the model wouldn't come to one: the call is still there
     for (const tool of tools.values()) {
       if (tool.name.trim()) yield { type: 'tool_call', call: { id: tool.id, name: tool.name, args: parseArgs(tool.json) } };
     }
-    yield { type: 'done', reason };
+    if (endless) yield { type: 'done', reason: 'length', message: endless };
+    else yield { type: 'done', reason };
   }
 }

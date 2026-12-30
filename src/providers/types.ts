@@ -1,3 +1,5 @@
+import { loopIn } from '../shared/text';
+
 export type ApiStyle = 'ollama' | 'openai' | 'anthropic';
 export type Flavor = 'ollama' | 'lmstudio' | 'llamacpp' | 'openai' | 'anthropic';
 
@@ -63,8 +65,8 @@ export interface ToolCall {
   name: string;
   /** parsed arguments, or the raw text when the model sent something that isn't valid JSON */
   args: unknown;
-  /** the reply hit the output limit before this call was complete */
-  cut?: boolean;
+  /** the reply ended before this call was complete: at the output limit, or because it repeated itself without end */
+  cut?: 'limit' | 'loop';
 }
 
 /** A tool definition in the OpenAI function shape; each provider converts it. */
@@ -137,8 +139,15 @@ export type StreamEvent =
   | { type: 'usage'; input?: number; output?: number }
   /** the server is busy, and `message` says when the request goes there again. Without one, it goes there now */
   | { type: 'waiting'; message?: string }
-  /** `code` says why an 'error' happened: 'unreachable' when the server didn't answer at all; `cause` is the error itself. A 'length' with a `message`: AutomCode ended the reply itself */
-  | { type: 'done'; reason: DoneReason; message?: string; code?: ProviderErrorCode; cause?: unknown };
+  /**
+   * `code` says why an 'error' happened: 'unreachable' when the server didn't answer at all; `cause` is the error itself.
+   * A 'length' with a `message`: AutomCode ended the reply itself. `keep`: so many characters of its text say something, the
+   * rest only repeats them
+   */
+  | { type: 'done'; reason: DoneReason; message?: string; keep?: number; code?: ProviderErrorCode; cause?: unknown };
+
+/** What a provider reads from its server. Thinking in a field of its own goes no further than finish(). */
+export type ServerEvent = StreamEvent | { type: 'thought'; delta: string };
 
 export interface Provider {
   readonly endpoint: Endpoint;
@@ -286,14 +295,14 @@ export function argsObject(args: unknown): Record<string, unknown> {
  * Anthropic thinking block) isn't kept. Only its <think> markers go into the reply, so the chat shows
  * "Thinking…" while it lasts.
  */
-export function thinkMarkers(): { reasoning(): StreamEvent[]; close(): StreamEvent[] } {
+export function thinkMarkers(): { reasoning(delta: string): ServerEvent[]; close(): ServerEvent[] } {
   let open = false;
-  const mark = (next: boolean): StreamEvent[] => {
+  const mark = (next: boolean): ServerEvent[] => {
     if (open === next) return [];
     open = next;
     return [{ type: 'text', delta: next ? '<think>' : '</think>' }];
   };
-  return { reasoning: () => mark(true), close: () => mark(false) };
+  return { reasoning: (delta) => [...mark(true), { type: 'thought', delta }], close: () => mark(false) };
 }
 
 /** So many values in a row aren't meant any more. */
@@ -326,6 +335,29 @@ export function endlessList(text: string): string | undefined {
     return (before + text.slice(start, parts[first + 5 * length]?.index)).slice(0, SHOWN_CHARS).replace(/[\s,;]+$/, '');
   }
   return undefined;
+}
+
+/** A text that repeats itself for so long isn't meant that way: a table is shorter, and so is a board for a game. */
+const LOOP_CHARS = 8000;
+export const REPEATED = 'The model repeated itself without end, so AutomCode ended the reply.';
+
+/**
+ * Where a part of a reply that comes in pieces begins to repeat itself (loopIn). `piece` is the length of the last one:
+ * only every 1,000 characters there is a look, because each goes through all of the text.
+ */
+export function repeatsAt(text: string, piece: number): number | undefined {
+  return Math.floor(text.length / 1000) > Math.floor((text.length - piece) / 1000) ? loopIn(text, LOOP_CHARS) : undefined;
+}
+
+/**
+ * Why the arguments of a call won't come to an end by themselves, as the chat shows it. `piece` as above. A file may hold a
+ * long list, but not the same text over and over.
+ */
+export function endlessCall(name: string, args: string, piece: number): string | undefined {
+  if (/^run_/.test(name) && Math.floor(args.length / 200) > Math.floor((args.length - piece) / 200) && endlessList(args.slice(-6000))) {
+    return 'The model listed values without end, so AutomCode ended the reply.';
+  }
+  return repeatsAt(args, piece) === undefined ? undefined : REPEATED;
 }
 
 /** Parses streamed argument text; keeps the raw text when it isn't valid JSON. */

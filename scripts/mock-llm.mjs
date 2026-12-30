@@ -19,6 +19,7 @@
 //   reason streams reasoning in the API's own field first (thinking, reasoning_content, a thinking block)
 //   decline  the model declines in the words of its API, after the first two words of its reply (not with Ollama)
 //   busy   the server is overloaded twice, and says when to ask again
+//   babble  says the same sentence 2,000 times, as small models do at times; so does the summary of a chat with this word
 // Anything else gets a sample reply for the mode (Ask, Plan, Build or Diag).
 //
 // When the request offers tools, lines that start with a directive make the mock act like an agent,
@@ -35,6 +36,7 @@
 //   announce         says "I'll…" without a call    sneaky          write_file, even in Ask mode
 //   cut              a write_file cut off at the output limit: broken arguments, and the reply ends as 'length'
 //   cut script       the same with a run_diag_script that lists numbers without end; cut command: a run_command
+//   cut loop         the same with a write_file that has the same line 1,000 times
 //   script <script>  run_diag_script; also as JSON on one line: script {"purpose": "…", "script": "line 1\nline 2"}
 //   system <name>    check_system: another computer; a script for it has "computer": "<name>" in its JSON
 //   block <script>   shows the script in a code block instead of calling the tool, as weak models do
@@ -181,6 +183,7 @@ const SAMPLES = {
   ].join('\n'),
 };
 
+const BABBLE = `This is what I found.${'\nThe service is running.'.repeat(2000)}`;
 const SLOW_TEXT = Array.from(
   { length: 6 },
   (_, i) =>
@@ -205,7 +208,7 @@ export const MOCK_APPROACH =
 
 /** AutomCode's own requests that aren't chat turns: a summary for compaction, the handoff paragraph, the notes of /remember, or a page of a scan. */
 function specialReply(system, user, pictures) {
-  if (/summarise the earlier part of a coding conversation/.test(system)) return { kind: 'summary', text: MOCK_SUMMARY };
+  if (/summarise the earlier part of a coding conversation/.test(system)) return { kind: 'summary', text: MOCK_SUMMARY, scene: /\bbabble\b/.exec(user)?.[0] };
   if (/one section of a handoff document/.test(system)) return { kind: 'handoff', text: MOCK_APPROACH };
   if (/keep the notes of a software project up to date/.test(system)) return compareNotes(user);
   if (/write down scanned pages/.test(system)) return { kind: 'scan', text: writtenDown(pictures[0]) };
@@ -273,7 +276,7 @@ function promptTokens(system, messages, tools, ratio) {
 function scenario(lastUser, system) {
   const text = lastUser.toLowerCase();
   const mode = modeOf(system);
-  for (const word of ['error', 'flaky', 'busy', 'fail', 'stall', 'slow', 'think', 'reason', 'decline']) {
+  for (const word of ['error', 'flaky', 'busy', 'fail', 'stall', 'slow', 'think', 'reason', 'decline', 'babble']) {
     if (new RegExp(`\\b${word}\\b`).test(text)) return { kind: word, mode };
   }
   return { kind: 'normal', mode };
@@ -441,8 +444,9 @@ function agentStep(view, mode, available) {
         break;
       case 'cut': {
         const list = Array.from({ length: 300 }, (_, n) => 1001 + n).join(',');
-        const raw = a.arg ? `{"${a.arg}": "Get-WinEvent -LogName System -MaxEvents 100 | Where-Object {$_.Id -in ${list}` : '{"path": "notes/long.md", "content": "The first part of a long file';
         const name = { script: 'run_diag_script', command: 'run_command' }[a.arg] ?? 'write_file';
+        const file = `{"path": "notes/long.md", "content": "The first part of a long file${a.arg === 'loop' ? '\\nThe same line again.'.repeat(1000) : ''}`;
+        const raw = name === 'write_file' ? file : `{"${a.arg}": "Get-WinEvent -LogName System -MaxEvents 100 | Where-Object {$_.Id -in ${list}`;
         plan.push(() => ({ calls: [{ name, args: {}, raw }], cut: true }));
         break;
       }
@@ -734,7 +738,7 @@ export async function startMockServer({
       log(`${style} ${body.model} ${special.kind}`);
       const { kind } = scenario(special.scene ?? '', system);
       if (failFirst(res, kind, style)) return undefined;
-      return { agent: false, text: special.text, reasoning: kind === 'reason' ? 'Comparing the notes first.' : undefined, calls: [], kind, delay: kind === 'slow' ? slowDelayMs : tokenDelayMs };
+      return { agent: false, text: kind === 'babble' ? BABBLE : special.text, reasoning: kind === 'reason' ? 'Comparing the notes first.' : undefined, calls: [], kind, delay: kind === 'slow' ? slowDelayMs : tokenDelayMs };
     }
     const mode = modeOf(system);
     const textMode = system.includes(TEXT_TOOL_MARKER);
@@ -754,9 +758,9 @@ export async function startMockServer({
     if (failFirst(res, sc.kind, style)) return undefined;
     log(`${style} ${body.model} ${sc.mode}/${sc.kind}`);
     const sample = seen(pictures) + SAMPLES[sc.mode];
-    const text = sc.kind === 'slow' ? SLOW_TEXT : sc.kind === 'decline' ? 'Mock begins' : sc.kind === 'think' ? `<think>Checking what the user needs first.</think>\n\n${sample}` : sample;
+    const text = sc.kind === 'slow' ? SLOW_TEXT : sc.kind === 'babble' ? BABBLE : sc.kind === 'decline' ? 'Mock begins' : sc.kind === 'think' ? `<think>Checking what the user needs first.</think>\n\n${sample}` : sample;
     const reasoning = sc.kind === 'reason' ? 'Checking what the user needs first.' : undefined;
-    return { agent: false, text, reasoning, calls: [], kind: sc.kind, delay: sc.kind === 'slow' ? slowDelayMs : tokenDelayMs };
+    return { agent: false, text, reasoning, calls: [], kind: sc.kind, delay: sc.kind === 'slow' ? slowDelayMs : sc.kind === 'babble' ? 0 : tokenDelayMs };
   }
 
   const server = http.createServer(async (req, res) => {

@@ -10,7 +10,7 @@ import {
   ChatRequest,
   countOf,
   declined,
-  endlessList,
+  endlessCall,
   Endpoint,
   isCloudModelName,
   listOf,
@@ -19,6 +19,7 @@ import {
   objectOf,
   parseArgs,
   Provider,
+  ServerEvent,
   streamError,
   StreamEvent,
   textOf,
@@ -144,10 +145,10 @@ export async function lmStudioLoaded(
 
 /** Collects streamed tool-call pieces by index; arguments arrive as text fragments. */
 class ToolCallCollector {
-  private readonly calls: { id?: string; name: string; args: string; looked: number }[] = [];
+  private readonly calls: { id?: string; name: string; args: string }[] = [];
   private readonly byIndex = new Map<number, number>();
-  /** a script or a command that lists values without end; a file may hold such a list */
-  endless = false;
+  /** why the last call won't come to an end */
+  endless: string | undefined;
 
   /** One piece, shaped like OpenAiToolDelta; each field is checked. Without an index, its place in the list counts. */
   add(delta: Record<string, unknown>, position: number): void {
@@ -157,7 +158,7 @@ class ToolCallCollector {
     // a new id on a known index means the server reuses indexes: start another call
     if (slot !== undefined && id && this.calls[slot].id && this.calls[slot].id !== id) slot = undefined;
     if (slot === undefined) {
-      slot = this.calls.push({ name: '', args: '', looked: 0 }) - 1;
+      slot = this.calls.push({ name: '', args: '' }) - 1;
       this.byIndex.set(index, slot);
     }
     const call = this.calls[slot];
@@ -166,12 +167,10 @@ class ToolCallCollector {
     const name = textOf(fn?.name);
     if (name && name !== call.name) call.name += name;
     const args = fn?.arguments;
-    if (typeof args === 'string') call.args += args;
-    else if (args && typeof args === 'object') call.args = JSON.stringify(args);
-    if (/^run_/.test(call.name) && call.args.length - call.looked > 200) {
-      call.looked = call.args.length;
-      this.endless = endlessList(call.args.slice(-6000)) !== undefined;
-    }
+    if (typeof args === 'string') {
+      call.args += args;
+      this.endless = endlessCall(call.name, call.args, args.length);
+    } else if (args && typeof args === 'object') call.args = JSON.stringify(args);
   }
 
   *events(): Generator<StreamEvent> {
@@ -213,7 +212,7 @@ export class OpenAiProvider implements Provider {
     return finish(() => this.stream(req, signal), signal);
   }
 
-  private async *stream(req: ChatRequest, signal: AbortSignal): AsyncGenerator<StreamEvent> {
+  private async *stream(req: ChatRequest, signal: AbortSignal): AsyncGenerator<ServerEvent> {
     const lines = streamLines(this.net, {
       url: apiUrl(this.endpoint, '/chat/completions'),
       headers: this.headers(),
@@ -243,7 +242,8 @@ export class OpenAiProvider implements Provider {
       // a server that ignored stream: true sends the whole reply as one message
       const delta = objectOf(choice?.delta) ?? (ev.whole ? objectOf(choice?.message) : undefined);
       if (ev.whole && !delta) throw notStreamed(ev.data);
-      if (textOf(delta?.reasoning_content) || textOf(delta?.reasoning)) yield* think.reasoning();
+      const thought = textOf(delta?.reasoning_content) || textOf(delta?.reasoning);
+      if (thought) yield* think.reasoning(thought);
       const text = textOf(delta?.content) || textOf(delta?.refusal);
       if (text) {
         yield* think.close();
@@ -265,7 +265,7 @@ export class OpenAiProvider implements Provider {
       called++;
       yield ev;
     }
-    if (calls.endless) yield { type: 'done', reason: 'length', message: 'The model listed values without end, so AutomCode ended the reply.' };
+    if (calls.endless) yield { type: 'done', reason: 'length', message: calls.endless };
     else yield { type: 'done', reason: reason === 'length' ? 'length' : called > 0 ? 'tool_calls' : 'stop' };
   }
 }

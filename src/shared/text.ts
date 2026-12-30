@@ -6,5 +6,22 @@ export const plural = (n: number, word: string): string => `${n} ${word}${n === 
 /** For a regular expression that looks for the text as it is. */
 export const escapeRegExp = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
+/**
+ * Where a text begins to go round in a circle, as small models do at times: it ends in the same part to the letter, three
+ * times or more and over `chars` characters in all. Returns the end of the first round, since what follows says nothing new.
+ */
+export function loopIn(text: string, chars: number): number | undefined {
+  const end = text.slice(-60);
+  const before = text.lastIndexOf(end, text.length - end.length - 1);
+  if (before < 0) return undefined;
+  const round = text.length - end.length - before;
+  let start = text.length - Math.max(chars, round * 3);
+  if (start < 0 || text.slice(start + round) !== text.slice(start, -round)) return undefined;
+  while (start > 0 && text[start - 1] === text[start - 1 + round]) start--;
+  // a sentence before it can end like a round, as with a dot: that belongs to the sentence
+  if (/\S\S/.test(text.slice(start - 1, start + 1))) start += text.slice(start, start + round).search(/\s|$/);
+  return start + round;
+}
+
 /** What an error says. */
 export const messageOf = (e: unknown): string => (e instanceof Error ? e.message : String(e));

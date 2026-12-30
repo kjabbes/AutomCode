@@ -9,6 +9,7 @@ import { pauseFor } from '../src/providers/http';
 import { ApiStyleSetting, parseServerUrl } from '../src/providers/servers';
 import { TOOL_SPECS } from '../src/agent/tools';
 import { ApiStyle, ChatMessage, ChatRequest, contextOverflow, endlessList, Endpoint, isNoPicturesError, isNoToolsError, ProviderError, refusedField, StreamEvent, ToolCall } from '../src/providers/types';
+import { loopIn } from '../src/shared/text';
 import { stripThinking } from '../src/shared/think';
 import { pngOf } from './pictures';
 
@@ -119,6 +120,33 @@ const answer =
 
 const sse = (...data: unknown[]): string => data.map((d) => `data: ${typeof d === 'string' ? d : JSON.stringify(d)}\n\n`).join('');
 const messageOf = (ev: StreamEvent): string => (ev.type === 'done' ? (ev.message ?? '') : '');
+
+/** What a provider makes of a server that sends 1,500 pieces, one after the other, unless the connection closes before. */
+async function streamed(style: ApiStyle, piece: (n: number) => unknown): Promise<{ events: StreamEvent[]; pieces: number; closed: boolean }> {
+  let pieces = 0;
+  let closed = false;
+  const body = new ReadableStream<Uint8Array>({
+    pull(stream) {
+      if (pieces === 1500) return stream.close();
+      const data = piece(pieces++);
+      stream.enqueue(new TextEncoder().encode(style === 'ollama' ? `${JSON.stringify(data)}\n` : sse(data)));
+    },
+    cancel() {
+      closed = true;
+    },
+  });
+  const events: StreamEvent[] = [];
+  const answers = async (): Promise<Response> => new Response(body, { headers: { 'content-type': style === 'ollama' ? 'application/x-ndjson' : 'text/event-stream' } });
+  for await (const ev of createProvider({ baseUrl: 'http://127.0.0.1:1', style, flavor: style }, answers).chat(request('hi'), new AbortController().signal)) events.push(ev);
+  return { events, pieces, closed };
+}
+/** The n-th piece of the arguments of a call. */
+const argsPiece = (style: ApiStyle, n: number, name: string, json: string): unknown => {
+  if (style === 'openai') return { choices: [{ delta: { tool_calls: [{ index: 0, id: 'a', function: n === 0 ? { name, arguments: json } : { arguments: json } }] } }] };
+  const block = n === 0 ? { content_block: { type: 'tool_use', id: 'a', name, input: {} } } : { delta: { type: 'input_json_delta', partial_json: json } };
+  return { type: n === 0 ? 'content_block_start' : 'content_block_delta', index: 0, ...block };
+};
+const REPEATED = 'The model repeated itself without end, so AutomCode ended the reply.';
 
 async function chatText(endpoint: Endpoint, model: string, key?: string): Promise<string> {
   let text = '';
@@ -611,28 +639,66 @@ for (const style of ['ollama', 'openai', 'anthropic'] as const) {
       style === 'ollama' ? [] : ['string'],
     );
   });
+
+  test(`${style}: a reply that only repeats itself is ended, and the end says how much of it counts`, async () => {
+    const { text, last } = await run(style, request('babble'));
+    const told = 'This is what I found.\nThe service is running.';
+    assert.deepEqual(last, { type: 'done', reason: 'length', message: REPEATED, keep: told.length });
+    assert.ok(text.startsWith(told) && text.length > 8000 && text.length < 9100, `${text.length} characters`);
+  });
+
+  test(`${style}: thinking in a field of its own that only repeats itself is ended too`, async () => {
+    const thinking = 'Wait, let me check that again. ';
+    const { events, pieces, closed } = await streamed(style, () => {
+      if (style === 'ollama') return { message: { role: 'assistant', content: '', thinking }, done: false };
+      return style === 'openai' ? { choices: [{ delta: { reasoning_content: thinking } }] } : { type: 'content_block_delta', index: 0, delta: { type: 'thinking_delta', thinking } };
+    });
+    assert.deepEqual(events, [{ type: 'text', delta: '<think>' }, { type: 'done', reason: 'length', message: REPEATED }]);
+    assert.ok(closed && pieces < 350, `${pieces} pieces`);
+  });
 }
 
+for (const style of ['openai', 'anthropic'] as const) {
+  test(`${style}: a file that only repeats itself is ended early and doesn't run; one with a long list goes on`, async () => {
+    const file = (next: (n: number) => string) => streamed(style, (n) => argsPiece(style, n, 'write_file', n < 2 ? '{"path": "a.css", "content": "' : next(n)));
+    const same = await file(() => '.row { margin: 0; }\\n');
+    assert.deepEqual(same.events.at(-1), { type: 'done', reason: 'length', message: REPEATED });
+    assert.deepEqual(callsOf(same.events).map((c) => [c.name, typeof c.args]), [['write_file', 'string']]);
+    assert.ok(same.closed && same.pieces < 500, `${same.pieces} pieces`);
+    const list = await file((n) => `.row${n} { margin: 0; }\\n`);
+    assert.deepEqual([list.pieces, callsOf(list.events).length], [1500, 1]);
+    assert.equal(messageOf(list.events.at(-1) as StreamEvent), '');
+  });
+
+  test(`${style}: a script that only counts on is ended early, and the connection closes`, async () => {
+    const { events, pieces, closed } = await streamed(style, (n) => argsPiece(style, n, 'run_diag_script', n < 2 ? '{"script": "Get-Process | Where-Object { $_.Id -in ' : `${1000 + n},`));
+    assert.deepEqual(events.at(-1), { type: 'done', reason: 'length', message: 'The model listed values without end, so AutomCode ended the reply.' });
+    assert.ok(closed && pieces < 120, `${pieces} pieces`);
+  });
+}
+
+test('a text that goes round in a circle is found with its first round; a table, a few copies or one that goes on are not', () => {
+  const told = 'This is what I found.';
+  const line = '\nThe service is running.';
+  const first = `${told}${line}`.length;
+  assert.equal(loopIn(told + line.repeat(400), 8000), first);
+  assert.equal(loopIn(`${told}${line.repeat(400)}\nThe ser`, 8000), first, 'in the middle of a round');
+  assert.equal(loopIn(told + line.repeat(300), 8000), undefined, 'too short');
+  assert.equal(loopIn(`${told}${line.repeat(400)}\nThat is all.`, 8000), undefined, 'it went on');
+  assert.equal(loopIn(Array.from({ length: 900 }, (_, i) => `| ${i} | ${i * i} | ok |\n`).join(''), 8000), undefined, 'a table');
+  const lines = Array.from({ length: 300 }, (_, i) => `Service number ${i} waits for number ${i * 3}.\n`);
+  const same = 'And this one sentence stands in the text more than once, word for word.\n';
+  assert.equal(loopIn(`${same}${lines.slice(0, 280).join('')}${same}${lines.slice(280).join('')}${same}`, 8000), undefined, 'only its last sentence came before');
+  const part = Array.from({ length: 90 }, (_, i) => `Step ${i} checks part ${i * 7} of the plan.\n`).join('');
+  assert.ok(part.length > 3000 && part.length < 4000);
+  assert.equal(loopIn(part.repeat(2) + part.slice(0, 2000), 8000), undefined, 'two copies and a half');
+  assert.equal(loopIn(part.repeat(3), 8000), part.length, 'three, however long each one is');
+  assert.equal(loopIn('漢字。'.repeat(3000), 8000), 3, 'no blanks in it');
+});
+
 test('openai: a script that only counts on is ended early, and the connection closes; a file may count', async () => {
-  const count = async (name: string, next: (n: number) => string): Promise<{ events: StreamEvent[]; pieces: number; closed: boolean }> => {
-    let pieces = 0;
-    let closed = false;
-    const body = new ReadableStream<Uint8Array>({
-      pull(stream) {
-        if (pieces === 1500) return stream.close();
-        const fn = pieces === 0 ? { name, arguments: '{"script": "Get-WinEvent -LogName System | Where-Object { ' } : { arguments: next(1000 + pieces) };
-        stream.enqueue(new TextEncoder().encode(sse({ choices: [{ delta: { tool_calls: [{ index: 0, id: 'a', function: fn }] } }] })));
-        pieces++;
-      },
-      cancel() {
-        closed = true;
-      },
-    });
-    const events: StreamEvent[] = [];
-    const answers = async (): Promise<Response> => new Response(body, { headers: { 'content-type': 'text/event-stream' } });
-    for await (const ev of createProvider({ baseUrl: 'http://127.0.0.1:1', style: 'openai', flavor: 'openai' }, answers).chat(request('hi'), new AbortController().signal)) events.push(ev);
-    return { events, pieces, closed };
-  };
+  const count = (name: string, next: (n: number) => string) =>
+    streamed('openai', (n) => argsPiece('openai', n, name, n === 0 ? '{"script": "Get-WinEvent -LogName System | Where-Object { ' : next(1000 + n)));
   for (const [name, next] of [
     ['run_diag_script', (n) => `${n},`],
     ['run_command', (n) => `$_.Id -eq ${n} -or `],
@@ -647,7 +713,6 @@ test('openai: a script that only counts on is ended early, and the connection cl
   for (const [name, next] of [
     ['write_file', (n) => `${n},`],
     ['run_diag_script', (n) => `Get-Item C:\\\\${'abcdefghij'[n % 10]}${'klmnopq'[n % 7]}${'rstuvwxyz'[n % 9]}; `],
-    ['run_diag_script', () => '----------'],
   ] as [string, (n: number) => string][]) {
     const { events, pieces } = await count(name, next);
     assert.deepEqual([pieces, events.at(-1)], [1500, { type: 'done', reason: 'tool_calls' }], name);

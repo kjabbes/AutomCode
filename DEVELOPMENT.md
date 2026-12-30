@@ -27,6 +27,7 @@ One of these words in a message:
 | `error` | The server answers HTTP 500. |
 | `flaky` | The first try fails and Retry works. |
 | `stall` | One word arrives, then nothing until `automcode.timeoutSec` runs out. |
+| `babble` | The model says the same sentence over and over, until AutomCode ends the reply. |
 | `decline` | The model declines after two words, as online models do. Not with the Ollama API, which has no way to say so. |
 
 Or one instruction per line. The test server then calls the tools the way a real model would:

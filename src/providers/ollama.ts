@@ -16,6 +16,7 @@ import {
   Provider,
   ProviderError,
   sameModel,
+  ServerEvent,
   streamError,
   StreamEvent,
   textOf,
@@ -138,7 +139,7 @@ export class OllamaProvider implements Provider {
     return finish(() => this.stream(req, signal), signal);
   }
 
-  private async *stream(req: ChatRequest, signal: AbortSignal): AsyncGenerator<StreamEvent> {
+  private async *stream(req: ChatRequest, signal: AbortSignal): AsyncGenerator<ServerEvent> {
     if (isRemoteOllamaModel({ name: req.model })) {
       throw new ProviderError(`${req.model} is an Ollama cloud model. AutomCode only uses models that run on your server.`, 'refused-model');
     }
@@ -164,7 +165,8 @@ export class OllamaProvider implements Provider {
       if (!chunk) continue;
       if (chunk.error) throw streamError(chunk.error);
       const message = objectOf(chunk.message);
-      if (textOf(message?.thinking)) yield* think.reasoning();
+      const thought = textOf(message?.thinking);
+      if (thought) yield* think.reasoning(thought);
       const text = textOf(message?.content);
       if (text) {
         yield* think.close();

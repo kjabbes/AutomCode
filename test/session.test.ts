@@ -1903,13 +1903,46 @@ test('a call cut off at the output limit is answered with how to write in parts'
   await session.send('cut', 'build');
   const row = toolRows(session)[0];
   assert.deepEqual([row?.state, row?.meta], ['error', 'cut off']);
-  assert.match(row?.details ?? '', /Write large files in parts/);
+  assert.match(row?.details ?? '', /^Not run: your reply hit the output limit before this call was complete\. Write large files in parts/);
   assert.ok(replies(session).some((r) => r.note === 'The reply stopped at the length limit.'), 'the length note stays visible');
   // LM Studio answers 500 when the broken arguments come back to it, and so does the mock
   assert.deepEqual([replies(session).at(-1)?.status, replies(session).at(-1)?.error], ['done', undefined]);
   await session.send('hello', 'build');
   assert.equal(replies(session).at(-1)?.status, 'done', 'the chat goes on');
 });
+
+const TOLD = 'This is what I found.\nThe service is running.';
+const REPEATED = 'The model repeated itself without end, so AutomCode ended the reply.';
+
+test('a reply that repeats itself without end is ended, and the chat keeps its first round', async () => {
+  const { session } = await makeSession();
+  await session.send('babble', 'ask');
+  const reply = replies(session).at(-1);
+  assert.deepEqual([reply?.status, reply?.text, reply?.note], ['done', TOLD, REPEATED]);
+  await session.send('hello', 'ask');
+  assert.deepEqual(lastBody().messages.at(-2), { role: 'assistant', content: TOLD }, 'the model would go on with the rest');
+  // the same for a summary
+  await session.send('hello', 'ask');
+  await session.compact();
+  assert.equal(session.items.filter((i): i is NoticeItem => i.kind === 'notice').at(-1)?.details, TOLD);
+});
+
+for (const [form, settings] of [
+  ['with its own arguments', { apiStyle: 'openai', serverUrl: '/v1' }],
+  ['in text form', { model: 'mock-notools:1b' }],
+] as const) {
+  test(`a file that repeats the same line without end isn't written, and the model hears why: ${form}`, async () => {
+    const root = await project();
+    const { session } = await makeSession({ root, settings: { ...settings, serverUrl: `${mock.url}${'serverUrl' in settings ? settings.serverUrl : ''}` } });
+    await session.send('cut loop', 'build');
+    const row = toolRows(session)[0];
+    assert.deepEqual([row?.title, row?.state, row?.meta], ['write_file', 'error', 'cut off']);
+    assert.match(row?.details ?? '', /^Not run: you wrote the same text again and again without end\. Write large files in parts: /);
+    assert.ok(replies(session).some((r) => r.note === REPEATED));
+    assert.ok((JSON.stringify(lastBody().messages).match(/The same line again\./g) ?? []).length < 2, 'the model would go on with it');
+    assert.equal(await access(path.join(root, 'notes')).then(() => true, () => false), false);
+  });
+}
 
 test('after a list without end, the model hears which one, not only that its call was too long', async () => {
   const root = await project();

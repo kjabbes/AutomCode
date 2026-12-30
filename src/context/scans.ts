@@ -3,7 +3,7 @@ import path from 'node:path';
 import type { Shot } from '../documents/scan';
 import { type DocumentText, pagesNamed, partOf, UNREAD } from '../documents/text';
 import { makeFolder, projectFolder } from '../home';
-import { escapeRegExp } from '../shared/text';
+import { escapeRegExp, loopIn } from '../shared/text';
 import { writeAtomic } from '../transcript/writer';
 import { cleanName } from './attached';
 
@@ -30,17 +30,8 @@ export const WRITE_DOWN = {
 /** No page has more text than that. */
 const MAX_PAGE_CHARS = 30_000;
 
-/** Whether a model repeats itself without an end, as some do in a table. */
-export function isStuck(text: string): boolean {
-  if (text.length > MAX_PAGE_CHARS) return true;
-  const end = text.slice(-60);
-  const before = text.lastIndexOf(end, text.length - end.length - 1);
-  if (before < 0) return false;
-  const period = text.length - end.length - before;
-  // two copies of a slip on one page are no loop
-  const part = text.slice(-Math.max(2000, period * 3));
-  return part.length >= Math.max(2000, period * 3) && part.slice(period) === part.slice(0, -period);
-}
+/** Whether a model repeats itself without an end, as some do in a table. Two copies of a slip on one page are no loop. */
+export const isStuck = (text: string): boolean => text.length > MAX_PAGE_CHARS || loopIn(text, 2000) !== undefined;
 
 /** What some models write around the check number: "[Stamp: 12457]", or "The check number is 12457." */
 const ABOUT_NUMBER = /\b(?:the|check|framed|number|stamp|box|is)\b/gi;
