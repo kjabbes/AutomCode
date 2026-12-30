@@ -82,7 +82,7 @@ const either = (...patterns: (RegExp | string)[]): string => `(?:${patterns.map(
 
 /** The words that make a name secret, when they end it. `pass` alone is not one (see PASS), but `_pass` is. */
 const SECRET_WORD = either(
-  /password|passwd|pwd|passphrase|passcode|psk|_pass|credential/,
+  /passwor[dt]|kennwort|mot de passe|contraseña|passwd|pwd|passphrase|passcode|psk|_pass|credential/,
   /secret(?:[_.-]?key(?:[_-]?base)?|string)?/, // secret, secret_key, secret_key_base, SecretString
   /token(?<!publickeytoken)/, // the publicKeyToken of .NET is public
   /(?:api|access|private|auth|master|shared|signing)[_.-]?keys?/,
@@ -109,8 +109,8 @@ const SECRET_NAME = new RegExp(`${KEY_END}$`, 'i');
 const NAME_IN_TEXT = KEY_END.replaceAll('[_', '[ _');
 const SECRET_TITLE = new RegExp(`${NAME_IN_TEXT}$`, 'i');
 
-/** The marks of a diff, a list or a quotation in front of a line: `+  - KEY=…`, `> KEY=…`. */
-const MARKS = String.raw`[ \t]*(?:[-+<>!|][ \t]*){0,4}`;
+/** The marks of a diff, a list, a quotation or a comment in front of a line: `+  - KEY=…`, `> KEY=…`, `# KEY = …`, `| | +KEY=…` (git log --graph). */
+const MARKS = String.raw`[ \t]*(?:(?:[-+<>!|;#]|\/{2,3})[ \t]*){0,8}`;
 
 /** What a tool puts in front of a line of a file. */
 const PLACE = either(
@@ -124,7 +124,7 @@ const PLACE = either(
 const FRONT = String.raw`${MARKS}(?:${PLACE}${MARKS})?(?:\/\/[\w.:/~@+%-]{1,300}:)?`;
 
 /** The words of a secret name, for a quick look whether a line has one at all. It saves most of the time. */
-const QUICK_LOOK = 'pass|pwd|psk|secret|token|key|credential';
+const QUICK_LOOK = 'pass|pwd|psk|kennwort|contraseña|secret|token|key|credential';
 // . stops at the same characters behind which ^ begins a line. With [^\r\n], a long text with U+2028 took seconds
 const LINE_START = String.raw`^(?=.*?(?:${QUICK_LOOK}))${FRONT}`;
 
@@ -142,6 +142,7 @@ const PLACEHOLDER = oneOf(
   /\$(?:[{(].*|(?:[a-z_]\w*|\d+)(?:[^\w$].*)?)/, // $NAME, ${NAME}, $(command), $row['x']
   /#?\{(?!\s*\\*["']).*\}[#,;]?/, // {{ name }}, {name}, #{name}
   /%\w+%|%(?:\(\w+\))?[dsv]/, // %NAME%, %s, %(name)s
+  /(?:process|import\.meta)\.env\.\w+/, // process.env.DB_PASSWORD_2
   /![a-z]\w*[ \t].*/, // !Ref Name, !vault | in YAML
   /https?:\/\/[\w.:-]+(?:\/[a-z_.-]*\d?)*/, // an address, made of words
   /\s*\+ .* \+\s*/, // "…" + name + "…"
@@ -151,7 +152,7 @@ const PLACEHOLDER = oneOf(
 /** Short numbers (max_tokens: 4096), versions (^4.0.1) and dotted references (process.env.API_KEY). */
 const NUMBER_OR_DOTTED = /^(?:\d{1,6}|0x[\dA-Fa-f]{1,8}|[\^~]?\d+(?:\.\d+)+|[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)+)$/;
 /** A PIN or a password can be a number, so the number and dotted exemptions don't apply under these keys. */
-const SECRET_KEY = /pass|pwd|secret/i;
+const SECRET_KEY = /pass|pwd|kennwort|contraseña|secret/i;
 
 /** A line of a .env file: KEY=value, where all of the line is the value. */
 const isEnvLine = (key: string, sep: string): boolean => sep === '=' && key === key.toUpperCase();
@@ -166,18 +167,23 @@ function harmless(key: string, value: string, sep = ''): boolean {
   if (/^(?:.*\.)?pass$/i.test(key) && (!looksSecret(v) || !/[a-z]/i.test(v) || (key === 'PASS' && sep.includes(':')))) return true;
   // the shell's working folder has the name of a password
   if (/^(?:OLD)?PWD$/.test(key) && /^(?:\/|[a-z]:[\\/])/i.test(v)) return true;
-  return !SECRET_KEY.test(key) && NUMBER_OR_DOTTED.test(v);
+  // a part with digits between its letters is no name: the token of Vault is hvs.CAESIJ1x…
+  return !SECRET_KEY.test(key) && NUMBER_OR_DOTTED.test(v) && !v.split('.').some((part) => part.length >= 20 && /[a-z_$]\d+[a-z_$]+\d/i.test(part));
 }
+
+/** The name of a coding, as in `cat token | base64` or | password | sha256 |. */
+const CODING = /^(?:base(?:32|58|64)(?:url)?|sha-?(?:1|224|256|384|512)(?:sum)?|md5(?:sum)?|utf-?8|[hre]s(?:256|384|512)|aes-?(?:128|256)|oauth2|x509|argon2\w{0,2}|pbkdf2|ed25519)$/i;
 
 /**
  * A word that looks like a secret: it has a digit or a sign in it, and is no short number, version, path, option or variable,
- * no name of one (AUTH0_CLIENT_SECRET), and no list of settings (docker build --secret id=npmrc,src=.npmrc). Behind a token or
+ * no name of one (AUTH0_CLIENT_SECRET) or of a coding, and no list of settings (docker build --secret id=npmrc,src=.npmrc). Behind a token or
  * a key, a number (128000), a name with one (spacing-4) and the code of an error (AADSTS50126) are none either.
  */
 const looksSecret = (value: string, name = 'password'): boolean =>
   /[\d!@#$%^&*+=~]/.test(value) &&
   !/\s|^(?:\W*$|\d{1,5}$|\d+(?:\.\d+)+$|[-*$%<{[/\\@~]|\.{1,2}[\\/]|\w{1,6}[:=]|[A-Z\d]+(?:_[A-Z\d]+)+$)/.test(value) &&
   (SECRET_KEY.test(name) || !/^(?:(?:[a-z]+[-._])*\d{1,9}|[A-Z]+\d{1,6})$/.test(value)) &&
+  !CODING.test(value) &&
   !harmless('password', value);
 
 /**
@@ -190,7 +196,7 @@ function isReference(key: string, value: string): boolean {
   if (!/^[A-Za-z_$][A-Za-z_$]*(?:[?!]?\.[A-Za-z_$]+)*$/.test(name)) return false;
   const parts = name.replace(/([a-z])(?=[A-Z])/g, '$1_').toLowerCase().split(/[^a-z]+/).filter(Boolean);
   const last = parts[parts.length - 1] ?? '';
-  return /^(?:pass|password|passwd|pwd|passphrase|secret|token|key|credentials?|hash)$/.test(last) && (parts.length > 1 || key.toLowerCase().endsWith(last));
+  return /^(?:pass|passwor[dt]|passwd|pwd|passphrase|kennwort|secret|token|key|credentials?|hash)$/.test(last) && (parts.length > 1 || key.toLowerCase().endsWith(last));
 }
 
 /** A parameter of an SQL statement: password = ?, = %s, = :password or = @password. */
@@ -319,8 +325,9 @@ function maskKeys(text: string, keepLines: boolean): Masked {
   let count = 0;
   const lines = text
     .replace(WHOLE_KEY, (_m, begin: string, _name, key: string) => {
-      const hidden = keepLines ? key.replace(/[^\n]+/g, MASK) : MASK;
-      if (hidden !== key) count++;
+      const hidden = keepLines ? key.replace(/[^\n]+/g, (row) => (!row.trim() || row.endsWith(MASK) ? row : MASK)) : MASK;
+      // the first look can have masked its lines already (maskBehind)
+      if (hidden !== key && !key.includes(MASK)) count++;
       return begin + hidden;
     })
     .split('\n');
@@ -393,6 +400,46 @@ function maskTables(text: string): Masked {
   return { text: count ? lines.join('\n') : text, count };
 }
 
+/** The name in a cell: Password, API key (old), db_password: */
+function nameIn(cell: string): string {
+  const name = cell.replace(/[ \t]*(?:\([^()]*\)|:)$/, '');
+  return /^[\p{L}\d][\p{L}\d _.-]{0,60}$/u.test(name) && SECRET_TITLE.test(name) ? name : '';
+}
+
+/**
+ * The same for the tables that AutomCode itself makes of Excel, Word, PDF and web pages. They have " | " between the cells and
+ * no line of dashes. The name can also stand in the next filled cell on the left.
+ */
+function maskCells(text: string): Masked {
+  if (!text.includes(' | ')) return { text, count: 0 };
+  let count = 0;
+  let titles: string[] = [];
+  const lines = text.split('\n').map((line) => {
+    const parts = line.split(' | ');
+    // the row of a table in Markdown has one more at each end, and a diff has its mark in front
+    const cells = parts.map((part) => /[^\s|+-](?:.*[^\s|])?/.exec(part)?.[0] ?? '');
+    if (cells.filter(Boolean).length < 2) {
+      if (line.trim()) titles = []; // a web page has empty lines between the rows
+      return line;
+    }
+    const names = cells.map(nameIn);
+    let left = '';
+    let hits = 0;
+    const masked = parts.map((part, i) => {
+      const name = left || titles[i];
+      if (cells[i]) left = names[i];
+      if (!name || names[i] || !looksSecret(cells[i], name)) return part;
+      hits++;
+      return part.replace(cells[i], () => MASK);
+    });
+    // a row with a name and its value has no titles, and neither has code: f() -> str | AccessToken
+    if (hits === 0 && names.some(Boolean)) titles = cells.some((cell) => /[=<>{}[\];"'\x60\\$]/.test(cell)) ? [] : names;
+    count += hits;
+    return masked.join(' | ');
+  });
+  return { text: count ? lines.join('\n') : text, count };
+}
+
 // ---------- the rules ----------
 
 /**
@@ -410,6 +457,9 @@ const RULES: Rule[] = [
   [/\b(xox[abprs]-)[A-Za-z0-9-]{10,}/g, behind],
   [/\b(AIza)[0-9A-Za-z_-]{30,}/g, behind],
   [/\b(AGE-SECRET-KEY-1)[0-9A-Z]{58}\b/g, behind],
+  // GitLab, Vault, SendGrid, Google, PyPI, DigitalOcean, Grafana, Tailscale, Atlassian, Hugging Face, and the bots of Discord
+  [/\b(glpat-|hv[brs]\.|SG\.|ya29\.|pypi-AgE|dop_v1_|glsa_|tskey-[a-z]+-|ATATT3x|hf_)(?=[\w.=-]{0,200}\d)[\w.=-]{20,}/g, behind],
+  [/\b[MNO](?=[\w-]*\d)[\w-]{23,27}\.[\w-]{6}\.(?=[\w-]*\d)[\w-]{27,40}/g, () => MASK],
   [/\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g, () => `eyJ${MASK}`],
   // in base64, as Kubernetes keeps them: a private key (-----BEGIN, and PRIVATE in one of the three ways that base64 can write
   // it) and the logins of Docker ({"auths":)
@@ -419,8 +469,8 @@ const RULES: Rule[] = [
   // credentials in URLs: scheme://user:password@host (the user may be empty). The length of the scheme is limited:
   // without it, one long line could take minutes
   [/(\b[a-z][a-z0-9+.-]{0,30}:\/\/[^\s/:@]*:)([^\s@/]+)(@)/gi, behind],
-  // a token in place of the user, without a password, as git remote -v shows it: long and with a digit
-  [/(\b[a-z][a-z0-9+.-]{0,30}:\/\/)(?=[^\s/:@]*\d)([^\s/:@?#]{20,})(@)/gi, behind],
+  // a token in place of the user, as git remote -v shows it: long and with a digit. Behind it can stand :x-oauth-basic or a :
+  [/(\b[a-z][a-z0-9+.-]{0,30}:\/\/)(?=[^\s/:@]*\d)([^\s/:@?#]{20,})((?::[^\s/@]*)?@)/gi, behind],
   // Password=… in connection strings, up to the next ; or quote, and in the middle of a line. After a ; or a quote it is a
   // connection string. After $, this. or `const … = ` it is code, where a string has quotes. A value in quotes has its own
   // rule below, also when they have a backslash
@@ -454,9 +504,9 @@ const RULES: Rule[] = [
   ],
   // a name and its value in quotes (see SIGN), in JSON, code and config. In JSON inside a JSON string, and in a command inside
   // one, each quote has a backslash, and one without it ends that string: "password=\"" + password.
-  // In ? 'password' : 'text' the name is a value itself
+  // In ? 'password' : 'text' the name is a value itself. A - in front belongs to the name, but not in -"password": "x" of a diff
   [
-    new RegExp(String.raw`(\?\s*)?(?<![\w.-])(\\{0,3}["'])?(${NAME})\2(${SIGN}(?:[fbru@$]{1,2}(?=["']))?)(\\{0,3}(["']))(?!\6)${quotedValue('\\5')}`, 'gi'),
+    new RegExp(String.raw`(\?\s*)?(?<![\w.]|-(?!\\{0,3}["']))(\\{0,3}["'])?(${NAME})\2(${SIGN}(?:[fbru@$]{1,2}(?=["']))?)(\\{0,3}(["']))(?!\6)${quotedValue('\\5')}`, 'gi'),
     (m, choice, nameQuote, key, sign, q, _quote, value) =>
       (choice && sign.trim() === ':') || harmless(key, value) || (/[f$][r@]?$/i.test(sign) && isTemplate(value)) ? m : `${choice}${nameQuote}${key}${nameQuote}${sign}${q}${MASK}${q}`,
   ],
@@ -486,6 +536,8 @@ const RULES: Rule[] = [
     ),
     (m, lead, key, sep, rest) => {
       const value = withoutComment(rest);
+      // the value on the next line, masked behind what a tool puts there (maskBehind)
+      if (sep.includes('\n') && value.endsWith(MASK)) return m;
       if (value.startsWith(MASK)) {
         // masked above: stays when a comment, the end of a string or the next pair of a connection string
         // follows; anything else is the rest of the password
@@ -495,15 +547,17 @@ const RULES: Rule[] = [
     },
   ],
   // the same without a sign, behind set, setx, export or ENV. Without those too, it is a row of a table (Get-ChildItem env:) or
-  // of a .netrc file: there the name is in capitals or a password, and the value has to look like a secret
+  // of a .netrc file: there the name is in capitals or a password, and the value has to look like a secret. Behind the value of a
+  // command can stand a comment, the next command, or the /M of setx
   [
     new RegExp(
-      String.raw`(${LINE_START})((?:export|setx|set(?:env)?(?:[ \t]+-\w{1,3})?|ENV)[ \t]+)?([\w.-]{0,200}${LINE_KEY_END})([ \t]+)(?:(["'])${quotedValue('\\5')}|(\S{4,}))(?=[ \t]*$)`,
+      String.raw`(${LINE_START})((?:export|setx|set(?:env)?(?:[ \t]+-\w{1,3})?|ENV)[ \t]+)?([\w.-]{0,200}${LINE_KEY_END})([ \t]+)(?:(["'])${quotedValue('\\5')}|(\S{4,}))(?=[ \t]*($|\/m[ \t]*$|[&|;#]))`,
       'gim',
     ),
-    (m, lead, set, key, blanks, q, quoted, word) => {
+    (m, lead, set, key, blanks, q, quoted, word, end) => {
       const value = quoted || word;
       const command = set && !set.startsWith('Set'); // "Set password policy" is a sentence
+      if (end && !command) return m;
       if (key !== key.toUpperCase() && !(command ? SECRET_NAME : /passw/i).test(key)) return m;
       const secret = command || (looksSecret(value, key) && !isCode('password', ':', value)); // password varchar(255) is a column
       return harmless(key, value) || value.startsWith(MASK) || !secret ? m : `${lead}${set}${key}${blanks}${q}${MASK}${q}`;
@@ -549,18 +603,62 @@ const RULES: Rule[] = [
 // ---------- masking ----------
 
 function mask(text: string, keepLines: boolean): Masked {
-  const masked = maskPlain(text, keepLines);
+  const masked = maskAll(text, keepLines);
   if (!text.includes('\x1b')) return masked;
   // a code for a colour can stand between a name and its value, as in the log of a build. The text loses its codes only then
-  const plain = maskPlain(stripVTControlCharacters(text), keepLines);
+  const plain = maskAll(stripVTControlCharacters(text), keepLines);
   return plain.count > masked.count ? plain : masked;
+}
+
+function maskAll(text: string, keepLines: boolean): Masked {
+  const behind = maskBehind(text);
+  const all = maskPlain(behind.text, keepLines);
+  return { text: all.text, count: behind.count + all.count };
+}
+
+/** What a tool puts in front of every line of a file. */
+const EACH_LINE = new RegExp(
+  `^${either(
+    /\^?[\da-f]{4,40}\b[^\r\n]{0,300}?[ \t]\d{1,7}\) ?/, // 1a2b3c4 (Ann 2026-12-30 12) (git blame)
+    /(?:[^\r\n:]{1,300}:){1,2}\d{1,7}:/, // app.yaml:12: (grep, Select-String)
+    /[^\r\n:]{1,300}?-\d{1,7}-/, // app.yaml-13- (grep -A)
+    /[ \t]*\d{1,7}[-:\t]/, // 12: (grep -n), 12 (cat -n)
+    /[ \t]*(?:Line[ \t]*: |"Line":[ \t]+")/, // Line : (Select-String as a list), "Line": "
+  )}`,
+  'i',
+);
+
+/** Where the hunk of a diff begins. git log --graph has its own lines in front of it. */
+const HUNK = /^((?:[| ] )*)@@ /m;
+
+/**
+ * A name can stand on the line above its value, as in Kubernetes. Behind what a tool puts in front of each line, the rules don't
+ * see that. So they get these lines without it first, and of a diff the old file and then the new one.
+ */
+function maskBehind(whole: string): Masked {
+  const diff = HUNK.test(whole);
+  const fronts = diff ? [/^[ -](?!-- )/, /^[ +](?!\+\+ )/] : [EACH_LINE];
+  return fronts.reduce<Masked>(({ text, count }, front) => {
+    const lines = text.split('\n');
+    let graph = 0;
+    const found = lines.flatMap((line, at) => {
+      if (diff) graph = HUNK.exec(line)?.[1].length ?? graph;
+      const taken = front.exec(line.slice(graph))?.[0];
+      return taken === undefined ? [] : [{ at, taken: line.slice(0, graph) + taken }];
+    });
+    const more = maskPlain(found.map(({ at, taken }) => lines[at].slice(taken.length)).join('\n'), true);
+    if (more.count === 0) return { text, count };
+    more.text.split('\n').forEach((line, i) => (lines[found[i].at] = found[i].taken + line));
+    return { text: lines.join('\n'), count: count + more.count };
+  }, { text: whole, count: 0 });
 }
 
 function maskPlain(text: string, keepLines: boolean): Masked {
   const keys = maskKeys(text, keepLines);
-  const tables = maskTables(keys.text);
+  const cells = maskCells(keys.text);
+  const tables = maskTables(cells.text);
   let out = tables.text;
-  let count = keys.count + tables.count;
+  let count = keys.count + cells.count + tables.count;
   for (const [pattern, replace] of RULES) {
     out = out.replace(pattern, (...args: unknown[]) => {
       // args: match, groups…, offset, whole string

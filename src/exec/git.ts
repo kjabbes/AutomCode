@@ -81,6 +81,9 @@ export function gitAsks(tokens: readonly string[], base: string): string | undef
   const top = dirs.map(topOf).find(isSecretFolder);
   if (top) return `${path.basename(top)} is a repository of its own, and what Git shows of it may contain secrets.`;
   if (letters.includes('L')) return '-L also shows what a file held under an old name, such as .env.';
+  // the filter knows lines as they are in a file, and not password=[-old-]{+new+} (section 15)
+  const look = rest.find((t) => /^--(?:word-(?!diff=(?:color|none)$)|line-|output-i)/.test(t));
+  if (look) return `${look} changes how a line looks, and a secret in it could show.`;
   // of two folders, git diff also takes --bin for --binary. And in a submodule, the name of .kube/config can be only config
   const all = name !== 'status' && (letters.includes('a') ? '-a' : rest.find((t) => /^--(?:text|bi(?:n\w*)?|submodule=diff)$/.test(t)));
   return all ? `${all} also shows what is in files that may hold secrets.` : undefined;

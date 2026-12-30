@@ -893,7 +893,7 @@ test('in Auto, git says of a file that may hold secrets only that it changed, an
   // a home folder with letters that a shell or Git could take for something else
   const home = path.join(await project({}), "Zoë's own $HOME");
   const { run, asked } = await toolEnv(root, () => 'reject', { ...AUTO, home });
-  const reads = ['git diff', 'git diff HEAD~1', 'git diff --cached', 'git diff --word-diff', 'git show', 'git log -p', 'git log --patch -1', 'git status -vv', 'git diff --no-index old new'];
+  const reads = ['git diff', 'git diff HEAD~1', 'git diff --cached', 'git diff --word-diff=color', 'git show', 'git log -p', 'git log --patch -1', 'git status -vv', 'git diff --no-index old new'];
   const results = await Promise.all(reads.map((c) => run(command(c))));
   results.forEach(({ content, state }, i) => {
     assert.equal(state, 'done', `${reads[i]}: ${content}`);

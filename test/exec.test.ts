@@ -269,6 +269,8 @@ test('options of git that show files with secrets again, or make a listing chang
     assert.equal(diag(c).safe, false, c);
   }
   for (const c of ['git log -L:main:src/app.ts', 'git log -L "1,2:a.ts"', 'git log -qL5:a.ts']) assert.match(verdict(c).reason, /-L also shows what a file held under an old name, such as \.env/, c);
+  // two values in one line with marks around them, or another sign in front of each line
+  for (const c of ['git diff --word-diff', 'git log -p --word-diff=porcelain', 'git show --word-d', 'git diff --word-diff=color --word-diff-regex=.', 'git diff --line-prefix=x', 'git log -p --output-indicator-new=x', 'git stash show -p --word-diff=plain']) assert.match(verdict(c).reason, /^Needs your OK: --(?:word|line|output)-\S+ changes how a line looks, and a secret in it could show\.$/, c);
   for (const c of ['git branch --list --no-list -D x', 'git branch --list --no-l --delete --force x']) assert.match(verdict(c).reason, /lets git branch change branches|always asks/, c);
   assert.match(verdict('git branch --list --no-list --delete --force x').reason, /--no-list lets git branch change branches/);
   // the same letter in another place, or in another command
@@ -276,7 +278,7 @@ test('options of git that show files with secrets again, or make a listing chang
     const v = verdict(c);
     assert.doesNotMatch(v.reason, /may hold secrets|change branches/, `${c}: ${v.reason}`);
   }
-  for (const c of ['git status -uall', 'git branch --list -a', 'git log --all', 'git log -Sabc', 'git log --author=ann', 'git show -w', 'git log --bisect']) assert.equal(verdict(c).safe, true, c);
+  for (const c of ['git status -uall', 'git branch --list -a', 'git log --all', 'git log -Sabc', 'git log --author=ann', 'git show -w', 'git log --bisect', 'git diff --word-diff=color', 'git show --color-words', 'git diff --word-diff=none', 'git log -p --graph']) assert.equal(verdict(c).safe, true, c);
 });
 
 test('the stop-parsing token and splatting ask, in Auto and in Diag: PowerShell expands what follows them', () => {

@@ -105,17 +105,26 @@ function withValues(replace: string[], search: string[], found: string[]): strin
 
 /**
  * What a change does to the secret values of a file. `gone`: how many are no longer there. `shown`: the model could read one now,
- * because its edits took away what the value was masked for, such as its name. What it wrote itself isn't news to it, so new
- * text for the whole file, which has no edits, shows nothing.
+ * or a part of it, because its edits took away what the value was masked for, such as its name. What it wrote itself isn't news
+ * to it, so new text for the whole file, which has no edits, shows nothing.
  */
 export function secretsAfter(before: string, after: string, edits: EditBlock[] = []): { shown: boolean; gone: number } {
   const seen = maskSecretsKeepingLines(before);
   if (seen === before) return { shown: false, gone: 0 };
   const now = maskSecretsKeepingLines(after);
   const known = new Set(seen.split('\n'));
-  const fresh = now.split('\n').filter((l) => !known.has(l)).join('\n');
-  const isNews = (value: string): boolean => fresh.includes(value) && !seen.includes(value) && !edits.some((e) => toLf(e.replace).includes(value));
-  const shown = edits.length > 0 && secretsIn(before, seen).some((value) => value.trim().length > 3 && isNews(value));
+  const lines = after.split('\n');
+  const changed = now.split('\n').flatMap((line, n) => (known.has(line) ? [] : [{ line, own: lines[n] }]));
+  /** the lines that the change wrote, as the model would see them and as they are */
+  const [fresh, own] = [changed.map((l) => l.line).join('\n'), changed.map((l) => l.own).join('\n')];
+  const hidden = secretsIn(own, fresh);
+  const times = (text: string, value: string): number => text.split(value).length - 1;
+  const shown = edits.length > 0 && secretsIn(before, seen).some((value) => {
+    if (value.trim().length <= 3 || edits.some((e) => toLf(e.replace).includes(value))) return false;
+    if (fresh.includes(value) && !seen.includes(value)) return true;
+    // it stands somewhere where neither all of it can be read nor all of it is masked: so a part shows
+    return times(own, value) > times(fresh, value) + hidden.reduce((n, h) => n + times(h, value), 0);
+  });
   return { shown, gone: countMasked(seen) - countMasked(now) };
 }
 
@@ -159,6 +168,8 @@ function applyOne(text: string, block: EditBlock, showClosest: boolean): OneResu
   if (search.trim() === '') {
     return { ok: false, error: 'The search text is empty. Use write_file to create a file or to replace all of it.' };
   }
+  // whether the text is there doesn't matter then, and the answer would tell whether a guess at a masked value is right
+  if (search === replace) return { ok: true, text };
 
   // 1. exact match
   const hits = indexesOf(text, search);

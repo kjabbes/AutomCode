@@ -2107,7 +2107,9 @@ export class ChatSession {
     });
 
     delete item.quiet;
-    if (quiet && calls.length === 0) {
+    // the model wanted to change something, and nobody but the user can know that it didn't happen
+    const lost = status === 'error' || (cutOff && toolBlockIn(raw) !== '');
+    if (quiet && calls.length === 0 && !lost) {
       // nothing to change: the nudge and this answer to it go, and the chat ends with the first one
       this.remove(chat, item.id);
       chat.conversation.pop();

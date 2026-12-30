@@ -217,6 +217,12 @@ test('an edit after which the model could read a masked value is noticed', () =>
   assert.equal(after('name,password\nNAS,hunter2-secret\nPC,hunter3-secret\n', { search: 'name,password', replace: 'name,note' }).shown, true);
   assert.equal(after('-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASC\n-----END PRIVATE KEY-----\n', { search: '-----BEGIN PRIVATE KEY-----\n', replace: '' }, { search: '-----END PRIVATE KEY-----', replace: '' }).shown, true);
   assert.equal(after('{"password": "hunter2-a", "token": "hunter2-b"}\n', { search: '"token"', replace: '"t"' }).shown, true);
+  // a value with blanks is masked to its end only as long as its line begins with the name
+  const phrase = 'PASSPHRASE=correct horse battery staple\n';
+  assert.deepEqual(after(phrase, { search: 'PASSPHRASE=', replace: 'export FOO=1 PASSPHRASE=' }), { shown: true, gone: 0 });
+  assert.equal(after(phrase, { search: 'PASSPHRASE=', replace: 'export PASSPHRASE=' }).shown, false);
+  assert.equal(after(phrase.repeat(2).replace('PASS', 'FTP_PASS'), { search: 'FTP_PASSPHRASE=', replace: 'x; PASSPHRASE=' }).shown, true, 'the other one stays masked');
+  assert.equal(after('db:\n  password: correct horse battery staple\n', { search: '  password:', replace: '  url: x?password=' }).shown, false, 'all of it is masked there');
   // both edits together show nothing, and the model knows what it writes itself or could read before
   assert.equal(after('- name: DB_PASSWORD\n  value: hunter2-secret\n', { search: '- name: DB_PASSWORD\n', replace: '' }, { search: `  value: hunter2-secret\n`, replace: '' }).shown, false);
   assert.equal(after('password: admin\nuser: ann\n', { search: 'user: ann', replace: 'user: admin' }).shown, false);
@@ -240,6 +246,14 @@ test('a miss can leave the closest region out, for a file that may hold secrets'
   assert.match(!shown.ok ? shown.error : '', /closest match is at lines 1-2/);
   const r = applyEdits(file, edits, false);
   assert.equal(!r.ok && r.error, "The search text wasn't found.");
+});
+
+test('an edit that changes nothing does not say whether its text is in the file: that would answer a guess at a masked value', () => {
+  const file = 'user: ann\npassword: hunter2-secret\n';
+  for (const guess of ['password: h', 'password: x']) assert.deepEqual(applyEdits(file, [{ search: guess, replace: guess }]), { ok: true, text: file });
+  // beside a real change, it is no reason to refuse the call
+  const both = applyEdits(file, [{ search: 'port: 80', replace: 'port: 80' }, { search: 'ann', replace: 'bob' }]);
+  assert.equal(both.ok && both.text, file.replace('ann', 'bob'));
 });
 
 test('several edits apply all or none', () => {

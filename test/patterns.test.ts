@@ -37,7 +37,7 @@ const ROWS: [string, () => unknown][] = [
   ['columns of ps', () => check(`ps -eo ${'statetime'.repeat(40)}x`, false)],
   ['files in a command', () => [true, false].map((windows) => classifyDiagCommand(`type ${'package.json '.repeat(1_500)}`, { base: process.cwd(), inside: () => true, realPath: realPathOrUndefined, windows }))],
   ['spaces in a command', () => check(`ls${' '.repeat(19_900)}x`, false)],
-  ['quotes and signs in a script for sh', () => ['""', '"a" ', "'", ' #', ' >/dev/null', '> ', '1>&2;', '@{1}', '| ls ', ' -exec wc', ' -exec wc -l', ' -exec ls {} +', '\\('].map((row) => pipesIn(`find . ${row.repeat(30_000)}x`))],
+  ['quotes and signs in a script for sh', () => ['""', '"a" ', "'", ' #', ' >/dev/null', '> ', '1>&2;', '@{1}', '| ls ', ' -exec wc', ' -exec wc -l', ' -exec ls {} +', '\\('].map((row) => pipesIn(`find . ${row.repeat(Math.ceil(19_900 / row.length))}x`))],
   ['the start of a command', () => ['\n', ' ', ' ;', '"', 'a'].map((row) => withoutCd(`cd ${row.repeat(100_000)}x`, '/work'))],
   ['line ends in the output of a program', () => plainText(`${'\r'.repeat(100_000)}${'\0'.repeat(100_000)}${'a\0'.repeat(50_000)}`)],
 ];

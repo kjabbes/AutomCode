@@ -1770,6 +1770,23 @@ test('code in a Build reply can be the answer: whether to change something too i
   assert.deepEqual([replies(stopped).map((r) => r.status), stopped.history().map((m) => m.role)], [['done'], ['user', 'assistant']]);
 });
 
+test('the quiet question shows when the server fails at it, or when a change is cut off', async (t) => {
+  const stream = (content: string): string => `${JSON.stringify({ message: { content } })}\n${JSON.stringify({ done: true, done_reason: 'length' })}\n`;
+  for (const [status, text, said] of [
+    [500, '{"error":"out of memory"}', /out of memory/],
+    [200, stream('<tool_call>{"name": "write_file", "arguments": {"path": "src/a.ts", "content": "const a'), /length limit/],
+    [200, stream('No change. No change. No'), undefined],
+  ] as const) {
+    const server = await heldServer(t, () => false, (body) => (body.includes('If the user asked for a change') ? { status, text } : undefined));
+    const { session } = await makeSession({ root: await project(), settings: { serverUrl: server.url } });
+    await session.send('What does readConfig do?', 'build');
+    const [first, second] = replies(session);
+    assert.equal(first.status, 'done');
+    if (said) assert.match(`${second?.error} ${second?.note}`, said);
+    else assert.equal(second, undefined);
+  }
+});
+
 test('a plan gets the Build card, which switches to Build', async () => {
   const root = await project();
   const { session, modes } = await makeSession({ root, settings: { brains: [await homelab()] } });
@@ -3258,8 +3275,8 @@ test('only /name uses a skill: its name in a text does not', async () => {
 /** The thread events a view got after the last New chat. */
 const threadAfterNew = (events: SessionEvent[]): SessionEvent[] => events.slice(events.map((e) => e.type).lastIndexOf('chat') + 1).filter((e) => e.type.startsWith('item'));
 
-/** The mock server behind a door that holds back the requests `holds` names, until they are let go in order. */
-async function heldServer(t: { after(fn: () => unknown): void }, holds: (path: string, body: string) => boolean) {
+/** The mock server behind a door that holds back the requests `holds` names, until they are let go in order. `instead` answers some itself. */
+async function heldServer(t: { after(fn: () => unknown): void }, holds: (path: string, body: string) => boolean, instead?: (body: string) => { status: number; text: string } | undefined) {
   const waiting: (() => void)[] = [];
   const server = createHttpServer((req, res) => {
     const chunks: Buffer[] = [];
@@ -3267,6 +3284,8 @@ async function heldServer(t: { after(fn: () => unknown): void }, holds: (path: s
     req.on('end', async () => {
       const body = Buffer.concat(chunks).toString('utf8');
       if (holds(req.url ?? '', body)) await new Promise<void>((resolve) => waiting.push(resolve));
+      const own = instead?.(body);
+      if (own) return void res.writeHead(own.status).end(own.text);
       try {
         const got = await fetch(`${mock.url}${req.url}`, { method: req.method, body: body || undefined });
         res.writeHead(got.status, { 'content-type': got.headers.get('content-type') ?? 'text/plain' });

@@ -64,6 +64,16 @@ test('well-known token formats are masked, keeping the prefix', () => {
   assert.equal(masked('AIzaSyA1234567890abcdefghijklmnopqrstu'), `AIza${MASK}`);
   assert.equal(masked(`AGE-SECRET-KEY-1${'QPZRY9X8GF2TVDW0S3JN54KHCE6MUA7L'.repeat(2).slice(0, 58)}`), `AGE-SECRET-KEY-1${MASK}`);
   assert.equal(masked('eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U'), `eyJ${MASK}`);
+  // put together here, because GitHub takes no file that seems to have one of these
+  const part = (n: number): string => 'aB3dE6gH9k'.repeat(9).slice(0, n);
+  for (const [lead, rest] of [['glpat-', part(20)], ['hvs.', part(90)], ['SG.', `${part(22)}.${part(43)}`], ['ya29.', `${part(30)}-${part(30)}`], ['pypi-AgE', part(60)], ['dop_v1_', part(64)], ['glsa_', `${part(32)}_0a1b2c3d`], ['tskey-auth-', `${part(17)}-${part(32)}`], ['ATATT3x', `${part(60)}=1A2B3C4D`], ['hf_', part(34)]]) {
+    for (const text of [`${lead}${MASK}`, `token: x ${lead}${MASK}, y`]) assert.equal(masked(text.replace(MASK, rest)), text);
+  }
+  assert.equal(masked(`the bot has M${part(23)}.${part(6)}.${part(38)}`), `the bot has ${MASK}`);
+  for (const text of ['hvs.is_a_name_of_a_method_here', 'SG.Tools.StringUtilities.Join', 'hf_model_name_without_digits_in_it', 'glpat-', 'My.Name.Space']) assert.equal(masked(text), text);
+  // a dotted value is the name of something in code, unless a part of it is long and mixed
+  assert.equal(masked(`api_token: v1.local.${part(24)}`), `api_token: ${MASK}`);
+  for (const text of ['api_token: process.env.API_TOKEN_V2', 'password: process.env.DB_PASSWORD_2', 'const secret = import.meta.env.VITE_SECRET_2', 'api_key = config.auth2.ServiceAccountKeyOfProduction2', 'token = a1.b2.c3']) assert.equal(masked(text), text);
 });
 
 test('private key blocks are masked whole', () => {
@@ -297,12 +307,42 @@ test('a secret is masked behind whatever a tool puts in front of its line', () =
     // git blame, git diff, diff, and a text that quotes one
     ...['1a2b3c4d (Ann Lee 2026-12-30 10:00:00 +0100 12) ', '^1a2b3c4 app.yaml (Ann Lee 2026-12-30 10:00:00 +0100   12) ', '@@ -1,2 +1,3 @@ ', '+', '-', '!  ', '< ', '> ', '| ', '+  - '],
   ];
+  // a setting in a comment
+  fronts.push('# ', '#', '; ', '// ', '+  # ', 'app.ini:12:; ', '#### ', '| | | | | +');
   for (const front of fronts) {
     const lines = [`DB_PASSWORD=${MASK}`, `  password: ${MASK}`, `export API_TOKEN=${MASK}`, `$env:API_TOKEN=${MASK}`, `api-key = ${MASK}`, `MY_KEY: ${MASK} # old`, `//registry.npmjs.org/:_authToken=${MASK}`];
     for (const secret of [WORD, SECRET]) hides(secret, lines.map((line) => front + line));
   }
   // an ID of AWS has a sign too, and no secret behind it
   assert.equal(masked('arn:aws:secretsmanager:eu-west-1:123456789012:secret:prod/db-AbCdEf'), 'arn:aws:secretsmanager:eu-west-1:123456789012:secret:prod/db-AbCdEf');
+});
+
+test('a name on the line above its value counts behind what a tool puts in front of each line too', () => {
+  const files = [
+    `env:\n  - name: DB_PASSWORD\n    value: ${MASK}`,
+    `variable "db_password" {\n  default = "${MASK}"\n}`,
+    `password: |\n  ${MASK}`,
+    `args:\n  - --password\n  - ${MASK}`,
+  ];
+  const fronts: ((line: number) => string)[] = [
+    (n) => `1a2b3c4d (Ann Lee 2026-12-30 14:19:53 +0100 ${n}) `, (n) => `^0efbe28 ${n}) `, (n) => `1a2b3c4d src/my app.yaml (Ann Lee 2026-12-30 14:19:53 +0100 ${n}) `,
+    (n) => `deploy.yaml:${n}:`, (n) => `C:\\my app\\deploy.yaml:${n}:`, (n) => `HEAD~1:deploy.yaml:${n}:`, (n) => `deploy.yaml${n === 2 ? ':' : '-'}${n}${n === 2 ? ':' : '-'}`, (n) => `${n === 2 ? '>' : ' '} deploy.yaml:${n}:`,
+    (n) => `${n}:`, (n) => `${n}-`, (n) => `     ${n}\t`, () => 'Line       : ', () => '    "Line":  "',
+  ];
+  for (const file of files) for (const front of fronts) hides(SECRET, [file.split('\n').map((line, i) => front(i + 1) + line).join('\n')]);
+  // in a diff, the name can stand on a line that stays, once for the old value and once for the new one
+  hides(SECRET, [
+    `@@ -1,3 +1,3 @@\n env:\n   - name: DB_PASSWORD\n-    value: ${MASK}\n+    value: ${MASK}`,
+    `@@ -1,2 +1,2 @@\n password: |\n-  ${MASK}\n+  ${MASK}`, `@@ -0,0 +1,2 @@\n+password: |\n+  ${MASK}`,
+    `| * commit 1a2b\n| | @@ -1,2 +1,2 @@\n| |  password: |\n| | -  ${MASK}\n| | +  ${MASK}\n|/\n|   @@ -1,2 +1,2 @@\n|    password: |\n|   +  ${MASK}`,
+  ]);
+  // the front of a line stays, and a private key counts once
+  const pem = ['-----BEGIN PRIVATE KEY-----', 'MIIEowIBAAKCAQEAabcdefghijklmnopqrstuv', 'MIIEowIBAAKCAQEAabcdefghijklmnopqrstuw', '-----END PRIVATE KEY-----'];
+  const blamed = pem.map((line, i) => `1a2b3c4d (Ann ${i + 1}) ${line}`).join('\n');
+  assert.deepEqual(maskSecrets(blamed), { text: `1a2b3c4d (Ann 1) ${pem[0]}${MASK}${pem[3]}`, count: 1 });
+  assert.equal(maskSecretsKeepingLines(blamed).split('\n')[2], `1a2b3c4d (Ann 3) ${MASK}`);
+  const plain = ['app.ts:1:const a = 1;', '1a2b3c4d (Ann 1) const token = getToken();', '@@ -1 +1 @@\n-a: 1\n+a: 2'];
+  for (const text of plain) assert.deepEqual(maskSecrets(text), { text, count: 0 });
 });
 
 test('the name can stand in one field and the value in the next, in both orders', () => {
@@ -442,6 +482,9 @@ test('what follows an option or a login is masked', () => {
 });
 
 test('logins of curl and in addresses are masked, and fill-ins in them stay', () => {
+  // a token in place of the user, with an empty password or a fill-in behind it
+  const token = 'aB3dE6gH9kaB3dE6gH9k12';
+  for (const rest of ['', ':', ':x-oauth-basic']) assert.equal(masked(`git clone https://${token}${rest}@git.example.com/a.git`), `git clone https://${MASK}${rest === ':x-oauth-basic' ? `:${MASK}` : rest}@git.example.com/a.git`);
   hides(SECRET, [`curl -u ann:${MASK} https://x`, `curl -u "ann:${MASK}" https://x`, `redis-cli -u redis://default:${MASK}@localhost:6379/0`]);
   const readable = [
     'curl -u ann:$PASS https://x', 'curl -u "ann:<password>" https://x', 'docker run -u 1000:1000 app', 'docker run -u "$(id -u):$(id -g)" app', 'date -u +%Y-%m-%dT%H:%M:%SZ', 'git push -u https://git.example.com/a.git',
@@ -457,12 +500,12 @@ test('in a sentence, a table row or behind set, a value that looks like a secret
     `ansible_host=10.0.0.5 ansible_password=${MASK} ansible_port=22`, `vlan=1,authKey=${MASK},mtu=1500`,
   ]);
   for (const secret of ['12345678', 'HUNTER2026']) hides(secret, [`New password: ${MASK}`]);
-  for (const secret of [WORD, SECRET]) hides(secret, [`ENV DB_PASSWORD ${MASK}`, `setenv API_TOKEN ${MASK}`, `set -gx API_KEY ${MASK}`, `set password "${MASK}"`, `12:setx API_TOKEN ${MASK}`]);
+  for (const secret of [WORD, SECRET]) hides(secret, [`ENV DB_PASSWORD ${MASK}`, `setenv API_TOKEN ${MASK}`, `set -gx API_KEY ${MASK}`, `set password "${MASK}"`, `12:setx API_TOKEN ${MASK}`, `setx DB_PASSWORD ${MASK} /M`, `setx DB_PASSWORD ${MASK} & echo ok`, `export DB_PASSWORD ${MASK} # note`]);
   for (const secret of ["xY7(k9)'z", '(xY7)k9z']) hides(secret, [`setx DB_PASSWORD ${MASK}`]);
   const readable = [
     'Password: required', 'API key: see below', 'The token: a short text.', 'Set password policy', '- name: Set credential parameter', '  password varchar(255),', 'password required', 'Cm2Token        uint32',
     'Error: Missing secret: AUTH0_CLIENT_SECRET', 'Missing required API key: S3_KEY_ID', 'invalid credential: AADSTS50126', 'Unknown token: T_STRING2', 'Max token: 128000', 'max_input_token: 128000',
-    'DB_PASSWORD    required', 'Set API_KEY in your environment', '- CURLOPT_PASSWORD (10)', 'set string_key "$name"',
+    'DB_PASSWORD    required', 'Set password policy 12 characters /M', 'kpasswd           464/tcp   # Kerberos (v5)', 'Password hash: sha256', 'Set API_KEY in your environment', '- CURLOPT_PASSWORD (10)', 'set string_key "$name"',
     'x = f(token=make_jwt(exp=now + 86400), n=1)', 'a=1;token=b2.Token.is(c)', 'if (token===this.token1&&b)', 'AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE1/20261230/eu-west-1/s3/aws4_request', '$ API_KEY=<your key> ./run', 'run API_KEY=[your key] now',
   ];
   for (const text of readable) assert.equal(masked(text), text, text);
@@ -492,6 +535,25 @@ test('in a table, the cells under a title such as Password are masked, and so is
     'import token, b1\nf(a1, b2)', 'a line\nname,password\nNAS,x-1-2-3',
     // the names of design tokens, numbers of tokens, and names of secrets
     '| Token | Value |\n|---|---|\n| duration-fast-01 | 70ms |\n| spacing-4 | 1rem |', 'model,input_token\nsmall,1280000', '| Secret | What for |\n|---|---|\n| `AUTH0_CLIENT_SECRET` | login |',
+  ];
+  for (const text of readable) assert.equal(masked(text), text, text);
+});
+
+test('in the tables that AutomCode makes of Excel, Word, PDF and web pages, the same cells are masked', () => {
+  hides(SECRET, [
+    `[Sheet "Logins"]\n | A | B | C\n1 | Server | User | Password\n2 | db1 | ann | ${MASK}\n3 (hidden) | db2 | bob | ${MASK}`,
+    // a web page has empty lines between the rows, and a title stands above the next table
+    `Name | API key\n\nNAS | ${MASK}\n\nRouter | ${MASK}\n\nOther things\n\nName | Size\nx1 | a1b2`,
+    // the name in front of the value, also with an empty cell in between, and one row alone of a table in Markdown
+    `Password | ${MASK}`, `4 | API key (old) |  | ${MASK} | since 2026`, `Server | db1 | db_password: | ${MASK}`, `+| Wi-Fi password | ${MASK} |`,
+    `Zugang | Passwort | Notiz\nNAS | ${MASK} | neu`, `Kennwort | ${MASK}`, `Mot de passe | ${MASK}`,
+    // a row with a name and its value has no titles for the next one
+    `1 | Host | db1\n2 | Password | ${MASK}\n3 | IPv4 | 10.0.0.1\n4 | Port2 | 5432`,
+  ]);
+  const readable = [
+    '1 | Server | Password\n2 | db1 | in the safe\n3 | db2 | 12345', '1 | Token | Costs\n2 | 128000 | 12.50', 'Password | required', 'Password | sha256',
+    // code and commands
+    "type A = 'token' | 'utf16'", "  | 'password'\n  | 'code2'", '  | StringToken\n  | Utf16Literal', 'cat token | base64 | tr -d x', 'f() -> Rsa1PrivateKey | Ed448PrivateKey: ...\nf() -> Rsa1PublicKey | Ed448PublicKey: ...',
   ];
   for (const text of readable) assert.equal(masked(text), text, text);
 });
@@ -539,10 +601,10 @@ test('a private key is masked too where the text ends in the middle of it, and a
   assert.deepEqual(maskSecrets(`${begin}\n${row}\n${row}`), { text: `${begin}\n${MASK}\n${MASK}`, count: 1 });
   const head = `${begin}\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,0A1B2C3D\n\n`;
   assert.equal(masked(`${head}${row}\n${row}\n\ndone in 3 s`), `${head}${MASK}\n${MASK}\n\ndone in 3 s`);
-  // behind what a tool puts there, from both ends
-  for (const [first, second] of [['12:', '13-'], ['  12\t', '  13\t'], ['+', '+'], ['deploy/key.txt:12:', 'deploy/key.txt:13:']]) {
-    assert.equal(masked(`${first}${begin}\n${second}${row}\n${second}${row}`), `${first}${begin}\n${MASK}\n${MASK}`, first);
-    assert.equal(masked(`${first}${row}\n${second}-----END RSA PRIVATE KEY-----`), `${MASK}\n${second}-----END RSA PRIVATE KEY-----`, first);
+  // behind what a tool puts there, from both ends: the number of a line stays
+  for (const [first, second, kept = ''] of [['12:', '13-', '13-'], ['  12\t', '  13\t', '  13\t'], ['+', '+'], ['deploy/key.txt:12:', 'deploy/key.txt:13:', 'deploy/key.txt:13:']]) {
+    assert.equal(masked(`${first}${begin}\n${second}${row}\n${second}${row}`), `${first}${begin}\n${kept}${MASK}\n${kept}${MASK}`, first);
+    assert.equal(masked(`${first}${row}\n${second}-----END RSA PRIVATE KEY-----`), `${kept && first}${MASK}\n${second}-----END RSA PRIVATE KEY-----`, first);
   }
   // in one line of JSON
   assert.equal(masked(`{"type": "x", "private_key": "-----BEGIN PRIVATE KEY-----\\n${row}\\n${row}`), `{"type": "x", "private_key": "-----BEGIN PRIVATE KEY-----${MASK}`);
@@ -562,7 +624,7 @@ test('several masked lines in a row count as one private key', () => {
 });
 
 test('no rule changes the number of lines, whatever stands where', () => {
-  const pieces = ['password', 'DB_PASSWORD', 'token', 'API key', 'name', 'value', 'default', 'key', 'set ', '--', '-p', '-u ', 'login ', 'Bearer ', 'Authorization', ':', '=', '=>', ' ', '\n', '\n', '\n  ', '"', "'", '\\"', '|', ',', '-', '+', '(', ')', '{', '}', '<', '>', '/', 'pass', '<value>', 'net use ', 'auth', '\x1b[0m', 'hunter2-xy', 'x1', 'ann:pw12@db', '---', '-----BEGIN PRIVATE KEY-----', '-----END PRIVATE KEY-----', 'MIIEowIBAAKCAQEAabcdefghijklmnopqrstuv'];
+  const pieces = ['password', 'DB_PASSWORD', 'token', 'API key', 'name', 'value', 'default', 'key', 'set ', '--', '-p', '-u ', 'login ', 'Bearer ', 'Authorization', ':', '=', '=>', ' ', '\n', '\n', '\n  ', '"', "'", '\\"', '|', ',', '-', '+', '(', ')', '{', '}', '<', '>', '/', 'pass', '<value>', 'net use ', 'auth', '\x1b[0m', 'hunter2-xy', 'x1', 'ann:pw12@db', '---', ' | ', '\n12:', '\nab12 (Ann 3) ', '\n@@ -1 +1 @@\n', '-----BEGIN PRIVATE KEY-----', '-----END PRIVATE KEY-----', 'MIIEowIBAAKCAQEAabcdefghijklmnopqrstuv'];
   let seed = 7;
   const next = (n: number): number => {
     seed ^= seed << 13;
@@ -585,7 +647,7 @@ test('a very long line is masked in no time, whatever it holds', async () => {
   const parts = ['x-key-', 'X-', 'X-Key', 'a+b.c-', 'token[1]', 'API_KEY=a #', '-----BEGIN PRIVATE KEY-----', 'c2VjcmV0'];
   parts.push('password=a;', 'password = a,', 'token:"', `"token": 'a\\`, 'API_KEY=a ', 'password: a|');
   // a name and its value apart, tables, options, and what a tool puts in front
-  parts.push('- name: DB_PASSWORD\n', 'name: a_KEY ', 'value="abcd" ', '| password |\n|---|---|\n', 'a,token\n', '--token ', 'login ', '"password", ', '<password>', 'a:12:', 'API key: ', 'pass.', 'auth=', 'net use \\\\', 'LS0tLS1CRUdJTi', ':$6$', '\x1b[0m');
+  parts.push('- name: DB_PASSWORD\n', 'name: a_KEY ', 'value="abcd" ', '| password |\n|---|---|\n', 'password | x1 | ', 'a:12:b\n', '1a2b (', 'a-1', 'a:', '@@ -1 +1 @@\n-password: |\n', 'a,token\n', '--token ', 'login ', '"password", ', '<password>', 'a:12:', 'API key: ', 'pass.', 'auth=', 'net use \\\\', 'LS0tLS1CRUdJTi', ':$6$', '\x1b[0m');
   const lines = parts.map((part): [string, string] => [part, part.repeat(Math.ceil(300_000 / part.length))]);
   // a value that is one long run of the same mark
   for (const mark of [',', ' ', ';', '(', '\\', '|', '"']) lines.push([`a run of ${mark}`, `password = a${mark.repeat(300_000)}x`], [`: and a run of ${mark}`, `token: a${mark.repeat(300_000)}x`]);
@@ -612,6 +674,7 @@ test('KEY=value lines after a diff or list marker are masked: git diff, show and
     ['+  - POSTGRES_PASSWORD=hunter2secret', `+  - POSTGRES_PASSWORD=${MASK}`],
     ['+export GITHUB_TOKEN=tok_9876543210', `+export GITHUB_TOKEN=${MASK}`],
     ['+    "password": "hunter22xy",', `+    "password": "${MASK}",`],
+    ['-"password": "hunter22xy",', `-"password": "${MASK}",`],
   ];
   for (const [text, expected] of cases) assert.equal(masked(text), expected, text);
   // a diff of code and the diff's own header lines stay readable

@@ -774,6 +774,19 @@ test('a long document goes as far as half the context goes, and names the page w
   assert.equal(sent()[0].at(-1), 'tool: attached/long.pdf:2150 (Page 52 of 60): Line 7 of page 52 is about the garden and the house');
 });
 
+test('the passwords in a table of a document stay masked, in the message and far below their title', async () => {
+  const c = await chat({ root: await folder({}) });
+  const row = (n: number, ...cells: string[]): string => `<row r="${n}">${cells.map((text, i) => `<c r="${'ABC'[i]}${n}" t="str"><v>${text}</v></c>`).join('')}</row>`;
+  const logins = Array.from({ length: 3000 }, (_, i) => row(i + 2, `server${i + 1}`, 'ann', `hunter2-${i + 1}`));
+  attach(c, 'logins.xlsx', excelOf({ sheets: { Logins: [row(1, 'Server', 'User', 'Password'), ...logins].join('') } }));
+  await describedAs(c, 'Excel workbook, 1 sheet');
+  await c.session.send('hello', 'ask');
+  assert.ok(sent()[0][0].includes(`[Sheet "Logins"]\n | A | B | C\n1 | Server | User | Password\n2 | server1 | ann | ${MASK}\n`));
+  await c.session.send('searchfile attached/logins.xlsx server2999', 'ask');
+  assert.equal(sent()[0].at(-1), `tool: attached/logins.xlsx:3002 (Sheet "Logins"): 3000 | server2999 | ann | ${MASK}\n[1 secret value masked.]`);
+  assert.doesNotMatch(sent(3).flat().join('\n'), /hunter2/);
+});
+
 test('a document whose name says that it holds secrets is only named', async () => {
   const c = await chat({ root: await folder({}), decide: () => 'send' });
   attach(c, 'secrets.xlsx', excelOf({ sheets: { Costs: '<row r="1"><c r="A1"><v>12.5</v></c></row>' } }));
