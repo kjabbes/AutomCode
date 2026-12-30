@@ -35,12 +35,15 @@ export function skillSources(settingFolder: string, homeFolder: string): SkillSo
   ];
 }
 
-/** Reads every source. What was read isn't kept, so a new or changed skill counts at once. `inTime`: without a folder that takes too long. */
+/**
+ * Reads every source. What was read isn't kept, so a new or changed skill counts at once. `inTime`: without the folder of the
+ * setting when it takes too long, as on a network share. AutomCode's own is on this PC, like the chats, so it is only slow for a moment.
+ */
 export async function readLibrary(sources: readonly SkillSource[], inTime = false): Promise<SkillLibrary> {
   const scan = ({ id, folder }: SkillSource): Promise<SkillScan> => {
     // the modes are in AutomCode's own folder only; anywhere else their names are taken
     const read = readOnce(`skills ${id} ${folder}`, () => scanSkills(folder, id === 'home'));
-    return inTime ? within(read, 1000, { folder: 'slow', skills: [], problems: [] }) : read.result;
+    return inTime && id === 'setting' ? within(read, 1000, { folder: 'slow', skills: [], problems: [] }) : read.result;
   };
   const scans = await Promise.all(sources.map(async (source) => ({ source, scan: await scan(source) })));
   const byName = new Map<string, Skill>();

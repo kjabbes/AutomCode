@@ -357,8 +357,9 @@ export class Thread {
     p.ico.replaceChildren(icon(TOOL_ICONS[t.tool] ?? 'alert'));
     // the card says it as long as it is open
     const purpose = t.state === 'waiting' ? undefined : t.purpose;
-    // the verb, the folders and the file: where the row is too narrow, only the folders are cut
-    const parts = t.path ? /^(\S+ )(.+)([\\/][^\\/]+)$/.exec(t.title)?.slice(1) : undefined;
+    // the verb, the folders and the file: where the row is too narrow, only the folders are cut. Very short ones need no more room than "…"
+    const cut = /^(\S+ )(.{4,})([\\/][^\\/]+)$/.exec(t.title)?.slice(1);
+    const parts = cut && t.path?.endsWith(cut[2].slice(1)) ? cut : undefined;
     p.title.classList.toggle('in-parts', Boolean(parts));
     p.title.replaceChildren(...(parts ?? [t.title]).map((part) => h('span', null, part)));
     p.title.title = [purpose, t.path ?? t.title].filter(Boolean).join('\n');

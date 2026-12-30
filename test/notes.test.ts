@@ -5,6 +5,7 @@ import path from 'node:path';
 import { after, test } from 'node:test';
 import { comparison, flaggedIn, FlaggedNote, missingPaths, notesFrom, notesIn, sameNote, wholeNote, withNote } from '../src/context/notes';
 import type { NoteFlag } from '../src/shared/protocol';
+import { takesNoTime } from './cpu';
 
 const temps: string[] = [];
 after(async () => {
@@ -105,7 +106,7 @@ test('the question numbers the notes, and stops where the context ends', () => {
   assert.equal(comparison(old, 'Use npm', 5).asked, 0);
 });
 
-test('the answer flags a note when its line has the words of the note with this number', () => {
+test('the answer flags a note when its line has the words of the note with this number', async () => {
   const old = notesIn('- Use yarn\n- The API is in `server/`\n- Keep the same port = 80 everywhere\n\n## Never\n- Commit to main\n');
   const flags = (reply: string): string[] | undefined => flaggedIn(reply, old)?.map((f) => `${f.note.text} ${f.why}`);
   assert.deepEqual(flags('Topic: package manager\n1. Use yarn = REVERSED\n2. The API is in `server/` = OUTDATED'), ['Use yarn reversed', 'The API is in `server/` outdated']);
@@ -117,9 +118,7 @@ test('the answer flags a note when its line has the words of the note with this 
   for (const unclear of ['2. The robot arm is in hall 3 = OUTDATED', '9. Use yarn = OUTDATED', '1 REVERSED', '2. The API = OUTDATED', 'Topic: none of these', 'Note 1 says yarn, which looks outdated.']) {
     assert.equal(flags(unclear), undefined, unclear);
   }
-  const started = Date.now();
-  for (const sign of ['=', '= ', '\n', '1']) assert.equal(flags(`1. Use yarn ${sign.repeat(200_000)}`), undefined);
-  assert.ok(Date.now() - started < 1000, `an answer without end took ${Date.now() - started} ms`);
+  for (const sign of ['=', '= ', '\n', '1']) await takesNoTime(() => assert.equal(flags(`1. Use yarn ${sign.repeat(200_000)}`), undefined));
 });
 
 /** The file after a note that replaces those with these words. */

@@ -1,6 +1,7 @@
 import type { NamedIndex } from '../brains/gate';
 import type { MessageFile } from '../context/attached';
 import type { ChatMessage, ToolCall } from '../providers/types';
+import { errorLine } from '../secrets/filter';
 import type { Mode } from '../shared/protocol';
 import { announcesWork, ANSWER_NUDGE, APPLY_NUDGE, looksLikePlan, NUDGE } from './prompts';
 import { READ_TOOLS } from './tools';
@@ -95,8 +96,6 @@ const foundNothingAgain = (times: number): string =>
 const MANY_CHECKS = 3;
 const manyChecks = (times: number): string => `[${times} checks so far. If the outputs above answer the question, answer now, and say what stays open.]`;
 
-const firstLine = (s: string): string => s.replace(/^Error:\s*/, '').split('\n')[0].slice(0, 200);
-
 /**
  * One user turn: model call, tools, model call… until the model answers without a tool call.
  * Guards: an iteration limit, at most 2 automatic retries after failed calls, a pause after
@@ -177,7 +176,7 @@ export async function runTurn(h: TurnHost): Promise<void> {
     if (end || h.signal.aborted) return;
 
     if (failures >= 3) {
-      if ((await h.pause(`The model's last ${failures} tries failed. Last problem: ${firstLine(lastProblem)}`)) !== 'continue') return;
+      if ((await h.pause(`The model's last ${failures} tries failed. Last problem: ${errorLine(lastProblem)}`)) !== 'continue') return;
       failures = 0;
     }
     if (recent.length === 3 && recent.every((s) => s === recent[0])) {

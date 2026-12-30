@@ -131,7 +131,7 @@ export const wholeNote = (n: Note): string => (n.under ? `${n.under}: ${n.text}`
 
 /** The same words, whatever the case, the quotes and the full stop at the end. */
 export function sameNote(a: string, b: string): boolean {
-  const bare = (s: string): string => s.toLowerCase().replace(/\*\*|[`"“”]/g, '').replace(/[\s.!]+$/, '').replace(/\s+/g, ' ').trim();
+  const bare = (s: string): string => oneLine(s.toLowerCase().replace(/\*\*|[`"“”]/g, '').replace(/[\s.!]+$/, ''));
   return bare(a) === bare(b);
 }
 

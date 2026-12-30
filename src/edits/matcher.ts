@@ -1,4 +1,5 @@
 import { countMasked, MASK, maskSecrets, maskSecretsKeepingLines, secretsIn } from '../secrets/filter';
+import { oneLine } from '../shared/text';
 import { toLf } from './text';
 
 export interface EditBlock {
@@ -9,8 +10,6 @@ export interface EditBlock {
 export type ApplyResult = { ok: true; text: string } | { ok: false; index: number; error: string };
 
 type OneResult = { ok: true; text: string } | { ok: false; error: string };
-
-const norm = (line: string): string => line.trim().replace(/\s+/g, ' ');
 
 function indexesOf(text: string, needle: string): number[] {
   const out: number[] = [];
@@ -61,8 +60,8 @@ function reindent(replace: string[], search: string[], found: string[]): string[
 
 /** The lines at which these lines stand in the file, whatever their indentation and spacing. */
 function placesOf(search: string[], file: string[]): number[] {
-  const wanted = search.map(norm);
-  const have = file.map(norm);
+  const wanted = search.map(oneLine);
+  const have = file.map(oneLine);
   return have.flatMap((_, i) => (i + wanted.length <= have.length && wanted.every((l, j) => have[i + j] === l) ? [i] : []));
 }
 
@@ -126,10 +125,10 @@ export function secretsAfter(before: string, after: string, edits: EditBlock[] =
  * lie above the region), and the lines carry no numbers, which small models copy into the search.
  */
 function closest(text: string, search: string[]): string {
-  const wanted = search.map(norm);
+  const wanted = search.map(oneLine);
   if (wanted.every((l) => l === '')) return '';
   const fileLines = maskSecretsKeepingLines(text).split('\n');
-  const have = fileLines.map(norm); // once: the loops come back to each line for every search line
+  const have = fileLines.map(oneLine); // once: the loops come back to each line for every search line
   let best = -1;
   let bestScore = 0;
   for (let i = 0; i < have.length; i++) {

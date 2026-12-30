@@ -13,6 +13,7 @@ import { rateScripts, Rating, ScriptPlace } from '../src/diag/rate';
 import { COMMANDS } from '../src/diag/system';
 import { DEFAULT_SAFE_COMMANDS } from '../src/exec/policy';
 import type { ToolName } from '../src/shared/protocol';
+import { takesNoTime } from './cpu';
 import { exists, tempDir, WINDOWS } from './diag-chat';
 
 // ---------- the check: what a script would do ----------
@@ -836,7 +837,7 @@ test('in the output of a command, only a table wider than the window loses its p
   for (const same of [table(80), `a = 1;${wide}// b   \n  c   `, `-old${wide}\n+old`, `Title\n-----\ntext${wide}x   `, '']) assert.equal(squeezeWideTables(same), same);
 });
 
-test('the padding of a printed table shrinks, and its columns stay lined up', () => {
+test('the padding of a printed table shrinks, and its columns stay lined up', async () => {
   const pad = (...cells: string[]): string => cells.map((c) => c.padEnd(30)).join('');
   const table = [pad('Name', 'State', 'Reason'), pad('----', '-----', '------'), pad('Spooler', 'Stopped', ''), pad('W32Time', '', 'exit code 1077')];
   assert.equal(
@@ -848,9 +849,7 @@ test('the padding of a printed table shrinks, and its columns stay lined up', ()
     assert.equal(squeeze(same), same);
   }
   // one endless line doesn't make it slow
-  const started = Date.now();
-  squeeze(`${'x'.repeat(500_000)}\n${'a b\n'.repeat(50_000)}`);
-  assert.ok(Date.now() - started < 2000, `${Date.now() - started} ms`);
+  await takesNoTime(() => squeeze(`${'x'.repeat(500_000)}\n${'a b\n'.repeat(50_000)}`), 2000);
   // and very many lines are only a long output
   const lines = '1\n'.repeat(200_000);
   assert.ok(squeeze(lines) === lines);

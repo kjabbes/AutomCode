@@ -4,9 +4,9 @@ import { countLines, toLf } from '../edits/text';
 import type { DocumentText } from '../documents/text';
 import { makeFolder, projectFolder } from '../home';
 import type { Picture } from '../providers/types';
-import { maskSecrets } from '../secrets/filter';
+import { maskedLine, maskSecrets } from '../secrets/filter';
 import type { PictureLimits } from '../shared/protocol';
-import { cut, oneLine, plural } from '../shared/text';
+import { firstOf, oneLine, plural } from '../shared/text';
 import { writeAtomic } from '../transcript/writer';
 import { type Kind, pictureSize } from './kinds';
 import { pathProblem } from './paths';
@@ -129,9 +129,9 @@ const MAX_NAME = 100;
 /** The name of a file as every system can have it, and as the model can write it in a path. */
 export function cleanName(name: string): string {
   // invisible characters go too: with one that turns the direction of writing, a name can hide its end
-  const own = (name.split(/[\\/]/).pop() ?? '').normalize('NFC').replace(/[<>:"|?*\p{Cc}\p{Cf}]+/gu, '-').replace(/\s+/g, ' ').trim();
+  const own = oneLine((name.split(/[\\/]/).pop() ?? '').normalize('NFC').replace(/[<>:"|?*\p{Cc}\p{Cf}]+/gu, '-'));
   const { name: stem, ext } = path.parse(own);
-  const short = `${stem.slice(0, MAX_NAME)}${ext.slice(0, 20)}`.replace(/[. ]+$/, '');
+  const short = `${firstOf(stem, MAX_NAME)}${firstOf(ext, 20)}`.replace(/[. ]+$/, '');
   // an ignore file would hide the others in its folder
   return !short || pathProblem(short, { windows: true }) || /^\.(?:git|automcode)ignore$/i.test(short) ? `file-${short}` : short;
 }
@@ -178,7 +178,7 @@ async function readNotes(dir: string): Promise<Record<string, FileNote>> {
 }
 
 /** The start of the message that a file came with. */
-export const aboutOf = (message: string): string => cut(oneLine(maskSecrets(message).text), 120);
+export const aboutOf = (message: string): string => maskedLine(message, 120);
 
 /** Remembers when these files were attached, and with which words. Of the files that are gone, nothing stays. */
 export async function noteFiles(dir: string, files: readonly { path: string; what: string }[], message = ''): Promise<void> {

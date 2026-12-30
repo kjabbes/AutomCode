@@ -6,6 +6,7 @@ import { after, test } from 'node:test';
 import { findTools, hostBlock } from '../src/host/profile';
 import { activeBlock, bodyForModel, catalogText, escapeTags, hasBlock, noSkillsReason, parseSkill, scanSkills, skippedText } from '../src/skills/skills';
 import { problemWith, readLibrary, skillPlaces, skillSources } from '../src/skills/library';
+import { readOnce } from '../src/context/share';
 import type { ValidCall } from '../src/agent/validate';
 import { MASK } from '../src/secrets/filter';
 import { executeTool, ToolEnv } from '../src/tools/execute';
@@ -168,6 +169,12 @@ test('a skill is a folder and nothing else: the sources are read anew, and the s
   await mkdir(path.join(home, 'ask'));
   await writeFile(path.join(home, 'ask', 'SKILL.md'), skillText('ask', 'The mode.'));
   assert.deepEqual((await readLibrary(skillSources(home, home))).scans.map((x) => x.scan.problems.length), [1, 0]);
+});
+
+test("on a busy PC, AutomCode's own folder is waited for, and only the other one counts as slow", async () => {
+  const sources = skillSources(await folder({}), await folder({}));
+  for (const { id, folder: dir } of sources) void readOnce(`skills ${id} ${dir}`, () => new Promise((resolve) => setTimeout(() => resolve({ folder: 'read', skills: [], problems: [] }), 1300)));
+  assert.deepEqual((await readLibrary(sources, true)).scans.map((x) => [x.source.id, x.scan.folder]), [['setting', 'slow'], ['home', 'read']]);
 });
 
 test('a skill in the other folder that cannot be used is named, also when a default one takes its place', async () => {

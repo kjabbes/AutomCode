@@ -1,8 +1,7 @@
 import { heldLine } from '../brains/gate';
-import { maskSecrets } from '../secrets/filter';
+import { maskedLine, maskSecrets } from '../secrets/filter';
 import type { AssistantItem, CardItem, ThreadItem, ToolItem } from '../shared/protocol';
 import { MODE_LABEL } from '../shared/protocol';
-import { cut } from '../shared/text';
 import { visibleText } from '../shared/think';
 import { attachedTo, changesTable, closeFences, fileOf, SessionRecord } from './record';
 import { clock, day } from './slug';
@@ -126,7 +125,7 @@ export function renderHandoff(h: HandoffInput): string {
     const steps = planSteps(plan.text);
     points.push(steps.length ? `The last plan wasn't built yet. Its steps:\n${steps.map((s, i) => `   ${i + 1}. ${s}`).join('\n')}` : "The last plan wasn't built yet.");
   }
-  if (open) points.push(`The last request didn't get a complete answer: "${cut(open, 200)}"`);
+  if (open) points.push(`The last request didn't get a complete answer: "${maskedLine(open, 200)}"`);
   for (const r of rejected) points.push(`${r.status === 'Kept' ? 'Not deleted' : 'Rejected'}: ${r.file} (${r.change})`);
   for (const r of undone) points.push(`Undone: ${r.file} (${r.change}), checkpoint ${r.checkpoint}`);
   for (const e of errors) points.push(`Error at ${clock(e.at)}: ${e.text}`);

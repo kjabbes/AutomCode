@@ -31,7 +31,7 @@ import { isOwnProblem, type Where } from '../problems';
 import { allowedHostsFor } from '../providers/servers';
 import { type Template, templatesFile } from '../providers/templates';
 import { ChatMessage, type ChatRequest, contextOverflow, endlessList, isInvalid, isNoPicturesError, joinUser, Picture, takeTurns, ToolCall } from '../providers/types';
-import { isSensitiveFile, maskSecrets, maskSecretsKeepingLines } from '../secrets/filter';
+import { isSensitiveFile, maskedLine, maskSecrets, maskSecretsKeepingLines } from '../secrets/filter';
 import { block, Diagnostics } from '../diagnostics';
 import { logsFolder, makeFolder, skillsFolder } from '../home';
 import { findTools, hostBlock, today } from '../host/profile';
@@ -2945,7 +2945,7 @@ const CHOICE_WORDS: Record<string, string> = {
 };
 
 /** A part of a line of the transcript. */
-const short = (text: string): string => cut(oneLine(text), 120);
+const short = (text: string): string => maskedLine(text, 120);
 
 /** A card's answer as one line for the transcript: 'Change src/a.ts (+12 −4) → Apply'. */
 function describeDecision(a: Approval, d: Decision): string {
@@ -2957,7 +2957,7 @@ function describeDecision(a: Approval, d: Decision): string {
       return `Delete ${a.path} → ${word}`;
     case 'command':
       // masked before it is one line: some secrets show only at the start of theirs
-      return `Run "${short(maskSecrets(a.command).text)}" → ${word}`;
+      return `Run "${short(a.command)}" → ${word}`;
     case 'script':
       return `Script${a.computer ? ` on ${a.computer}` : ''} "${short(a.purpose)}" → ${word}`;
     case 'connect':

@@ -144,7 +144,7 @@ export function learnRequest(brains: readonly LearnBrain[], saysWhat: boolean): 
   const more = (b: LearnBrain): string => b.rules && `. The user's rules for its pages:\n${b.rules.replace(/^/gm, '  ')}`;
   const about = brains.map((b) => `${b.name}${b.description && `: ${b.description}`}${like(b)}${more(b)}`);
   return `[With /learn, the user wants to keep knowledge from this chat as one page in a second brain, so that later chats have it. Call save_page once: it is allowed in every mode.
-- Save ${saysWhat ? 'what the user names behind /learn' : 'what this chat found out and what stays useful: facts, decisions with their reasons, solutions that work'}.
+- Save ${saysWhat ? 'what the user names behind /learn' : 'what this chat found out and what stays useful: above all what the user told you, decisions with their reasons, and what solved a problem. What only stands in a file of the project needs no page: it can be read there'}.
 - Take it only from this chat and from what you read for it, and name these files and links as sources. Add nothing from your general knowledge, and don't guess.
 - Write for somebody who doesn't know this chat and reads the page in a year: the exact names, paths, values, commands and dates, short and in a clear order.
 - If the brain has a page about the same thing, take the title of that page: AutomCode then adds your text to it, or links the two. Link other pages of the brain that belong to this: [[Name of the page]].

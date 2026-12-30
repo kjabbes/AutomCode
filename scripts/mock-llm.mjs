@@ -36,7 +36,7 @@
 //   announce         says "I'll…" without a call    sneaky          write_file, even in Ask mode
 //   cut              a write_file cut off at the output limit: broken arguments, and the reply ends as 'length'
 //   cut script       the same with a run_diag_script that lists numbers without end; cut command: a run_command
-//   cut loop         the same with a write_file that has the same line 1,000 times
+//   cut loop         the same with a write_file that has the same line 2,000 times
 //   script <script>  run_diag_script; also as JSON on one line: script {"purpose": "…", "script": "line 1\nline 2"}
 //   system <name>    check_system: another computer; a script for it has "computer": "<name>" in its JSON
 //   block <script>   shows the script in a code block instead of calling the tool, as weak models do
@@ -445,7 +445,7 @@ function agentStep(view, mode, available) {
       case 'cut': {
         const list = Array.from({ length: 300 }, (_, n) => 1001 + n).join(',');
         const name = { script: 'run_diag_script', command: 'run_command' }[a.arg] ?? 'write_file';
-        const file = `{"path": "notes/long.md", "content": "The first part of a long file${a.arg === 'loop' ? '\\nThe same line again.'.repeat(1000) : ''}`;
+        const file = `{"path": "notes/long.md", "content": "The first part of a long file${a.arg === 'loop' ? '\\nThe same line again.'.repeat(2000) : ''}`;
         const raw = name === 'write_file' ? file : `{"${a.arg}": "Get-WinEvent -LogName System -MaxEvents 100 | Where-Object {$_.Id -in ${list}`;
         plan.push(() => ({ calls: [{ name, args: {}, raw }], cut: true }));
         break;

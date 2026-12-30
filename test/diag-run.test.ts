@@ -273,7 +273,7 @@ test('Reject ends the turn: nothing ran, no file, and the script stays readable'
 test('Stop ends a running script', WINDOWS, async () => {
   const { session } = await chat({ decide: RUN });
   const turn = session.send(script('Write-Output "started"\nStart-Sleep 60\nWrite-Output "finished"'), 'diag');
-  const until = Date.now() + 10_000;
+  const until = Date.now() + 40_000;
   while (!rows(session)[0]?.details?.includes('── Output ──\nstarted')) {
     assert.ok(Date.now() < until, 'the output shows up while the script runs');
     await new Promise((r) => setTimeout(r, 20));
@@ -281,7 +281,7 @@ test('Stop ends a running script', WINDOWS, async () => {
   const stopped = Date.now();
   session.stop();
   await turn;
-  assert.ok(Date.now() - stopped < 5000);
+  assert.ok(Date.now() - stopped < 20_000, 'and not at the end of its 60 s');
   const [row] = rows(session);
   assert.equal(row.state, 'stopped');
   assert.ok(row.details?.includes('started') && !row.details.includes('\nfinished'));

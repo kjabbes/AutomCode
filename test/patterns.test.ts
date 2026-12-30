@@ -9,7 +9,7 @@ import { classifyDiagCommand, withoutCd } from '../src/exec/policy';
 import { plainText } from '../src/exec/run';
 import { pipesIn } from '../src/exec/sh';
 import { htmlToText } from '../src/page/html';
-import { cpuMs } from './cpu';
+import { takesNoTime } from './cpu';
 
 // On a long row of the same characters, a search pattern can run for seconds, or forever. So can a function that reads the
 // whole text again for each part of it. VS Code stands still meanwhile with all its extensions. Such a text can come from a
@@ -44,10 +44,5 @@ const ROWS: [string, () => unknown][] = [
 ];
 
 for (const [name, run] of ROWS) {
-  test(`a long text is read in no time: ${name}`, () => {
-    const from = cpuMs();
-    run();
-    const ms = cpuMs() - from;
-    assert.ok(ms < 1000, `${Math.round(ms)} ms`);
-  });
+  test(`a long text is read in no time: ${name}`, () => takesNoTime(run));
 }

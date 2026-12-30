@@ -12,7 +12,7 @@ import { decodeText, toLf } from '../edits/text';
 import { linksIn } from '../link/read';
 import { isOwnProblem } from '../problems';
 import { isSensitiveFile, maskSecrets } from '../secrets/filter';
-import { cut, messageOf, oneLine, plural } from '../shared/text';
+import { cut, firstOf, messageOf, oneLine, plural } from '../shared/text';
 import { closeFences } from '../transcript/record';
 import { day } from '../transcript/slug';
 import { type Change, fail, proposeChange, settleUnsaved, stopped, type ToolEnv, type ToolOutcome, writeChange } from './execute';
@@ -45,7 +45,7 @@ const TAKEN = /^(?:con|prn|aux|nul|com\d|lpt\d|index|log)(?:\.|$)/i;
 /** The title of a page as the name of its file and of its links, on every system. Empty when it has no letter or digit. */
 export function pageName(title: string): string {
   const plain = oneLine(title.normalize('NFC').replace(/[\\/:*?"<>|[\]#^%]|\p{C}/gu, ' '));
-  const name = [...plain.replace(/\.md$/i, '').replace(/^[\s.]+/, '')].slice(0, MAX_NAME).join('').replace(/[\s.]+$/, '');
+  const name = firstOf(plain.replace(/\.md$/i, '').replace(/^[\s.]+/, ''), MAX_NAME).replace(/[\s.]+$/, '');
   if (!/[\p{L}\p{N}]/u.test(name)) return '';
   // Secrets.md would count as a file with secrets: each look at it would ask, and no search would find it
   return TAKEN.test(name) || isSensitiveFile(`${name}.md`) ? `About ${name}` : name;
@@ -77,12 +77,33 @@ export function pageText({ title, summary, content, marks, source }: PageText): 
   return `${[header, `# ${title}`, summary, marks, closeFences(body), source].filter(Boolean).join('\n\n')}\n`;
 }
 
+/**
+ * How much of a text the page ends with already. Small models write the page once more and go on below it, so what the end of
+ * the page and the beginning of the text have in common isn't new. The same words elsewhere on the page can be about something else.
+ */
+function commonPart(page: string, text: string): number {
+  const said = (paragraph: string): string[] => (paragraph.trim().startsWith(FROM) ? [] : [oneLine(paragraph)].filter(Boolean));
+  const there = page.split(/\n\s*\n/).flatMap(said);
+  const coming: string[] = [];
+  let [at, common] = [0, 0];
+  // the pieces are a paragraph, the empty lines behind it, the next paragraph, and so on
+  for (const [i, piece] of text.split(/(\n\s*\n)/).entries()) {
+    at += piece.length;
+    if (i % 2 === 0) coming.push(...said(piece));
+    const from = there.length - coming.length;
+    if (coming.length > 0 && coming.every((p, n) => p === there[from + n])) common = at;
+  }
+  return common;
+}
+
 /** A page with a new part at its end. Undefined when it says all of that already. */
 export function withPart(page: string, { title, content, marks, source }: Omit<PageText, 'summary'>, date: string): string | undefined {
   const { text } = withoutTop(content, title);
   if (oneLine(page).includes(oneLine(text))) return undefined;
-  const heading = /^#{1,6}\s/.test(text) ? '' : `## ${date}`;
-  return `${[closeFences(page.trimEnd()), heading, marks, closeFences(text), source].filter(Boolean).join('\n\n')}\n`;
+  const common = commonPart(page, text);
+  // what goes on where the page ends has its heading there
+  const heading = common > 0 || /^#{1,6}\s/.test(text) ? '' : `## ${date}`;
+  return `${[closeFences(page.trimEnd()), heading, marks, closeFences(text.slice(common)), source].filter(Boolean).join('\n\n')}\n`;
 }
 
 /** The sources that this chat really had: what it read, and what the user gave it. Small models make up others. A page of the same brain is a link, and `own` is no source of itself. */
@@ -106,6 +127,7 @@ function realSources(named: readonly string[], brain: Brain, own: string | undef
 // ---------- its line in the index ----------
 
 const headingOf = (line: string): string | undefined => /^#{1,6}\s+(.*?)[\s#]*$/.exec(line)?.[1];
+const LIST_MARK = /^\s*(?:[-*+]|\d+[.)])\s+/;
 /** A topic is the same whatever pictures, tags and capital letters its heading has. */
 const topicOf = (heading: string): string => oneLine(heading.replace(/(?<!\S)#\S+/g, '').replace(/[^\p{L}\p{N}]+/gu, ' ')).toLowerCase();
 
@@ -139,7 +161,7 @@ export function withEntry(index: string, page: string, about: string, topic = ''
 
   const link = `[[${page}]]`;
   const like = entries.length > 0 ? lines[entries[0]] : '';
-  const mark = /^\s*(?:[-*+]|\d+[.)])\s+/.exec(like)?.[0] ?? '- ';
+  const mark = LIST_MARK.exec(like)?.[0] ?? '- ';
   const line = like.trimStart().startsWith('|') ? rowLike(like, link, says) : `${mark}${link}: ${says}`;
 
   let behind = entries.at(-1) ?? end - 1;
@@ -311,7 +333,7 @@ async function save(args: ToolArgs['save_page'], env: ToolEnv): Promise<ToolOutc
   const toInbox = !inbox ? undefined : other ? `This brain ${other}, so its pages go to ${INBOX}/. ${chats}` : `${chats} With "learn: wiki" in the header of BRAIN.md, /learn writes there itself.`;
   const notes = [
     brains.unknown.length > 0 && `No second brain${called(brains.unknown)} can be used.`,
-    planned && `Its line in the index${planned.below && `, below "${planned.below}"`}: ${planned.added.text.split('\n').at(-1)}`,
+    planned && `Its line in the index${planned.below && `, below "${planned.below}"`}: ${planned.added.text.split('\n').at(-1)?.replace(LIST_MARK, '')}`,
     toInbox,
     afterText !== plain && `It gets the tag #${tag}, which keeps it in your network, because this chat can hold notes that stay there.`,
     secrets > 0 && `${plural(secrets, 'value')} that looked like a secret ${secrets === 1 ? 'is' : 'are'} masked.`,

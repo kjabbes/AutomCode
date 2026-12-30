@@ -1,8 +1,8 @@
 import path from 'node:path';
 import { heldLine, KEPT } from '../brains/gate';
-import { maskSecrets } from '../secrets/filter';
+import { errorLine, maskSecrets } from '../secrets/filter';
 import { type AssistantItem, type CardItem, type Mode, MODE_LABEL, type RowTool, type ThreadItem, type ToolItem } from '../shared/protocol';
-import { cut, plural } from '../shared/text';
+import { plural } from '../shared/text';
 import { visibleText } from '../shared/think';
 import { plain } from '../skills/skills';
 import { clock, day } from './slug';
@@ -142,8 +142,8 @@ export class SessionRecord {
   errors(items: readonly ThreadItem[]): Stamped[] {
     const out: Stamped[] = [...this.problems];
     for (const it of items) {
-      if (it.kind === 'assistant' && it.status === 'error') out.push({ at: this.timeOf(it.id), text: `The reply failed: ${firstLine(it.error ?? 'unknown error')}` });
-      if (it.kind === 'tool' && it.state === 'error') out.push({ at: this.timeOf(it.id), text: `${it.title}: ${firstLine(it.details ?? it.meta ?? 'failed')}` });
+      if (it.kind === 'assistant' && it.status === 'error') out.push({ at: this.timeOf(it.id), text: `The reply failed: ${errorLine(it.error ?? 'unknown error')}` });
+      if (it.kind === 'tool' && it.state === 'error') out.push({ at: this.timeOf(it.id), text: `${it.title}: ${errorLine(it.details ?? it.meta ?? 'failed')}` });
     }
     return out.sort((a, b) => a.at.getTime() - b.at.getTime());
   }
@@ -180,10 +180,6 @@ export function fileOf(t: ToolItem): string {
 /** What the user attached to these messages: "error.png (PNG picture, 1920×1080), notes.txt (text file, 12 lines)" */
 export const attachedTo = (items: readonly ThreadItem[]): string =>
   [...new Set(items.flatMap((i) => (i.kind === 'user' ? (i.files ?? []) : [])).map((f) => `${plain(f.label)} (${f.what})`))].join(', ');
-
-export function firstLine(s: string): string {
-  return cut(s.replace(/^Error:\s*/, '').trim().split('\n')[0] ?? '', 200);
-}
 
 /**
  * Text that ends inside a code block would swallow the rest of the file; close the block. As in
@@ -264,7 +260,7 @@ export function renderTranscript(record: SessionRecord, items: readonly ThreadIt
         if (text) lines.push(closeFences(text), '');
         if (it.next) lines.push(`_Suggested next step:_ \`${it.next}\``, '');
         if (it.status === 'stopped') lines.push('_Stopped._', '');
-        if (it.status === 'error') lines.push(`_The reply failed: ${firstLine(it.error ?? 'unknown error')}_`, '');
+        if (it.status === 'error') lines.push(`_The reply failed: ${errorLine(it.error ?? 'unknown error')}_`, '');
         if (it.note) lines.push(`_${it.note}_`, '');
         speaking = 'assistant';
         bullets = false;

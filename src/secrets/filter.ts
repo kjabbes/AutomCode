@@ -17,6 +17,7 @@ import { stripVTControlCharacters } from 'node:util';
  * The rules stay away from ordinary code: `token = getToken()` and `this.password = password` are left alone, because a
  * model that sees mangled code writes broken edits. The rules can't find every secret.
  */
+import { cut, oneLine } from '../shared/text';
 
 export const MASK = '«masked»';
 
@@ -27,7 +28,7 @@ export const MASK = '«masked»';
  * in front counts only in that folder. Git gets the same list (secretFilesForGit), so a new name goes only in here.
  */
 const SECRET_FILES = [
-  '.env*', '*.pem', '*.key', '*.pfx', '*.p12', '*.p8', '*.kdbx', '*.keystore', '*.jks', '*.ppk', 'id_rsa*', 'id_ed25519*', 'id_ecdsa*', 'id_dsa*',
+  '.env*', '*.pem', '*.key', '*.pfx', '*.p12', '*key*.p8', '*.kdbx', '*.keystore', '*.jks', '*.ppk', 'id_rsa*', 'id_ed25519*', 'id_ecdsa*', 'id_dsa*',
   'credentials', 'credentials*.json', 'credentials.toml', 'secret.?*', 'secrets.?*', '.npmrc', '.netrc', '_netrc', '.pgpass', 'pgpass.conf', '.git-credentials',
   '.pypirc', '.my.cnf', '.dockercfg', '.htpasswd', '.vault_pass*', '.vault-token', 'rclone.conf', 'unattend.xml', 'autounattend.xml',
   '.aws/credentials', '.aws/config', '.kube/config', '.docker/config.json',
@@ -602,3 +603,9 @@ export function secretsIn(text: string, masked: string): string[] {
 
 /** How many secrets are masked in a text. Several masked lines in a row are the inside of one private key. */
 export const countMasked = (text: string): number => text.match(new RegExp(`(?:^${MASK}\\n)*${MASK}`, 'gm'))?.length ?? 0;
+
+/** A text as a title or as one line of a list. Masked first, because what a cut leaves of a secret looks like none. */
+export const maskedLine = (text: string, max: number): string => cut(oneLine(maskSecrets(text).text), max);
+
+/** What an error says first, as such a line. */
+export const errorLine = (error: string): string => maskedLine(error.replace(/^Error:\s*/, '').trim().split('\n')[0], 200);

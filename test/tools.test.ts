@@ -19,7 +19,7 @@ import { DEFAULT_DENIED_COMMANDS, DEFAULT_SAFE_COMMANDS } from '../src/exec/poli
 import { MASK } from '../src/secrets/filter';
 import type { Approval } from '../src/shared/protocol';
 import { Decision, executeTool, ToolEnv } from '../src/tools/execute';
-import { cpuMs } from './cpu';
+import { takesNoTime } from './cpu';
 import { excelOf, para, pdfOf, type PdfPage, scanOf, wordOf } from './documents';
 import { asShare, beforeFiles, failure, looksAtOnce, NO_SHARE } from './network-share';
 import { pngOf } from './pictures';
@@ -240,10 +240,9 @@ test('a picture, and a file that holds no text, say what they are', async () => 
 
 test('a path with a long row of slashes gets its answer at once', async () => {
   const { run } = await toolEnv(await project({ 'a.txt': 'one\n' }), () => 'stop');
-  const from = cpuMs();
-  for (const name of ['read_file', 'list_files'] as const) assert.match((await run({ name, args: { path: `.${'/'.repeat(30)}b` } })).content, /doesn't exist/);
-  const ms = cpuMs() - from;
-  assert.ok(ms < 2000, `${Math.round(ms)} ms`);
+  await takesNoTime(async () => {
+    for (const name of ['read_file', 'list_files'] as const) assert.match((await run({ name, args: { path: `.${'/'.repeat(30)}b` } })).content, /doesn't exist/);
+  }, 2000);
 });
 
 // ---------- documents ----------
@@ -882,7 +881,8 @@ test('in Auto, git says of a file that may hold secrets only that it changed, an
     for (const f of open) assert.match(content, new RegExp(`note: .*${f} `), `${reads[i]} shows ${f}`);
     assert.match(content, /\n\[A file that may hold secrets counts as binary here\. read_file asks the user before it shows one\.\]$/, reads[i]);
   });
-  assert.doesNotMatch((await run(command('git diff app.ts'))).content, /counts as binary/);
+  const others = await Promise.all(['git diff app.ts', 'git diff --stat app.ts', 'git diff --stat', 'git show --stat', 'git log --stat -1'].map((c) => run(command(c))));
+  assert.deepEqual(others.map(({ content }) => /counts as binary/.test(content)), [false, false, true, true, true]);
   assert.deepEqual(asked, []);
 
   // the same after an OK, unless the command says that it shows them

@@ -1,5 +1,5 @@
 import type { OfficeFile } from './office';
-import { plural } from '../shared/text';
+import { oneLine, plural } from '../shared/text';
 import { again, type DocumentText, levelOf, raised, type Room, tableLines, tidy, Unreadable } from './text';
 import { attr, child, childrenOf, type El, inside, isEl } from './xml';
 
@@ -64,7 +64,7 @@ function shapes(tree: El | undefined, at: { file: OfficeFile; slide: string }): 
       case 'graphicFrame':
         return ['', ...graphic(el, at), ''];
       case 'pic': {
-        const about = attr(child(el, 'nvPicPr', 'cNvPr'), 'descr')?.replace(/\s+/g, ' ');
+        const about = oneLine(attr(child(el, 'nvPicPr', 'cNvPr'), 'descr') ?? '');
         return [`[Picture${about ? `: ${about}` : ''}]`];
       }
       default:

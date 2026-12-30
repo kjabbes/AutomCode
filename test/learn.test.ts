@@ -195,6 +195,40 @@ test('a new part stands at the end of a page, with a heading, and what is there 
   assert.equal(withPart('# NAS backups\n\n```sh\nrestic backup\n', { ...part, content: '40 minutes.' }, TODAY), `# NAS backups\n\n\`\`\`sh\nrestic backup\n\`\`\`\n\n## ${TODAY}\n\n40 minutes.\n\n${SOURCE}\n`);
 });
 
+test('a text that begins with the end of the page goes on there, and any other is new as a whole', () => {
+  const code = '```sh\nrestore\n\n\nrestart\n```';
+  const page = `# Servers\n\nWhen.\n\n## NAS\r\n\r\nThe backup runs at 02:00.\n\n${SOURCE}\n\n## Web server\n\nThe backup runs at 04:00.\n\n${code}\n\n${SOURCE}\n`;
+  const added = (content: string): string | undefined => withPart(page, { title: 'Servers', content, marks: '', source: '' }, TODAY)?.slice(page.length).trim();
+  const web = `## Web server\n\nThe backup\nruns at 04:00.\n\n${code}`;
+  const nas = '## NAS\n\nThe backup runs at 02:00.';
+  const all = (content: string): string => `## ${TODAY}\n\n${content}`;
+  const cases: [what: string, content: string, after: string | undefined][] = [
+    ['the whole page, and more', `# Servers\n\nWhen.\n\n${nas}\n\n${web}\n\nIt takes 10 minutes.\n\n\n## Fans\n\nLoud.`, 'It takes 10 minutes.\n\n\n## Fans\n\nLoud.'],
+    ['with the lines that say where it comes from', `${nas}\n\n${SOURCE}\n\n${web}\n\n${SOURCE}\n\nMore.`, 'More.'],
+    ['its last part, and more', `${web}\n\nMore.`, 'More.'],
+    ['a fact that has changed, which stands on the page below another heading', '## NAS\n\nThe backup runs at 04:00.', '## NAS\n\nThe backup runs at 04:00.'],
+    ['a part from the middle, and more', `${nas}\n\nMore.`, `${nas}\n\nMore.`],
+    ['another order', 'The backup runs at 04:00.\n\nWhen.', all('The backup runs at 04:00.\n\nWhen.')],
+    ['a part of the last paragraph', 'restart\n\nMore.', all('restart\n\nMore.')],
+    ['the page behind what is new', `More.\n\n${web}`, all(`More.\n\n${web}`)],
+    ['only what is there', web, undefined],
+    ['one paragraph of it', 'The backup runs at 02:00.', undefined],
+  ];
+  for (const [what, content, after] of cases) assert.equal(added(content), after, what);
+});
+
+test('whatever a page and a text have in common, the page has all of the text in one piece afterwards', () => {
+  const parts = ['## A', 'One.', 'Two.'];
+  const texts = [1, 2, 3, 4].reduce<string[][]>((all, length) => [...all, ...(length === 1 ? [[]] : all.filter((t) => t.length === length - 1)).flatMap((t) => parts.map((p) => [...t, p]))], []);
+  for (const page of texts) {
+    for (const text of texts) {
+      const before = `${page.join('\n\n')}\n`;
+      const after = withPart(before, { title: 'Page', content: text.join('\n\n'), marks: '', source: '' }, TODAY) ?? before;
+      assert.ok(after.startsWith(before.trimEnd()) && after.includes(text.join('\n\n')), JSON.stringify([before, text, after]));
+    }
+  }
+});
+
 // ---------- the line in the index ----------
 
 const LINE = '- [[NAS backups]]: When the NAS is backed up';
@@ -284,7 +318,7 @@ test('with learn: wiki, one card shows the page and its line, and one Undo takes
   assert.deepEqual([cards[0].type, cards[0].path, cards[0].isNew], ['edit', 'brains/homelab/wiki/NAS backups.md', true]);
   const page = `# NAS backups\n\nWhen the NAS is backed up.\n\nEvery night at 2.\n\n${SOURCE}\n`;
   assert.equal(`${textOf(cards[0])}\n`, page, 'the whole text');
-  assert.deepEqual(cards[0].notes, ['Its line in the index, below "Network": - [[NAS backups]]: When the NAS is backed up.']);
+  assert.deepEqual(cards[0].notes, ['Its line in the index, below "Network": [[NAS backups]]: When the NAS is backed up.']);
   assert.deepEqual(auto, [undefined], 'Auto was on, and nothing answers the card in its place');
   assert.deepEqual([row.title, row.path], ['Save brains/homelab/wiki/NAS backups.md', path.join(dir, 'wiki', 'NAS backups.md')]);
   const now = await everything(dir);
@@ -533,7 +567,7 @@ test('a page of a chat with local notes stays local, or is not saved', async () 
   await save({ topic: 'Health' });
   assert.equal(cards[0].path, 'brains/homelab/wiki/NAS backups.md');
   assert.match(textOf(cards[0]), /\n\n#private\n\n/);
-  assert.deepEqual(cards[0].notes, ['Its line in the index, below "Health": - [[NAS backups]]: When the NAS is backed up.', 'It gets the tag #private, which keeps it in your network, because this chat can hold notes that stay there.']);
+  assert.deepEqual(cards[0].notes, ['Its line in the index, below "Health": [[NAS backups]]: When the NAS is backed up.', 'It gets the tag #private, which keeps it in your network, because this chat can hold notes that stay there.']);
   assert.match((await save({ brain: 'garden', title: 'Roses' })).content, /This page can't go to garden\. Say in "brain" which of these gets it: homelab\./);
   // a model outside gets neither the page nor its line nor the heading above it
   const set = await new BrainReader().read([home]);

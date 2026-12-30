@@ -90,6 +90,9 @@ test('a read is joined while it runs, also by somebody who waits less, and start
   assert.equal(await all[2], 'late');
   done('the files');
   assert.deepEqual([await Promise.all(all), reads], [['the files', 'the files', 'late'], 1]);
+  // one that has had its second already isn't waited for any longer: the other wait begins at the same time and ends later
+  const hanging = { result: new Promise<string>(() => undefined), since: Date.now() - 1000 };
+  assert.equal(await Promise.race([within(hanging, 1000, 'late'), new Promise((resolve) => setTimeout(resolve, 500, 'waited'))]), 'late');
   const again = read();
   done('new files');
   assert.deepEqual([await again.result, reads], ['new files', 2]);

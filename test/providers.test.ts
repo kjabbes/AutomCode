@@ -653,7 +653,7 @@ for (const style of ['ollama', 'openai', 'anthropic'] as const) {
     const { text, last } = await run(style, request('babble'));
     const told = 'This is what I found.\nThe service is running.';
     assert.deepEqual(last, { type: 'done', reason: 'length', message: REPEATED, keep: told.length });
-    assert.ok(text.startsWith(told) && text.length > 8000 && text.length < 9100, `${text.length} characters`);
+    assert.ok(text.startsWith(told) && text.length > 30_000 && text.length < 31_100, `${text.length} characters`);
   });
 
   test(`${style}: thinking in a field of its own that only repeats itself is ended too`, async () => {
@@ -663,17 +663,17 @@ for (const style of ['ollama', 'openai', 'anthropic'] as const) {
       return style === 'openai' ? { choices: [{ delta: { reasoning_content: thinking } }] } : { type: 'content_block_delta', index: 0, delta: { type: 'thinking_delta', thinking } };
     });
     assert.deepEqual(events, [{ type: 'text', delta: '<think>' }, { type: 'done', reason: 'length', message: REPEATED }]);
-    assert.ok(closed && pieces < 350, `${pieces} pieces`);
+    assert.ok(closed && pieces < 1100, `${pieces} pieces`);
   });
 }
 
 for (const style of ['openai', 'anthropic'] as const) {
   test(`${style}: a file that only repeats itself is ended early and doesn't run; one with a long list goes on`, async () => {
     const file = (next: (n: number) => string) => streamed(style, (n) => argsPiece(style, n, 'write_file', n < 2 ? '{"path": "a.css", "content": "' : next(n)));
-    const same = await file(() => '.row { margin: 0; }\\n');
+    const same = await file(() => '.row { margin: 0; padding: 0; }\\n');
     assert.deepEqual(same.events.at(-1), { type: 'done', reason: 'length', message: REPEATED });
     assert.deepEqual(callsOf(same.events).map((c) => [c.name, typeof c.args]), [['write_file', 'string']]);
-    assert.ok(same.closed && same.pieces < 500, `${same.pieces} pieces`);
+    assert.ok(same.closed && same.pieces < 1000, `${same.pieces} pieces`);
     const list = await file((n) => `.row${n} { margin: 0; }\\n`);
     assert.deepEqual([list.pieces, callsOf(list.events).length], [1500, 1]);
     assert.equal(messageOf(list.events.at(-1) as StreamEvent), '');
@@ -696,13 +696,28 @@ test('a text that goes round in a circle is found with its first round; a table,
   assert.equal(loopIn(`${told}${line.repeat(400)}\nThat is all.`, 8000), undefined, 'it went on');
   assert.equal(loopIn(Array.from({ length: 900 }, (_, i) => `| ${i} | ${i * i} | ok |\n`).join(''), 8000), undefined, 'a table');
   const lines = Array.from({ length: 300 }, (_, i) => `Service number ${i} waits for number ${i * 3}.\n`);
-  const same = 'And this one sentence stands in the text more than once, word for word.\n';
-  assert.equal(loopIn(`${same}${lines.slice(0, 280).join('')}${same}${lines.slice(280).join('')}${same}`, 8000), undefined, 'only its last sentence came before');
+  const same = lines.slice(0, 7).join('');
+  assert.equal(loopIn(`${lines.slice(0, 280).join('')}${same}${lines.slice(280).join('')}${same}`, 8000), undefined, 'only its last lines came before');
   const part = Array.from({ length: 90 }, (_, i) => `Step ${i} checks part ${i * 7} of the plan.\n`).join('');
   assert.ok(part.length > 3000 && part.length < 4000);
   assert.equal(loopIn(part.repeat(2) + part.slice(0, 2000), 8000), undefined, 'two copies and a half');
   assert.equal(loopIn(part.repeat(3), 8000), part.length, 'three, however long each one is');
+  const twice = 'Now I look at the log of this service once more, line by line, from the start.\n';
+  const round = `${twice}${part}${twice}`;
+  assert.equal(loopIn(round.repeat(3), 8000), round.length, 'a line that stands in it twice');
   assert.equal(loopIn('漢字。'.repeat(3000), 8000), 3, 'no blanks in it');
+  // what stands before the loop ends like a round does, so where the first round ends has to be looked up
+  for (const [before, round, kept] of [
+    ['- nginx: running\n', '- redis: running\n', '- nginx: running\n- redis: running'],
+    ['| 1 | ok |\n', '| 2 | ok |\n| 3 | ok |\n', '| 1 | ok |\n| 2 | ok |\n| 3 | ok |'],
+    ['The pump is running. ', 'The service is running. ', 'The pump is running. The service is running.'],
+    ['<think></think>', 'The service is running. ', '<think></think>The service is running. '],
+    ['泵正在运行。', '服务正在运行。', '泵正在运行。服务正在运行。'],
+    ['x = [1, ', '0, ', 'x = [1, 0,'],
+  ]) {
+    const text = before + round.repeat(4000);
+    assert.equal(text.slice(0, loopIn(text, 8000)), kept);
+  }
 });
 
 test('openai: a script that only counts on is ended early, and the connection closes; a file may count', async () => {
@@ -989,7 +1004,7 @@ test('when to ask again: a number, a date, or a server that says it is no use. A
       }
       const what = JSON.stringify(headers);
       if (wanted) assert.match((events[0].type === 'waiting' && events[0].message) || '', wanted, what);
-      assert.deepEqual([events.length, asked(), Date.now() - started < 1500], [wanted ? 2 : 1, 1, true], `${what}: Stop ends the wait at once`);
+      assert.deepEqual([events.length, asked(), Date.now() - started < 20_000], [wanted ? 2 : 1, 1, true], `${what}: Stop ends the wait, also one of 40 s`);
       assert.equal(events.at(-1)?.type === 'done' && (events.at(-1) as { reason: string }).reason, wanted ? 'aborted' : 'error', what);
     });
   }

@@ -117,6 +117,7 @@ test('a password stays out of a tool call and a card as well, which are there as
   for await (const ev of d.request(CHAT, 'x', request('hi'), answer)) assert.ok(ev);
   d.note(CHAT, 'Card: command', () => block('What it says', call));
   d.note(CHAT, 'Tool write_file', () => block('Arguments', { path: 'app.yml', content: 'db:\n  user: kim\n  password: hunter2hunter2\n' }));
+  d.note(CHAT, 'Tool read_file', () => block('What the model gets', `${'x'.repeat(40)}\nghp_${'hunter2hunter2'.repeat(3)}`, 60));
   await d.flush();
   const text = await readFile(d.fileOf('c'), 'utf8');
   assert.equal(text.split('echo start').length - 1, 2, 'the call and the card');

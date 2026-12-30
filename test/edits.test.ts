@@ -8,6 +8,7 @@ import { diffLines, summarizeDiff } from '../src/edits/diff';
 import { applyEdits, type EditBlock, secretsAfter } from '../src/edits/matcher';
 import { countLines, decodeText, encodeText, findMaskedLines, findPlaceholders } from '../src/edits/text';
 import { MASK, maskSecrets } from '../src/secrets/filter';
+import { takesNoTime } from './cpu';
 
 const temps: string[] = [];
 after(async () => {
@@ -366,12 +367,9 @@ test('pruning keeps the 20 newest sessions, and of them nothing older than a giv
   assert.deepEqual((await left()).sort(), ['s1', 's2', 's3']);
 });
 
-test('an edit that misses in a long file is answered at once', () => {
+test('an edit that misses in a long file is answered at once', async () => {
   const file = Array.from({ length: 20_000 }, (_, i) => `    const value${i} = compute(${i}, 'abc', { deep: true });`).join('\n');
   const search = Array.from({ length: 200 }, (_, i) => `const other${i} = compute(${i}, 'abc');`).join('\n');
-  const started = performance.now();
-  const r = applyEdits(file, [{ search, replace: 'x' }]);
-  assert.equal(r.ok, false);
-  const ms = performance.now() - started;
-  assert.ok(ms < 1000, `${Math.round(ms)} ms`); // the editor waits for it
+  // the editor waits for it
+  await takesNoTime(() => assert.equal(applyEdits(file, [{ search, replace: 'x' }]).ok, false));
 });

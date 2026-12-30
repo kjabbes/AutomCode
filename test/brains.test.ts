@@ -10,7 +10,7 @@ import { countWords, likeness, WordSearch } from '../src/brains/search';
 import { isInside } from '../src/context/paths';
 import { walk } from '../src/context/tree';
 import { MASK } from '../src/secrets/filter';
-import { cpuMs } from './cpu';
+import { takesNoTime } from './cpu';
 import { beforeFiles, blockServers, failure, spellings } from './network-share';
 
 // Second brains without a session: what is read from the folders, what a message finds, and what a model may have.
@@ -203,11 +203,10 @@ test('a line that names a local note next to an open page gives the open one no 
 });
 
 test('a long row of brackets in the index is read in no time', async () => {
-  const from = cpuMs();
-  const brain = await brainOf({ 'wiki/index.md': `- [[A]]: ${'['.repeat(3000)}\n- [[[B]]]: more\n`, 'wiki/A.md': '', 'wiki/B.md': '' });
-  assert.deepEqual(brain.pages.map((p) => p.listed), [true, true]);
-  const ms = cpuMs() - from;
-  assert.ok(ms < 2000, `${Math.round(ms)} ms`);
+  await takesNoTime(async () => {
+    const brain = await brainOf({ 'wiki/index.md': `- [[A]]: ${'['.repeat(3000)}\n- [[[B]]]: more\n`, 'wiki/A.md': '', 'wiki/B.md': '' });
+    assert.deepEqual(brain.pages.map((p) => p.listed), [true, true]);
+  }, 2000);
 });
 
 test('what stands below a line about a local note belongs to it, and a line, a heading or the whole index can have the tag', async () => {

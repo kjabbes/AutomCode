@@ -3,10 +3,10 @@ import { lstat, readdir, readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
 import type { ModeText } from '../agent/prompts';
 import { isBlocked, serverOf } from '../context/share';
-import { maskSecrets } from '../secrets/filter';
+import { maskedLine, maskSecrets } from '../secrets/filter';
 import { Mode, MODES } from '../shared/protocol';
 import { reservedName } from '../shared/slash';
-import { cut, oneLine } from '../shared/text';
+import { cut } from '../shared/text';
 
 /**
  * Agent Skills (agentskills.io): one folder per skill, with a SKILL.md that has YAML frontmatter
@@ -87,7 +87,7 @@ export async function loadSkill(dir: string, folderName: string, mode?: Mode): P
   if ('error' in parsed) return { problem: parsed.error };
   const name = parsed.fields.name ?? '';
   if (!name) return { problem: 'no name' };
-  if (!NAME.test(name) || name.length > 64) return { problem: `name "${forModel(name, 80)}" is not lowercase letters, digits and hyphens (max 64)` };
+  if (!NAME.test(name) || name.length > 64) return { problem: `name "${maskedLine(name, 80)}" is not lowercase letters, digits and hyphens (max 64)` };
   if (name !== folderName) return { problem: `name "${name}" is not the folder name "${folderName}"` };
   const taken = reservedName(name);
   if (taken && name !== mode) return { problem: `/${name} is a ${taken} of AutomCode, so the skill needs another name` };
@@ -96,15 +96,12 @@ export async function loadSkill(dir: string, folderName: string, mode?: Mode): P
   const compatibility = parsed.fields.compatibility?.trim() || undefined;
   return {
     name,
-    description: forModel(description, 1024),
-    compatibility: compatibility ? forModel(compatibility, 500) : undefined,
+    description: maskedLine(description, 1024),
+    compatibility: compatibility ? maskedLine(compatibility, 500) : undefined,
     dir,
     hash: createHash('sha256').update(text).digest('hex').slice(0, 12),
   };
 }
-
-/** Frontmatter text for the model: masked, on one line, capped. */
-const forModel = (text: string, max: number): string => cut(oneLine(maskSecrets(text).text), max);
 
 /**
  * One line per skill within `maxChars`: long descriptions are cut evenly, so a big folder still
@@ -116,8 +113,7 @@ function skillLines(skills: readonly SkillMeta[], maxChars: number): string[] {
   const lines: string[] = [];
   let used = 0;
   for (const s of skills) {
-    let line = `- ${s.name}: ${escapeTags(s.description)}${s.compatibility ? ` (${escapeTags(s.compatibility)})` : ''}`;
-    if (line.length > per) line = `${line.slice(0, Math.max(per, s.name.length + 8) - 1)}…`;
+    const line = cut(`- ${s.name}: ${escapeTags(s.description)}${s.compatibility ? ` (${escapeTags(s.compatibility)})` : ''}`, Math.max(per, s.name.length + 8));
     if (used + line.length + 1 > maxChars) break;
     lines.push(line);
     used += line.length + 1;

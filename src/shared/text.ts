@@ -6,6 +6,9 @@ export const plural = (n: number, word: string): string => `${n} ${word}${n === 
 /** The same words on one line. */
 export const oneLine = (text: string): string => text.replace(/\s+/g, ' ').trim();
 
+/** The first characters of a name. An emoji counts as one, so none is cut in half. */
+export const firstOf = (text: string, count: number): string => [...text].slice(0, count).join('');
+
 /** A text that is too long ends in "…", and not in half an emoji. */
 export const cut = (text: string, max: number): string => (text.length > max ? `${text.slice(0, max - 1).replace(/[\ud800-\udbff]$/, '').trimEnd()}…` : text);
 
@@ -17,16 +20,22 @@ export const escapeRegExp = (text: string): string => text.replace(/[.*+?^${}()|
  * times or more and over `chars` characters in all. Returns the end of the first round, since what follows says nothing new.
  */
 export function loopIn(text: string, chars: number): number | undefined {
-  const end = text.slice(-60);
+  // long enough for a line that a round has twice
+  const end = text.slice(-250);
   const before = text.lastIndexOf(end, text.length - end.length - 1);
   if (before < 0) return undefined;
   const round = text.length - end.length - before;
   let start = text.length - Math.max(chars, round * 3);
   if (start < 0 || text.slice(start + round) !== text.slice(start, -round)) return undefined;
   while (start > 0 && text[start - 1] === text[start - 1 + round]) start--;
-  // a sentence before it can end like a round, as with a dot: that belongs to the sentence
-  if (/\S\S/.test(text.slice(start - 1, start + 1))) start += text.slice(start, start + round).search(/\s|$/);
-  return start + round;
+  const first = start + round;
+  // what stands before it can end like a round does, so the first round goes on to the end of its line, or else of its sentence or word
+  for (const end of [/\n/g, /(?<=[.!?])\s|(?<=[。！？])/g, /\s/g]) {
+    end.lastIndex = first - 1;
+    const at = end.exec(text)?.index;
+    if (at !== undefined) return Math.max(first, at);
+  }
+  return first;
 }
 
 /** What an error says. */

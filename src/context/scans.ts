@@ -3,7 +3,7 @@ import path from 'node:path';
 import type { Shot } from '../documents/scan';
 import { type DocumentText, pagesNamed, partOf, UNREAD } from '../documents/text';
 import { makeFolder, projectFolder } from '../home';
-import { escapeRegExp, loopIn } from '../shared/text';
+import { escapeRegExp, firstOf, loopIn } from '../shared/text';
 import { writeAtomic } from '../transcript/writer';
 import { cleanName } from './attached';
 
@@ -144,7 +144,7 @@ export async function writePage(dirs: readonly string[], document: { name: strin
     'You can correct it here: AutomCode reads this file each time. To have a page read again, delete it together with its [Page …].',
   ];
   const body = [...all].sort(([a], [b]) => a - b).flatMap(([n, t]) => ['', `[Page ${n}]`, ...(t ? [t] : [])]);
-  await writeAtomic(file ?? path.join(dirs[0], `${path.parse(cleanName(document.name)).name.slice(0, 60)}-${document.id}.txt`), `${[...head, ...body].join('\n')}\n`);
+  await writeAtomic(file ?? path.join(dirs[0], `${firstOf(path.parse(cleanName(document.name)).name, 60)}-${document.id}.txt`), `${[...head, ...body].join('\n')}\n`);
 }
 
 // ---------- in the text of the document ----------

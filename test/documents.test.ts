@@ -584,15 +584,16 @@ test('a document is read once, and two of them one after the other, as are the p
   assert.deepEqual(JSON.parse((await reader.read(bytes('one'), 'word') as DocumentText).text), a);
 });
 
-test('Stop ends the wait for a document, and its text is there the next time', async () => {
-  const reader = new DocumentReader(await thread("setTimeout(() => post({ text: 'read' }), 150);"));
+test('Stop ends the wait for a document, and its text is there the next time', { timeout: 60_000 }, async () => {
+  // it reads until the file "enough" is there, so what waits for it never ends
+  const file = await thread("const t = setInterval(() => { if (!require('node:fs').existsSync(__dirname + '/enough')) return; clearInterval(t); post({ text: 'read' }); }, 10);");
+  const reader = new DocumentReader(file);
   const stop = new AbortController();
   const waiting = reader.read(bytes('a'), 'pdf', stop.signal);
   stop.abort();
-  const from = Date.now();
   assert.deepEqual(await waiting, { why: 'Stopped.' });
   assert.deepEqual(await reader.read(bytes('a'), 'pdf', stop.signal), { why: 'Stopped.' });
-  assert.ok(Date.now() - from < 100);
+  await writeFile(path.join(path.dirname(file), 'enough'), '');
   assert.deepEqual(await reader.read(bytes('a'), 'pdf', new AbortController().signal), { text: 'read' });
   const page = { page: 1, halves: false, limits: { maxSide: 1, maxPixels: 2, maxBytes: 3 } };
   assert.deepEqual(await reader.picture(bytes('a'), page, stop.signal), { why: 'Stopped.' });

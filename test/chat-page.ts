@@ -64,8 +64,8 @@ const CARDS: { [K in Approval['type']]: [card: Omit<Extract<Approval, { type: K 
     [{ path: 'b.ts', isNew: true, added: 1, removed: 0, diff: [{ kind: 'add', text: 'new' }] }, ['Create b.ts?', 'new'], { Create: 'apply', 'Open diff': 'openDiff', Reject: 'reject' }],
     // a page of /learn
     [
-      { path: 'brains/homelab/wiki/Router.md', isNew: true, added: 1, removed: 0, diff: [{ kind: 'add', text: '# Router' }], notes: ['Its line in the index: - [[Router]]: <b>ports</b>', 'It gets the tag #private.'] },
-      ['Create brains/homelab/wiki/Router.md?', '# Router', 'Its line in the index: - [[Router]]: <b>ports</b>', 'It gets the tag #private.'],
+      { path: 'brains/homelab/wiki/Router.md', isNew: true, added: 1, removed: 0, diff: [{ kind: 'add', text: '# Router' }], notes: ['Its line in the index: [[Router]]: <b>ports</b>', 'It gets the tag #private.'] },
+      ['Create brains/homelab/wiki/Router.md?', '# Router', 'Its line in the index: [[Router]]: <b>ports</b>', 'It gets the tag #private.'],
       { Create: 'apply', 'Open diff': 'openDiff', Reject: 'reject' },
     ],
   ],
@@ -277,6 +277,13 @@ async function checkView(): Promise<void> {
   narrow('220px');
   check('and there is always a sign that it stands in a folder', [cut().map(([, isCut]) => isCut), (rowTitle.children[1] as HTMLElement).clientWidth > 8], [[false, true, true], true]);
   tell({ type: 'itemRemove', id: 'long' });
+  const pieces = (title: string, path: string): number => {
+    tell({ type: 'itemAdd', item: step({ id: 'row', title, path }) });
+    const count = all('.tool-title').at(-1)?.children.length ?? 0;
+    tell({ type: 'itemRemove', id: 'row' });
+    return count;
+  };
+  check('a title that names no file stays in one piece, and so does one with a short folder', [pieces('Script: Why /var/log is full', '/scripts/1.sh'), pieces('Read a/b.ts', '/work/a/b.ts'), pieces('Read docs/b.ts', 'C:\\work\\docs\\b.ts')], [1, 1, 3]);
   check('one change has its Undo in its row', [undoLine(), buttons().filter((b) => b === 'Undo').length], [[], 3]);
   await drawn();
   tell({ type: 'busy', busy: true });

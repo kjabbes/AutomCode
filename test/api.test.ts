@@ -12,6 +12,7 @@ import { maskSecrets } from '../src/secrets/filter';
 import type { Approval } from '../src/shared/protocol';
 import { executeTool } from '../src/tools/execute';
 import type { ToolEnv } from '../src/tools/execute';
+import { takesNoTime } from './cpu';
 
 const LINK = 'https://pets.example.com/openapi.json';
 
@@ -311,7 +312,7 @@ test('secrets in an example are masked in what the model is given', () => {
   assert.match(masked, /key: string e\.g\. "sk-«masked»"/);
 });
 
-test('linksIn finds http and https links, drops the punctuation after them, and keeps each once', () => {
+test('linksIn finds http and https links, drops the punctuation after them, and keeps each once', async () => {
   assert.deepEqual(
     linksIn('see https://a.example/x.json, and (http://b.example/y). not ftp://c.example or https://a.example/x.json'),
     ['https://a.example/x.json', 'http://b.example/y'],
@@ -327,9 +328,7 @@ test('linksIn finds http and https links, drops the punctuation after them, and 
   // two places of one page are one link
   assert.deepEqual(linksIn('https://a.example/doc#setup and https://a.example/doc#usage'), ['https://a.example/doc']);
   // a long row of brackets doesn't hold up the chat
-  const start = Date.now();
-  assert.deepEqual(linksIn(`https://a.example/x${')'.repeat(200_000)}`), ['https://a.example/x']);
-  assert.ok(Date.now() - start < 1000, `${Date.now() - start} ms`);
+  await takesNoTime(() => assert.deepEqual(linksIn(`https://a.example/x${')'.repeat(200_000)}`), ['https://a.example/x']));
 });
 
 // ---------- reading a link ----------

@@ -121,7 +121,7 @@ class WordReader {
         const found = boxes.length;
         const text = this.inline(el, before, boxes);
         const about = inside(el, 'docPr').map((d) => attr(d, 'descr') || attr(d, 'title')).find(Boolean);
-        return text || boxes.length > found ? text : `[Picture${about ? `: ${about.replace(/\s+/g, ' ')}` : ''}]`;
+        return text || boxes.length > found ? text : `[Picture${about ? `: ${oneLine(about)}` : ''}]`;
       }
       case 'AlternateContent':
         return this.inline(child(el, 'Choice') ?? child(el, 'Fallback') ?? el, before, boxes);

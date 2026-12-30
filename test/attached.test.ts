@@ -197,6 +197,7 @@ test('a file gets a name that every system can have, and that hides nothing', ()
     ['.gitignore', 'file-.gitignore'],
     ['.env', '.env'],
     [`${'x'.repeat(300)}.png`, `${'x'.repeat(100)}.png`],
+    [`${'x'.repeat(99)}👍👍.png`, `${'x'.repeat(99)}👍.png`],
   ];
   for (const [name, clean] of cases) assert.equal(cleanName(name), clean, JSON.stringify(name));
 });

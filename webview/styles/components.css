@@ -976,6 +976,11 @@
   min-width: 1em;
 }
 
+/* a browser never cuts the first character, so without this one the narrowest row has a letter and half a "…" */
+.tool-title.in-parts > :nth-child(2)::before {
+  content: '\200b';
+}
+
 .tool.rejected .tool-title,
 .tool.stopped .tool-title,
 .tool.undone .tool-title {
@@ -1721,7 +1726,7 @@ button.file-open:hover {
   bottom: calc(100% + var(--space-1));
   left: 0;
   z-index: 10;
-  max-height: min(50vh, 392px); /* the modes, the commands and a first skill */
+  max-height: min(50vh, 418px); /* the modes, the commands and a first skill */
   padding: var(--space-1);
   overflow-y: auto;
   border: 1px solid var(--border-strong);

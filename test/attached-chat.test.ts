@@ -771,8 +771,9 @@ test('a document whose name says that it holds secrets is only named', async () 
   assert.match(sent()[0].at(-1) ?? '', /\n1 \| 12\.5$/);
 });
 
-test('Stop while a document is being read ends the turn at once, and nothing was sent', async () => {
-  const thread = path.join(await folder({ 'thread.js': 'setTimeout(() => {}, 2000);' }), 'thread.js');
+test('Stop while a document is being read ends the turn at once, and nothing was sent', { timeout: 60_000 }, async () => {
+  // it reads until the file "enough" is there, so a turn that waits for it never ends
+  const thread = path.join(await folder({ 'thread.js': "const t = setInterval(() => require('node:fs').existsSync(__dirname + '/enough') && clearInterval(t), 20);" }), 'thread.js');
   const c = await chat({ root: await folder({}), thread });
   attach(c, 'offer.pdf', OFFER);
   const from = mock.stats.bodies.length;
@@ -780,11 +781,10 @@ test('Stop while a document is being read ends the turn at once, and nothing was
   await until(() => asks(c.session).length === 1);
   await new Promise((r) => setTimeout(r, 50));
   assert.equal(c.session.busy, true);
-  const stopped = Date.now();
   c.session.stop();
   await turn;
-  assert.ok(Date.now() - stopped < 1000, 'without waiting for the document');
   assert.deepEqual([c.session.busy, mock.stats.bodies.length], [false, from]);
+  await writeFile(path.join(path.dirname(thread), 'enough'), '');
   // the next message doesn't say that the document can't be read
   await c.session.send('and now?', 'ask');
   assert.match(sent()[0][0], /offer\.pdf">\nPDF document, \d KB\. It isn't shown [^\n]*\n<\/attached>/);

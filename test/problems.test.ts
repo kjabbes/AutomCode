@@ -7,6 +7,7 @@ import { after, test, type TestContext } from 'node:test';
 import { problemsFile } from '../src/home';
 import { isOwnProblem, ProblemLog, problemText, type Where } from '../src/problems';
 import { ProviderError } from '../src/providers/types';
+import { takesNoTime } from './cpu';
 
 const temps: string[] = [];
 after(async () => {
@@ -67,13 +68,12 @@ test("of a stack, only AutomCode's own lines are in it, eight at most", () => {
   ]);
 });
 
-test('a long text in an error costs no time', () => {
-  const started = Date.now();
-  const e = failure('x'.repeat(300_000), [`f (${HOST}:1:2)`]);
-  e.message = 'changed afterwards, so the long line is still in the stack';
-  assert.match(text(e), /\n  at f \(extension\.js:1:2\)$/);
-  assert.ok(Date.now() - started < 1000, `${Date.now() - started} ms`);
-});
+test('a long text in an error costs no time', () =>
+  takesNoTime(() => {
+    const e = failure('x'.repeat(300_000), [`f (${HOST}:1:2)`]);
+    e.message = 'changed afterwards, so the long line is still in the stack';
+    assert.match(text(e), /\n  at f \(extension\.js:1:2\)$/);
+  }));
 
 test('system errors keep their code and what was tried, replies their number', () => {
   const system = Object.assign(new Error("EPERM: operation not permitted, open 'C:\\Users\\Jane\\a.txt'"), { code: 'EPERM', syscall: 'open', path: 'C:\\Users\\Jane\\a.txt' });

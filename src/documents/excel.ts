@@ -157,15 +157,15 @@ function sharedStrings(xml: string | undefined): string[] {
 function valueOf({ type, style, value, formula }: Cell, strings: readonly string[], formats: readonly Format[][], from1904: boolean): string {
   // a program that writes a workbook without Excel leaves the results out
   if (value === '') return formula ? `=${formula}` : '';
-  if (type === 's') return oneLine(strings[Number(value)] ?? '');
+  if (type === 's') return joinLines(strings[Number(value)] ?? '');
   if (type === 'b') return value === '1' ? 'TRUE' : 'FALSE';
   if (type === 'd') return value.replace('T', ' ').replace(/ 00:00:00(?:\.0+)?Z?$/, '');
   const n = Number(value);
-  if (type === 'str' || type === 'inlineStr' || type === 'e' || !Number.isFinite(n)) return oneLine(value);
+  if (type === 'str' || type === 'inlineStr' || type === 'e' || !Number.isFinite(n)) return joinLines(value);
   return shown(n, formats[Number(style ?? 0)] ?? [], from1904);
 }
 
-const oneLine = (text: string): string => text.trim().replace(/\s*\n\s*/g, ' / ');
+const joinLines = (text: string): string => text.trim().replace(/\s*\n\s*/g, ' / ');
 
 // ---------- how a number is shown ----------
 

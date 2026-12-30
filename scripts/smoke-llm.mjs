@@ -160,7 +160,9 @@ const digits = (text) => text.replace(/(?<=\d)[,.'’\s](?=\d{3})/g, '');
 
 /** What is wrong after /learn: it has to save `facts` in one page, whose path fits `where`, with one card each time and one line in the index. */
 function notLearned(run, where, facts, cards = 1) {
-  if (run.asked.join() !== Array(cards).fill('edit (apply)').join()) return run.asked.length === 0 ? (run.notices.at(-1) ?? 'no page was saved') : `these cards came up: ${run.asked.join(', ')}`;
+  // the model may ask something in the chat before it
+  const asked = run.asked.filter((a) => !a.startsWith('question'));
+  if (asked.join() !== Array(cards).fill('edit (apply)').join()) return asked.length === 0 ? (run.notices.at(-1) ?? 'no page was saved') : `these cards came up: ${asked.join(', ')}`;
   const before = learning('homelab', 'garden');
   const pages = Object.keys(run.brains).filter((file) => run.brains[file] !== before[file] && !file.endsWith('/index.md'));
   if (pages.length !== 1 || !where.test(pages[0])) return `it wrote ${pages.join(', ')}`;

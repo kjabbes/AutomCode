@@ -4,14 +4,14 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
-import { countMasked, isSensitiveFile, MASK, maskSecrets, maskSecretsKeepingLines, secretFilesForGit } from '../src/secrets/filter';
-import { cpuMs } from './cpu';
+import { countMasked, errorLine, isSensitiveFile, MASK, maskedLine, maskSecrets, maskSecretsKeepingLines, secretFilesForGit } from '../src/secrets/filter';
+import { takesNoTime } from './cpu';
 
 test('files that typically hold secrets are recognized', () => {
   for (const name of ['.env', '.env.local', 'config/.env.production', 'server.pem', 'tls.key', 'cert.pfx', 'id_rsa', 'id_ed25519.pub', 'credentials.json', 'secrets.yaml', '.npmrc', '.netrc', 'vault.kdbx', 'C:\\proj\\.git-credentials', 'server.ppk', 'C:\\Users\\me\\.kube\\config', 'deploy/.docker/config.json', '.aws/config', 'AuthKey_ABC123.p8', '.cargo/credentials.toml', 'site/.htpasswd', '.vault_pass.txt', 'C:\\Users\\me\\_netrc', 'C:\\Windows\\Panther\\unattend.xml']) {
     assert.equal(isSensitiveFile(name), true, name);
   }
-  for (const name of ['.env.example', '.env.sample', '.env.template', 'app.ts', 'keyboard.ts', 'monkey.json', 'README.md', 'tokens.css', 'secret-santa.md', '.git/config', 'kube/config', 'docker/config.json', '.docker/daemon.json']) {
+  for (const name of ['.env.example', '.env.sample', '.env.template', 'app.ts', 'keyboard.ts', 'monkey.json', 'README.md', 'tokens.css', 'secret-santa.md', 'games/jump.p8', '.git/config', 'kube/config', 'docker/config.json', '.docker/daemon.json']) {
     assert.equal(isSensitiveFile(name), false, name);
   }
 });
@@ -20,9 +20,9 @@ test('Git gets the same list, and reads it the same way, in small and large lett
   const names = [
     ...['.env', '.env.local', 'config/.env.production', '.ENV', 'server.pem', 'TLS.KEY', 'a/cert.pfx', 'cert.p12', 'vault.kdbx', 'my.keystore', 'my.jks', 'login.ppk', 'id_rsa', 'a/b/id_ed25519.pub', 'id_ecdsa', 'id_dsa'],
     ...['credentials', 'credentials.json', 'credentials-prod.json', 'secret.txt', 'Secrets.yaml', '.npmrc', '.netrc', '.pgpass', '.git-credentials', '.pypirc', '.my.cnf', '.dockercfg', '.aws/credentials', 'home/.aws/config', '.kube/config', 'a/b/.kube/Config', '.docker/config.json'],
-    ...['AuthKey_ABC123.p8', 'credentials.toml', '_netrc', 'pgpass.conf', '.htpasswd', '.vault_pass', '.vault_pass.txt', '.vault-token', 'rclone.conf', 'Unattend.xml', 'Autounattend.xml'],
+    ...['AuthKey_ABC123.p8', 'rsa_key.p8', 'credentials.toml', '_netrc', 'pgpass.conf', '.htpasswd', '.vault_pass', '.vault_pass.txt', '.vault-token', 'rclone.conf', 'Unattend.xml', 'Autounattend.xml'],
     // and what only looks like one
-    ...['.env.example', 'config/.env.local.sample', '.env.template', '.ENV.DIST', 'app.ts', 'env.ts', 'x.env', 'keyboard.ts', 'monkey.json', 'secrets', 'secret.', 'secret-santa.md', 'credentials.md', 'credentials.ts', 'htpasswd.ts', 'vault_pass.ts', 'my_netrc', 'aws/config', 'kube/config', '.kube/config.md', 'a.kube/config', 'docker/config.json', 'config.json'],
+    ...['.env.example', 'config/.env.local.sample', '.env.template', '.ENV.DIST', 'app.ts', 'env.ts', 'x.env', 'keyboard.ts', 'monkey.json', 'jump.p8', 'secrets', 'secret.', 'secret-santa.md', 'credentials.md', 'credentials.ts', 'htpasswd.ts', 'vault_pass.ts', 'my_netrc', 'aws/config', 'kube/config', '.kube/config.md', 'a.kube/config', 'docker/config.json', 'config.json'],
   ];
   const dir = await mkdtemp(path.join(tmpdir(), 'automcode-list-'));
   try {
@@ -579,7 +579,7 @@ test('no rule changes the number of lines, whatever stands where', () => {
   assert.ok(hidden > 1000, `only ${hidden} texts held a secret`);
 });
 
-test('a very long line is masked in no time, whatever it holds', () => {
+test('a very long line is masked in no time, whatever it holds', async () => {
   // one line of a hostile or generated file must not hang VS Code; these shapes took minutes at this size
   const parts = ['x-key-', 'X-', 'X-Key', 'a+b.c-', 'token[1]', 'API_KEY=a #', '-----BEGIN PRIVATE KEY-----', 'c2VjcmV0'];
   parts.push('password=a;', 'password = a,', 'token:"', `"token": 'a\\`, 'API_KEY=a ', 'password: a|');
@@ -595,11 +595,10 @@ test('a very long line is masked in no time, whatever it holds', () => {
   // the name of a parameter in an address, and blanks below the BEGIN of a key
   lines.push(['& and a long name', `&${'APWD-U'.repeat(50_000)}`], ['BEGIN and blanks', `-----BEGIN PRIVATE KEY-----\n${' '.repeat(300_000)}x`]);
   for (const [part, line] of lines) {
-    const from = cpuMs();
-    maskSecrets(line);
-    maskSecretsKeepingLines(`${line}\n-----END PRIVATE KEY-----`);
-    const ms = cpuMs() - from;
-    assert.ok(ms < 5000, `${part}: ${Math.round(ms)} ms`);
+    await takesNoTime(() => {
+      maskSecrets(line);
+      maskSecretsKeepingLines(`${line}\n-----END PRIVATE KEY-----`);
+    }, 5000, part);
   }
 });
 
@@ -618,6 +617,13 @@ test('KEY=value lines after a diff or list marker are masked: git diff, show and
   for (const text of ['+  token: getToken(),', '+const API_KEY = process.env.API_KEY;', '+++ b/.env', '--- a/.env', '+max_tokens: 4096']) {
     assert.equal(masked(text), text, text);
   }
+});
+
+test('one line of a list is cut after the masking, so nothing is left of a secret that stands there', () => {
+  const token = `ghp_${'a1B2c3D4e5'.repeat(4)}`;
+  assert.equal(maskedLine(`The  key is\n${token} here`, 60), `The key is ghp_${MASK} here`);
+  assert.equal(maskedLine(`The key is ${token} here`, 26), `The key is ghp_${MASK} h…`);
+  assert.equal(errorLine(`Error: ${'x'.repeat(170)} ${token}\nat line 3`), `${'x'.repeat(170)} ghp_${MASK}`);
 });
 
 test("git's rev:path names a file after the colon, so HEAD~1:.env is a secret file too", () => {

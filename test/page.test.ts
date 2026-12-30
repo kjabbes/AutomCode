@@ -4,6 +4,7 @@ import { classifyLink } from '../src/link/classify';
 import { refuseBinary } from '../src/link/read';
 import { decodeEntities, htmlToText } from '../src/page/html';
 import { headingsOf, LoadedPage, makePage, MAX_PAGE_CHARS, PART_CHARS, pageFind, pageOverview, pagePart, pagePromptText, pageSection, partBounds, PREVIEW_CHARS, SECTION_CHARS } from '../src/page/page';
+import { takesNoTime } from './cpu';
 
 const BASE = 'https://docs.example.com/guide/start';
 
@@ -281,13 +282,11 @@ test('a search runs on the masked text: a hit that joins lines shows no secret, 
   assert.ok('problem' in pageFind(page, 'hunter2'), 'a search finds no secret');
 });
 
-test('a page with a very long line is masked in little time', () => {
-  const started = Date.now();
-  const page = makePage({ link: BASE, format: 'text', text: `${'a'.repeat(200_000)}\nDEPLOY_KEY=abcdef123456\n`, fallbackTitle: 'x' });
-  const ms = Date.now() - started;
-  assert.ok(ms < 1000, `masking took ${ms} ms`);
-  assert.match(page.text, /^DEPLOY_KEY=«masked»$/m);
-});
+test('a page with a very long line is masked in little time', () =>
+  takesNoTime(() => {
+    const page = makePage({ link: BASE, format: 'text', text: `${'a'.repeat(200_000)}\nDEPLOY_KEY=abcdef123456\n`, fallbackTitle: 'x' });
+    assert.match(page.text, /^DEPLOY_KEY=«masked»$/m);
+  }));
 
 test('binary types are refused with what they are, and a PDF gets a hint', () => {
   assert.match(refuseBinary('application/pdf') ?? '', /^This link is a PDF\. AutomCode reads web pages, text documents and JSON\. Copy the text you need into the chat instead\.$/);

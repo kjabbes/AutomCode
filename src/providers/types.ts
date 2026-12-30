@@ -337,8 +337,8 @@ export function endlessList(text: string): string | undefined {
   return undefined;
 }
 
-/** A text that repeats itself for so long isn't meant that way: a table is shorter, and so is a board for a game. */
-const LOOP_CHARS = 8000;
+/** A text that repeats itself for so long isn't meant that way. A page with the same card 50 times is shorter, and so is a board for a game. */
+const LOOP_CHARS = 30_000;
 export const REPEATED = 'The model repeated itself without end, so AutomCode ended the reply.';
 
 /**

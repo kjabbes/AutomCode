@@ -5,9 +5,8 @@ import type { ConvMessage } from '../agent/loop';
 import { startOfFile } from '../context/tree';
 import { CHAT_ID } from '../diag/folder';
 import type { ToolCall } from '../providers/types';
-import { maskSecrets, maskTexts } from '../secrets/filter';
+import { maskedLine, maskSecrets, maskTexts } from '../secrets/filter';
 import { type Mode, MODES, type ThreadItem } from '../shared/protocol';
-import { cut, oneLine } from '../shared/text';
 import type { RecordRoot } from '../transcript/location';
 import type { SavedRecord, SessionRecord } from '../transcript/record';
 
@@ -68,11 +67,10 @@ const NOT_MASKED = new Set(['id', 'itemId', 'callId', 'path', 'dir', 'transcript
 const masked = (key: string, value: unknown): unknown => (NOT_MASKED.has(key) ? value : maskTexts(key, value));
 
 /** Masked before the cut, which could leave a part of a secret that no rule recognises. */
-const titleOf = (text: string): string => cut(oneLine(maskSecrets(text).text), TITLE_CHARS);
 
 export function renderChat(chat: Omit<SavedChat, 'record'> & { record: SessionRecord }): string {
   const messages = chat.items.filter((i) => i.kind === 'user');
-  const head: ChatHead = { id: chat.id, title: titleOf(messages[0]?.text ?? ''), mode: messages.at(-1)?.mode ?? 'ask', updated: Date.now() };
+  const head: ChatHead = { id: chat.id, title: maskedLine(messages[0]?.text ?? '', TITLE_CHARS), mode: messages.at(-1)?.mode ?? 'ask', updated: Date.now() };
   return `${JSON.stringify({ version: VERSION, ...head }, masked)}\n${JSON.stringify(chat, masked)}\n`;
 }
 
