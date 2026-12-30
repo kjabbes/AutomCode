@@ -252,8 +252,24 @@ test('a call with <function=…> that the server passed on as text runs, and a b
     assert.deepEqual([visible, calls[0].name, calls[0].args], ['', 'write_file', text]);
     assert.equal(validateCall('write_file', calls[0].args, toolsFor('build')).ok, false);
   }
-  for (const text of ['Models write this:\n```xml\n<function=read_file>\n<parameter=path>a.ts</parameter>\n</function>\n```', 'The tag <function=read_file> begins a call.', '<function=main>\n</function>']) {
+  for (const text of ['Models write this:\n```xml\n<function=read_file>\n<parameter=path>a.ts</parameter>\n</function>\n```', 'The tag <function=read_file> begins a call.', 'Like this:\n```xml\n=read_file>\n<parameter=path>a.ts</parameter>\n</function>', '=read_file> is what was left of it.']) {
     assert.deepEqual(parseTextToolCalls(text), { visible: text, calls: [] }, text);
+  }
+});
+
+test('a call without its beginning, as servers pass it on at times, runs, or the model hears that nothing ran', () => {
+  const path = '<parameter=path>\nsrc/a.ts\n</parameter>\n';
+  for (const start of ['=read_file>', '<=read_file>', 'function=read_file>']) {
+    assert.deepEqual(parseTextToolCalls(`Let me look.\n${start}\n${path}</function>\n</tool_call>`), { visible: 'Let me look.', calls: [{ name: 'read_file', args: { path: 'src/a.ts' } }] }, start);
+    assert.equal(stripToolBlocks(`Let me look.\n${start}\n<parameter=pa`), 'Let me look.');
+  }
+  assert.deepEqual(parseTextToolCalls('=list_files>\n</function>').calls, [{ name: 'list_files', args: {} }]);
+  // too little is left to know the tool, or there is no such tool
+  const lost: [text: string, name: string][] = [[`${path}</function>\n</tool_call>`, 'invalid'], ['{"path": "a"}</function>', 'invalid'], [`<function=launch_rocket>\n${path}</function>`, 'launch_rocket'], ['<tool_call>\n{"name": "launch_rocket", "arguments": {"path": "a"}}\n</tool_call>', 'launch_rocket']];
+  for (const [text, name] of lost) {
+    const { visible, calls } = parseTextToolCalls(`Let me look.\n\n${text}\n`);
+    assert.deepEqual([visible, calls.map((c) => c.name)], ['Let me look.', [name]], text);
+    assert.match(String((validateCall(calls[0].name, calls[0].args, toolsFor('ask')) as { error?: string }).error), /^There is no tool called ".+"\. Available: read_file/);
   }
 });
 

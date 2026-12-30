@@ -33,6 +33,7 @@
 //   regex <pattern>  search_code with regex true    searchfile <path> <text>   search_code in one path
 //   outside          read_file ../outside.txt       secret          read_file .env
 //   badjson          a broken call, then a good one loop            the same call again and again
+//   badjson tags     the same as text with tags, both without their beginning, as some servers pass them on
 //   announce         says "I'll…" without a call    sneaky          write_file, even in Ask mode
 //   cut              a write_file cut off at the output limit: broken arguments, and the reply ends as 'length'
 //   cut script       the same with a run_diag_script that lists numbers without end; cut command: a run_command
@@ -439,6 +440,10 @@ function agentStep(view, mode, available) {
         plan.push(() => call('read_file', { path: a.arg || '.env' }));
         break;
       case 'badjson':
+        if (a.arg === 'tags') {
+          for (const start of ['', '=read_file>\n']) plan.push(() => ({ text: `${start}<parameter=path>\npackage.json\n</parameter>\n</function>\n</tool_call>` }));
+          break;
+        }
         plan.push(() => ({ calls: [{ name: 'read_file', args: {}, raw: '{"path": ' }] }));
         plan.push(() => call('read_file', { path: 'package.json' }));
         break;

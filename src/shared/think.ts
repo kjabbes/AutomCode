@@ -16,11 +16,16 @@ export function stripThinking(raw: string): { text: string; thinking: boolean } 
   return { text, thinking: false };
 }
 
-/** Where a line begins with <function=…>, a call that the server didn't understand; -1 for none, and for an example in a code block. */
+/** Whether this place in a reply is in a code block: a call there is an example. */
+export const inCodeBlock = (text: string, at: number): boolean => (text.slice(0, Math.max(at, 0)).match(/^[ \t]*```/gm)?.length ?? 0) % 2 === 1;
+
+/**
+ * Where a line begins with <function=…>, a call that the server didn't understand, or with what a server left of it:
+ * =read_file> and then an argument, or the end. -1 for none.
+ */
 export function functionTag(text: string): number {
-  const at = text.search(/^[ \t]*<function=[\w.-]+>/m);
-  const fences = at > 0 ? text.slice(0, at).match(/^[ \t]*```/gm) : null;
-  return (fences?.length ?? 0) % 2 === 0 ? at : -1;
+  const at = text.search(/^[ \t]*(?:<function=[\w.-]+>|<?(?:function)?=[\w.-]+>\s*<(?:(?:parameter)?=|\/function>))/m);
+  return inCodeBlock(text, at) ? -1 : at;
 }
 
 /**

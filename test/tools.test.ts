@@ -1400,7 +1400,7 @@ test('in Auto, several commands that only read run as one without a card, and on
     [windows ? 'cat a.txt; cat .env' : 'cat a.txt && cat .env', /\.env \(.*secrets\)\.$/],
     [windows ? 'cat a.txt; Remove-Item b.txt' : 'cat a.txt; rm b.txt', windows ? /: Remove-Item changes something\.$/ : / and rm b\.txt isn't\.$/],
     [windows ? 'cat ../x.txt | Select-Object -First 1' : 'cat ../x.txt | head -1', /x\.txt is outside the focus\.$/],
-    [windows ? 'Get-Process | Select-Object -First 1' : 'ps -eo pid,comm | head -1', windows ? /\(about the PC, not the project\)\.$/ : /^Needs your OK: ps -eo pid,comm isn't on the list/],
+    [windows ? 'Get-Process | Select-Object -First 1' : 'ps -eo pid,comm | head -1', windows ? /\(about the PC, not the project\)\.$/ : / and ps -eo pid,comm isn't\.$/],
     [windows ? 'cat *.txt; pwd' : 'cat *.txt', /wildcard/],
   ];
   for (const [c, reason] of asks) {

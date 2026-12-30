@@ -2,7 +2,7 @@ import { IS_WINDOWS } from '../context/paths';
 import { type ChatMessage, joinUser, type ToolSpec } from '../providers/types';
 import { maskedLine } from '../secrets/filter';
 import type { ToolName } from '../shared/protocol';
-import { functionTag } from '../shared/think';
+import { functionTag, inCodeBlock } from '../shared/think';
 import { specsFor, TOOL_NAMES } from './tools';
 import { normalizeToolName, parseLenient } from './validate';
 
@@ -120,7 +120,7 @@ function argumentsIn(body: string): object | undefined {
  */
 function functionCall(text: string): ParsedText | undefined {
   const at = functionTag(text);
-  const [call = '', name = ''] = at < 0 ? [] : (/<function=([\w.-]+)>[\s\S]*/.exec(text.slice(at)) ?? []);
+  const [call = '', name = ''] = at < 0 ? [] : (/<?(?:function)?=([\w.-]+)>[\s\S]*/.exec(text.slice(at)) ?? []);
   if (!TOOL_NAMES.has(normalizeToolName(name))) return undefined;
   const body = call.slice(call.indexOf('>') + 1);
   // the last end counts, because a file can hold such tags as well, or the one in front of a second call
@@ -128,6 +128,15 @@ function functionCall(text: string): ParsedText | undefined {
   const first = next < 0 || body.slice(0, next).includes('<function=') ? undefined : argumentsIn(body.slice(0, next));
   const args = first ?? (last < 0 ? undefined : argumentsIn(body.slice(0, last))) ?? call;
   return { visible: text.slice(0, at).replace(/<tool_call>\s*$/, '').trim(), calls: [{ name, args }] };
+}
+
+/** A reply that ends like a call, and there is no such tool, or the server took away too much to know it. The model hears that nothing ran. */
+function lostCall(text: string): ParsedText | undefined {
+  const at = /<\/(?:function|tool_call)>$/.test(text) ? text.search(/^.*<\/?(?:function|parameter|tool_call)\b/m) : -1;
+  if (at < 0 || inCodeBlock(text, at)) return undefined;
+  const args = text.slice(at);
+  const [, tag, name = tag ?? 'invalid'] = /<function=([\w-]+)>|"(?:name|tool)"\s*:\s*"([\w-]+)"/.exec(args) ?? [];
+  return { visible: text.slice(0, at).trim(), calls: [{ name, args }] };
 }
 
 /**
@@ -157,7 +166,7 @@ export function parseTextToolCalls(text: string): ParsedText {
   const whole = text.trim();
   const bare = whole.startsWith('{') && whole.endsWith('}') ? tryCall(whole, true) : undefined;
   if (bare) return { visible: '', calls: [bare] };
-  return { visible: whole, calls: [] };
+  return lostCall(whole) ?? { visible: whole, calls: [] };
 }
 
 const SCRIPT_BLOCK = new RegExp(String.raw`^[ \t]*\`\`\`(?:${IS_WINDOWS ? 'powershell|pwsh|ps1' : 'sh|bash'})\b[^\n]*\n([\s\S]*?)\n[ \t]*\`\`\`[ \t]*$`, 'gim');

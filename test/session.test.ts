@@ -1345,6 +1345,17 @@ test('a broken call gets an error, and the corrected call runs', async () => {
   assert.match(lastReply(session), /package\.json \(lines 1-1 of 1\)/);
 });
 
+test('a call that comes as text without its beginning runs, or goes back to the model, and the chat shows nothing of it', async () => {
+  const root = await project({ 'package.json': PACKAGE });
+  const { session } = await makeSession({ root });
+  await session.send('badjson tags', 'ask');
+  const [bad, good] = toolRows(session);
+  assert.deepEqual([bad.state, good.state], ['error', 'done']);
+  assert.match(bad.details ?? '', /There is no tool called/);
+  assert.match(lastReply(session), /package\.json \(lines 1-1 of 1\)/);
+  assert.deepEqual(replies(session).filter((r) => /parameter|read_file>/.test(r.text)), []);
+});
+
 test('Ask mode cannot write, even when the model tries', async () => {
   const root = await project();
   const { session } = await makeSession({ root });
