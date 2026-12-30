@@ -763,7 +763,7 @@ test('a command that can print local notes asks when the model is outside the ne
   const { run } = await withBrain({ outside: true, isProject: true, answer, over: auto });
   await run(command);
   await run(git('git log'));
-  assert.deepEqual(reasons.splice(0), [`Needs your OK: it ${about}`, `Needs your OK: "git" isn't on the list of safe commands. It ${about}`]);
+  assert.deepEqual(reasons.splice(0), [`Needs your OK: it ${about}`, `Needs your OK: "git log" isn't on the list of safe commands. It ${about}`]);
 
   const elsewhere = await withBrain({ outside: true, root: await project({}), answer, over: auto });
   await elsewhere.run(command);
@@ -781,6 +781,11 @@ test('a command that can print local notes asks when the model is outside the ne
   const near = await withBrain({ root: await project({}), answer, over: auto });
   await near.run(git(`git status "${path.relative(near.env.place.main, near.dir)}"`));
   assert.deepEqual([...near.given], marks);
+  // a wildcard goes into a link that no word names
+  const linked = await withBrain({ root: await project({}), answer, over: auto });
+  await symlink(linked.dir, path.join(linked.env.place.main, 'docs'), 'junction');
+  await linked.run(git('ls *'));
+  assert.deepEqual([...linked.given], marks);
 });
 
 // ---------- Git ----------
@@ -836,6 +841,33 @@ test('in Auto, git says of a file that may hold secrets only that it changed, an
   assert.equal(manual.asked.length, 4);
 });
 
+test("in Auto, a line with an entry of the user's own runs like that entry alone, and with a command of Git it asks", async () => {
+  const root = await repository({ 'show.js': "for (const name of ['GIT_CONFIG_PARAMETERS', 'NoDefaultCurrentDirectoryInExePath']) console.log(name, process.env[name]);\n", '.env': 'note: walrus 1\n' });
+  await writeFile(path.join(root, '.env'), 'note: walrus 2\n');
+  const reasons: string[] = [];
+  const { run, asked } = await toolEnv(root, (card) => (card.type === 'command' && reasons.push(card.reason), 'reject'), { auto: true, policy: { safe: [...DEFAULT_SAFE_COMMANDS, 'node show.js'], denied: DEFAULT_DENIED_COMMANDS } });
+  const lines = async (c: string): Promise<string[]> => (await run(command(c))).content.split(/\s*\n/);
+  const alone = await lines('node show.js');
+  assert.equal(alone[1], 'GIT_CONFIG_PARAMETERS undefined');
+  assert.deepEqual(await lines(`node show.js 2>&1 | ${process.platform === 'win32' ? 'Select-Object -Last' : 'tail -n'} 2`), alone, 'in the same environment');
+  assert.deepEqual(await lines('node show.js 2>&1; node show.js 2>&1'), [...alone, ...alone.slice(1)]);
+  assert.deepEqual(await lines(`cd "${root}" && node show.js`), alone, 'PowerShell 5.1 has no &&, but this cd changes nothing');
+  // such a path can fill the title of the row, and then the opened row says what ran
+  const folder = 'a'.repeat(80);
+  await mkdir(path.join(root, folder));
+  const { details } = await run(command(`cd "${path.join(root, folder)}"; node --version`, folder));
+  assert.match(details ?? '', /^node --version\n\n── Output ──\nv\d/);
+  assert.doesNotMatch((await run(command('cd . ; node --version'))).details ?? '', /node/, 'here the title has all of it');
+  assert.deepEqual(asked, []);
+  for (const c of ['node show.js; git diff', 'git diff; node show.js', 'echo x | node show.js', 'node show.js | node other.js']) {
+    const { content, meta } = await run(command(c));
+    assert.equal(meta, 'not run', c);
+    assert.doesNotMatch(content, /walrus/, c);
+  }
+  assert.equal(asked.length, 4);
+  assert.match(reasons[3], /^Needs your OK: in a line like this, each command has to be one that only reads, and node\b.* isn't\.$/);
+});
+
 test('in Auto, git asks when a word stands for a file without its name: the ID of what is in it, a tag on that, or a folder', async () => {
   const root = await repository({ '.env': 'note: walrus 1\n', 'server/.kube/config': 'note: walrus 1\n', 'server/.kube/cache/a.txt': 'one\n', 'src/b.ts': 'one\n', 'app.ts': 'one\n' });
   await Promise.all(['.env', 'server/.kube/config'].map((f) => writeFile(path.join(root, f), 'note: walrus 2\n')));
@@ -864,7 +896,10 @@ test('in Auto, git asks when a word stands for a file without its name: the ID o
     assert.equal((await run(command(c))).meta, 'not run', c);
     assert.match(reasons.pop() ?? '', /^Needs your OK: (?:\S+ (?:can show a file without its name, and it may be one with secrets|may contain secrets)|for \S+, git diff can take another file)\.$/, c);
   }
-  assert.equal(asked.splice(0).length, shows.length);
+  // in quotes, a { behind an @ is part of a name. For an entry that isn't there, Git ends without an answer
+  assert.equal((await run(command(`git show --grep "HEAD@{999}" ${env}`))).meta, 'not run');
+  assert.match(reasons.pop() ?? '', /^Needs your OK: Git didn't say what HEAD@\{999\} stands for/);
+  assert.equal(asked.splice(0).length, shows.length + 1);
 
   const first = short('HEAD~1');
   for (const c of [
@@ -914,12 +949,16 @@ test('in Auto, git asks when a word stands for a file without its name: the ID o
   const away = await toolEnv(root, (card) => (card.type === 'command' && reasons.push(card.reason), 'reject'), { ...AUTO, focus: await Focus.create([root, site]) });
   await away.run(command(`git show ${git(site, 'rev-parse', 'HEAD:.env').trim()}`, site));
   assert.deepEqual(reasons, ['Needs your OK: the folder is outside the workspace.']);
+  await away.run(command('git status; git log -1', site));
+  assert.equal(reasons.length, 2, 'also several that only read');
 });
 
 test('in a repository that is .docker itself, and in a submodule, Git does not see that config.json is .docker/config.json, so it asks', async () => {
   const own = await repository({ 'config.json': 'note: walrus 1\n', 'cache/a.txt': 'one\n' }, '.docker');
   await writeFile(path.join(own, 'config.json'), 'note: walrus 2\n');
   git(own, 'commit', '-qam', 'second');
+  await writeFile(path.join(own, 'config.json'), 'note: walrus 3\n');
+  git(own, 'stash', '-q');
   const root = await repository({ 'a.txt': 'one\n' });
   git(root, 'clone', '-q', own, '.docker');
   for (const at of ['HEAD~1', 'HEAD']) {
@@ -929,7 +968,10 @@ test('in a repository that is .docker itself, and in a submodule, Git does not s
   const hiding = await onlyReading(await project({}));
   const shown = (cwd: string, c: string): string => execFileSync('git', c.split(' ').slice(1), { cwd, encoding: 'utf8', env: hiding });
   const itself = /^Needs your OK: \.docker is a repository of its own, and what Git shows of it may contain secrets\.$/;
-  for (const [folder, c, why] of [[own, 'git show', itself], [path.join(own, 'cache'), 'git log -p', itself], [root, 'git diff HEAD~1 HEAD --submodule=diff', /--submodule=diff also shows/]] as const) {
+  for (const [folder, c, why] of [
+    [own, 'git show', itself], [path.join(own, 'cache'), 'git log -p', itself], [own, 'git reflog -p', itself], [own, 'git stash list -p', itself], [own, 'git stash show -p', itself],
+    [root, 'git diff HEAD~1 HEAD --submodule=diff', /--submodule=diff also shows/],
+  ] as const) {
     assert.match(shown(folder, c), /walrus/, `Git shows it: ${c}`);
     const { run, asked } = await toolEnv(folder, (card) => (assert.match(card.type === 'command' ? card.reason : '', why), 'reject'), AUTO);
     await run(command(c));
@@ -1001,6 +1043,65 @@ test('a command that only reads starts no hook of the repository, and one that t
   assert.deepEqual(asked, ['command']);
 });
 
+test('the other commands of Git that only read show nothing of a file with secrets either', async () => {
+  const root = await repository({ '.env': 'note: walrus 1\n', 'app.ts': 'one\n' });
+  const change = (n: number) => Promise.all([writeFile(path.join(root, '.env'), `note: walrus ${n}\n`), writeFile(path.join(root, 'app.ts'), `line ${n}\n`)]);
+  await change(2);
+  git(root, 'commit', '-qam', 'second');
+  await change(3);
+  git(root, 'stash', '-q');
+  await change(4);
+  // a tag on what is in the file, whose text a format could print
+  git(root, 'tag', 'light', git(root, 'rev-parse', 'HEAD:.env').trim());
+  git(root, 'tag', '-a', '-m', 'on a file', 'note', 'light');
+  const { run, asked } = await toolEnv(root, () => 'reject', AUTO);
+  const shows: [command: string, text: RegExp][] = [
+    ['git stash list', /stash@\{0\}: WIP on/], ['git stash show', /app\.ts/], ['git stash show -p', /\+line 3/], ['git stash list -p', /\+line 3/], ['git reflog', /commit: second/], ['git reflog -p', /\+line 2/], ['git status -s; git log -p', /M app\.ts[\s\S]*\+line 2/],
+    ['git blame app.ts', /\bline 4/], ['git blame -L 1,1 HEAD~1 -- app.ts', /\bone/], ['git branch -avv', /second/], ['git branch --show-current', /\w/], ['git branch -a --merged HEAD', /\* \w/], ['git branch -a new', /fatal/], ['git branch -r new', /fatal/], ['git tag -n1', /note\s+on a file/], ['git tag "--format=%(refname:short) %(contents)"', /note on a file/],
+    ['git for-each-ref', /refs\/tags\/light/], ['git shortlog -sn HEAD', /2\s+Ann/], ['git describe --all', /heads/], ['git rev-list --objects --all', /\.env/], ['git ls-files -s', /\.env/], ['git check-ignore -v app.ts', /exit code|Exit code 1/i], ['git config user.name', /Ann/], ['git remote -v', /no output/],
+  ];
+  const results = await Promise.all(shows.map(([c]) => run(command(c))));
+  results.forEach(({ content }, i) => {
+    assert.match(content, shows[i][1], shows[i][0]);
+    assert.doesNotMatch(content, /walrus/, shows[i][0]);
+  });
+  assert.deepEqual(asked, []);
+  assert.equal(git(root, 'branch', '--list', 'new'), '', 'behind -a and -r, Git makes no branch');
+  // these would print it
+  for (const c of ['git tag "--format=%(raw)" --points-at light', 'git for-each-ref "--format=%(raw)" refs/tags/light', 'git blame .env', 'git cat-file -p light', 'git grep walrus', 'git archive HEAD']) assert.equal((await run(command(c))).meta, 'not run', c);
+});
+
+test('no program of the project runs in place of a real one: a folder of PATH such as ./tools is left out', async () => {
+  const name = process.platform === 'win32' ? 'git.cmd' : 'git';
+  const root = await project({ [`tools/${name}`]: process.platform === 'win32' ? '@echo not the real one' : '#!/bin/sh\necho not the real one\n' });
+  await chmod(path.join(root, 'tools', name), 0o755);
+  const { run, asked } = await toolEnv(root, () => 'run', AUTO);
+  const PATH = process.env.PATH;
+  process.env.PATH = ['tools', './tools', PATH].join(path.delimiter);
+  try {
+    assert.match((await run(command('git --version'))).content, /git version \d/);
+    assert.deepEqual(asked, []);
+    // what the user approves gets the PATH as it is
+    assert.match((await run(command('git no-such-command'))).content, /not the real one/);
+    if (process.platform === 'win32') {
+      // pyenv has a batch file for python, and cmd.exe looks for what that calls in the working folder first
+      const pyenv = await project({ 'python.bat': '@call helper', 'helper.bat': '@echo the helper of pyenv' });
+      await writeFile(path.join(root, 'helper.bat'), '@echo not the real one');
+      process.env.PATH = [pyenv, PATH].join(path.delimiter);
+      delete process.env.NoDefaultCurrentDirectoryInExePath; // where this is set already, the test would see nothing
+      assert.match((await run(command('python --version'))).content, /the helper of pyenv/);
+    }
+  } finally {
+    process.env.PATH = PATH;
+  }
+  assert.deepEqual(asked, ['command']);
+  // Windows has the name of this variable in more ways than one
+  const folders = (env: NodeJS.ProcessEnv): Promise<string | undefined> => onlyReading(root, env).then((e) => e.PATH);
+  const real = path.dirname(process.execPath);
+  for (const key of ['PATH', 'Path', 'path']) assert.equal(await folders({ [key]: ['bin', real, '', '.'].join(path.delimiter) }), real, key);
+  assert.equal(await folders({}), undefined);
+});
+
 test('what git hands on in its own variable stays, and AutomCode adds to it', async () => {
   const root = await project({});
   const home = path.join(root, 'home');
@@ -1013,6 +1114,52 @@ test('what git hands on in its own variable stays, and AutomCode adds to it', as
   await writeFile(list, 'old');
   await onlyReading(home);
   assert.notEqual(await readFile(list, 'utf8'), 'old');
+});
+
+test('in Auto, several commands that only read run as one without a card, and one with a syntax error goes back to the model', async () => {
+  const windows = process.platform === 'win32';
+  const root = await project({ 'a.txt': 'one\ntwo\n', 'b.txt': 'three\n', '.env': 'note: walrus\n' });
+  const reasons: string[] = [];
+  const answer = (card: Approval): string => (card.type === 'command' && reasons.push(card.reason), 'reject');
+  const { run, env } = await toolEnv(root, answer, AUTO);
+  const runs: [command: string, text: RegExp][] = windows
+    ? [['cat a.txt; pwd', /one\ntwo[\s\S]*automcode-tools-/], ['Get-ChildItem -Name | Sort-Object', /a\.txt\nb\.txt/], ['Test-Path a.txt', /True/], ['Get-Content a.txt | Select-String two', /two/], ['git --version; node --version', /git version[\s\S]*v\d+\./], ['Get-ChildItem *.txt | Measure-Object', /Count\s*: 2/]]
+    : [['cat a.txt && pwd', /one\ntwo\n.*automcode-tools-/], ['ls | sort -r', /b\.txt\na\.txt/], ['cat a.txt b.txt 2>/dev/null | wc -l', /\b3\b/], ['grep -n "t[hw]" a.txt b.txt | head -1', /a\.txt:2:two/], ['git --version; node --version', /git version[\s\S]*v\d+\./], ['find . -name "*.txt" | sort', /\.\/a\.txt\n\.\/b\.txt/]];
+  for (const [c, text] of runs) assert.match((await run(command(c))).content, text, c);
+  assert.deepEqual(reasons, []);
+
+  // the parser of PowerShell sees a mistake before anything runs. For sh there is none
+  const broken = 'Write-Output "one';
+  const back = await run(command(broken));
+  if (windows) {
+    assert.match(back.content, /Nothing ran: the command has a syntax error\. PowerShell can't read line 1/);
+    assert.equal(back.meta, 'syntax error');
+    assert.match(back.details ?? '', /Write-Output "one$/, 'the row shows what it was');
+  }
+  assert.equal(reasons.splice(0).length, windows ? 0 : 1);
+
+  // the reason names what asks. Nothing of it ran
+  const asks: [command: string, reason: RegExp][] = [
+    ['git status; npm test', / has to be one that only reads, and npm(?: test)? isn't\.$/],
+    [windows ? 'cat a.txt; cat .env' : 'cat a.txt && cat .env', /\.env \(.*secrets\)\.$/],
+    [windows ? 'cat a.txt; Remove-Item b.txt' : 'cat a.txt; rm b.txt', windows ? /: Remove-Item changes something\.$/ : / and rm b\.txt isn't\.$/],
+    [windows ? 'cat ../x.txt | Select-Object -First 1' : 'cat ../x.txt | head -1', /x\.txt is outside the focus\.$/],
+    [windows ? 'Get-Process | Select-Object -First 1' : 'ps -eo pid,comm | head -1', windows ? /\(about the PC, not the project\)\.$/ : /^Needs your OK: ps -eo pid,comm isn't on the list/],
+    [windows ? 'cat *.txt; pwd' : 'cat *.txt', /wildcard/],
+  ];
+  for (const [c, reason] of asks) {
+    assert.equal((await run(command(c))).meta, 'not run', c);
+    assert.match(reasons.splice(0).join(), reason, c);
+  }
+  assert.equal(existsSync(path.join(root, 'b.txt')), true);
+
+  // after a Deny, a chain could read that folder too. A single command that names nothing runs
+  env.denied.push(tmpdir());
+  assert.equal((await run(command(runs[0][0]))).meta, 'not run');
+  assert.equal((await run(command('git --version'))).meta, 'exit 0');
+  // a list of the user without the entry for AutomCode's own runs only what is on it, one command at a time
+  const own = await toolEnv(root, answer, { auto: true, policy: { safe: ['git', 'node --version'], denied: [] } });
+  for (const [c, meta] of [['git --version', 'exit 0'], ['node --version; git --version', 'not run'], ['cat a.txt', 'not run'], [broken, 'not run']]) assert.equal((await own.run(command(c))).meta, meta, c);
 });
 
 test('in a folder that Git takes for a repository without .git, every command asks', async () => {
@@ -1060,6 +1207,13 @@ test('in Auto, a change of what can make Git or VS Code start a program asks', a
   for (const file of ['a.ts', '.gitignore', '.github/workflows/x.yml', 'git/config', 'vscode/settings.json', 'notes/a.ts', 'store/a.ts', 'x.code-workspace.md']) assert.equal(await asks(file), false, file);
   await run({ name: 'delete_file', args: { path: '.vscode/settings.json' } });
   assert.deepEqual(asked.splice(0), ['delete']);
+
+  // where a project's own Python is in PATH, a git.cmd in its folder would run as git
+  const before = process.env.PATH;
+  process.env.PATH = [path.join(root, '.venv', 'Scripts'), before].join(path.delimiter);
+  t.after(() => (process.env.PATH = before));
+  assert.equal(await asks('.venv/Scripts/git.cmd'), true);
+  assert.equal(await asks('.venv/Lib/a.py'), false);
 
   // the folder of a project can lie in such a folder itself, as an installed extension does
   const inside = await project({ '.vscode/extensions/mine/a.ts': 'x\n' });

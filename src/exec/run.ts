@@ -72,11 +72,12 @@ const SYSTEM_VARIABLES = new Set([
   'ALLUSERSPROFILE', 'APPDATA', 'COMMONPROGRAMFILES', 'COMMONPROGRAMFILES(X86)', 'COMMONPROGRAMW6432', 'COMPUTERNAME', 'COMSPEC', 'HOMEDRIVE', 'HOMEPATH', 'LOCALAPPDATA',
   'NUMBER_OF_PROCESSORS', 'OS', 'PATH', 'PATHEXT', 'PROCESSOR_ARCHITECTURE', 'PROCESSOR_IDENTIFIER', 'PROGRAMDATA', 'PROGRAMFILES', 'PROGRAMFILES(X86)', 'PROGRAMW6432',
   'PSMODULEPATH', 'PUBLIC', 'SESSIONNAME', 'SYSTEMDRIVE', 'SYSTEMROOT', 'TEMP', 'TMP', 'USERDOMAIN', 'USERNAME', 'USERPROFILE', 'WINDIR',
+  'HOME', 'LANG', 'LC_ALL', 'LC_CTYPE', 'LOGNAME', 'SHELL', 'TMPDIR', 'TZ', 'USER', 'XDG_RUNTIME_DIR',
 ]);
 
 /**
- * Only the variables Windows itself sets. The others can hold keys, and a script can reach them in ways no
- * check of its text finds: a process as JSON lists them all. So a script that nobody approved gets these.
+ * Only the variables that Windows, macOS or Linux itself sets. The others can hold keys, and a script can reach them in ways
+ * no check of its text finds: a process as JSON lists them all. So a script that nobody approved gets these.
  */
 export function systemVariables(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
   return Object.fromEntries(Object.entries(env).filter(([name]) => SYSTEM_VARIABLES.has(name.toUpperCase())));
@@ -93,15 +94,18 @@ export function isThere(file: string): boolean {
   }
 }
 
-/** The first file with one of these names in a folder of PATH. */
-function onPath(env: NodeJS.ProcessEnv, ...names: string[]): string | undefined {
-  return (env.PATH ?? env.Path ?? '')
+/** The folders of PATH, without one like ./node_modules/.bin, which is another one in each project. Windows writes the name in more ways than one. */
+export const programFolders = (env: NodeJS.ProcessEnv): string[] =>
+  (env.PATH ?? env.Path ?? env.path ?? '')
     .split(path.delimiter)
     .map((d) => d.replace(/^"|"$/g, ''))
-    .filter((d) => path.isAbsolute(d))
+    .filter((d) => path.isAbsolute(d));
+
+/** The first file with one of these names in a folder of PATH. */
+const onPath = (env: NodeJS.ProcessEnv, ...names: string[]): string | undefined =>
+  programFolders(env)
     .flatMap((d) => names.map((name) => path.join(d, name)))
     .find(isThere);
-}
 
 /**
  * Whether PowerShell finds a script for this name before a program. For a batch file, cmd.exe reads the words once more: it

@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import os, { tmpdir } from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
-import { displayPath, expandFolder, Focus, isInside, pathProblem, withoutHome } from '../src/context/paths';
+import { displayPath, expandFolder, Focus, isInside, pathProblem, placeOfWord, withoutHome } from '../src/context/paths';
 import { isBinaryBuffer, renderTree, walk } from '../src/context/tree';
 
 const temps: string[] = [];
@@ -67,6 +67,14 @@ test('a folder from the settings is an absolute path or starts with ~', () => {
   for (const folder of ['~', path.join('~', 'notes')]) assert.equal(withoutHome(expandFolder(folder)!), folder);
   assert.equal(withoutHome(abs), abs);
   assert.equal(withoutHome(`${os.homedir()}2`), `${os.homedir()}2`);
+});
+
+test('the place of a word in a command: outside Windows, a .. stays, because it goes up from where a link leads', () => {
+  const base = path.resolve('/work');
+  const word = 'docs/../a.md';
+  assert.equal(placeOfWord(word, base, true), path.join(base, 'a.md'));
+  for (const w of [word, `${base}/${word}`]) assert.equal(placeOfWord(w, base, false), `${base}/${word}`);
+  for (const windows of [true, false]) assert.equal(path.resolve(placeOfWord('~/a.md', base, windows)), path.join(os.homedir(), 'a.md'));
 });
 
 test('the focus follows real paths, so .. cannot escape it', async () => {

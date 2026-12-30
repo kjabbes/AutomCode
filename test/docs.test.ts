@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { DEFAULT_SAFE_COMMANDS } from '../src/exec/policy';
+import { readOnlyForms } from '../src/exec/reads';
 import { loadSkill, scanSkills } from '../src/skills/skills';
 
 /** The documents users read, against the code: what they name must exist, and what they show must work. */
@@ -100,6 +101,14 @@ test('the settings in the README and the guide can be pasted as they are', () =>
   // the list replaces the built-in one, so the snippet must not lose any of its commands
   const auto = /"automcode\.auto\.safeCommands": (\[[^\]]*\])/.exec(read('GUIDE.md'))?.[1] ?? '[]';
   assert.deepEqual(JSON.parse(auto), [...DEFAULT_SAFE_COMMANDS, 'npm test']);
+});
+
+test('the guide names every command that Auto runs by itself, for each system', () => {
+  const [all, windows, sh] = [...read('GUIDE.md').matchAll(/^\| (?:All|Windows|macOS and Linux) \| (`.*) \|$/gm)].map((row) => [...row[1].matchAll(/`([^`]+)`/g)].map((m) => m[1]));
+  // git branch --merged is a form of git branch
+  const names = (onWindows: boolean): string[] => [...new Set(Object.keys(readOnlyForms(onWindows)).map((s) => s.replace(/^(git [a-z-]+(?: [a-z-]+)?) -.*$/, '$1')))];
+  assert.deepEqual([...all, ...sh].sort(), names(false).sort());
+  assert.deepEqual(names(true).filter((n) => ![...all, ...windows].includes(n)), []);
 });
 
 test('links between the documents lead to a file and a heading that exist', () => {

@@ -74,7 +74,7 @@ test('a Linux computer: a card for the connection, the check, then a script with
   await session.send(`system web01\n${script('systemctl --failed\ncat', 'Looks for failed services', 'web01')}`, 'diag');
   assert.deepEqual(cards, [
     { type: 'connect', computer: 'web01', ways: IS_WINDOWS ? ['ssh', 'winrm'] : ['ssh'] },
-    { type: 'script', purpose: 'Looks for failed services', script: 'systemctl --failed\ncat', changing: [], unknown: [], problem: 'It can only check PowerShell scripts, so read this one.', computer: 'web01' },
+    { type: 'script', purpose: 'Looks for failed services', script: 'systemctl --failed\ncat', changing: [], unknown: [], problem: undefined, computer: 'web01' },
   ]);
   const check = checks(session).at(-1);
   assert.equal(check?.title, 'System check: web01');

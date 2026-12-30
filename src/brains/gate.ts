@@ -300,7 +300,7 @@ export class BrainGate {
    */
   guards(place: string): boolean {
     // a pattern can match everything in the folder around it
-    const p = existsSync(place) ? place : place.replace(/[^\\/]*[*?[\]].*$/s, '');
+    const p = existsSync(place) ? place : place.replace(/(?<![^\\/])[^\\/]*[*?[\]].*$/s, '');
     const near = this.guarded.filter((b) => [b.real, b.dir].some((dir) => isInside(p, dir) || isInside(dir, p)));
     if (!this.outside) for (const { name } of near) this.given.add(`what a command printed in or around brains/${name}`);
     return this.outside && near.length > 0;

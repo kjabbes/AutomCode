@@ -182,7 +182,7 @@ const BUILD_TOOLS: ToolName[] = [...READ_TOOLS, 'replace_in_file', 'write_file',
 
 /**
  * Ask and Plan only read; Build can change files and run commands. Diag reads, runs single commands from
- * the fixed read-only list in exec/policy.ts (classifyDiagCommand), and is the only mode with
+ * AutomCode's own list in exec/reads.ts (classifyDiagCommand), and is the only mode with
  * run_diag_script, where the user decides about everything but reading, and the only one that reaches
  * another computer. It never gets the write tools.
  */

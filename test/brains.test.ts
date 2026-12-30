@@ -608,6 +608,9 @@ test('a command in or around a brain with local notes needs an OK for a server o
   // a pattern stands for everything in the folder around it
   assert.deepEqual([['*', 'wiki'], ['br[a-c]in'], ['project', '*.md']].map((parts) => outside.gate.guards(path.join(path.dirname(outside.dir), ...parts))), [true, true, false]);
   assert.equal(outside.given.size, 0);
+  const from = cpuMs();
+  outside.gate.guards(path.join(outside.dir, 'a'.repeat(100_000)));
+  assert.ok(cpuMs() - from < 1000, 'a long word in a command takes no time');
   const inside = await gateOf(false);
   assert.deepEqual([inside.gate.guards(tmpdir()), [...inside.given]], [false, ['what a command printed in or around brains/homelab']]);
   const open = await gateOf(true, await folder({ ...HOMELAB, 'BRAIN.md': '---\nname: open\ndescription: x\n---\n' }));

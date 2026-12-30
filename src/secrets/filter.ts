@@ -416,6 +416,8 @@ const RULES: Rule[] = [
   // credentials in URLs: scheme://user:password@host (the user may be empty). The length of the scheme is limited:
   // without it, one long line could take minutes
   [/(\b[a-z][a-z0-9+.-]{0,30}:\/\/[^\s/:@]*:)([^\s@/]+)(@)/gi, behind],
+  // a token in place of the user, without a password, as git remote -v shows it: long and with a digit
+  [/(\b[a-z][a-z0-9+.-]{0,30}:\/\/)(?=[^\s/:@]*\d)([^\s/:@?#]{20,})(@)/gi, behind],
   // Password=… in connection strings, up to the next ; or quote, and in the middle of a line. After a ; or a quote it is a
   // connection string. After $, this. or `const … = ` it is code, where a string has quotes. A value in quotes has its own
   // rule below, also when they have a backslash

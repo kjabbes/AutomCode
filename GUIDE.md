@@ -343,16 +343,17 @@ Choose **Diag** and name what to look at: a file, a folder, or a fault ("the log
 
 **Scripts in Auto.** A script runs without a card only when the check rates it as reading only:
 - The check takes the script apart with PowerShell's own parser and compares every part with a fixed list of harmless commands, such as `Get-Service`, `Get-WinEvent`, `Get-CimInstance`, `Where-Object` and `Format-List`.
-- Some programs that only show something are on it too, such as `ipconfig /all`, `whoami`, `netstat -ano`, `docker ps` and `git log`. Each is listed with what may stand behind its name, so `ipconfig /release` asks.
+- Some programs that only show something are on it too, such as `ipconfig /all`, `whoami`, `netstat -ano`, `sc.exe qc`, `docker ps` and `git log`. Each is listed with what may stand behind its name, so `ipconfig /release` asks.
 - Everything else asks: commands that change something, other programs, network commands, other computers, network paths such as `\\nas\notes`, environment variables, most .NET calls, files that may hold secrets.
 - **Files outside the focus:** a script can look up their names, sizes and dates, as it can with services, event logs and disks. Before it reads what is in one, it asks, and the card names the file. In a chat without a folder, that goes for every file.
 - After you denied access to a folder, every script asks until your next message, because it could read that folder too.
-- Outside Windows every script asks, because there is no such parser for `sh`. With `automcode.auto.scope` set to `edits` every script asks as well.
+- On macOS and Linux there is no such parser for `sh`. So there, a script may only have commands from [AutomCode's list](#let-auto-run-more-or-less) and for the system, one after another or in a pipe, such as `df -h; ps -eo pid,comm | head`. With a variable, a loop or `$(…)` it asks.
+- With `automcode.auto.scope` set to `edits` every script asks.
 - **The check can miss something.** It judges the text of a script and can't know what a command does in every case. Where that matters, stay in Manual and read the script before you run it.
 
 **Names that don't exist.** Models invent commands, such as `Get-WinService`, parameters and properties, or read a variable that nothing set. PowerShell shows such a property or variable as empty, without an error. On Windows, AutomCode looks these names up before you get a card. A script with a wrong one goes back to the model with the names that do exist, and nothing runs.
 
-**Single commands** that only read, such as `git status`, `Get-Process` or `ipconfig /all`, need no script. They ask in Manual and run by themselves in Auto, unless they read outside the focus.
+**Single commands** that only read, such as `git status`, `Get-Process`, `ipconfig /all` or `df -h`, need no script. They ask in Manual and run by themselves in Auto, unless they read outside the focus.
 
 **Where the scripts are.** Each chat keeps its scripts and their outputs in a folder of its own, in `cache\scripts` of [AutomCode's folder](#where-automcode-keeps-its-files). They run there, and AutomCode deletes them after two weeks, or [when you say](#where-automcode-keeps-its-files).
 
@@ -405,11 +406,12 @@ The model can read a skill's other files (for example `references/api.md`) with 
 ### Manual and Auto
 Every new chat starts in **Manual**: each edit, delete, command and script waits for you in a card. If the card is out of view, **Waiting for you ↓** at the lower edge of the chat leads to it. The icon of the chat and the one in the Activity Bar show a 1 as long as a card waits, also while another view covers the chat.
 
-**Auto**, the **Ⓐ** button next to Send, lets AutomCode apply edits inside the focus and run safe commands by itself, such as `git status` (see `automcode.auto.safeCommands`). Build and test commands such as `npm test` ask in Auto too, because they run the project's own code; you can [let Auto run them](#let-auto-run-more-or-less). If a card is open when you switch Auto on, and Auto needs none for that step, the step runs right away. If you have made the focus smaller in the meantime, the card waits for you. In Diag, Auto also runs scripts that only read (see [Diag](#diag-find-problems)). These always ask, even in Auto:
+**Auto**, the **Ⓐ** button next to Send, lets AutomCode apply edits inside the focus and run commands that only read, such as `git status` or `ls`, without asking. Build and test commands such as `npm test` ask in Auto too, because they run the project's own code; you can [let Auto run them](#let-auto-run-more-or-less). If a card is open when you switch Auto on, and Auto needs none for that step, the step runs right away. If you have made the focus smaller in the meantime, the card waits for you. In Diag, Auto also runs scripts that only read (see [Diag](#diag-find-problems)). These always ask, even in Auto:
 - `git push`, `git reset`, installs, deletes, network and system commands (`automcode.auto.deniedCommands`)
-- commands that chain, redirect, use wildcards or have quotes in unusual places. What a Git command has in quotes is only text, so `git log --format="%h | %an"` needs no card
+- several commands in one line, unless all of them only read, all of them are [entries of yours](#let-auto-run-more-or-less), or one of those has filters behind it
+- commands that write to a file, show the files that a wildcard matches, because one can hold secrets, or have quotes in unusual places. What a Git command has in quotes is only text, so `git log --format="%h | %an"` needs no card
 - changes outside the focus, and every command in a folder outside the workspace
-- changes of the settings that Git and VS Code read in a project: all of `.git` and `.vscode`, `.gitattributes`, `.gitconfig` and workspace files. They can name a program, and the next `git status` would start it
+- changes of the settings that Git and VS Code read in a project: all of `.git` and `.vscode`, `.gitattributes`, `.gitconfig` and workspace files. They can name a program, and the next `git status` would start it. For the same reason, changes in a folder of the project that is in `PATH` ask
 - commands of Git in a repository without `.git`, such as one from `git init --bare`, because its settings are ordinary files
 - connecting to another computer, and every script for it
 - commands in or around a second brain with [notes that must not leave your network](#second-brains), when the model is outside it
@@ -417,16 +419,24 @@ Every new chat starts in **Manual**: each edit, delete, command and script waits
 - files that may hold secrets, and AutomCode's own folder with its instructions
 
 #### Let Auto run more, or less
-Your list of commands replaces the built-in one, so keep its entries and add yours, here `npm test`:
+The setting `automcode.auto.safeCommands` lists what Auto runs by itself. The entry `read-only commands` stands for AutomCode's own list of commands that only read. Every other entry is yours, and allows each command that starts with its words. Here, `npm test` also allows `npm test -- --watch`:
 
 ```jsonc
-"automcode.auto.safeCommands": [
-  "git status", "git diff", "git log", "git show", "git branch --list", "git rev-parse",
-  "dir", "ls", "Get-ChildItem", "Get-Content", "type", "Select-String",
-  "node --version", "python --version",
-  "npm test"
-]
+"automcode.auto.safeCommands": ["read-only commands", "npm test"]
 ```
+
+These are on AutomCode's own list, each in the forms that only read. So `git branch -a` runs and `git branch new` asks. What only shows names, sizes and counts may look at every file of the project, and what shows content has to name its files. So on macOS and Linux, `ls *.md`, `du -sh ./*`, `grep -rl TODO src` and `find src -type f | xargs wc -l` run, and `cat *.md` and `grep -r TODO src` ask.
+
+| System | Commands |
+|---|---|
+| All | `git status`, `git diff`, `git log`, `git show`, `git blame`, `git branch`, `git tag`, `git remote`, `git reflog`, `git stash list`, `git stash show`, `git ls-files`, `git describe`, `git shortlog`, `git rev-list`, `git rev-parse`, `git for-each-ref`, `git check-ignore`, `git config user.name`, `git config user.email`, `git --version`, `node --version`, `node -v`, `node --check`, `python --version`, `python3 --version`, `dir`, `ls`, `type` |
+| Windows | `Get-ChildItem`, `Get-Content`, `Select-String`, and what the [check of scripts](#diag-find-problems) knows, such as `cat`, `Test-Path`, `Sort-Object`, `whoami` and `where.exe` |
+| macOS and Linux | `cat`, `head`, `tail`, `wc`, `grep`, `sort`, `uniq`, `find`, `file`, `stat`, `du`, `xargs wc`, `xargs -0 wc`, `pwd`, `echo`, `which`, `command -v`, `whoami`, `hostname`, `uname` |
+
+- **Several of them in one line** run too, such as `git status; git diff` or `git log --oneline | head`.
+- **Your own entries** can stand one after another (`npm run build; npm test`), or one of them with filters behind it (`npm test 2>&1 | tail -40`). Any other line with one asks, such as `npm test; git diff`.
+- **A `cd` to the folder where the command runs anyway** is left out, because models like to put one in front. Any other `cd` asks.
+- **A list that you already have** works as before, and its entries count only alone. Add `read-only commands` to it, and take out what this entry covers.
 
 Commands in `automcode.auto.deniedCommands`, such as `git push` and `npm install`, always ask. To let Auto change files but ask before every command and script, set its scope:
 
@@ -448,10 +458,10 @@ Commands run in PowerShell on Windows (`automcode.exec.shell`) and `/bin/sh` els
 
 The card shows the command exactly as it runs, also a password in it, and says in one sentence what it is for. After your answer, a click on the row shows that again, with the output, and with the whole command if the row had to cut or mask it.
 
-**Git and files with secrets.** Of a file such as `.env`, `git status`, `git diff`, `git log` and `git show` say only that it changed. They also run no hooks. Two things of your own come before that rule: a diff program in your Git settings (`diff.external`), and a `.gitattributes` in the project that says `diff` for the file. Git commands that could show what is in such a file ask:
+**Git and files with secrets.** Of a file such as `.env`, `git status`, `git diff`, `git log`, `git show`, `git reflog` and `git stash show` say only that it changed. They also run no hooks. Two things of your own come before that rule: a diff program in your Git settings (`diff.external`), and a `.gitattributes` in the project that says `diff` for the file. Git commands that could show what is in such a file ask:
 - **With some options:** `-a`, `--text`, `--binary`, `--submodule=diff`, and `-L` in `git log`.
 - **When nobody can see which file it is:** `git show` and `git diff` with the ID of its content, such as `git show 1a2b3c4`, and with `--all` or `--tags`. With the ID of a commit they run by themselves.
-- **For the folders `.aws`, `.docker` and `.kube`:** `git diff` with one of them, and `git status`, `diff`, `log` and `show` in a repository that is such a folder itself.
+- **For the folders `.aws`, `.docker` and `.kube`:** `git diff` with one of them, and all of these commands in a repository that is such a folder itself.
 
 **Stop** ends a command and the processes it started. A command that asks for input gets none, so it needs its answers as arguments.
 
@@ -555,7 +565,7 @@ The **AutomCode** output channel (**View › Output**, then AutomCode) logs each
 | "Windows didn't run the script: a policy on this PC allows only signed scripts" | The administrator of this PC allows only signed scripts, and AutomCode doesn't work around that. Single commands such as `Get-Service` still work in Diag. |
 | "AutomCode couldn't connect to …" | The message says why. With SSH, `ssh <name>` has to work in a terminal without a password, and you have to confirm the key of a new server there once. PowerShell remoting has to be turned on there (`Enable-PSRemoting`). |
 | A row says "read twice already" | An output is longer than the model can keep, so it read the parts in turns. AutomCode tells it to search instead. A larger context in your server's settings helps most. |
-| "AutomCode couldn't check the script" | It holds characters that don't show, or loads code from elsewhere, or the check took too long. Outside Windows no script can be checked. Read it before you run it, or ask for a simpler one. |
+| "AutomCode couldn't check the script" | It holds characters that don't show, or loads code from elsewhere, or it is very long, or the check took too long. On macOS and Linux also: it has a variable, a loop or something else that only `sh` itself can follow. Read it before you run it, or ask for a simpler one. |
 | A Diag answer doesn't fit what you see | Open the script's row. Does the script measure what you asked, and does the answer fit the output? Small models get both wrong at times: ask for one thing at a time, or give Diag a larger model. |
 | The chat doesn't pin a file you drop on it | Hold **Shift** while you drop, or drop it on the Focus view instead. |
 | "Something went wrong: …" | Something broke inside AutomCode. The chat can go on: send the message again. Please [report it](#report-a-problem). |
@@ -642,7 +652,7 @@ All settings start with `automcode.`. VS Code's Settings editor shows them in th
 | Setting | Default | What it does |
 |---|---|---|
 | `auto.scope` | `editsAndSafeCommands` | What Auto may do without asking. |
-| `auto.safeCommands` | `git status`, `git diff`, `dir`, … | Commands Auto runs by itself. Build and test commands are not on it; add them if Auto should run them. |
+| `auto.safeCommands` | `read-only commands` | Commands Auto runs by itself. This entry stands for [AutomCode's own list](#let-auto-run-more-or-less). Build and test commands are not on it; add them if Auto should run them. |
 | `auto.deniedCommands` | `git push`, `npm install`, … | Commands that always ask. |
 | `agent.maxIterations` | `25` | Model calls per request before AutomCode asks whether to go on. |
 | `exec.shell` | `powershell` | The shell for commands on Windows. |

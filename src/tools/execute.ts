@@ -6,7 +6,7 @@ import { purposeOf, type ToolArgs, type ValidCall } from '../agent/validate';
 import type { ChatFolder, SavedScript } from '../diag/folder';
 import { missingCommands, missingNames } from '../diag/lookup';
 import { foundNothing, shortErrors, squeeze, squeezeWideTables, unshown } from '../diag/output';
-import { rateScript, ScriptPlace, UNCHECKED } from '../diag/rate';
+import { asVerdict, rateScript, ScriptPlace } from '../diag/rate';
 import { commandsLike, commandsOf, Computer, knownComputer, parseSystem, systemCheck, systemLabel, systemText } from '../diag/system';
 import { findOperation, findSchema, operationText, outlineText, schemaProblem, schemaText } from '../api/render';
 import { cut } from '../api/schema';
@@ -18,7 +18,7 @@ import type { LoadedLink } from '../link/classify';
 import { linksIn, MAX_LINKS_PER_CHAT, pageAddress, readLink } from '../link/read';
 import { pageFind, pageOverview, pagePart, pageSection, pageTitle, partCount } from '../page/page';
 import type { LoadedPage } from '../page/page';
-import { canonical, displayPath, expandFolder, Focus, IS_WINDOWS, isInside, pathProblem, realPathOrUndefined, samePath } from '../context/paths';
+import { canonical, displayPath, Focus, IS_WINDOWS, isInside, pathProblem, placesOf, realPathOrUndefined, samePath } from '../context/paths';
 import { kindOf } from '../context/kinds';
 import { isAllAttached, isAllBrains, isEverything, listed, Place, withoutLead } from '../context/place';
 import { unreadIn } from '../context/scans';
@@ -31,7 +31,7 @@ import { DiffSummary, summarizeDiff } from '../edits/diff';
 import { applyEdits, type EditBlock, secretsAfter } from '../edits/matcher';
 import { countLines, decodeText, encodeText, findMaskedLines, findPlaceholders, TextFormat, toLf } from '../edits/text';
 import { isToolSetting, namelessContent, onlyReading } from '../exec/git';
-import { classifyCommand, classifyDiagCommand, CommandPolicy, isGitView, PathCheck, tokenize, Verdict } from '../exec/policy';
+import { allowsReading, besideOwn, classifyCommand, classifyDiagCommand, CommandPolicy, isGitView, PathCheck, tokenize, Verdict, withoutCd } from '../exec/policy';
 import { computerIn, connectionProblem, runThere, There, Via } from '../exec/remote';
 import { plainText, psQuoted, runCommand, RunResult, systemVariables } from '../exec/run';
 import { classifyHost, createGuardedFetch, isAllowlisted } from '../net/guard';
@@ -390,8 +390,8 @@ async function mayHoldSecrets(abs: string): Promise<boolean> {
 }
 
 /**
- * Auto never changes these files by itself: the ones that may hold secrets, the settings of Git and VS Code, because they can
- * name a program that then starts without a question, and AutomCode's own, such as a mode's instructions.
+ * Auto never changes these files by itself: the ones that may hold secrets, what can make a program start without a question,
+ * such as the settings of Git and VS Code, and AutomCode's own, such as a mode's instructions.
  */
 export async function alwaysAsks(abs: string, env: ToolEnv): Promise<boolean> {
   const real = await canonical(abs);
@@ -852,37 +852,59 @@ async function commandFolder(folder: string | undefined, env: ToolEnv): Promise<
   return isOutcome(r) ? r : r.abs;
 }
 
+/** Where a command or a script runs, for the check of it. In a `foreign` folder it asks anyway, and Git doesn't start before the answer. */
+const placeOf = (cwd: string, foreign: boolean, env: ToolEnv): ScriptPlace & PathCheck => ({
+  base: cwd,
+  inside: (p) => env.focus.containsLexically(p),
+  realPath: realPathOrUndefined,
+  namelessContent: foreign ? undefined : namelessContent,
+  guards: (p) => env.brains?.guards(p) === true,
+});
+
 async function runCommandTool(args: ToolArgs['run_command'], env: ToolEnv): Promise<ToolOutcome> {
   const cwd = await commandFolder(args.folder, env);
   if (typeof cwd !== 'string') return cwd;
   const { place } = env;
   if (!(await statOrUndefined(cwd))?.isDirectory()) return fail(`${place.show(cwd)} isn't a folder, so the command didn't run.`, 'not found');
+  const written = args.command;
+  args = { ...args, command: withoutCd(written, cwd) };
   const temporary = place.projects.length === 0 && samePath(cwd, place.main);
   // VS Code's trust is for the workspace. Elsewhere, even git status can start a program that the folder's own settings name
   const foreign = !temporary && !place.inWorkspace(cwd);
   const folder = temporary ? "this chat's temporary folder" : foreign ? cwd : place.name(cwd);
-  // there, it asks anyway, and Git doesn't start before the answer
-  const where: PathCheck = { base: cwd, inside: (p) => env.focus.containsLexically(p), realPath: realPathOrUndefined, namelessContent: foreign ? undefined : namelessContent };
+  const where = placeOf(cwd, foreign, env);
   let verdict: Verdict;
   if (env.readOnly) {
     verdict = classifyDiagCommand(args.command, where);
     // models often send a pipe here, so what only reads goes the way of a script. The rest is refused without a card
-    if (!verdict.safe) {
-      const refused = verdict.reason.replace(/^Needs your OK: /, '');
-      return runDiagScriptTool({ purpose: args.purpose ?? purposeOf(args.command), script: args.command }, env, { refused, cwd, folder, foreign });
-    }
+    if (!verdict.safe) return runDiagScriptTool({ purpose: args.purpose ?? purposeOf(args.command), script: args.command }, env, { verdict, cwd, folder, foreign });
   } else {
     verdict = classifyCommand(args.command, env.policy, where);
+    // it can still be several commands that only read, or one that only the check of scripts knows
+    if (!verdict.safe && env.denied.length === 0 && allowsReading(env.policy)) {
+      const left = besideOwn(args.command, env.policy, where);
+      if (left !== '') {
+        env.update({ meta: 'checking…' });
+        const rating = await rateScript(left ?? args.command, { ...where, policy: env.policy }, { shell: env.shell, signal: env.signal });
+        if (env.signal.aborted) return stopped();
+        // the shell would refuse it too, so there is nothing to ask the user: the model corrects it
+        if (rating.broken) return { ...fail(`Nothing ran: the command has a syntax error. ${rating.problem}`, 'syntax error'), details: `${rating.problem}\n\n${args.command}` };
+        verdict = asVerdict(rating, verdict);
+      }
+      // it runs as the user's own command does alone, with the whole environment
+      if (left === '' || (left && verdict.safe)) verdict = { safe: true, reason: 'Safe: your own list has it.' };
+    }
   }
-  if (foreign && verdict.safe) verdict = { safe: false, reason: 'Needs your OK: the folder is outside the workspace.' };
+  if (foreign && verdict.safe) verdict = { ...verdict, safe: false, reason: 'Needs your OK: the folder is outside the workspace.' };
   // a command can print a note in more ways than one, such as git diff, so what counts is where it can look
-  const places = [cwd, ...env.focus.roots, ...tokenize(args.command).map((t) => expandFolder(t) ?? path.resolve(cwd, t))];
+  const places = [cwd, ...env.focus.roots, ...placesOf(tokenize(args.command), cwd)];
   const guarded = places.filter((p) => env.brains?.guards(realPathOrUndefined(p) ?? p)); // each is asked: for a model inside, that is noted
-  if (guarded.length > 0) verdict = { safe: false, reason: `${verdict.safe ? 'Needs your OK: it' : `${verdict.reason} It`} can print notes that stay in your network, and the model runs outside it.` };
+  if (guarded.length > 0) verdict = { ...verdict, safe: false, reason: `${verdict.safe ? 'Needs your OK: it' : `${verdict.reason} It`} can print notes that stay in your network, and the model runs outside it.` };
   const mayInAuto = (): boolean => env.autoScope === 'editsAndSafeCommands' && verdict.safe;
   env.trace?.('May this command run without a card?', () => `${env.auto && mayInAuto() ? 'Yes' : 'No'}. Auto is ${env.auto ? 'on' : 'off'}, automcode.auto.scope is ${env.autoScope}. ${verdict.reason}`);
-  // the title is one masked line, cut when it is long, and with the answer the card is gone: then the opened row shows what ran
-  const all = titleText(args.command) === args.command ? undefined : args.command;
+  // the title is one masked line of what the model wrote, cut when it is long, and with the answer the card is gone: then the
+  // opened row shows what ran
+  const all = titleText(written) === written ? undefined : args.command;
   const inRow = (text: string): string => (all === undefined ? text : withOutput(all, text));
   if (!env.auto || !mayInAuto()) {
     // not masked: the user approves what runs, and a part that looks like a secret could be the harmful one
@@ -893,7 +915,7 @@ async function runCommandTool(args: ToolArgs['run_command'], env: ToolEnv): Prom
     if (d.choice !== 'run') return { content: "The user didn't run this command.", state: 'rejected', meta: 'not run', details: all, endTurn: true };
   }
   const live = liveOutput(env, inRow);
-  const reads = isGitView(args.command, where);
+  const reads = verdict.reads || isGitView(args.command, where);
   env.update({ meta: 'running…' });
   const res = await runCommand(args.command, {
     cwd,
@@ -1064,8 +1086,8 @@ async function checkSystemTool({ computer }: ToolArgs['check_system'], env: Tool
 
 /** A call of run_command that isn't on Diag's list of commands. */
 interface OtherCommand {
-  /** why it isn't */
-  refused: string;
+  /** says why it isn't */
+  verdict: Verdict;
   /** the folder it runs in, and its name for the card */
   cwd: string;
   folder: string;
@@ -1098,21 +1120,19 @@ async function runDiagScriptTool({ purpose, script, computer }: ToolArgs['run_di
   const cwd = command?.cwd ?? scratch.dir;
   // nothing is known about the files of another computer, so a path there is judged by its name alone
   const paths: ScriptPlace = there
-    ? { base: 'C:\\', realPath: () => undefined }
+    ? { base: windows ? 'C:\\' : '/', realPath: () => undefined, windows }
     : {
-        base: cwd,
-        realPath: realPathOrUndefined,
-        namelessContent: command?.foreign ? undefined : namelessContent,
-        guards: (p) => env.brains?.guards(p) === true,
+        ...placeOf(cwd, command?.foreign === true, env),
         inside: (p) => env.focus.containsLexically(p) || isInside(p, scratch.dir),
         // a command belongs to the project. A script looks at the whole PC, and so does a command without a project
         everywhere: !command || env.place.projects.length === 0,
       };
   const how = { shell: env.shell, signal: env.signal };
-  const rating = windows ? await rateScript(script, paths, how) : UNCHECKED;
+  const rating = await rateScript(script, paths, how);
   if (env.signal.aborted) return { ...stopped(), details: script };
   if (command && rating.verdict !== 'readonly') {
-    return fail(`In Diag, run_command only runs read-only commands, one per call. This one isn't allowed: ${command.refused} For a check that only reads, use run_diag_script.`, 'not in Diag');
+    const why = asVerdict(rating, command.verdict).reason.replace(/^Needs your OK: /, '');
+    return fail(`In Diag, run_command only runs read-only commands. This one isn't allowed: ${why} For a check that only reads, use run_diag_script.`, 'not in Diag');
   }
   // PowerShell would refuse it too, so there is nothing to ask the user: the model corrects it
   if (rating.broken) {

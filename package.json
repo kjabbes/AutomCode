@@ -651,23 +651,10 @@
               "type": "string"
             },
             "default": [
-              "git status",
-              "git diff",
-              "git log",
-              "git show",
-              "git branch --list",
-              "git rev-parse",
-              "dir",
-              "ls",
-              "Get-ChildItem",
-              "Get-Content",
-              "type",
-              "Select-String",
-              "node --version",
-              "python --version"
+              "read-only commands"
             ],
             "scope": "machine",
-            "markdownDescription": "Commands Auto may run without asking, matched word by word from the start: `git status` also allows `git status --short`. A command still asks if it chains, redirects or groups (`;`, `|`, `&&`, `>`, `$(…)`, parentheses, commas), writes a file with `--output`, uses a wildcard (`*`, `?`, `[ ]`) that may match a secret file, names a path outside the focus, contains a URL or matches `#automcode.auto.deniedCommands#`. Build and test commands such as `npm test`, `npm run build` or `dotnet test` run the project's own code, so they ask unless you add them here."
+            "markdownDescription": "Commands Auto may run without asking. The entry `read-only commands` stands for AutomCode's own list of commands that only read, such as `git log`, `ls` or `Get-Content`, also several of them in one line. Every other entry allows each command that starts with its words: `npm test` also allows `npm test -- --watch`. If `read-only commands` is there too, several of them can stand in one line, or one with filters behind it, as in `npm test 2>&1 | tail -40`. Such a command still asks if it redirects or groups (`>`, `$(…)`, parentheses, commas), stands in a line with any other command, writes a file with `--output`, uses a wildcard (`*`, `?`, `[ ]`) that may match a secret file, names a path outside the focus, contains a URL or matches `#automcode.auto.deniedCommands#`. Build and test commands such as `npm test`, `npm run build` or `dotnet test` run the project's own code, so they ask unless you add them here."
           },
           "automcode.auto.deniedCommands": {
             "type": "array",

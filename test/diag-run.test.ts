@@ -235,7 +235,7 @@ test('in Diag, git is refused in a folder whose settings came with the project, 
   await session.send(`run git show ${id}`, 'diag');
   assert.match(sent(), new RegExp(`This one isn't allowed: ${id} can show a file without its name`));
   await session.send(`run git show ${id} | Select-Object -First 100`, 'diag');
-  assert.match(sent(), /This one isn't allowed: contains \\"\|\\"/);
+  assert.match(sent(), new RegExp(`This one isn't allowed: git show ${id} \\(${id} can show a file without its name, and it may be one with secrets\\)\\. `));
   await session.send(`run git show ${git('rev-parse', 'HEAD').slice(0, 9)} | Select-Object -First 100`, 'diag');
   assert.match(sent(), /note: open/);
   assert.equal(cards.length, 0);

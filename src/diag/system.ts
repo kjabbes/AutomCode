@@ -134,7 +134,8 @@ const working = (example: string, found: readonly string[]): string =>
 
 const STYLE: Record<'windows' | 'other', string> = {
   windows: 'Keep scripts as simple as the commands you are given: only cmdlets, no functions, .NET calls or files. Use only commands and properties that you know exist, and calculate in the script.',
-  other: 'Keep scripts short and simple, for sh. Use only commands that exist there.',
+  // the check of scripts can't follow more in sh (exec/sh.ts), so with more, the script asks in Auto
+  other: 'Keep scripts short and simple, for sh: one command after another, without variables, loops or conditions. Use only commands that exist there.',
 };
 
 /** How to write a script for a system. */

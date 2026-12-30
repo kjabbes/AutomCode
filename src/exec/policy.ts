@@ -1,75 +1,36 @@
 import path from 'node:path';
-import { IS_WINDOWS } from '../context/paths';
+import { behindWildcard, IS_WINDOWS, placeOfWord, samePath } from '../context/paths';
 import { isSecretFolder, isSensitiveFile } from '../secrets/filter';
 import { canNameFiles, gitAsks, gitDiffs, gitShows } from './git';
+import { DIAG_SYSTEM_COMMANDS, entryFor, READ_ONLY, readOnlyForms, takesAnyFile } from './reads';
 import { startsScript } from './run';
+import { pipesIn } from './sh';
 
 /**
  * Which commands may run in Auto without asking (ARCHITECTURE.md, section 12).
  * In Manual every command asks; this only decides what Auto may skip.
  */
 export interface CommandPolicy {
+  /** READ_ONLY stands for AutomCode's own list (reads.ts), and every other entry for all commands that start with it */
   safe: readonly string[];
   denied: readonly string[];
+  /** AutomCode's list has the commands for the system too */
+  system?: boolean;
 }
 
 /**
- * Commands Auto runs by itself. Every entry must only read, because Diag builds on this list. Build
- * and test commands run the project's own code (its scripts, its tests, its build steps) with the
- * full environment, so they are not here: add one to automcode.auto.safeCommands to let Auto run it
- * without asking. npm --version is not here either: a project's .npmrc can name the npm that answers.
+ * Commands Auto runs by itself. Build and test commands run the project's own code (its scripts, its tests, its build steps)
+ * with the full environment, so they are not here: add one to automcode.auto.safeCommands to let Auto run it without asking.
  */
-export const DEFAULT_SAFE_COMMANDS: readonly string[] = [
-  'git status',
-  'git diff',
-  'git log',
-  'git show',
-  'git branch --list',
-  'git rev-parse',
-  'dir',
-  'ls',
-  'Get-ChildItem',
-  'Get-Content',
-  'type',
-  'Select-String',
-  'node --version',
-  'python --version',
-];
+export const DEFAULT_SAFE_COMMANDS: readonly string[] = [READ_ONLY];
 
-/** What Diag may ask this PC on top: PowerShell commands that only read. A script may use them too (diag/rate.ts). */
-export const DIAG_SYSTEM_COMMANDS: readonly string[] = [
-  'Get-Service',
-  'Get-Process',
-  'Get-WinEvent',
-  'Get-EventLog',
-  'Get-HotFix',
-  'Get-ComputerInfo',
-  'Get-NetTCPConnection',
-  'Get-NetIPConfiguration',
-  'Get-NetIPAddress',
-  'Get-NetRoute',
-  'Get-NetAdapter',
-  'Get-NetFirewallProfile',
-  'Get-DnsClientServerAddress',
-  'Get-Volume',
-  'Get-Disk',
-  'Get-PhysicalDisk',
-  'Get-Partition',
-  'Get-PSDrive',
-  'Get-PnpDevice',
-  'Get-MpComputerStatus',
-  'Get-ScheduledTask',
-  'Get-ScheduledTaskInfo',
-];
+const isOwnList = (entry: string): boolean => entry.trim().toLowerCase() === READ_ONLY;
 
-/**
- * The only commands Diag mode runs with run_command (ARCHITECTURE.md, section 11). Fixed in code, not
- * read from automcode.auto.safeCommands, so a wider setting can't add writes to Diag.
- */
-export const DIAG_COMMANDS: readonly string[] = [...DEFAULT_SAFE_COMMANDS, ...DIAG_SYSTEM_COMMANDS];
+/** True for a list with AutomCode's own in it. */
+export const allowsReading = (policy: CommandPolicy): boolean => policy.safe.some(isOwnList);
 
-/** Those of them that PowerShell runs itself: an entry of one word is no program. */
-const CMDLETS = new Set(DIAG_COMMANDS.filter((c) => !c.includes(' ')).map((c) => c.toLowerCase()));
+/** What PowerShell runs itself: an entry of one word is no program. */
+const CMDLETS = new Set(Object.keys(readOnlyForms(true, true)).map((c) => c.toLowerCase()));
 
 /** The parameters, with their aliases, that send a command to another computer or sign in as someone else. */
 const REMOTE_PARAMETERS = ['computername', 'cn', 'cimsession', 'session', 'pssession', 'credential', 'pscomputername', 'servername', '__server', 'ipaddress', 'storagefileserver', 'policystore'];
@@ -134,7 +95,18 @@ export interface Verdict {
   safe: boolean;
   /** shown on the command card */
   reason: string;
+  /** it only reads, as AutomCode's own list says, so it gets the environment of exec/git.ts */
+  reads?: boolean;
+  /** it can be several commands in one, which only the check of scripts takes apart (diag/rate.ts) */
+  several?: boolean;
 }
+
+/**
+ * The only commands Diag mode runs with run_command (ARCHITECTURE.md, section 11). Fixed in code, not
+ * read from automcode.auto.safeCommands, so a wider setting can't add writes to Diag. AutomCode's own list looks at
+ * every word, so none has to be denied here: journalctl -u ssh reads.
+ */
+export const DIAG_POLICY: CommandPolicy = { safe: [READ_ONLY], denied: [], system: true };
 
 /**
  * Splits a command into words the way a shell does: quotes group, also in the middle of a word
@@ -195,6 +167,13 @@ function containsDenied(tokens: string[], entry: string[]): boolean {
   return entry.length > 0 && tokens.some((t, i) => sameWord(t, entry[0]) && deniedAt(tokens, i + 1, entry.slice(1)));
 }
 
+/** The first denied entry that a command has in it, unless one of the `allowed` extends it. */
+export const deniedIn = (tokens: string[], denied: readonly string[], allowed: string[][] = []): string | undefined =>
+  denied.find((entry) => {
+    const deny = words(entry);
+    return containsDenied(tokens, deny) && !allowed.some((a) => a.length > deny.length && containsDenied(a, deny));
+  });
+
 /**
  * Shell syntax that can chain, redirect, group, substitute or expand: never run without asking.
  * Parentheses and commas are here because `(rm x)` or `dir (Remove-Item x)` would otherwise hide a
@@ -203,11 +182,17 @@ function containsDenied(tokens: string[], entry: string[]): boolean {
  */
 const SHAPE = /[;|<>`&$\r\n{}(),]|(?<![^\s"'])@/;
 
+const QUOTED = /"[^"]*"|'[^']*'/g;
+
 /**
  * A command of Git without the signs that are only text in its quotes: --format="%h | %an <%ae>". The others keep their
- * meaning there. Double quotes leave it to $ and `, and a Git from MSYS2 or Cygwin takes {a,b} and @file apart itself.
+ * meaning there. Double quotes leave it to $ and `, and a Git from MSYS2 or Cygwin takes {a,b} and @file apart itself, but
+ * "stash@{0}" is a name. A range such as 3,5 in `git blame -L 3,5 a.ts` stays one word for PowerShell, also without quotes.
  */
-const withoutText = (cmd: string): string => cmd.replace(/"[^"]*"|'[^']*'/g, (quoted) => quoted.replace(/[;|<>&(),]/g, '_'));
+const withoutText = (cmd: string): string =>
+  cmd
+    .replace(QUOTED, (quoted) => quoted.replace(/[;|<>&(),]|(?<=\w@|\^)\{\w*\}/g, '_'))
+    .replace(/(?<!\S)[1-9]\d{0,8},\+?[1-9]\d{0,8}(?=\s|$|:)/g, '_');
 
 /**
  * PowerShell doesn't take the text behind this word apart, and puts in the value of %VAR% there. The word counts, not how it is
@@ -271,16 +256,24 @@ export interface PathCheck {
 /** Characters that don't show, or that turn the reading direction. */
 const INVISIBLE = /[\0-\x08\x0b\x0c\x0e-\x1f\x7f\u00ad\u061c\u180e\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff\ufff9-\ufffb]|[\u{e0000}-\u{e0fff}]/u;
 
-/** What a card says about a command or script with such a character. */
-export function hiddenIn(text: string): string | undefined {
+/**
+ * With more of them, a check takes seconds, and VS Code stands still meanwhile: it looks up a file for each word, and asks Git about
+ * each of its commands. Small models that repeat themselves write such lines.
+ */
+const MOST_WORDS = 2000;
+const MOST_GITS = 20;
+
+/** Why nobody looks closer at a command or script, for a card: what it says goes on behind "It". */
+export function notToCheck(text: string): string | undefined {
   const code = INVISIBLE.exec(text)?.[0].codePointAt(0);
-  return code === undefined ? undefined : `has a character that doesn't show (U+${code.toString(16).toUpperCase().padStart(4, '0')}), so it can look different from what runs.`;
+  if (code !== undefined) return `has a character that doesn't show (U+${code.toString(16).toUpperCase().padStart(4, '0')}), so it can look different from what runs.`;
+  const long = text.split(/[\s,;|&]+/).length > MOST_WORDS || text.split(/\bgit\b/i).length > MOST_GITS + 1;
+  return long ? 'is too long to check.' : undefined;
 }
 
 /**
- * Safe means all of: no chaining or redirection, starts with an allowed entry, matches no
- * denied entry, and every path argument stays inside the focus. A denied entry wins over an
- * allowed one, unless the allowed one extends it (`npx tsc --noEmit` against `npx`).
+ * Safe means all of: no chaining or redirection, on the list, matches no denied entry, and every path argument stays inside
+ * the focus. A denied entry wins over an allowed one, unless the allowed one extends it (`npx tsc --noEmit` against `npx`).
  * And the words these rules go by have to be the ones that run, and must not stand for a file they don't name.
  */
 export function classifyCommand(command: string, policy: CommandPolicy, opts: PathCheck): Verdict {
@@ -292,92 +285,133 @@ export function classifyCommand(command: string, policy: CommandPolicy, opts: Pa
 
 function classifyWords(command: string, policy: CommandPolicy, opts: PathCheck): Verdict {
   const cmd = command.trim();
+  const windows = opts.windows ?? IS_WINDOWS;
+  const asks = (why: string): Verdict => ({ safe: false, reason: `Needs your OK: ${why}` });
   if (!cmd) return { safe: false, reason: 'The command is empty.' };
-  const hidden = hiddenIn(cmd);
-  if (hidden) return { safe: false, reason: `Needs your OK: it ${hidden}` };
+  const unread = notToCheck(command);
+  if (unread) return asks(`it ${unread}`);
   const tokens = tokenize(cmd);
-  const sign = SHAPE.exec(/^git\s/i.test(cmd) ? withoutText(cmd) : cmd)?.[0] ?? tokens.find((t) => t === STOP_PARSING);
-  if (sign) {
-    const what = /[\r\n]/.test(sign) ? 'a line break' : `"${sign}"`;
-    return { safe: false, reason: `Needs your OK: contains ${what}, which can chain, redirect or expand commands.` };
-  }
-  // /bin/sh reads a backslash as an escape: `.e\nv` runs as .env and `..\/x` as ../x, names the checks below can't see
-  if (!(opts.windows ?? IS_WINDOWS) && cmd.includes('\\')) {
-    return { safe: false, reason: 'Needs your OK: contains "\\", which /bin/sh reads as an escape, so the names it runs can differ from the ones shown.' };
+  const git = /^git\s/i.test(cmd);
+  const listed = allowsReading(policy) ? entryFor(tokens, windows, policy.system) : undefined;
+  const reads = listed !== undefined && listed.misfit === undefined;
+  if (listed && !windows) {
+    // these take what is in quotes for a text, whatever signs it has
+    const { pipes, sign } = pipesIn(cmd);
+    if (pipes.join() !== cmd) return { ...asks(sign ? `contains "${sign}", which sh reads in its own way.` : 'it can be more than one command.'), several: true };
+  } else {
+    const sign = SHAPE.exec(git ? withoutText(cmd) : cmd)?.[0] ?? tokens.find((t) => t === STOP_PARSING);
+    if (sign) return { ...asks(`contains ${/[\r\n]/.test(sign) ? 'a line break' : `"${sign}"`}, which can chain, redirect or expand commands.`), several: true };
+    // /bin/sh reads a backslash as an escape: `.e\nv` runs as .env and `..\/x` as ../x, names the checks below can't see
+    if (!windows && cmd.includes('\\')) return asks('contains "\\", which sh reads in its own way.');
   }
   // PowerShell reads curly quotes and dashes as quotes and parameter prefixes, and the word split below
-  // can't see them: “..\outside\x” is a path outside the focus, and –Path is a parameter. Plain ASCII only.
-  if (NON_ASCII.test(cmd)) {
-    return { safe: false, reason: 'Needs your OK: contains a character outside plain ASCII. PowerShell reads curly quotes and dashes as quotes and parameters.' };
-  }
+  // can't see them: “..\outside\x” is a path outside the focus, and –Path is a parameter. Plain ASCII only, also around the
+  // command: trim() takes spaces away that sh counts to a name.
+  if (NON_ASCII.test(command)) return asks('contains a character outside plain ASCII. A shell can read some of those as quotes, dashes or spaces.');
   // git diff --output=x (and the like) writes a file: no command may do that without a card
-  if (tokens.some((t) => /^--output(=|$)/.test(t))) return { safe: false, reason: 'Needs your OK: --output writes a file.' };
-  const git = gitAsks(tokens, opts.base);
-  if (git) return { safe: false, reason: `Needs your OK: ${git}` };
-  const matched = policy.safe.map(words).filter((e) => startsWith(tokens, e));
+  if (tokens.some((t) => /^--output(=|$)/.test(t))) return asks('--output writes a file.');
+  const why = gitAsks(tokens, opts.base);
+  if (why) return asks(why);
+  const matched = policy.safe.filter((e) => !isOwnList(e)).map(words).filter((e) => startsWith(tokens, e));
   // a version check takes no other argument: `node --version --run script` would run a script
   const allowed = matched.filter((e) => !isVersionCheck(e) || tokens.length === e.length);
-  if (allowed.length === 0 && matched.some(isVersionCheck)) {
-    return { safe: false, reason: `Needs your OK: "${matched.find(isVersionCheck)?.join(' ')}" takes no other argument.` };
+  const denied = deniedIn(tokens, policy.denied, allowed);
+  if (denied) return asks(`"${denied}" always asks.`);
+  if (!reads && allowed.length === 0) {
+    if (listed) return asks(`"${listed.start}" isn't on the list of safe commands with ${listed.misfit}.`);
+    return asks(matched.length > 0 ? `"${matched[0].join(' ')}" takes no other argument.` : `"${tokens.slice(0, git ? 2 : 1).join(' ')}" isn't on the list of safe commands.`);
   }
-  for (const deny of policy.denied.map(words)) {
-    if (!containsDenied(tokens, deny)) continue;
-    const extended = allowed.some((a) => a.length > deny.length && containsDenied(a, deny));
-    if (!extended) return { safe: false, reason: `Needs your OK: "${deny.join(' ')}" always asks.` };
+  // sh puts in the names of files for a wildcard outside quotes. The others hand it on, and Git looks for the files itself
+  const plain = reads && !windows && !git;
+  const named = canNameFiles(tokens);
+  const wildcards = plain
+    ? (cmd.match(/(?:"[^"]*"|'[^']*'|[^\s"'])+/g) ?? []).filter((t) => /[*?[\]]/.test(t.replace(QUOTED, '')))
+    : named.filter((t) => /[*?[\]]/.test(t));
+  // it picks files by name, and the name check below sees only the pattern: `type .en*` reads .env
+  const wildcard = wildcards.find((t) => !plain || !takesAnyFile(tokens, t));
+  if (wildcard) return asks(`${wildcard} has a wildcard, so this check can't see which files it takes.`);
+  for (const t of wildcards.flatMap((w) => behindWildcard(w, opts.base))) {
+    const real = opts.realPath?.(placeOfWord(t, opts.base, windows));
+    if (real && !opts.inside(real)) return asks(`${t} leads to ${real}, outside the focus.`);
   }
-  if (allowed.length === 0) return { safe: false, reason: `Needs your OK: "${tokens[0]}" isn't on the list of safe commands.` };
+  const shows = gitShows(tokens);
   const diffs = gitDiffs(tokens);
-  for (const t of canNameFiles(tokens)) {
+  for (const t of named) {
     // --output=x and PowerShell's -Path:x carry a path after the separator
     const value = /^--?[\w-]+[=:]/.test(t) ? t.slice(t.search(/[=:]/) + 1) : t;
-    // A wildcard picks files by name, and the name check below sees only the pattern: `type .en*` reads .env
-    if (/[*?[\]]/.test(t)) return { safe: false, reason: `Needs your OK: ${t} has a wildcard, which may match secret files.` };
-    if (/:\/\//.test(value)) return { safe: false, reason: 'Needs your OK: contains a URL.' };
-    if (value.startsWith('~')) return { safe: false, reason: 'Needs your OK: points into your home folder.' };
-    // Env:, HKLM:, Cert: and provider paths (FileSystem::…) reach beyond files. Git knows none of them: for git show,
-    // HEAD:src/a.ts is a file in a commit, and for git log, format:%h says what to print
-    if ((/^[a-z][\w-]+:/i.test(value) && !gitShows(tokens)) || value.includes('::')) {
-      return { safe: false, reason: `Needs your OK: ${value} points to a PowerShell drive or provider.` };
+    if (value.startsWith('~')) return asks('points into your home folder.');
+    // for grep and the others on the list for sh, "https://…", "TODO: x" and "std::vector" are only texts
+    if (!plain) {
+      if (/:\/\//.test(value)) return asks('contains a URL.');
+      // Env:, HKLM:, Cert: and provider paths (FileSystem::…) reach beyond files. Git knows none of them: for git show,
+      // HEAD:src/a.ts is a file in a commit, and for git log, format:%h says what to print
+      if ((/^[a-z][\w-]+:/i.test(value) && !shows) || value.includes('::')) return asks(`${value} points to a PowerShell drive or provider.`);
     }
     const looksLikePath = /[\\/]/.test(value) || value.startsWith('.') || /^[a-zA-Z]:/.test(value);
-    if (looksLikePath && !opts.inside(path.resolve(opts.base, value))) {
-      return { safe: false, reason: `Needs your OK: ${value} is outside the focus.` };
-    }
-    const named = filesIn(value, opts.base);
+    if (looksLikePath && !opts.inside(path.resolve(opts.base, value))) return asks(`${value} is outside the focus.`);
+    // a name can stand behind each of them, and with thousands that takes seconds
+    if (value.split(/[:)]/).length > 101) return asks('has a word with more than 100 ":" or ")" in it.');
+    const files = filesIn(value, opts.base);
     // The checks above see the name as typed. An argument that names an existing file or folder is
     // judged by its real place on disk too: a short name (CREDEN~1.JSO), a link, or a bare name
     // such as notes.txt that sits outside a narrower focus
     const abs = path.resolve(opts.base, value);
-    // Windows takes a .. away first. Elsewhere it goes up from where a link leads: docs/.. can be any folder
-    const real = opts.realPath?.((opts.windows ?? IS_WINDOWS) ? abs : path.isAbsolute(value) ? value : `${opts.base}/${value}`);
+    const real = opts.realPath?.(placeOfWord(value, opts.base, windows));
     // git diff doesn't always see that config is in .kube: for main:.kube the name is config, and for server\.kube it is "server\.kube"/config
-    const folder = diffs && [...named, real ?? abs].some(isSecretFolder);
-    if (folder || named.some((f) => isSensitiveFile(f))) return { safe: false, reason: `Needs your OK: ${value} may contain secrets.` };
+    const folder = diffs && [...files, real ?? abs].some(isSecretFolder);
+    if (folder || files.some((f) => isSensitiveFile(f))) return asks(`${value} may contain secrets.`);
     if (!real) continue;
     if (!opts.inside(real)) {
       const leads = path.relative(abs, real) !== '' ? ` leads to ${real}` : '';
-      return { safe: false, reason: leads ? `Needs your OK: ${value}${leads}, outside the focus.` : `Needs your OK: ${value} is outside the focus.` };
+      return asks(leads ? `${value}${leads}, outside the focus.` : `${value} is outside the focus.`);
     }
-    if (isSensitiveFile(real)) return { safe: false, reason: `Needs your OK: ${value} is ${path.basename(real)}, which may contain secrets.` };
+    if (isSensitiveFile(real)) return asks(`${value} is ${path.basename(real)}, which may contain secrets.`);
     // of a folder and a file, git diff compares the file with folder/<what stands behind its last />. For ..\config or CONFIG~1 that can be any file
-    if (diffs && /[\\/]\.\.$|(?:^|[\\/])\.\.\\[^/]*$|~\d[^/]*$/.test(value)) {
-      return { safe: false, reason: `Needs your OK: for ${value}, git diff can take another file.` };
-    }
+    if (diffs && /[\\/]\.\.$|(?:^|[\\/])\.\.\\[^/]*$|~\d[^/]*$/.test(value)) return asks(`for ${value}, git diff can take another file.`);
   }
-  return { safe: true, reason: 'Safe: on the list of commands Auto may run by itself.' };
+  return { safe: true, reads, reason: 'Safe: on the list of commands Auto may run by itself.' };
+}
+
+/**
+ * What is left to check of a line with entries of the user's own, for the check of scripts. Such a line has nothing but them, one
+ * after another (npm run build; npm test 2>&1), and then nothing is left, or one with filters behind it: npm test 2>&1 | tail -40.
+ * An echo stands in its place then. Undefined for every other line: what is piped into an own entry could be a script for it, and
+ * Git needs the settings that the user's commands don't get.
+ */
+export function besideOwn(line: string, policy: CommandPolicy, opts: PathCheck): string | undefined {
+  // sh also runs Git for g"i"t
+  if (notToCheck(line) || /\bgit\b/i.test(line.replace(/["'\\]/g, ''))) return undefined;
+  // behind a cd, the names in the next command stand for other files, also when the user's list has it
+  const denied = [...policy.denied, 'cd', 'pushd', 'Set-Location'];
+  const isOwn = (part: string): boolean => {
+    // a quote that is still open goes on behind the sign that ends the part
+    if (/["']/.test(part.replace(QUOTED, ''))) return false;
+    const { safe, reads } = classifyCommand(part.replace(/[ \t]2>&1[ \t\r]*$/, ''), { ...policy, denied }, opts);
+    return safe && !reads;
+  };
+  if (line.split(/;|&&|\|\||\n/).every(isOwn)) return '';
+  const [own, ...filters] = line.split('|');
+  // a filter that names a folder doesn't read what it gets
+  return isOwn(own) && filters.every((f) => /^[^;&/\\\r\n]+$/.test(f)) ? `echo x |${filters.join('|')}` : undefined;
+}
+
+/** A command without the `cd /home/me/shop &&` in front that models like to write. In `cwd`, where the command starts, it changes nothing. */
+export function withoutCd(command: string, cwd: string): string {
+  const cmd = command.trim();
+  const [all = '', to = ''] = /^(?:cd|Set-Location)\s+("[^"$`]+"|'[^']+'|[^\s"'`$;&|<>()]+)\s*(?:&&|;|\n)\s*/i.exec(cmd) ?? [];
+  return to && cmd.length > all.length && samePath(placeOfWord(tokenize(to)[0], cwd), cwd) ? cmd.slice(all.length) : command;
 }
 
 /** True for a single command of Git that shows what is in files, whatever list it is on. It gets the environment of exec/git.ts, also after an OK. */
 export const isGitView = (command: string, opts: PathCheck): boolean => gitShows(tokenize(command)) && classifyWords(command, { safe: ['git'], denied: [] }, opts).safe;
 
 /**
- * Diag mode: a command runs only if it is on DIAG_COMMANDS and passes the same checks as every other
- * command (shape, denied entries, paths inside the focus). Anything else is refused without a card,
- * and so is a system command that asks another computer.
+ * Diag mode: a single command runs only if it is on AutomCode's own list, whatever the setting says, so a wider setting can't add
+ * writes to Diag. The other checks are the same. Anything else is refused without a card, and so is a system command that asks
+ * another computer.
  */
 export function classifyDiagCommand(command: string, opts: PathCheck): Verdict {
-  // classifyCommand refuses --output for every mode, so a Diag command can't write a file either
-  const verdict = classifyCommand(command, { safe: DIAG_COMMANDS, denied: DEFAULT_DENIED_COMMANDS }, opts);
+  const verdict = classifyCommand(command, DIAG_POLICY, opts);
   if (!verdict.safe) return verdict;
   const [name, ...args] = tokenize(command.trim());
   if (DIAG_SYSTEM_COMMANDS.some((c) => sameWord(c, name))) {
@@ -385,5 +419,5 @@ export function classifyDiagCommand(command: string, opts: PathCheck): Verdict {
     const remote = args.find((a) => a.startsWith('-') && isRemoteParameter(a.slice(1).replace(/:.*$/, '')));
     if (remote) return { safe: false, reason: `Needs your OK: ${remote} reaches another computer or signs in as someone else.` };
   }
-  return { safe: true, reason: 'Read-only: on the Diag list of commands that only read.' };
+  return { ...verdict, reason: 'Read-only: on the Diag list of commands that only read.' };
 }

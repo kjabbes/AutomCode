@@ -11,6 +11,7 @@ import { ChatFolder, pruneChatFolders } from '../src/diag/folder';
 import { squeeze, squeezeWideTables } from '../src/diag/output';
 import { rateScripts, Rating, ScriptPlace } from '../src/diag/rate';
 import { COMMANDS } from '../src/diag/system';
+import { DEFAULT_SAFE_COMMANDS } from '../src/exec/policy';
 import type { ToolName } from '../src/shared/protocol';
 import { exists, tempDir, WINDOWS } from './diag-chat';
 
@@ -65,9 +66,11 @@ test('a program runs in Auto only with what is known to show something', WINDOWS
   const shows = [
     'hostname', 'whoami', 'whoami.exe /groups', 'WHOAMI /user /fo csv', 'ipconfig', 'ipconfig /all', 'systeminfo', 'systeminfo /fo list', 'where.exe git', 'where.exe node npm',
     'netstat -ano', 'netstat -a -n -o', 'netstat -rn', 'netstat -ano -p tcp', 'tasklist', 'tasklist /svc', 'tasklist /fi "imagename eq node.exe" /fo csv | ConvertFrom-Csv',
-    'docker ps', 'docker ps -a --format "table {{.Names}}\\t{{.Status}}"', 'docker container ls --all', 'docker images', 'docker version',
+    'docker ps', 'docker ps -a --format "table {{.Names}}\\t{{.Status}}"', 'docker container ls --all', 'docker images', 'docker version', 'docker info --format "{{.ServerVersion}}"',
+    // why a service is stopped: what it needs, what starts it, and what happens when it fails
+    'sc.exe query', 'sc.exe query Spooler', 'sc.exe queryex Spooler', 'sc.exe qc W32Time', 'sc.exe qtriggerinfo W32Time', 'SC.EXE qfailure Spooler', 'sc.exe qdescription Spooler',
     'nvidia-smi', 'nvidia-smi --query-gpu=name,memory.total,memory.used --format=csv,noheader',
-    'git --version', 'git --version 2>$null', 'node --version', 'node -v', 'python --version', 'java -version 2>&1',
+    'git --version', 'git --version 2>$null', 'node --version', 'node -v', 'git status; node --check src/a.js', 'python --version', 'java -version 2>&1',
     // git as for a single command
     'git status', 'git log --oneline -5', 'git diff --stat -- src/a.ts', 'git branch --list', 'git rev-parse HEAD', 'git log -5 --format=%h', 'git log -5 --pretty=format:"%h %s"', 'git show HEAD:src/a.ts',
     // their output is text
@@ -80,7 +83,7 @@ test('a program runs in Auto only with what is known to show something', WINDOWS
     'netstat -a', 'netstat -anf', 'netstat -ano 5',
     'docker', 'docker rm web', 'docker run alpine', 'docker exec web ls', 'docker -H tcp://srv1 ps', 'docker ps; docker stop web', 'docker ps --format "$(calc)"',
     'wsl --list', 'wsl ls', 'nvidia-smi -r', 'nvidia-smi -pl 200',
-    'node a.js', 'node -v a.js', 'node -e "1"', 'npm -v', 'npm.cmd --version', 'npm test', 'npm install', 'python a.py', 'python -c "1"', 'java -jar a.jar', 'yarn --version',
+    'node a.js', 'node -v a.js', 'node -e "1"', 'node --check -r x', 'node --check $x', 'node --check C:\\other\\a.js', '& node --check a.js', 'npm -v', 'npm.cmd --version', 'npm test', 'npm install', 'python a.py', 'python -c "1"', 'java -jar a.jar', 'yarn --version',
     'git push', 'git fetch', 'git -c core.fsmonitor=calc status', 'git --exec-path=. status', 'git log --output=x', 'git -C ..\\other status', 'git diff C:\\other\\a.txt', 'git show HEAD:.env', 'git $x', 'git log > x.txt',
     // nor with words that PowerShell or git read in another way, or a secret file that a range or ./ hides
     "git log '-1'--output=x", "git log '--grep=a b\" --output=x \"c'", "git log '--grep=a b\\' 'c --output=x d'", 'git diff --no-index -p.env a.txt', 'git show HEAD:.pgpass..HEAD:a.ts --no-walk', 'git show HEAD:./.kube/./config',
@@ -94,8 +97,8 @@ test('a program runs in Auto only with what is known to show something', WINDOWS
   ];
   const ratings = await expectAll('unknown', asks);
   assert.deepEqual(ratings[1].unknown, ['ipconfig /release'], 'the card says what it is about');
-  // a change stays one, also behind a program
-  await expectAll('changing', ['Set-Alias git Stop-Service; git Spooler', 'git status; net stop Spooler', 'docker ps | ForEach-Object { Stop-Service $_ }']);
+  // a change stays one, also behind a program. In PowerShell 5.1, sc without .exe writes a file
+  await expectAll('changing', ['Set-Alias git Stop-Service; git Spooler', 'git status; net stop Spooler', 'docker ps | ForEach-Object { Stop-Service $_ }', 'sc.exe config W32Time start= disabled', 'sc.exe start W32Time', 'sc.exe \\\\srv1 query', 'sc.exe query $x', 'sc query x']);
   // what a word stands for is looked up in the folder where the script runs
   const lookedUp: string[] = [];
   const place: ScriptPlace = { base: 'C:\\work', realPath: () => undefined, namelessContent: (tokens, base) => (lookedUp.push(`${base}: ${tokens.join(' ')}`), tokens.includes('1a2b3c4') ? 'why' : undefined) };
@@ -116,6 +119,9 @@ test('what a look at commands, modules and rights can reach beyond this PC, or s
     'Get-Help Get-Service -Online',
     'Get-Help Get-Service -ShowWindow',
     'Get-Help //srv1/share/x.ps1',
+    // it waits for more text and never ends
+    'Get-Content C:\\work\\app.log -Wait',
+    'gc C:\\work\\app.log -Tail 5 -wai | Select-String error',
     'Get-Acl HKLM:\\Software\\x',
     'Get-Acl .env',
     'Get-Acl $x',
@@ -128,6 +134,29 @@ test('what a look at commands, modules and rights can reach beyond this PC, or s
   // a file is judged like every other one, and a name is none
   const [file, name] = await rateScripts(['Get-Command C:\\other\\x.ps1', 'Get-Command x; Get-Help x; Get-Module x'], { base: 'C:\\work', realPath: () => undefined, inside: (p) => isInside(p, 'C:\\work\\src') }, { shell: 'powershell', signal: new AbortController().signal });
   assert.deepEqual([file.verdict, file.outside, name.verdict, name.outside], ['readonly', ['C:\\other\\x.ps1'], 'readonly', []]);
+});
+
+test("in Build, several commands in one line follow the user's lists, and what looks at the PC asks", WINDOWS, async () => {
+  const place: ScriptPlace = { base: 'C:\\work', realPath: () => undefined, policy: { safe: DEFAULT_SAFE_COMMANDS, denied: ['git log', 'Get-Content', 'sort', 'docker'] } };
+  await expectAll('readonly', ['git status; git diff', 'Get-ChildItem -Recurse -File | Sort-Object Length | Select-Object -First 5', 'if (Test-Path a.ts) { Select-String x a.ts }', 'node --version; where.exe node'], place);
+  const asks = {
+    'git status; git log -5': 'git log -5 ("git log" always asks)',
+    'git diff; git --no-pager log': 'git --no-pager log ("git log" always asks)',
+    // under each of its names
+    'Get-Content a.ts | Select-Object -First 5': 'Get-Content a.ts ("Get-Content" always asks)',
+    'gc a.ts | Select-Object -First 5': 'gc a.ts ("Get-Content" always asks)',
+    'Get-ChildItem | sort Length': 'sort Length ("sort" always asks)',
+    'git status; docker ps': 'docker ps (about the PC, not the project)',
+    'Get-Process | Select-Object -First 5': 'Get-Process (about the PC, not the project)',
+    'gcim Win32_BIOS | Format-List': 'gcim Win32_BIOS (about the PC, not the project)',
+    'git status; sc.exe query Spooler': 'sc.exe query Spooler (about the PC, not the project)',
+    'git status; git push': 'git push',
+    'git status; git branch x': 'git branch x ("git branch" isn\'t on the list of safe commands with x)',
+  };
+  const ratings = await expectAll('unknown', Object.keys(asks), place);
+  assert.deepEqual(ratings.map((r) => r.unknown[0]), Object.values(asks));
+  // a script of Diag looks at the PC, and has no such list
+  await expectAll('readonly', ['git log -5; docker ps; Get-Process | sort CPU']);
 });
 
 test('commands that change something are named, by their real name too', WINDOWS, async () => {

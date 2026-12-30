@@ -1,4 +1,4 @@
-import { hiddenIn } from '../exec/policy';
+import { notToCheck } from '../exec/policy';
 import { runOwnPowerShell, type RunOptions } from '../exec/run';
 
 /**
@@ -116,8 +116,8 @@ const LOADS = /(?:^|[;\r\n\u0085]|#>)[\s\u0085]*(using)(?![\w-])|(?:^|[;\r\n\u00
 
 /** Why a script isn't given to the parser at all. */
 function notForParser(script: string): string | undefined {
-  const hidden = hiddenIn(script);
-  if (hidden) return `It ${hidden}`;
+  const unread = notToCheck(script);
+  if (unread) return `It ${unread}`;
   const loads = LOADS.exec(script);
   return loads ? `It uses "${(loads[1] ?? loads[2]).toLowerCase()}", which loads code from elsewhere.` : undefined;
 }

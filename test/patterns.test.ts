@@ -2,9 +2,12 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { looksLikePlan } from '../src/agent/prompts';
 import { parseTextToolCalls } from '../src/agent/toolText';
+import { realPathOrUndefined } from '../src/context/paths';
 import { isAllAttached, isAllBrains } from '../src/context/place';
 import { squeeze } from '../src/diag/output';
+import { classifyDiagCommand, withoutCd } from '../src/exec/policy';
 import { plainText } from '../src/exec/run';
+import { pipesIn } from '../src/exec/sh';
 import { htmlToText } from '../src/page/html';
 import { cpuMs } from './cpu';
 
@@ -14,6 +17,7 @@ import { cpuMs } from './cpu';
 // tools (tools.test.ts) and the second brains (brains.test.ts).
 
 const page = (html: string): unknown => htmlToText(html, 'https://example.com/');
+const check = (command: string, windows: boolean): unknown => classifyDiagCommand(command, { base: '/work', inside: () => true, windows });
 
 /** Each took between two seconds and a minute before it was changed, or would with a simpler pattern. */
 const ROWS: [string, () => unknown][] = [
@@ -28,6 +32,14 @@ const ROWS: [string, () => unknown][] = [
   ['links in a paragraph', () => page('<a href="/page">link</a> '.repeat(30_000))],
   ['end tags without a >', () => page('</a '.repeat(30_000))],
   ['spaces in the output of a script', () => squeeze(`a${' '.repeat(60_000)}b`)],
+  ['colons in a command', () => check(`git log --grep="${'a:'.repeat(20_000)}"`, true)],
+  ['brackets in a command', () => check(`git log --grep="${')'.repeat(20_000)}"`, false)],
+  ['options in a command', () => check(`git log ${'-q '.repeat(20_000)}`, true)],
+  ['columns of ps', () => check(`ps -eo ${'statetime'.repeat(40)}x`, false)],
+  ['files in a command', () => [true, false].map((windows) => classifyDiagCommand(`type ${'package.json '.repeat(20_000)}`, { base: process.cwd(), inside: () => true, realPath: realPathOrUndefined, windows }))],
+  ['spaces in a command', () => check(`ls${' '.repeat(100_000)}x`, false)],
+  ['quotes and signs in a script for sh', () => ['""', '"a" ', "'", ' #', ' >/dev/null', '> ', '1>&2;', '@{1}', '| ls ', ' -exec wc', ' -exec wc -l', ' -exec ls {} +', '\\('].map((row) => pipesIn(`find . ${row.repeat(30_000)}x`))],
+  ['the start of a command', () => ['\n', ' ', ' ;', '"', 'a'].map((row) => withoutCd(`cd ${row.repeat(100_000)}x`, '/work'))],
   ['line ends in the output of a program', () => plainText(`${'\r'.repeat(100_000)}${'\0'.repeat(100_000)}${'a\0'.repeat(50_000)}`)],
 ];
 

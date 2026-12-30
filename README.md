@@ -135,7 +135,7 @@ Each [mode](#modes-and-commands) can have a model of its own, such as a fast one
 ### Manual and Auto
 In **Manual**, each edit, delete, command and script waits for your OK. An edit shows a diff with **Apply**, **Open diff** and **Reject**, and you can undo it later. After several changes, **Undo all** below the reply takes them back in one go. The card of a command shows it exactly as it runs, and says what it is for. What a command did can't be undone.
 
-In **Auto**, AutomCode applies changes inside the [focus](#the-focus) and runs safe commands such as `git status` by itself. In Diag on Windows, it also runs scripts that only read; on macOS and Linux every script asks.
+In **Auto**, AutomCode applies changes inside the [focus](#the-focus) and runs commands that only read, such as `git status` or `ls`, without asking. In Diag, it also runs scripts that only read, on macOS and Linux only simple ones.
 
 **Set up:** nothing to do for Manual, because every new chat starts in it. For Auto, click the **Ⓐ** button next to Send. It counts for this chat only. If Auto should run more commands, such as `npm test`, [add them to its list](GUIDE.md#let-auto-run-more-or-less).
 

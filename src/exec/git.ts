@@ -1,10 +1,10 @@
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
-import { isInside, realPathOrUndefined } from '../context/paths';
+import { isInside, realPathOrUndefined, samePath } from '../context/paths';
 import { cacheFolder, makeFolder } from '../home';
 import { isSecretFolder, secretFilesForGit } from '../secrets/filter';
 import { writeAtomic } from '../transcript/writer';
-import { askGit, isThere } from './run';
+import { askGit, isThere, programFolders } from './run';
 
 /**
  * What Git does on top of its command (ARCHITECTURE.md, section 12). Even `git status` starts the programs that the settings
@@ -15,27 +15,31 @@ import { askGit, isThere } from './run';
 /** The options of Git itself that have their value in the next word. */
 const WITH_VALUE = /^(?:-[cC]|--(?:git-dir|work-tree|namespace|super-prefix|config-env|attr-source))$/;
 
-/** Takes a command of Git apart: `git --no-pager diff -w` is a diff. Undefined for another program. */
+/** Takes a command of Git apart: `git --no-pager diff -w` is a diff, and `git stash show -p` a stash show. Undefined for another program. */
 function partsOf(tokens: readonly string[]): { own: readonly string[]; name: string; rest: readonly string[] } | undefined {
   if (!/^git$/i.test(tokens[0] ?? '')) return undefined;
   let at = 1;
   while (tokens[at]?.startsWith('-')) at += WITH_VALUE.test(tokens[at]) ? 2 : 1;
-  return { own: tokens.slice(1, at), name: (tokens[at] ?? '').toLowerCase(), rest: tokens.slice(at + 1) };
+  const words = /^stash$/i.test(tokens[at] ?? '') ? 2 : 1;
+  return { own: tokens.slice(1, at), name: tokens.slice(at, at + words).join(' ').toLowerCase(), rest: tokens.slice(at + words) };
 }
 
 /** Whether Git would show what is in files, and whether it would compare them. */
-export const gitShows = (tokens: readonly string[]): boolean => /^(?:status|diff|log|show)$/.test(partsOf(tokens)?.name ?? '');
+export const gitShows = (tokens: readonly string[]): boolean => /^(?:status|diff|log|show|reflog|stash (?:list|show))$/.test(partsOf(tokens)?.name ?? '');
 export const gitDiffs = (tokens: readonly string[]): boolean => partsOf(tokens)?.name === 'diff';
 
+/** The commands that print with a format. */
+const FORMATS = /^(?:blame|branch|for-each-ref|log|reflog|rev-list|shortlog|show|stash (?:list|show)|tag)$/;
+
 /**
- * The words of a command that can name a file. A format of git log, show or branch can't, so a [ or * in it is no wildcard:
- * --format="* %s [%h]". Behind a --, where the options of Git end, --format=x/../.env does name one.
+ * The words of a command that can name a file. A format of Git can't, so a [ or * in it is no wildcard: --format="* %s [%h]".
+ * Behind a --, where the options of Git end, --format=x/../.env does name one.
  */
 export function canNameFiles(tokens: readonly string[]): readonly string[] {
   const git = partsOf(tokens);
-  if (!git || !/^(?:log|show|branch)$/.test(git.name)) return tokens.slice(1);
+  if (!git || !FORMATS.test(git.name)) return tokens.slice(1);
   const end = git.rest.indexOf('--');
-  return [...git.own, ...git.rest.filter((t, i) => (end >= 0 && i > end) || !/^--(?:pretty|format|date)=/.test(t))];
+  return [...git.own, ...git.rest.filter((t, i) => (end >= 0 && i > end) || !/^--(?:pretty|format|date|sort)=/.test(t))];
 }
 
 /** What a card says of a word that shows a file, and the rules, which go by names, can't see which one. */
@@ -49,6 +53,7 @@ export function gitAsks(tokens: readonly string[], base: string): string | undef
   // -c sets the configuration, and another repository brings its own
   const config = own.find((t) => /^(?:-c$|--config-env|--exec-path|--git-dir)/.test(t));
   if (config) return `git ${config} can name a program to run.`;
+  if (tokens.includes('--help')) return '--help opens the manual in another program.';
   // behind a link, an old Git looks for the repository above the path as it is written, and a newer one above the real one
   const dir = own.reduce((d, t, i) => (own[i - 1] === '-C' ? path.resolve(d, t) : d), base);
   const dirs = [dir, realPathOrUndefined(dir) ?? dir];
@@ -125,15 +130,18 @@ export function inBareRepository(dir: string, coming?: string): boolean {
 const SETTINGS = /(?:^|[\\/])\.(?:(?:git|vscode)(?:[\\/].*)?|gitattributes|gitconfig)$|\.code-workspace$/iu;
 
 /**
- * Whether a change of this file can make Git or VS Code start a program. `rel`: its path in the project. A Mac can leave out
- * characters that don't show, and takes a long s for an s, so such names count too.
+ * Whether a change of this file can make Git or VS Code start a program, or a command start another one: in a folder of PATH, as
+ * a project's own Python has it, a new git.cmd would run as git. `rel`: its path in the project. A Mac can leave out characters
+ * that don't show, and takes a long s for an s, so such names count too.
  */
-export const isToolSetting = (abs: string, rel: string): boolean => SETTINGS.test(rel.replace(/\p{Default_Ignorable_Code_Point}/gu, '')) || inBareRepository(path.dirname(abs), abs);
+export const isToolSetting = (abs: string, rel: string): boolean =>
+  SETTINGS.test(rel.replace(/\p{Default_Ignorable_Code_Point}/gu, '')) || inBareRepository(path.dirname(abs), abs) || programFolders(process.env).some((d) => samePath(d, path.dirname(abs)));
 
 /**
  * The environment for a command that only reads: Git says of a file that may hold secrets only that it changed, and runs no
  * hooks. Git hands on what `git -c` says in the same variable, so every version of it knows the variable, and it counts more
- * than the settings of a repository.
+ * than the settings of a repository. And no program of the project runs in place of a real one: a folder such as
+ * ./node_modules/.bin is left out of PATH, and a batch file, as pyenv has one for python, doesn't look into the working folder.
  */
 export async function onlyReading(home: string, env: NodeJS.ProcessEnv = process.env): Promise<NodeJS.ProcessEnv> {
   const file = path.join(cacheFolder(home), 'gitattributes');
@@ -143,5 +151,6 @@ export async function onlyReading(home: string, env: NodeJS.ProcessEnv = process
     await writeAtomic(file, text);
   }
   const set = (setting: string): string => `'${setting.replace(/'/g, "'\\''")}'`;
-  return { ...env, GIT_CONFIG_PARAMETERS: [env.GIT_CONFIG_PARAMETERS, set(`core.attributesFile=${file}`), set('core.hooksPath=/dev/null'), set('diff.submodule=short')].filter(Boolean).join(' ') };
+  const settings = [env.GIT_CONFIG_PARAMETERS, set(`core.attributesFile=${file}`), set('core.hooksPath=/dev/null'), set('diff.submodule=short')].filter(Boolean).join(' ');
+  return { ...env, PATH: programFolders(env).join(path.delimiter) || undefined, NoDefaultCurrentDirectoryInExePath: '1', GIT_CONFIG_PARAMETERS: settings };
 }

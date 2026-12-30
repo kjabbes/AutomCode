@@ -1,4 +1,4 @@
-import { realpath, realpathSync } from 'node:fs';
+import { readdirSync, realpath, realpathSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
@@ -75,13 +75,44 @@ export function realPathOrUndefined(p: string): string | undefined {
   }
 }
 
+/** The path with the user's profile in place of a ~ at its start. */
+const withHome = (p: string): string => p.replace(/^~(?=$|[\\/])/, () => os.homedir());
+
 /** A folder from the settings: an absolute path, or one that starts with ~. Anything else is no folder. */
 export function expandFolder(raw: string): string | undefined {
   const s = raw.trim();
   if (!s) return undefined;
-  const expanded = s.replace(/^~(?=$|[\\/])/, os.homedir());
+  const expanded = withHome(s);
   return path.isAbsolute(expanded) ? path.resolve(expanded) : undefined;
 }
+
+/**
+ * The place that a word of a command stands for, for realPathOrUndefined. Windows takes a .. away first. Elsewhere it goes up
+ * from where a link leads, so docs/.. can be any folder, and the .. has to stay.
+ */
+export function placeOfWord(word: string, base: string, windows = IS_WINDOWS): string {
+  const p = withHome(word);
+  if (windows) return path.resolve(base, p);
+  return path.isAbsolute(p) ? p : `${base}/${p}`;
+}
+
+/** Where a wildcard in a word looks: the folder in front of it, and each link in there, because it leads somewhere else. */
+export function behindWildcard(word: string, base: string): string[] {
+  const at = word.search(/[*?[]/);
+  if (at < 0) return [];
+  const folder = word.slice(0, Math.max(word.lastIndexOf('/', at), word.lastIndexOf('\\', at)) + 1);
+  let links: string[] = [];
+  try {
+    links = readdirSync(placeOfWord(folder || '.', base), { withFileTypes: true }).filter((e) => e.isSymbolicLink()).map((e) => folder + e.name);
+  } catch {
+    // there is no such folder
+  }
+  return folder ? [folder, ...links] : links;
+}
+
+/** The places where a command with these words can look, for the notes that the model may not have. */
+export const placesOf = (words: readonly string[], base: string, windows = IS_WINDOWS): string[] =>
+  [...new Set(words)].flatMap((w) => [w, ...behindWildcard(w, base)]).map((w) => placeOfWord(w, base, windows));
 
 /** The other way round, for a text that leaves this PC: a path in the user's profile starts with ~, so the user's name isn't in it. */
 export function withoutHome(folder: string): string {

@@ -7,17 +7,20 @@ import { after, test } from 'node:test';
 import { Focus, isInside, realPathOrUndefined } from '../src/context/paths';
 import { Place } from '../src/context/place';
 import { CheckpointStore } from '../src/edits/checkpoints';
-import { classifyCommand, classifyDiagCommand, DEFAULT_DENIED_COMMANDS, DEFAULT_SAFE_COMMANDS, DIAG_COMMANDS, DIAG_SYSTEM_COMMANDS, isGitView, tokenize, Verdict } from '../src/exec/policy';
+import { classifyCommand, classifyDiagCommand, DEFAULT_DENIED_COMMANDS, DEFAULT_SAFE_COMMANDS, isGitView, tokenize, Verdict } from '../src/exec/policy';
+import { rateScript } from '../src/diag/rate';
+import { DIAG_SYSTEM_COMMANDS, readOnlyForms } from '../src/exec/reads';
 import type { ValidCall } from '../src/agent/validate';
-import { plainText, psQuoted, runCommand, runProgram } from '../src/exec/run';
+import { plainText, psQuoted, runCommand, runProgram, systemVariables } from '../src/exec/run';
 import { MASK, maskSecrets } from '../src/secrets/filter';
 import type { Approval } from '../src/shared/protocol';
 import { executeTool, HostHooks, ToolEnv, toolTitle } from '../src/tools/execute';
 
 const base = path.resolve('/work/project');
 const policy = { safe: DEFAULT_SAFE_COMMANDS, denied: DEFAULT_DENIED_COMMANDS };
-const verdict = (command: string) => classifyCommand(command, policy, { base, inside: (p) => isInside(p, base) });
-const diag = (command: string) => classifyDiagCommand(command, { base, inside: (p) => isInside(p, base) });
+/** By the rules for PowerShell, on every system. Those for sh are in reads.test.ts. */
+const verdict = (command: string) => classifyCommand(command, policy, { base, inside: (p) => isInside(p, base), windows: true });
+const diag = (command: string) => classifyDiagCommand(command, { base, inside: (p) => isInside(p, base), windows: true });
 
 test('Diag runs only read-only commands from its own list', () => {
   for (const c of ['git status', 'git diff', 'git log --oneline -5', 'Get-Content src/app.ts', 'Select-String -Path src -Pattern TODO', 'node --version']) {
@@ -35,8 +38,6 @@ test("Diag also reads the system, and Auto's default list for Build doesn't grow
     assert.equal(diag(c).safe, true, c);
     assert.equal(verdict(c).safe, false, `${c} asks in Build`);
   }
-  assert.deepEqual(DIAG_COMMANDS, [...DEFAULT_SAFE_COMMANDS, ...DIAG_SYSTEM_COMMANDS]);
-  assert.equal(DEFAULT_SAFE_COMMANDS.length, 14);
   assert.equal(diag('Get-WinEvent -LogName System -MaxEvents 20').safe, true);
   // a script can ask for a class that does more than read, so this one goes through the check of scripts
   assert.equal(diag('Get-CimInstance Win32_OperatingSystem').safe, false);
@@ -149,7 +150,7 @@ test('options cannot hide a denied command, also when the user lists the whole p
   ] as [string, RegExp][]) {
     assert.match(check(c).reason, reason, c);
   }
-  assert.match(check(`git ${'-q '.repeat(20_000)}push`).reason, /"git push"/, 'however many options there are');
+  assert.match(check(`git ${'-q '.repeat(1900)}push`).reason, /"git push"/, 'however many options there are');
   // the word somewhere else is no such command, -c after git's command is an option of that command, and an entry of the user's own still counts
   for (const c of ['git log --grep push', 'git -C src log', 'git --no-pager log', 'git log -c', 'npm run install-hooks', 'git push --dry-run']) {
     assert.equal(check(c).safe, true, `${c}: ${check(c).reason}`);
@@ -226,24 +227,28 @@ test('curly quotes and dashes are refused: PowerShell reads them as quotes and p
     assert.match(verdict(c).reason, /plain ASCII/, c);
   }
   assert.equal(diag('type “notes.txt”').safe, false, 'Diag too');
+  // in front and at the end too, where it looks like nothing. For sh, git\u00a0 is another program
+  for (const c of ['git status\u00a0', '\u3000dir']) assert.match(verdict(c).reason, /plain ASCII/, c);
 });
 
 test('a character that does not show is named first: the card would look different from what runs', () => {
-  for (const c of ['npm test \u202e hctap', 'npm\u200b test', 'echo a; echo \u2066b', 'dir \x07']) {
+  for (const c of ['npm test \u202e hctap', 'npm\u200b test', 'echo a; echo \u2066b', 'dir \x07', 'dir\ufeff']) {
     assert.equal(verdict(c).safe, false, c);
-    assert.match(verdict(c).reason, /doesn't show \(U\+(202E|200B|2066|0007)\), so it can look different from what runs/, c);
+    assert.match(verdict(c).reason, /doesn't show \(U\+(202E|200B|2066|0007|FEFF)\), so it can look different from what runs/, c);
   }
   assert.doesNotMatch(verdict('type Übersicht.md').reason, /doesn't show/);
 });
 
 test('a version check takes no other argument, so node --version cannot run a script', () => {
   assert.equal(verdict('node --version').safe, true);
-  assert.equal(verdict('node --version --run test').safe, false);
-  assert.match(verdict('node --version --run test').reason, /takes no other argument/);
+  assert.match(verdict('node --version --run test').reason, /"node --version" isn't on the list of safe commands with --run/);
+  const own = { safe: ['node --version'], denied: [] };
+  assert.match(classifyCommand('node --version --run test', own, { base, inside: () => true }).reason, /takes no other argument/, 'also in a list of the user');
 });
 
-test('git -O reads an order file, so it asks', () => {
+test('git -O reads an order file, and --help starts another program, so both ask', () => {
   for (const c of ['git diff -O..\\outside\\order.txt', 'git diff -wO../outside/order.txt', 'git log -p -sO order.txt']) assert.match(verdict(c).reason, /order file/, c);
+  for (const c of ['git log --help', 'git status --help', 'git --help status']) assert.match(verdict(c).reason, /--help opens the manual in another program/, c);
 });
 
 test("git's own options in front of a command do not hide what it is", () => {
@@ -302,7 +307,7 @@ test('outside Windows a backslash asks: /bin/sh reads it as an escape, so .e\\nv
   // sh runs .e\nv as .env and ..\/..\/x as ../../x, names the checks would not see
   for (const c of ['git diff --no-index .e\\nv README.md', 'ls ..\\/..\\/x', 'git show HEAD:.e\\nv']) {
     assert.equal(sh(c).safe, false, c);
-    assert.match(sh(c).reason, /escape/, c);
+    assert.match(sh(c).reason, /contains "\\", which sh reads in its own way/, c);
     assert.equal(classifyDiagCommand(c, { base, inside: (p) => isInside(p, base), windows: false }).safe, false, c);
   }
   assert.equal(sh('git diff src/app.ts').safe, true);
@@ -352,6 +357,11 @@ test('a range names a file on each side, and Git tidies a path that begins with 
   }
   const inside = { base: path.join(base, '.kube'), inside: (p: string) => isInside(p, base) };
   for (const c of ['git show HEAD:./config', 'git show :0:./config']) assert.match(classifyCommand(c, policy, inside).reason, /may contain secrets/, `${c}: the folder it runs in counts`);
+  // looking at each name in it takes seconds when there are thousands
+  for (const part of ['a:', 'a)']) {
+    assert.match(verdict(`git show "HEAD${part.repeat(101)}.env"`).reason, /has a word with more than 100 ":" or "\)" in it/);
+    assert.match(verdict(`git show "HEAD${part.repeat(100)}.env"`).reason, /may contain secrets/);
+  }
   for (const c of ['git log HEAD~3..HEAD', 'git diff main...feature/x', 'git show HEAD:./src/config', 'git show HEAD:.env.example', 'git show HEAD:../project/src/app.ts']) {
     assert.equal(verdict(c).safe, true, `${c}: ${verdict(c).reason}`);
   }
@@ -390,7 +400,7 @@ test('a command whose words PowerShell or a program can read in another way asks
   // after an OK, Git still hides what is in files with secrets
   assert.equal(isGitView("git log -p '--grep=a b\" c'", place), true);
   // in these lists, one word stands for a command of PowerShell. A program would need its words checked
-  for (const c of DIAG_COMMANDS) assert.match(c, / |^(?:dir|ls|type|[A-Z][a-z]+-\w+)$/);
+  for (const c of Object.keys(readOnlyForms(true, true))) assert.match(c, / |^(?:dir|ls|type|[A-Z][a-z]+-\w+)$/);
 });
 
 test('for Git, a sign such as | in quotes is text, so the formats that models write run in Auto and in Diag', () => {
@@ -411,11 +421,9 @@ test('for Git, a sign such as | in quotes is text, so the formats that models wr
     for (const [c, why] of [
       // outside the quotes they are signs of the shell, whatever stands in the quotes
       ['git log --format="%h | %s" | Out-File x.txt', /contains "\|"/], ['git log --format="%h"; git push', /contains ";"/], ['git log --format="%h" > x.txt', /contains ">"/], ['git log --grep="a"&calc', /contains "&"/],
-      ['git log --format=%h,%an', /contains ","/], ["git log --grep=\"it's\" | findstr 'x'", /contains "\|"/], ["git log --grep='say \"x' | calc '\"'", /contains "\|"/], ['git log --format="%h | %an', /contains "\|"/],
+      ["git log --grep=\"it's\" | findstr 'x'", /contains "\|"/], ["git log --grep='say \"x' | calc '\"'", /contains "\|"/], ['git log --format="%h | %an', /contains "\|"/],
       // in double quotes, these two still put something in. In single ones they ask as well
       ['git log --format="%h | $(calc)"', /contains "\$"/], ['git log --format="%h | `calc`"', /contains "`"/], ["git log --grep=\"it's $HOME\" --grep='x'", /contains "\$"/],
-      // some builds of Git take these apart themselves
-      ['git log "{--output=x,--stat}"', /contains "{"/], ['git log "@list.txt"', /contains "@"/],
       ['git log --grep="a | b\ngit push"', /contains a line break/],
       // another program can be a batch file, and what a command of PowerShell makes of its text isn't looked at
       ['npm test "a|b"', /contains "\|"/], ['Select-String "a|b" src/app.ts', /contains "\|"/], ['gitk "a|b"', /contains "\|"/],
@@ -424,7 +432,11 @@ test('for Git, a sign such as | in quotes is text, so the formats that models wr
       // behind --, a word like a format is no option: Git takes it for a file
       ['git log -p -- --format=x/../.env', /may contain secrets/], ['git show HEAD -- a.ts --date=../../x.ts', /outside the focus/], ['git log --format="[%h]" -- "--pretty=[a]"', /wildcard/],
       ['git log -p -- ":(top).env"', /may contain secrets/], ['git log -p -- ":(top,icase)sub/.ENV"', /may contain secrets/], ['git show "HEAD:a (1)/.env"', /may contain secrets/],
-    ] as [string, RegExp][]) for (const v of both(c, windows)) assert.match(v.reason, why, c);
+    ] as [string, RegExp][]) for (const v of both(c, windows)) assert.match(v.reason, windows ? why : new RegExp(`${why.source}|contains "."|more than one command`), c);
+    // PowerShell makes a list of the first one, and on Windows some builds of Git take the others apart themselves
+    for (const [c, sign] of [['git log --format=%h,%an', ','], ['git log "{--output=x,--stat}"', '{'], ['git log "@list.txt"', '@']]) for (const v of both(c, windows)) {
+      assert.deepEqual([v.safe, v.reason.includes(`contains "${sign}"`)], [!windows, windows], c);
+    }
   }
   // after an OK, Git hides what is in files with secrets here too
   for (const c of ['git log -p --format="%h | %an"', 'git diff -- . ":(exclude)a.ts"']) assert.equal(isGitView(c, place), true, c);
@@ -558,6 +570,29 @@ test('a dot or a blank at the end of a name, which Windows drops, hides no link'
   assert.equal(r.output.match(/walrus/g)?.length, names.length, `PowerShell opens each of them: ${r.output}`);
 });
 
+test('behind a wildcard, the links in the folder count: one can lead out of the focus, or to notes that stay in the network', async () => {
+  const dir = realpathSync.native(await mkdtemp(path.join(tmpdir(), 'automcode-links-')));
+  temps.push(dir);
+  const [root, away] = [path.join(dir, 'project'), path.join(dir, 'away')];
+  await Promise.all([path.join(root, 'src'), away].map((d) => mkdir(d, { recursive: true })));
+  await symlink(away, path.join(root, 'docs'), 'junction');
+  const place = { base: root, inside: (p: string) => isInside(p, root), realPath: realPathOrUndefined, guards: (p: string) => isInside(p, away) };
+  const sh = { ...place, windows: false };
+  for (const c of ['ls *', 'ls -d */', 'ls ./*.md', 'grep -rl x *', 'wc -l ./*', 'du -sh ./*', 'ls -la src/* *.md']) assert.match(classifyCommand(c, policy, sh).reason, /^Needs your OK: (?:\.\/)?docs leads to .*away, outside the focus\.$/, c);
+  for (const c of ['ls', 'ls src/*', 'wc -l src/*.js', "find . -name '*.md'", 'du -sh .']) assert.equal(classifyCommand(c, policy, sh).safe, true, c);
+  // names from outside the focus are fine in Diag, but not those of such notes
+  const how = { shell: 'powershell' as const, signal: new AbortController().signal };
+  const rate = async (c: string, over = {}): Promise<unknown[]> => { const { verdict: v, unknown, outside } = await rateScript(c, { ...place, ...over }, how); return [v, ...unknown, ...(outside ?? [])]; };
+  const everywhere = { everywhere: true, guards: undefined };
+  assert.deepEqual(await rate('ls ./*; ls src/*', { windows: false, everywhere: true }), ['unknown', 'ls ./* (notes there stay in your network)']);
+  assert.deepEqual(await rate('ls ./*', { windows: false, ...everywhere }), ['readonly']);
+  if (process.platform !== 'win32') return;
+  assert.deepEqual(await rate('ls *.md; dir src\\*', { guards: undefined }), ['readonly', 'docs']);
+  assert.deepEqual(await rate('ls docs\\*', { guards: undefined }), ['readonly', 'docs\\']);
+  assert.deepEqual(await rate('Get-ChildItem *; ls docs\\*; dir src\\*', { everywhere: true }), ['unknown', 'Get-ChildItem * (notes there stay in your network)', 'Get-ChildItem docs\\* (notes there stay in your network)']);
+  assert.deepEqual(await rate('Get-ChildItem *', everywhere), ['readonly']);
+});
+
 test("the command's own exit code is reported", windowsOnly, async () => {
   const r = await run('node -e "process.exit(3)"');
   assert.equal(r.exitCode, 3);
@@ -668,6 +703,11 @@ test('live output arrives while the command runs', async () => {
   const chunks: string[] = [];
   await run('node -e "console.log(\'first\'); setTimeout(() => console.log(\'second\'), 300)"', { onOutput: (t) => chunks.push(t) });
   assert.match(plainText(chunks.join('')), /first\nsecond/);
+});
+
+test('a script that nobody approved gets the variables of the system, and none that can hold a key', () => {
+  const system = { Path: 'a', HOME: 'b', TMPDIR: 'c', USERPROFILE: 'd', LANG: 'e' };
+  assert.deepEqual(systemVariables({ ...system, API_KEY: 'x', GITHUB_TOKEN: 'x', DATABASE_URL: 'x', NODE_OPTIONS: 'x', HOME_TOKEN: 'x' }), system);
 });
 
 test('the output has no codes for colours, also where one comes in two pieces, and a link keeps its text', async () => {

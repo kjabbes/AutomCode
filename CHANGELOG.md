@@ -1,13 +1,25 @@
 # Changelog
 
 ## Unreleased
+In Auto, many more commands that only read run without a card. Some gaps in the check of commands are closed, and long replies, big web pages and paths with many slashes can't stop VS Code any more.
 A gap in the check of Git commands is closed, more passwords are masked, and a path with many slashes can't stop VS Code any more.
-Some gaps in the check of commands are closed, and long replies, big web pages and paths with many slashes can't stop VS Code any more.
 
 **Commands**
+- **In Auto, many more commands that only read run without a card,** such as `git branch -a`, `git blame`, `git remote -v`, `git tag` and `git stash list`. On macOS and Linux, `cat`, `grep`, `head`, `find` and `wc` are new too. Each runs only in the forms that read, so `git branch new` still asks. The [guide](GUIDE.md#let-auto-run-more-or-less) has the whole list.
+- **Several of them in one line run as well,** such as `git status; git diff` or `git log --oneline | head`. If one of them does more, the card names it.
+- **Your own entries in `automcode.auto.safeCommands` count in a line too.** With `read-only commands` and `npm test` on the list, `npm test 2>&1 | tail -40` runs without a card, and with one more entry, `npm run build; npm test` does. Models write such lines most of the time on macOS and Linux.
+- **On macOS and Linux, a first look at a project needs no card,** as with `ls *.md`, `du -sh ./*`, `grep -rl TODO src` or `find src -type f | xargs wc -l`. What only shows names, sizes and counts may look at every file of the project. What shows content still has to name its files.
+- **A `cd` to the folder where the command runs anyway no longer asks.** Models like to put one in front.
+- **The setting `automcode.auto.safeCommands` has one entry for all of these now, `read-only commands`.** A list of your own works as before. To get the new commands, put this entry there in place of the old ones.
+- **On Windows, a command with a syntax error goes back to the model,** with PowerShell's message. Before, a card came up for it, and it failed after your OK.
+- **`Get-Content -Wait` and `git log --help` ask in Auto now.** The first never ends, and the second opens the manual in another program.
+- **In Auto, a program of the project can't take the place of a real one.** For a command that only reads, a folder in `PATH` such as `./node_modules/.bin` doesn't count any more, and on Windows, a batch file such as the `python` of pyenv doesn't look into the project. A change in a folder of the project that is in `PATH` asks, because a new `git.cmd` there would run at the next `git status`.
 - **Git can't show a file with secrets without its name any more.** Git also finds a committed file by the ID of its content. While **Auto** was on, `git show` with that ID showed a `.env` without a card. So did a tag on the content, and options that stand for many things at once, such as `--all`. Now these ask, and Diag refuses them. With a commit, a branch or a tag on a commit, `git show` and `git diff` run as before. All versions up to 0.18.1 have this gap.
 - **Git can't show such a file under another name either.** In a diff of two folders, and in a repository that is itself `.kube`, `.docker` or `.aws`, Git leaves out a part of the names, so Auto could show `.kube/config`, `.docker/config.json` or `.aws/config`. In older versions of Git, such as 2.39, `git log -L` showed the old lines of a file that was once called `.env`. Now all of these ask too.
 - **A dot can't hide a link any more.** While Auto was on, `type link.\notes.txt` could show a file outside the focus on Windows, because Windows leaves out a dot or a blank at the end of a name. On macOS and Linux, `link/../notes.txt` could do the same, and now both ask.
+- **On macOS and Linux, private notes are found behind `~` and `link/..` too.** The card for such a command didn't say that these notes stay in your network, and a chat with a model in the network didn't remember that it has some.
+- **A command with thousands of words can't stop VS Code any more.** Small models write such lines when they repeat themselves. With more than 2,000 words, or with more than 20 commands of Git, a command or a script asks without a closer look.
+- **A token in the address of a repository is masked,** as in `https://<token>@host`. `git remote -v` shows such an address, and before, only a password behind the name of a user was masked.
 - **Colours in the output of a command can't hide a secret any more.** Some programs print codes for colours, such as `jq -C` and `git diff --color`, and PowerShell 7 (`automcode.exec.shell`) does it for errors and tables. With such a code between `DB_PASSWORD` and its value, the value wasn't masked. The codes also stood in the chat, as in `[31;1m`. Now the model and the chat get the text without them.
 - **The output of `sfc` and `wsl` is readable.** These programs of Windows print UTF-16, so the model got a zero byte behind each letter, and a secret in such an output wasn't masked.
 - **Git's list of files with secrets is never half there.** AutomCode writes it before the first command for Git. When two windows of VS Code did that at the same moment, it was empty for an instant, and a diff could show what is in a `.env`. All versions since 0.16.0 have this fault, and it is very rare.
@@ -17,6 +29,8 @@ Some gaps in the check of commands are closed, and long replies, big web pages a
 - **The model can work next to a password.** It sees `«masked»` in place of the value, and a change that included such a line failed. Now the line stays as it is in your file, or goes as a whole. So "take the password out of the code" works too. A change after which the model could read the password is refused.
 
 **Diag**
+- **On macOS and Linux, Diag runs simple checks by itself in Auto,** such as `df -h; free -h`, `ps -eo pid,comm | head`, `systemctl --failed` or `journalctl -u cron`. Before, every script asked there, and single commands such as `uname -a` were refused. A script with a variable, a loop or `$(…)` still asks.
+- **`sc.exe query`, `qc` and `qtriggerinfo` run without a card in Auto.** They show why a Windows service is stopped, and what starts it.
 - **A correct script no longer goes back to the model because of its names.** Before a script runs, AutomCode looks up whether its commands, parameters and properties exist. It called many missing that do exist: what `Group-Object` or `Get-ScheduledTaskInfo` gives behind another command, the name and version of installed programs, the date of a certificate, `-File` of `Get-ChildItem`, and the properties of devices, VPN connections and shares. Of 129 scripts that a model wrote for everyday questions, 30 correct ones went back for another try. Now none of them does, and the ten with a real mistake still do.
 - **Diag reads the errors of PowerShell 7 like those of 5.1:** one line for each, with the line of the script. It also notices there that a script found nothing.
 - **A script can print more than 125,000 lines.** Before, its output was lost with an internal error.
@@ -24,7 +38,7 @@ Some gaps in the check of commands are closed, and long replies, big web pages a
 **Chat**
 - **A path with many slashes in a row can't stop VS Code any more.** Small models sometimes write twice as many backslashes with each new try. With about 30 in a row, a check of the path took many seconds, with 40 it took hours, and all extensions of the window stood still meanwhile. All versions since 0.9.0 have this fault.
 - **A long reply with many blocks of JSON can't do it either.** One with 100 examples stopped VS Code for about three seconds, and one of a small model that repeats itself for up to half a minute.
-- **Other long rows are read fast now too,** such as tens of thousands of spaces in the output of a script or in a web page, a very long address, empty lines in a reply, or brackets in the index of a second brain. In older versions of VS Code, such as 1.106, tens of thousands of spaces took long in any text.
+- **Other long rows are read fast now too,** such as tens of thousands of spaces in the output of a script or in a web page, a very long address, empty lines in a reply, colons in a command, or brackets in the index of a second brain. In older versions of VS Code, such as 1.106, tens of thousands of spaces took long in any text.
 
 **Links**
 - **Big web pages are read fast.** The specification of JavaScript stopped VS Code for more than 10 seconds, and the index of the Python documentation for more than 3. Now each takes less than one.

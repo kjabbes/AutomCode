@@ -1,15 +1,15 @@
-import os from 'node:os';
-import path from 'node:path';
-import { IS_WINDOWS, isInside, pathProblem } from '../context/paths';
-import { classifyDiagCommand, DIAG_SYSTEM_COMMANDS, isRemoteParameter, PathCheck } from '../exec/policy';
+import { behindWildcard, IS_WINDOWS, isInside, pathProblem, placeOfWord, placesOf } from '../context/paths';
+import { classifyCommand, CommandPolicy, deniedIn, DIAG_POLICY, isRemoteParameter, notToCheck, PathCheck, tokenize, Verdict } from '../exec/policy';
+import { DIAG_SYSTEM_COMMANDS, entryFor, SHOWS_NAMES } from '../exec/reads';
 import type { RunOptions } from '../exec/run';
+import { pipesIn } from '../exec/sh';
 import { isSensitiveFile } from '../secrets/filter';
 import { Parsed, parsePowerShell, ScriptNode } from './parse';
 
 /**
- * What a diagnostic script would do (ARCHITECTURE.md, section 11). It decides whether Auto runs the script
- * without asking, and what the card points out. The check works from lists of what is known to be harmless:
- * anything that isn't on them is unknown, and asks. It can miss something, so no text calls a script safe.
+ * What a diagnostic script would do (ARCHITECTURE.md, section 11), or several commands in one line. It decides whether
+ * Auto runs the script without asking, and what the card points out. The check works from lists of what is known to be
+ * harmless: anything that isn't on them is unknown, and asks. It can miss something, so no text calls a script safe.
  */
 export interface Rating {
   verdict: 'readonly' | 'changing' | 'unknown';
@@ -29,8 +29,8 @@ export interface Rating {
   outside?: string[];
 }
 
-/** The rating of a script that isn't PowerShell. */
-export const UNCHECKED: Rating = { verdict: 'unknown', changing: [], unknown: [], problem: 'It can only check PowerShell scripts, so read this one.' };
+/** The rating of a script that can't be checked. */
+const unchecked = (problem: string, broken?: boolean): Rating => ({ verdict: 'unknown', changing: [], unknown: [], problem, broken });
 
 /** Where a script runs, for the paths in it. */
 export interface ScriptPlace {
@@ -45,9 +45,19 @@ export interface ScriptPlace {
   everywhere?: boolean;
   /** true when there are notes that the model may not have */
   guards?(p: string): boolean;
+  /** in Build, the user's lists: what is denied there asks, and so does what looks at the PC. Missing in Diag */
+  policy?: CommandPolicy;
+  /** a script for PowerShell, else for sh (default: the shell of this system) */
+  windows?: boolean;
 }
 
 const lower = (names: readonly string[]): Set<string> => new Set(names.map((n) => n.toLowerCase()));
+
+/** A part of the script as a card shows it. */
+function short(part: string): string {
+  const line = part.replace(/\s+/g, ' ').trim();
+  return line.length > 80 ? `${line.slice(0, 79)}…` : line;
+}
 
 /** Commands that only read. Every name is written out: Format-* would let Format-Volume through. */
 const READERS = lower([
@@ -100,7 +110,7 @@ const SHAPERS = lower([
  * `ipconfig /release` changes something, `netstat -a` asks the network for names, and a variable never fits.
  */
 const SHOWING_PROGRAMS = new Map([
-  ['docker', /^(?:--version|version|info|(?:ps|images|(?:container|image|network|volume) ls)(?: (?:-a|--all|-q|--no-trunc|--format (?:json|(["'])[^"'`$]*\1)))*)$/],
+  ['docker', /^(?:--version|(?:version|info|ps|images|(?:container|image|network|volume) ls)(?: (?:-a|--all|-q|--no-trunc|--format (?:json|(["'])[^"'`$]*\1)))*)$/],
   ['git', /^--version$/],
   ['hostname', /^$/],
   ['ipconfig', /^(?:\/all)?$/i],
@@ -109,6 +119,7 @@ const SHOWING_PROGRAMS = new Map([
   ['node', /^(?:--version|-v)$/],
   ['nvidia-smi', /^(?:-L|-q|--query-(?:gpu|compute-apps)=[\w.,]+ --format=[\w,]+)?$/],
   ['python', /^(?:--version|-V)$/],
+  ['sc', /^(?:query(?:ex)?|qc|qdescription|qfailure|qtriggerinfo)(?: [\w.-]+)?$/i],
   ['systeminfo', /^(?:\/fo (?:csv|list|table)(?: \/nh)?)?$/i],
   ['tasklist', /^(?:(?:^| )\/(?:svc|v|nh|fo (?:csv|list|table)|fi (["'])[\w .*-]+\1))*$/i],
   ['where', /^[\w.-]+(?: [\w.-]+)*$/],
@@ -116,6 +127,9 @@ const SHOWING_PROGRAMS = new Map([
 ]);
 /** The name of a program without its ending; one with a folder in front isn't on the list. */
 const programOf = (name: string): string => name.toLowerCase().replace(/\.(?:exe|cmd)$/, '');
+
+/** Those that look at the PC and not at a project. */
+const FOR_THE_SYSTEM = lower([...DIAG_SYSTEM_COMMANDS, 'Get-CimInstance', 'docker', 'ipconfig', 'netstat', 'nvidia-smi', 'sc', 'systeminfo', 'tasklist']);
 
 /** The two aliases of modules that models use. PowerShell loads those modules only when a script runs. */
 const MODULE_ALIASES = new Map([['gcim', 'Get-CimInstance'], ['gip', 'Get-NetIPConfiguration']]);
@@ -212,8 +226,8 @@ const PATH_COMMANDS: Record<string, readonly string[]> = {
 const READS_CONTENT = new Set(['get-content', 'select-string', 'get-command', 'get-help', 'get-module']);
 /** These take names of commands and modules too. Only what has a folder or a drive in front is a path. */
 const TAKES_NAMES = new Set(['get-command', 'get-help', 'get-module']);
-/** Parameters that open a window or the browser, or run a part of the command that is asked about. */
-const DOES_MORE: Record<string, RegExp> = { 'get-help': /^(?:on|s)/, 'get-command': /^ar/ };
+/** Parameters that open a window or the browser, run a part of the command that is asked about, or wait for more text without an end. */
+const DOES_MORE: Record<string, RegExp> = { 'get-help': /^(?:on|s)/, 'get-command': /^ar/, 'get-content': /^wai/ };
 
 /**
  * CIM classes that only read. Asking for Win32_Product repairs every installed program on the way, and so do
@@ -319,8 +333,7 @@ class Check {
   }
 
   private text(n: ScriptNode | undefined): string {
-    const t = n ? this.script.slice(n.start, n.end).replace(/\s+/g, ' ').trim() : '';
-    return t.length > 80 ? `${t.slice(0, 79)}…` : t;
+    return n ? short(this.script.slice(n.start, n.end)) : '';
   }
 
   private insideWhole(n: ScriptNode): boolean {
@@ -518,10 +531,15 @@ class Check {
     if (name === undefined) return this.ask(n, operator + this.text(this.all(n, 'CommandElements')[0]));
     const real = MODULE_ALIASES.get(name.toLowerCase()) ?? n.props.Real;
     const label = `${operator}${name}${real.toLowerCase() === name.toLowerCase() ? '' : ` (${real})`}`;
-    if (changesSomething(real)) return void this.changing.add(label);
-    const key = real.toLowerCase();
+    const { policy } = this.place;
+    if (policy && FOR_THE_SYSTEM.has(programOf(real))) return this.ask(n, this.text(n), 'about the PC, not the project');
+    const denied = policy && this.denied(n, [name, real], policy.denied);
     const program = SHOWING_PROGRAMS.get(programOf(real));
-    if (program) return !operator && this.onlyShows(n, program, real) ? undefined : this.ask(n, this.text(n));
+    const why = denied ?? (program && !operator ? this.whyMore(n, program, real) : '');
+    if (why === undefined) return;
+    if (changesSomething(real)) return void this.changing.add(label);
+    if (denied || program) return this.ask(n, this.text(n), why);
+    const key = real.toLowerCase();
     if (operator || (!READERS.has(key) && !SHAPERS.has(key))) return this.ask(n, label);
 
     const values: Value[] = [];
@@ -553,16 +571,20 @@ class Check {
     else if (key === 'get-ciminstance') this.judgeCim(n, values);
   }
 
+  /** Whether the user has this command on the list of what always asks, under one of its names. */
+  private denied(n: ScriptNode, names: readonly string[], entries: readonly string[]): string | undefined {
+    const rest = this.all(n, 'CommandElements').slice(1).map((e) => e.props.Value ?? this.script.slice(e.start, e.end));
+    const entry = names.map((name) => deniedIn([name, ...rest], entries)).find(Boolean);
+    return entry && `"${entry}" always asks`;
+  }
+
   /**
-   * A program that only shows something: one of the list above, or git, where the rules for a single command count.
-   * Its paths stay in the folder where the script runs, because the notes and the Git settings there were looked at.
+   * Why a program can do more than show something: undefined when it is on the list above with all its words, or the rules for a
+   * single command let it through, as with git and node --check. Without a reason, its name says enough.
    */
-  private onlyShows(n: ScriptNode, harmless: RegExp, name: string): boolean {
+  private whyMore(n: ScriptNode, harmless: RegExp, name: string): string | undefined {
     const rest = this.all(n, 'CommandElements').slice(1).map((e) => this.script.slice(e.start, e.end)).join(' ');
-    if (harmless.test(rest)) return true;
-    const { base, inside, realPath, namelessContent } = this.place;
-    const here = (p: string): boolean => isInside(p, base) && (inside?.(p) ?? true);
-    return programOf(name) === 'git' && classifyDiagCommand(`git ${rest}`, { base, inside: here, realPath, namelessContent, windows: true }).safe;
+    return harmless.test(rest) ? undefined : whyNot(`${programOf(name)} ${rest}`, DIAG_POLICY, forGit(this.place, true));
   }
 
   /**
@@ -604,12 +626,12 @@ class Check {
       if (TAKES_NAMES.has(command.toLowerCase()) && !/[\\/:]/.test(p)) continue;
       const why = this.pathProblem(p, content);
       if (why) this.ask(n, `${command} ${p}`, why);
-      else if ((content || !this.place.everywhere) && this.isOutside(p)) this.outside.add(p);
+      else if (content || !this.place.everywhere) [p, ...behindWildcard(p, this.place.base)].filter((x) => this.isOutside(x)).forEach((x) => this.outside.add(x));
     }
   }
 
   private absolute(p: string): string {
-    return path.resolve(this.place.base, p.replace(/^~(?=$|[\\/])/, () => os.homedir()));
+    return placeOfWord(p, this.place.base, true);
   }
 
   private isOutside(p: string): boolean {
@@ -624,7 +646,7 @@ class Check {
     const abs = this.absolute(p);
     const real = this.place.realPath(abs);
     if (isSensitiveFile(p) || (real && isSensitiveFile(real))) return 'may hold secrets';
-    if (this.place.guards?.(real ?? abs)) return 'notes there stay in your network';
+    if (placesOf([p], this.place.base, true).some((x) => this.place.guards?.(this.place.realPath(x) ?? x))) return 'notes there stay in your network';
     // the wildcard rule of the command check: `.en*` reads .env
     if (content && /[*?[\]]/.test(p)) return 'a wildcard can match files with secrets';
     return pathProblem(p, { windows: true }) ? 'an unusual path' : undefined;
@@ -670,8 +692,20 @@ class Check {
   }
 }
 
+/** The paths of Git stay in the folder where it runs, because the notes and the Git settings there were looked at. */
+const forGit = ({ base, inside, realPath, namelessContent }: ScriptPlace, windows: boolean): PathCheck => ({
+  base, realPath, namelessContent, windows, inside: (p) => isInside(p, base) && (inside?.(p) ?? true),
+});
+
+/** Why AutomCode's own list doesn't let a command through: undefined when it does, and without a reason when it doesn't have it. */
+function whyNot(command: string, policy: CommandPolicy, place: PathCheck): string | undefined {
+  const { safe, reads, reason } = classifyCommand(command, policy, place);
+  if (safe && reads) return undefined;
+  return safe || !entryFor(tokenize(command), place.windows === true, policy.system) ? '' : reason.replace(/^Needs your OK: |\.$/g, '');
+}
+
 export function rateParsed(script: string, parsed: Parsed, place: ScriptPlace): Rating {
-  if (!parsed.ok) return { verdict: 'unknown', changing: [], unknown: [], problem: parsed.problem, broken: parsed.broken };
+  if (!parsed.ok) return unchecked(parsed.problem, parsed.broken);
   const check = new Check(script, parsed.nodes, place);
   const changing = [...check.changing];
   const unknown = [...check.unknown];
@@ -679,13 +713,51 @@ export function rateParsed(script: string, parsed: Parsed, place: ScriptPlace): 
   return { verdict, changing, unknown, unfamiliar: check.unfamiliar(), unset: verdict === 'readonly' ? check.unset() : [], outside: [...check.outside] };
 }
 
-/** Rates scripts without running them; outside Windows, and when the check itself fails, all are unknown. */
+/** For sh there is no parser here. So its commands may only stand one after another or in a pipe, and each has to be on the list of those that only read. */
+function rateSh(script: string, place: ScriptPlace): Rating {
+  const unread = notToCheck(script);
+  if (unread) return unchecked(`It ${unread}`);
+  const { pipes, sign } = pipesIn(script);
+  if (sign) return unchecked(`"${sign}" can do more in sh than AutomCode can follow, so read this one.`);
+  const { base, inside, realPath, everywhere, guards, policy = DIAG_POLICY } = place;
+  const unknown: string[] = [];
+  const outside = new Set<string>();
+  for (const pipe of pipes) {
+    // whether the pipe brings only whole paths, as find prints them. Any other word could be an option of wc, such as --files0-from=.env
+    let paths = false;
+    for (const command of pipe) {
+      const [name, ...rest] = tokenize(command);
+      const seen = (p: string): boolean => {
+        if (inside && !inside(p) && !(everywhere && SHOWS_NAMES.test(name))) outside.add(p);
+        return true;
+      };
+      const notes = placesOf(rest, base, false).some((p) => guards?.(realPath(p) ?? p));
+      const why = notes ? 'notes there stay in your network' : name === 'xargs' && !paths ? 'it can get other words than paths' : whyNot(command, policy, name === 'git' ? forGit(place, false) : { base, realPath, windows: false, inside: seen });
+      if (why !== undefined) unknown.push(why ? `${short(command)} (${why})` : short(command));
+      paths = name === 'find' ? !rest.some((t) => /^-(?:ls|printf)$/.test(t)) : paths && /^(?:head|sort)$/.test(name) && rest.every((t) => /^-\w+$/.test(t));
+    }
+  }
+  return { verdict: unknown.length > 0 ? 'unknown' : 'readonly', changing: [], unknown, outside: [...outside] };
+}
+
+/** Rates scripts without running them. When the check itself fails, all are unknown. */
 export async function rateScripts(scripts: readonly string[], place: ScriptPlace, opts: Pick<RunOptions, 'shell' | 'signal'>): Promise<Rating[]> {
-  if (!IS_WINDOWS) return scripts.map(() => UNCHECKED);
+  if (!(place.windows ?? IS_WINDOWS)) return scripts.map((s) => rateSh(s, place));
   const parsed = await parsePowerShell(scripts, opts);
-  return scripts.map((s, i) => (parsed ? rateParsed(s, parsed[i], place) : { ...UNCHECKED, problem: "The check didn't finish." }));
+  return scripts.map((s, i) => (parsed ? rateParsed(s, parsed[i], place) : unchecked(IS_WINDOWS ? "The check didn't finish." : 'It can check a script for PowerShell only on Windows, so read this one.')));
 }
 
 export async function rateScript(script: string, place: ScriptPlace, opts: Pick<RunOptions, 'shell' | 'signal'>): Promise<Rating> {
   return (await rateScripts([script], place, opts))[0];
+}
+
+/** What the rating says of a command that isn't safe as a single one. When it can be several, the reason names the first that asks. */
+export function asVerdict({ verdict, changing, unknown, outside = [], problem }: Rating, single: Verdict): Verdict {
+  if (verdict === 'readonly' && outside.length === 0) return { safe: true, reads: true, reason: 'Safe: it only reads.' };
+  if (verdict === 'readonly') return { safe: false, reads: true, reason: `Needs your OK: ${outside[0]} is outside the focus.` };
+  if (!single.several || problem) return single;
+  const [first] = unknown;
+  // behind some of them, the reason stands in brackets
+  const why = changing.length > 0 ? `${changing[0]} changes something` : first.endsWith(')') ? first : `in a line like this, each command has to be one that only reads, and ${first} isn't`;
+  return { safe: false, reason: `Needs your OK: ${why}.` };
 }
