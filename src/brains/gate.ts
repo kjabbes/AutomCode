@@ -1,16 +1,14 @@
-import { existsSync } from 'node:fs';
-import { readFile } from 'node:fs/promises';
+import { closeSync, existsSync, openSync, readSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { startOf } from '../context/attached';
 import { canonical, IS_WINDOWS, isInside } from '../context/paths';
 import { listed } from '../context/place';
 import { outOfReach, serverOf } from '../context/share';
 import { type Entry, MAX_IGNORED, type WalkResult } from '../context/tree';
-import { toLf } from '../edits/text';
 import { MASK, maskSecrets } from '../secrets/filter';
 import { withoutNames } from '../shared/slash';
 import { cut } from '../shared/text';
-import { awayFault, BATCH, Brain, BrainSet, Fault, HEAD_FILE, INBOX, INDEX, LOG, Page, WIKI, withBreaks } from './brain';
+import { awayFault, BATCH, Brain, BrainSet, Fault, HEAD_FILE, INBOX, INDEX, LOG, Page, readNoteText, WIKI, withBreaks } from './brain';
 import { rulesOf } from './connect';
 
 /** A page that the chat has already, by its line in front of a message or by the first line of read_file. */
@@ -63,9 +61,27 @@ export const heldLine = (notes: Iterable<string>): string[] => {
 export const heldIn = (text: string): string[] =>
   [...(new RegExp(`^(?:[^\\n]*\\n){1,12}?${HELD}(.*)`).exec(text)?.[1] ?? '').matchAll(/`([^`]+)`/g)].map((m) => m[1]);
 
+/** The same for a file that a command names. Transcripts and handoffs are Markdown files. */
+function heldInFile(file: string): string[] {
+  const start = Buffer.alloc(65_536);
+  let fd: number | undefined;
+  try {
+    if (!/\.md$/i.test(file) || !statSync(file).isFile()) return [];
+    fd = openSync(file, 'r');
+    return heldIn(start.toString('utf8', 0, readSync(fd, start)));
+  } catch {
+    return []; // the command can't read it either
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+  }
+}
+
+/** Files that name the notes of a brain, whatever tags those have: its log, and what Obsidian keeps, such as the notes opened last. */
+const NAMES_NOTES = new RegExp(`^(?:${WIKI}/${LOG}$|\\.obsidian/)`);
+
 /** What isn't local of a file's text: all of it, the index without some lines, or nothing. `rel`: its path in the brain, in small letters. */
 function openText(brain: Brain, rel: string, text: string): string | undefined {
-  if (rel !== `${WIKI}/${INDEX}`) return rel === `${WIKI}/${LOG}` || brain.isLocal(text) ? undefined : text;
+  if (rel !== `${WIKI}/${INDEX}`) return NAMES_NOTES.test(rel) || brain.isLocal(text) ? undefined : text;
   const lines = text.split('\n');
   const local = brain.localLines(lines);
   if (!local.includes(true)) return text;
@@ -361,7 +377,7 @@ export class BrainGate {
   }
 
   private async missingIn(brain: Brain): Promise<string | undefined> {
-    const index = await readFile(brain.indexFile, 'utf8').then(toLf, () => '');
+    const index = (await readNoteText(brain.indexFile)) ?? '';
     // a model that may not have the index can't add a line to it either
     if (this.outside && openText(brain, `${WIKI}/${INDEX}`, index) === undefined) return undefined;
     const lines = index.split('\n');
@@ -437,7 +453,7 @@ export class BrainGate {
       const page = pages.get(same(file));
       const near = page || dir || !/\.md$/i.test(rel) ? [] : guarded.filter((b) => isInside(file, b.real) && !isInside(file, path.join(b.real, WIKI)) && !RULE_FILES.test(path.relative(b.real, file)));
       if (near.length === 0) return page;
-      const text = await readFile(file, 'utf8').then(toLf, () => undefined);
+      const text = await readNoteText(file);
       return near.find((b) => text === undefined || b.isLocal(text))?.name;
     };
     const local = new Set<string>();
@@ -460,15 +476,17 @@ export class BrainGate {
   }
 
   /**
-   * True when a command or script that looks at this place could print notes that the model may not have. A model
-   * inside the network may have them, and then the chat counts as one that has. `real`: the real path of the place,
-   * if there is one.
+   * True when a command or script that looks at this place could print notes that the model may not have: in or around a
+   * brain, and from the transcript of a chat that had some. A model inside the network may have them, and then the chat counts
+   * as one that has. `real`: the real path of the place, if there is one.
    */
   guards(place: string, real?: string): boolean {
     // a pattern can match everything in the folder around it
     const p = real ?? place.replace(/(?<![^\\/])[^\\/]*[*?[\]].*$/s, '');
     const near = this.guarded.filter((b) => [b.real, b.dir].some((dir) => isInside(p, dir) || isInside(dir, p)));
-    if (!this.outside) for (const { name } of near) this.given.add(`what a command printed in or around brains/${name}`);
-    return this.outside && near.length > 0;
+    const held = real === undefined ? [] : heldInFile(real);
+    if (this.outside) return near.length > 0 || held.some((n) => !this.given.has(n));
+    for (const n of [...near.map(({ name }) => `what a command printed in or around brains/${name}`), ...held]) this.given.add(n);
+    return false;
   }
 }

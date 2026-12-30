@@ -8,7 +8,7 @@ import { after, test } from 'node:test';
 import { pathToFileURL } from 'node:url';
 import type { ValidCall } from '../src/agent/validate';
 import { BrainReader } from '../src/brains/brain';
-import { BrainGate } from '../src/brains/gate';
+import { BrainGate, heldLine } from '../src/brains/gate';
 import { Focus } from '../src/context/paths';
 import { Place } from '../src/context/place';
 import { unreadNote, withPages } from '../src/context/scans';
@@ -1243,6 +1243,32 @@ test('Git shows all of its repository, so its commands ask when notes that stay 
   git(app, 'init', '-q');
   assert.equal((await near.run(command('git status'))).state, 'done');
   assert.deepEqual(said, []);
+});
+
+test('a command that names the transcript of a chat with private notes asks when the model is outside, also without a brain near it', async () => {
+  const notes = ['brains/homelab/wiki/people/Logins.md'];
+  const root = await repository({ 'a.ts': 'const a = 1;\n', 'docs/chat.md': ['# A chat', '', ...heldLine(notes), 'The walrus is safe.', ''].join('\n'), 'docs/other.md': '# Another chat\n' });
+  const said: string[] = [];
+  const answer = (card: Approval): string => {
+    said.push(card.type === 'command' ? card.reason ?? '' : card.type === 'script' ? card.unknown.join() : card.type);
+    return 'reject';
+  };
+  const show = process.platform === 'win32' ? 'Get-Content' : 'cat';
+  const commands = [`${show} docs/chat.md`, 'git diff --no-index a.ts docs/chat.md', `git status; ${show} docs/chat.md`];
+  const outside = await withBrain({ root, outside: true, answer, over: AUTO });
+  for (const c of commands) {
+    assert.equal((await outside.run(command(c))).meta, 'not run', c);
+    assert.match(said.splice(0).join(), /can print notes that stay in your network, and the model runs outside it\.$/, c);
+  }
+  assert.match((await outside.run(command(`${show} docs/other.md`))).content, /Another chat/);
+  const diag = await withBrain({ root, outside: true, answer, over: { ...AUTO, readOnly: true, scratch: new ChatFolder(await project({})) } });
+  assert.match((await diag.run(command(commands[2]))).content, /isn't allowed: .*notes there stay in your network/);
+  assert.equal((await diag.run({ name: 'run_diag_script', args: { purpose: 'Look', script: `${show} '${path.join(root, 'docs', 'chat.md')}'` } })).meta, 'not run');
+  assert.match(said.splice(0).join(), /notes there stay in your network/);
+  // a model inside may have them, and from then on the chat does
+  const inside = await withBrain({ root, answer, over: AUTO });
+  assert.match((await inside.run(command(commands[0]))).content, /The walrus is safe/);
+  assert.deepEqual([[...inside.given], said], [notes, []]);
 });
 
 test('a line with many wildcards in a folder with many links is read in no time', async () => {

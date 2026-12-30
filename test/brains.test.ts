@@ -63,7 +63,7 @@ async function folder(files: Record<string, string | Buffer>, name = 'brain'): P
 }
 
 /** One brain from these files; without a BRAIN.md in them, private notes are local. */
-async function brainOf(files: Record<string, string>): Promise<Brain> {
+async function brainOf(files: Record<string, string | Buffer>): Promise<Brain> {
   const { brains, others } = await new BrainReader().read([await folder({ 'BRAIN.md': HEAD, ...files })]);
   assert.deepEqual(others, []);
   return brains[0];
@@ -144,6 +144,21 @@ test('the tag that a user types for private notes, and the pages that have it', 
   assert.deepEqual(pages.map((p) => p.tags), [['private/health', 'home'], ['monday'], []]);
   const having = (...wanted: string[]): string[] => pages.filter((p) => hasTag(wanted, p.tags)).map((p) => p.rel);
   assert.deepEqual([having('private'), having('health'), having('monday', 'home'), having()], [['a.md'], [], ['a.md', 'b.md'], []]);
+});
+
+test('a note in UTF-16, as > of Windows PowerShell writes it, counts with its tags, its title and its words; one that nobody can read is local', async () => {
+  const utf16 = (text: string): Buffer => Buffer.from(`\ufeff${text}`, 'utf16le');
+  const index = '## Home\n- [[Garage]]: the door\n## Money\n- [[Salary]]: what I earn\n- [[Odd]]: something\n';
+  const notes = { 'wiki/Salary.md': utf16('---\ntags: [private]\n---\n# My salary\n'), 'wiki/Garage.md': utf16('# Garage door\n\nIt has a remote control.\n'), 'wiki/Odd.md': Buffer.from('# Odd\n', 'utf16le') };
+  for (const text of [index, utf16(index)]) {
+    const brain = await brainOf({ 'wiki/index.md': text, ...notes });
+    assert.deepEqual(brain.pages.map((p) => [p.title, p.summary, p.local]), [['Garage door', 'the door', false], ['Odd', 'something', true], ['My salary', 'what I earn', true]]);
+    assert.equal(brain.pages[0].words.has('remote'), true);
+    assert.deepEqual(brain.topics(false), ['Home'], 'the other one has only local notes');
+  }
+  const { gate, dir } = await gateOf(true, await folder({ 'BRAIN.md': HEAD, ...notes, 'inbox/Lawyer.md': utf16('#private\n'), 'inbox/Roof.md': utf16('Ask Ann.\n') }));
+  const { entries } = await gate.visible(dir, await walk(dir, { maxDepth: 5, maxEntries: 100 }));
+  assert.deepEqual(entries.filter((e) => !e.dir).map((e) => e.rel).sort(), ['BRAIN.md', 'inbox/Roof.md', 'wiki/Garage.md']);
 });
 
 test('without local-only no note is local, and with several tags each of them counts', async () => {
@@ -760,9 +775,28 @@ test('a transcript or handoff brings the notes of its chat along: inside, the ne
   outside.given.add(notes[1]);
   assert.equal(await outside.gate.pass(file, text), text);
 
+  // a command that names the file: a link leads to it too, and no file is read twice for nothing
+  const saved = path.join(await folder({ 't.md': text, 'other.txt': text, 'd.md/a.txt': 'x' }), 't.md');
+  const guarded = await gateOf(true);
+  assert.deepEqual([guarded.gate.guards(saved, saved), guarded.gate.guards('link.md', saved), guarded.gate.guards(saved), guarded.gate.guards('x', path.join(path.dirname(saved), 'd.md'))], [true, true, false, false]);
+  assert.equal(guarded.given.size, 0);
+  assert.equal(outside.gate.guards(saved, saved), false, 'this chat has them already');
+  const noted = await gateOf(false);
+  assert.deepEqual([noted.gate.guards(saved, saved), [...noted.given]], [false, notes]);
+
   // only at the top: a chat can be about such a line, and a document can quote one
   const quoted = ['# A chat', ...Array.from({ length: 12 }, () => ''), ...heldLine(notes)].join('\n');
   assert.deepEqual([heldIn(quoted), heldIn(`> ${text}`.replace('\n_', '\n> _')), heldIn('x'.repeat(1_000_000))], [[], [], []]);
+});
+
+test('what Obsidian keeps for itself names the notes opened last, so of a brain with local notes it stays in the network', async () => {
+  const [rel, text] = ['.obsidian/workspace.json', '{"lastOpenFiles":["wiki/network/Logins.md"]}'];
+  const { gate, dir } = await gateOf(true);
+  assert.equal(await gate.pass(path.join(dir, rel), text), undefined);
+  assert.equal(await gate.pass(path.join(dir, 'raw', rel), text), text, 'only at the top of the brain');
+  assert.equal(await (await gateOf(false)).gate.pass(path.join(dir, rel), text), text);
+  const open = await gateOf(true, await folder({ ...HOMELAB, 'BRAIN.md': '---\nname: open\ndescription: x\n---\n' }));
+  assert.equal(await open.gate.pass(path.join(open.dir, rel), text), text);
 });
 
 test('of a brain inside another one the tags of both count, whichever is connected first', async () => {

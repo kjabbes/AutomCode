@@ -957,7 +957,7 @@ async function runCommandTool(args: ToolArgs['run_command'], env: ToolEnv): Prom
   if (foreign && verdict.safe) verdict = { ...verdict, safe: false, reason: 'Needs your OK: the folder is outside the workspace.' };
   // a wildcard also finds links, and they lead somewhere else
   const linked = words.filter((_w, i) => !off.has(named[i])).flatMap((w) => behindWildcard(w, cwd)).map((w) => placeOfWord(w, cwd));
-  const guarded = [...places, ...linked].filter((p) => where.guards(p, off.has(p) ? undefined : where.realPath(p)));
+  const guarded = [...new Set([...places, ...linked])].filter((p) => where.guards(p, off.has(p) ? undefined : where.realPath(p)));
   if (guarded.length > 0) verdict = { ...verdict, safe: false, reason: `${verdict.safe ? 'Needs your OK: it' : `${verdict.reason} It`} can print notes that stay in your network, and the model runs outside it.` };
   const mayInAuto = (): boolean => env.autoScope === 'editsAndSafeCommands' && verdict.safe;
   env.trace?.('May this command run without a card?', () => `${env.auto && mayInAuto() ? 'Yes' : 'No'}. Auto is ${env.auto ? 'on' : 'off'}, automcode.auto.scope is ${env.autoScope}. ${verdict.reason}`);

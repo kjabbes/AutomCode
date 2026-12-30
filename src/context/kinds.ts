@@ -68,7 +68,7 @@ export function kindOf(buf: Buffer, name: string): Kind {
     return format ? { sort: 'document', label, format } : { sort: 'other', label };
   }
   if (at(buf, 0, '\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1')) return { sort: 'other', label: OLE_PARTS.find(([part]) => buf.includes(part, 0, 'utf16le'))?.[1] ?? 'Office document in the old format' };
-  const text = readText(buf);
+  const text = textOf(buf);
   if (text !== undefined) return { sort: 'text', label: 'text file', text };
   const ext = path.extname(name).slice(1).toUpperCase();
   return { sort: 'other', label: ext ? `${ext} file` : 'binary file' };
@@ -88,7 +88,7 @@ function looksLikeText(text: string): boolean {
  * Windows-1252, as older programs in Western Europe write it. What is changed is read by decodeText() in edits/text.ts,
  * which takes only UTF-8.
  */
-function readText(buf: Buffer): string | undefined {
+export function textOf(buf: Buffer): string | undefined {
   const utf16 = at(buf, 0, '\xff\xfe') ? buf.subarray(2) : at(buf, 0, '\xfe\xff') ? Buffer.from(buf.subarray(2, buf.length - (buf.length % 2))).swap16() : undefined;
   if (utf16) {
     const text = utf16.toString('utf16le');

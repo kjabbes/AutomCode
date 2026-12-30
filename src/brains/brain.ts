@@ -1,5 +1,6 @@
 import { readdir, readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
+import { textOf } from '../context/kinds';
 import { canonical } from '../context/paths';
 import { outOfReach, serverOf } from '../context/share';
 import { toLf } from '../edits/text';
@@ -352,12 +353,19 @@ async function notesIn(root: string, rel = ''): Promise<NoteFile[]> {
 /** The notes in the inbox of a brain, by the names of their files. Chats don't look into them. */
 export const inboxOf = async (dir: string): Promise<string[]> => (await readdir(path.join(dir, INBOX)).catch(() => [])).filter((f) => /\.md$/i.test(f));
 
-const readText = (file: string): Promise<string | undefined> => readFile(file, 'utf8').then(toLf, () => undefined);
+/**
+ * The text of a note in every encoding that read_file knows: Windows PowerShell's ">" writes UTF-16, and a tag that nobody sees
+ * keeps nothing in the network. Undefined when nothing can be read, and then all of it stays there.
+ */
+export async function readNoteText(file: string): Promise<string | undefined> {
+  const text = await readFile(file).then(textOf, () => undefined);
+  return text === undefined ? undefined : toLf(text);
+}
 
 async function readNote(root: string, { rel, stamp, changed }: NoteFile): Promise<Note> {
   const name = path.posix.basename(rel).replace(/\.md$/i, '');
   const month = `${changed.getFullYear()}-${String(changed.getMonth() + 1).padStart(2, '0')}`;
-  const text = await readText(path.join(root, rel));
+  const text = await readNoteText(path.join(root, rel));
   if (text === undefined) return { rel, stamp: '', title: name, month, words: new Map() };
   const { head, body } = splitHead(text);
   const title = /^title:[ \t]*(.*\S)/m.exec(head)?.[1].replace(/^(["'])(.*)\1$/, '$2') ?? /^#[ \t]+(.+?)[ \t#]*$/m.exec(body)?.[1] ?? name;
@@ -401,7 +409,7 @@ export function headOf(text: string, dir: string): BrainHead | Fault {
 
 /** What BRAIN.md says, or why the folder can't be used. */
 export async function readHead(dir: string): Promise<BrainHead | Fault> {
-  const text = await readText(path.join(dir, HEAD_FILE));
+  const text = await readFile(path.join(dir, HEAD_FILE), 'utf8').then(toLf, () => undefined);
   if (text !== undefined) return headOf(text, dir);
   const isThere = (await stat(dir).catch(() => undefined))?.isDirectory() === true;
   return { problem: isThere ? `it has no ${HEAD_FILE}` : "the folder isn't there", repair: isThere };
@@ -477,7 +485,7 @@ export class BrainReader {
     if (before?.stamp === stamp) return { brain: before.brain, fault };
 
     const index = files.find((f) => f.rel.toLowerCase() === INDEX);
-    const lines = index && (await readText(path.join(wiki, index.rel)))?.split('\n');
+    const lines = index && (await readNoteText(path.join(wiki, index.rel)))?.split('\n');
     const pages = files.filter((f) => f !== index && f.rel.toLowerCase() !== LOG);
     const notes: Note[] = [];
     for (let i = 0; i < pages.length; i += BATCH) {
