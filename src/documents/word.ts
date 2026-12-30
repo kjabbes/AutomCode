@@ -1,3 +1,4 @@
+import { oneLine } from '../shared/text';
 import type { OfficeFile } from './office';
 import { again, type DocumentText, levelOf, raised, type Room, tableLines, tidy, whole } from './text';
 import { attr, child, childrenOf, type El, inside, isEl } from './xml';
@@ -24,7 +25,7 @@ class WordReader {
     for (const [type, name] of [['footnotes', 'footnote'], ['endnotes', 'endnote'], ['comments', 'comment']]) {
       for (const note of childrenOf(file.part(type), name)) {
         const author = name === 'comment' ? attr(note, 'author') : undefined;
-        const text = this.blocks(note).join(' ').replace(/\s+/g, ' ').trim();
+        const text = oneLine(this.blocks(note).join(' '));
         if (text) this.notes.set(`${name}${attr(note, 'id')}`, ` [${name === 'comment' ? 'Comment' : 'Footnote'}${author ? ` by ${author}` : ''}: ${text}]`);
       }
     }

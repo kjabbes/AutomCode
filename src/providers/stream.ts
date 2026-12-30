@@ -1,4 +1,5 @@
 /** Line, NDJSON and SSE readers for streamed HTTP bodies. No network access here. */
+import { cut } from '../shared/text';
 import { objectOf, ProviderError, streamError } from './types';
 
 /** Splits a byte stream into lines (without \r\n). Multi-byte characters may span chunks. */
@@ -29,8 +30,6 @@ export async function* readLines(body: ReadableStream<Uint8Array>): AsyncGenerat
   }
 }
 
-const startOf = (text: string): string => (text.length > 80 ? `${text.slice(0, 80)}…` : text);
-
 /** Parses newline-delimited JSON; blank lines are skipped. A line that isn't JSON ends the stream with a ProviderError. */
 export async function* readNdjson(lines: AsyncIterable<string>): AsyncGenerator<unknown> {
   for await (const line of lines) {
@@ -41,7 +40,7 @@ export async function* readNdjson(lines: AsyncIterable<string>): AsyncGenerator<
       value = JSON.parse(trimmed);
     } catch {
       // such as a proxy's HTML page
-      throw new ProviderError(`The server sent a line that isn't JSON: ${startOf(trimmed)}`, 'protocol');
+      throw new ProviderError(`The server sent a line that isn't JSON: ${cut(trimmed, 80)}`, 'protocol');
     }
     yield value;
   }
@@ -101,7 +100,7 @@ export async function* readSse(lines: AsyncIterable<string>): AsyncGenerator<Sse
 
 /** A body the server sent instead of a stream, which isn't a reply AutomCode can read. */
 export function notStreamed(body: string): ProviderError {
-  return new ProviderError(`The server didn't stream its reply: ${startOf(body.trim())}`, 'protocol');
+  return new ProviderError(`The server didn't stream its reply: ${cut(body.trim(), 80)}`, 'protocol');
 }
 
 /** The JSON object an event carries, or undefined, such as for keep-alive text. A whole body that isn't one is an error. */

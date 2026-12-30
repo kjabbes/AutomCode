@@ -3,8 +3,8 @@
  * model asks for what it needs, a part at a time, one section, or a search. Every answer is capped.
  * The text is masked when it is read, so no answer cut from it can split a secret.
  */
-import { cut } from '../api/schema';
 import { maskSecrets } from '../secrets/filter';
+import { cut } from '../shared/text';
 
 /** Characters in one part. Parts end at a line break where one is near the boundary. */
 export const PART_CHARS = 6000;

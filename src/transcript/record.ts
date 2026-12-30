@@ -2,7 +2,7 @@ import path from 'node:path';
 import { heldLine, KEPT } from '../brains/gate';
 import { maskSecrets } from '../secrets/filter';
 import { type AssistantItem, type CardItem, type Mode, MODE_LABEL, type RowTool, type ThreadItem, type ToolItem } from '../shared/protocol';
-import { plural } from '../shared/text';
+import { cut, plural } from '../shared/text';
 import { visibleText } from '../shared/think';
 import { plain } from '../skills/skills';
 import { clock, day } from './slug';
@@ -182,8 +182,7 @@ export const attachedTo = (items: readonly ThreadItem[]): string =>
   [...new Set(items.flatMap((i) => (i.kind === 'user' ? (i.files ?? []) : [])).map((f) => `${plain(f.label)} (${f.what})`))].join(', ');
 
 export function firstLine(s: string): string {
-  const line = s.replace(/^Error:\s*/, '').trim().split('\n')[0] ?? '';
-  return line.length > 200 ? `${line.slice(0, 197)}…` : line;
+  return cut(s.replace(/^Error:\s*/, '').trim().split('\n')[0] ?? '', 200);
 }
 
 /**

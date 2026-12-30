@@ -39,7 +39,7 @@ import { callIn, commandIn, MODE_HINT, modeIn, namesIn, saysMore } from '../shar
 import { defaultFiles, installDefaults } from '../skills/defaults';
 import { folderNotes, problemWith, readLibrary, Skill, SkillLibrary, skillPlaces, skillSources } from '../skills/library';
 import { activeBlock, catalogText, hasBlock, parseSkill, plain, readMode } from '../skills/skills';
-import { messageOf, plural } from '../shared/text';
+import { cut, messageOf, oneLine, plural } from '../shared/text';
 import { splitNext, stripThinking, visibleText } from '../shared/think';
 import { Decision, executeTool, HostHooks, titleText, ToolEnv, ToolOutcome, toolTitle } from '../tools/execute';
 import { noTaker } from '../tools/learn';
@@ -610,7 +610,7 @@ export class ChatSession {
     const isEmpty = !isText && this.waiting.length === 0 && !this.lastMessage(chat);
     const why = this.noLearning(chat, what) ?? (isEmpty ? NOTHING_YET : undefined);
     if (!why) return undefined;
-    this.notice(chat, isText ? `Not saved: "${oneSpace(maskSecrets(what).text)}". ${why}` : why);
+    this.notice(chat, isText ? `Not saved: "${oneLine(maskSecrets(what).text)}". ${why}` : why);
     return Promise.resolve();
   }
 
@@ -1359,18 +1359,18 @@ export class ChatSession {
   /** What the pins add to the system prompt, within `maxChars`: what the pinned files say, then the trees of the folders. */
   private async focusSummary(chat: Chat, place: Place, maxChars: number): Promise<string | undefined> {
     let left = maxChars;
-    const cut = (text: string): string[] => {
+    const fitting = (text: string): string[] => {
       const t = within(text, left);
       left -= t?.length ?? 0;
       return t === undefined ? [] : [t];
     };
     const files: string[] = [];
-    for (const file of place.files) files.push(...cut(await pinnedFile(file, place.show(file), this.brains)));
+    for (const file of place.files) files.push(...fitting(await pinnedFile(file, place.show(file), this.brains)));
     const trees: string[] = [];
     const pinned = this.pinsOf(chat).some((p) => p.kind === 'folder');
     for (const folder of pinned ? place.folders : place.folders.slice(0, 3)) {
       const tree = await walk(folder, { ...(pinned ? PINNED_TREE : { maxDepth: 2, maxEntries: 150 }), ignoreBase: place.projectOf(folder), excludes: this.deps.workspace().excludes });
-      trees.push(...cut(renderTree((await this.brains?.visible(folder, tree)) ?? tree, `${place.show(folder)}/`)));
+      trees.push(...fitting(renderTree((await this.brains?.visible(folder, tree)) ?? tree, `${place.show(folder)}/`)));
     }
     return [files.length > 0 && `The user pinned:\n\n${files.join('\n\n')}`, trees.length > 0 && `Project files:\n${trees.join('\n')}`].filter(Boolean).join('\n\n') || undefined;
   }
@@ -1409,7 +1409,7 @@ export class ChatSession {
     const notes = notesFrom(typed);
     if (notes.length === 0) return this.notice(this.chat, HOW_TO_REMEMBER);
     const { text, count } = maskSecrets(typed);
-    const notSaved = `Not saved: "${oneSpace(text)}".`; // the field is empty by now
+    const notSaved = `Not saved: "${oneLine(text)}".`; // the field is empty by now
     const off = this.toolsOffReason(this.chat, 'build');
     if (off) return this.notice(this.chat, `${notSaved} ${off}`);
     if (count > 0) return this.notice(this.chat, `${notSaved} This looks like a secret, and the model gets the project notes with every message. If it is none, write the note into the file yourself.`);
@@ -2157,7 +2157,7 @@ export class ChatSession {
    */
   private async scriptInReply(chat: Chat, text: string, signal: AbortSignal): Promise<ParsedText> {
     const found = diagScriptIn(text);
-    if (!found || chat.ranScripts.has(oneSpace(found.script))) return { visible: text, calls: [] };
+    if (!found || chat.ranScripts.has(oneLine(found.script))) return { visible: text, calls: [] };
     const computer = chat.elsewhere;
     if (computer !== undefined && knownComputer(chat.computers, computer)?.system.family !== 'windows') return { visible: text, calls: [] };
     const rating = await rateScript(found.script, { base: chat.scratch.dir, realPath: () => undefined }, { shell: this.deps.settings().shell, signal });
@@ -2222,7 +2222,7 @@ export class ChatSession {
     }
     if (outcome.notice) this.noticeOnce(chat, outcome.notice);
     // a pipe that came as a command counts too
-    if (outcome.ran) chat.ranScripts.add(oneSpace(v.call.name === 'run_diag_script' ? v.call.args.script : v.call.name === 'run_command' ? v.call.args.command : ''));
+    if (outcome.ran) chat.ranScripts.add(oneLine(v.call.name === 'run_diag_script' ? v.call.args.script : v.call.name === 'run_command' ? v.call.args.command : ''));
     // results are masked already, so cutting one to the budget can't leave half a secret
     const room = charsThatFit(outcome.content, this.resultChars(chat));
     const content = outcome.content.length > room ? `${outcome.content.slice(0, room)}\n[Cut to fit the model's context. Ask for a smaller part.]` : outcome.content;
@@ -2944,12 +2944,8 @@ const CHOICE_WORDS: Record<string, string> = {
   stop: 'Stopped',
 };
 
-const oneSpace = (s: string): string => s.replace(/\s+/g, ' ').trim();
-
-const oneLine = (s: string, max = 120): string => {
-  const t = oneSpace(s);
-  return t.length > max ? `${t.slice(0, max - 1)}…` : t;
-};
+/** A part of a line of the transcript. */
+const short = (text: string): string => cut(oneLine(text), 120);
 
 /** A card's answer as one line for the transcript: 'Change src/a.ts (+12 −4) → Apply'. */
 function describeDecision(a: Approval, d: Decision): string {
@@ -2961,9 +2957,9 @@ function describeDecision(a: Approval, d: Decision): string {
       return `Delete ${a.path} → ${word}`;
     case 'command':
       // masked before it is one line: some secrets show only at the start of theirs
-      return `Run "${oneLine(maskSecrets(a.command).text)}" → ${word}`;
+      return `Run "${short(maskSecrets(a.command).text)}" → ${word}`;
     case 'script':
-      return `Script${a.computer ? ` on ${a.computer}` : ''} "${oneLine(a.purpose)}" → ${word}`;
+      return `Script${a.computer ? ` on ${a.computer}` : ''} "${short(a.purpose)}" → ${word}`;
     case 'connect':
       return `Connect to ${a.computer} → ${d.choice === 'deny' ? "Don't connect" : word}`;
     case 'outside':
@@ -2975,15 +2971,15 @@ function describeDecision(a: Approval, d: Decision): string {
     case 'unsaved':
       return `Save ${a.path} first → ${word}`;
     case 'notes': {
-      const quoted = (old: typeof a.old): string => old.map((o) => `"${oneLine(o.text)}"`).join(', ');
+      const quoted = (old: typeof a.old): string => old.map((o) => `"${short(o.text)}"`).join(', ');
       const some = ticked(a.old, d.text);
       const answer = { apply: some.length < a.old.length ? `Replace ${quoted(some)}` : 'Replace', both: 'Keep both', reject: 'Cancel' }[d.choice] ?? word;
-      return `Remember "${oneLine(a.note)}" instead of ${quoted(a.old)} → ${answer}`;
+      return `Remember "${short(a.note)}" instead of ${quoted(a.old)} → ${answer}`;
     }
     case 'question': {
-      if (d.choice === 'stop') return `Question "${oneLine(a.question)}" → Stopped`;
-      const answer = oneLine(d.text ?? '');
-      return `Question "${oneLine(a.question)}" → ${answer}${a.recommended && answer === a.recommended ? ' (recommended)' : ''}`;
+      if (d.choice === 'stop') return `Question "${short(a.question)}" → Stopped`;
+      const answer = short(d.text ?? '');
+      return `Question "${short(a.question)}" → ${answer}${a.recommended && answer === a.recommended ? ' (recommended)' : ''}`;
     }
   }
 }

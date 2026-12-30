@@ -1,7 +1,7 @@
 import { readdir, readFile, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import type { ToolArgs } from '../agent/validate';
-import { Brain, cut, entryLink, INBOX, INDEX, splitHead, WIKI } from '../brains/brain';
+import { Brain, entryLink, INBOX, INDEX, splitHead, WIKI } from '../brains/brain';
 import { rulesOf } from '../brains/connect';
 import type { BrainGate } from '../brains/gate';
 import { likeness } from '../brains/search';
@@ -12,7 +12,7 @@ import { decodeText, toLf } from '../edits/text';
 import { linksIn } from '../link/read';
 import { isOwnProblem } from '../problems';
 import { isSensitiveFile, maskSecrets } from '../secrets/filter';
-import { messageOf, plural } from '../shared/text';
+import { cut, messageOf, oneLine, plural } from '../shared/text';
 import { closeFences } from '../transcript/record';
 import { day } from '../transcript/slug';
 import { type Change, fail, proposeChange, settleUnsaved, stopped, type ToolEnv, type ToolOutcome, writeChange } from './execute';
@@ -32,7 +32,6 @@ const MAX_SOURCES = 10;
 /** How the last line of a page begins, which says where it comes from. */
 const FROM = '_AutomCode chat, ';
 
-const oneLine = (text: string): string => text.replace(/\s+/g, ' ').trim();
 const same = (a: string, b: string): boolean => a.normalize('NFC').toLowerCase() === b.normalize('NFC').toLowerCase();
 /** How well a title fits another one, up to 1: 2 when it is the same, and 0 when it is about something else. */
 const fit = (a: string, b: string): number => (same(a, b) ? 2 : likeness(a, b));

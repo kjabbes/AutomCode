@@ -1,4 +1,5 @@
 import { hostname } from 'node:os';
+import { oneLine } from '../shared/text';
 import { notStarted, psQuoted, runCommand, runProgram, sshPath, type RunOptions, type RunResult } from './run';
 
 /**
@@ -90,8 +91,6 @@ export function connectionProblem(at: There, res: RunResult): string | undefined
   if (/permission denied|authentication/i.test(why)) return `${why} AutomCode never asks for a password: "ssh ${at.name}" has to work in a terminal without one, with a key or an agent.`;
   return why;
 }
-
-const oneLine = (text: string): string => text.replace(/\s+/g, ' ').trim();
 
 /** The end of an error message on one line, as a sentence. */
 function said(text: string): string {

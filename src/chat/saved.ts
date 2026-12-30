@@ -7,6 +7,7 @@ import { CHAT_ID } from '../diag/folder';
 import type { ToolCall } from '../providers/types';
 import { maskSecrets, maskTexts } from '../secrets/filter';
 import { type Mode, MODES, type ThreadItem } from '../shared/protocol';
+import { cut, oneLine } from '../shared/text';
 import type { RecordRoot } from '../transcript/location';
 import type { SavedRecord, SessionRecord } from '../transcript/record';
 
@@ -67,10 +68,7 @@ const NOT_MASKED = new Set(['id', 'itemId', 'callId', 'path', 'dir', 'transcript
 const masked = (key: string, value: unknown): unknown => (NOT_MASKED.has(key) ? value : maskTexts(key, value));
 
 /** Masked before the cut, which could leave a part of a secret that no rule recognises. */
-function titleOf(text: string): string {
-  const t = maskSecrets(text).text.replace(/\s+/g, ' ').trim();
-  return t.length > TITLE_CHARS ? `${t.slice(0, TITLE_CHARS - 1)}…` : t;
-}
+const titleOf = (text: string): string => cut(oneLine(maskSecrets(text).text), TITLE_CHARS);
 
 export function renderChat(chat: Omit<SavedChat, 'record'> & { record: SessionRecord }): string {
   const messages = chat.items.filter((i) => i.kind === 'user');

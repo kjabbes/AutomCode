@@ -6,6 +6,7 @@
 import { stat } from 'node:fs/promises';
 import path from 'node:path';
 import type { NoteFlag } from '../shared/protocol';
+import { oneLine } from '../shared/text';
 import { SKIPPED_FOLDERS } from './tree';
 
 export const NOTES_FILE = 'AUTOMCODE.md';
@@ -146,7 +147,7 @@ export function notesFrom(typed: string): string[] {
     if (notes.length === 0 || (isList && marker.test(line))) notes.push(line.replace(marker, ''));
     else notes[notes.length - 1] += ` ${line}`;
   }
-  return notes.map((n) => n.replace(/\s+/g, ' ').trim()).filter(Boolean);
+  return notes.map(oneLine).filter(Boolean);
 }
 
 /**

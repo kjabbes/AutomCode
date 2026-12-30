@@ -4,6 +4,8 @@
  * Nothing here opens a connection or changes anything.
  */
 
+import { cut } from '../shared/text';
+
 export type Obj = Record<string, unknown>;
 
 export const isObj = (v: unknown): v is Obj => typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -23,10 +25,6 @@ export function stringsOf(v: unknown): string[] {
 export function firstLine(v: unknown, max = 160): string | undefined {
   const line = str(v)?.split('\n')[0]?.trim();
   return line ? cut(line, max) : undefined;
-}
-
-export function cut(s: string, max: number): string {
-  return s.length > max ? `${s.slice(0, Math.max(0, max - 1))}…` : s;
 }
 
 const unescapePointer = (part: string): string => decodeURIComponent(part).replace(/~1/g, '/').replace(/~0/g, '~');

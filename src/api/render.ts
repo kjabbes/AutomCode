@@ -3,7 +3,8 @@
  * schema, the summary that goes into the system prompt, and the lookups behind them.
  * Every answer is capped, so a large API can't fill the context.
  */
-import { cut, deref, firstLine, isObj, label, propertiesOf } from './schema';
+import { cut } from '../shared/text';
+import { deref, firstLine, isObj, label, propertiesOf } from './schema';
 import type { ApiOperation, LoadedApi } from './types';
 
 /** Operations listed by one overview answer. The rest come with a filter. */

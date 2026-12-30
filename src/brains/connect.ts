@@ -2,8 +2,9 @@ import { isUtf8 } from 'node:buffer';
 import { mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { decodeText, encodeText, TextFile, toLf } from '../edits/text';
+import { cut, oneLine } from '../shared/text';
 import { parseSkill } from '../skills/skills';
-import { Brain, BrainHead, brainNameFrom, cut, HEAD_FILE, headOf, INBOX, INDEX, localOnlyIn, splitHead, tagsFrom, WIKI } from './brain';
+import { Brain, BrainHead, brainNameFrom, HEAD_FILE, headOf, INBOX, INDEX, localOnlyIn, splitHead, tagsFrom, WIKI } from './brain';
 
 /**
  * The structure of a new brain: sources stay in raw/ as they came, wiki/ holds what was learned from them, and
@@ -143,7 +144,7 @@ export async function brokenHead(dir: string): Promise<BrainHead | undefined> {
   const about = head ? description : (body.split('\n').find((l) => /^[\p{L}\p{N}]/u.test(l)) ?? '');
   // in a text without a header, the lines below it aren't tags
   const tags = localOnlyIn(head || (/^local[-_ ]?only:.*/im.exec(body)?.[0] ?? ''));
-  return { name: brainNameFrom(name || dir), description: cut(about.replace(/\s+/g, ' ').trim(), 200), localOnly: tags.filter((t) => tagsFrom(t)?.length) };
+  return { name: brainNameFrom(name || dir), description: cut(oneLine(about), 200), localOnly: tags.filter((t) => tagsFrom(t)?.length) };
 }
 
 /** Writes the header of a BRAIN.md anew, and keeps all other text of the file. Returns what is still wrong; then nothing is written. */

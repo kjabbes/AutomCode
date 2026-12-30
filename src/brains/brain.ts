@@ -3,6 +3,7 @@ import path from 'node:path';
 import { canonical } from '../context/paths';
 import { outOfReach, serverOf } from '../context/share';
 import { toLf } from '../edits/text';
+import { cut, oneLine } from '../shared/text';
 import { parseSkill } from '../skills/skills';
 import { countWords, WordSearch } from './search';
 
@@ -72,10 +73,6 @@ export const isBrainName = (name: string): boolean => NAME.test(name);
 /** The name of a folder as the name of a brain: "Second Brain" becomes "Second-Brain". */
 export const brainNameFrom = (dir: string): string =>
   path.basename(dir).replace(/[^\p{L}\p{N}_-]+/gu, '-').replace(/^[-_]+/, '').slice(0, 40).replace(/-+$/, '') || 'brain';
-
-/** Without half of a character that takes two places, such as a picture. */
-export const cut = (text: string, max: number): string => (text.length > max ? `${text.slice(0, max - 1).replace(/[\s\p{Cs}]+$/u, '')}…` : text);
-const oneLine = (text: string): string => text.replace(/\s+/g, ' ').trim();
 
 /** The lines between the first two "---", and the text behind them. */
 export function splitHead(text: string): { head: string; body: string } {

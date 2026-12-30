@@ -8,7 +8,8 @@ import type { Entry, WalkResult } from '../context/tree';
 import { toLf } from '../edits/text';
 import { MASK, maskSecrets } from '../secrets/filter';
 import { withoutNames } from '../shared/slash';
-import { awayFault, Brain, BrainSet, cut, Fault, HEAD_FILE, INDEX, LOG, Page, WIKI, withBreaks } from './brain';
+import { cut } from '../shared/text';
+import { awayFault, Brain, BrainSet, Fault, HEAD_FILE, INDEX, LOG, Page, WIKI, withBreaks } from './brain';
 import { rulesOf } from './connect';
 
 /** A page that the chat has already, by its line in front of a message or by the first line of read_file. */

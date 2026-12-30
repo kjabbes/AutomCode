@@ -9,7 +9,6 @@ import { foundNothing, shortErrors, squeeze, squeezeWideTables, unshown } from '
 import { asVerdict, rateScript, ScriptPlace } from '../diag/rate';
 import { commandsLike, commandsOf, Computer, knownComputer, parseSystem, systemCheck, systemLabel, systemText } from '../diag/system';
 import { findOperation, findSchema, operationText, outlineText, schemaProblem, schemaText } from '../api/render';
-import { cut } from '../api/schema';
 import type { LoadedApi } from '../api/types';
 import { HEAD_FILE } from '../brains/brain';
 import type { BrainGate } from '../brains/gate';
@@ -38,7 +37,7 @@ import { plainText, psQuoted, runCommand, RunResult, systemVariables } from '../
 import { classifyHost, createGuardedFetch, isAllowlisted } from '../net/guard';
 import { countMasked, isSensitiveFile, MASK, maskSecrets, maskSecretsKeepingLines, maskTexts } from '../secrets/filter';
 import { type Approval, MAX_FILE_BYTES, type ToolItem } from '../shared/protocol';
-import { escapeRegExp, plural } from '../shared/text';
+import { cut, escapeRegExp, oneLine, plural } from '../shared/text';
 import { bodyForModel, escapeTags, loadSkill, MAX_FILE, parseSkill, SkillMeta } from '../skills/skills';
 import { savePage } from './learn';
 import { matchLines, SlowPatternError, WorkerMatcher } from './lineMatch';
@@ -182,10 +181,7 @@ export const fail = (content: string, meta = 'error'): ToolOutcome => ({ content
 export const stopped = (): ToolOutcome => ({ content: 'Stopped: the user pressed Stop.', state: 'stopped', meta: 'stopped' });
 
 /** One line of what the model or the user typed, for a row's title. A secret in it is masked too, and first: some show only at the start of their line. */
-export function titleText(text: string): string {
-  const t = maskSecrets(text).text.replace(/\s+/g, ' ');
-  return t.length > 80 ? `${t.slice(0, 77)}…` : t;
-}
+export const titleText = (text: string): string => cut(oneLine(maskSecrets(text).text), 80);
 
 /** Whether a row's title says all of it. */
 const inTitle = (text: string): boolean => titleText(text) === maskSecrets(text).text;
@@ -203,7 +199,7 @@ export function toolTitle(call: ValidCall, place: Place): Pick<ToolItem, 'title'
       if (isEverything(call.args.path) && place.folders.length > 0) return { title: `List ${place.folders.map((f) => place.label(f)).join(', ')}` };
       return { title: on('List', call.args.path ?? '.').title };
     case 'search_code':
-      return { title: `Search "${call.args.query.length > 60 ? `${call.args.query.slice(0, 57)}…` : call.args.query}"` };
+      return { title: `Search "${cut(call.args.query, 60)}"` };
     case 'ask_user':
       return { title: 'Question' };
     case 'replace_in_file':
@@ -597,7 +593,7 @@ async function searchCodeTool(args: ToolArgs['search_code'], env: ToolEnv): Prom
         if (countMasked(line) > countMasked(originals[i])) maskedHits++;
         const part = doc === undefined ? undefined : partOf(lines, i);
         const where = part === undefined || part === i ? '' : ` (${lines[part].replace(/^\[|\]$|^#+ /g, '')})`;
-        hits.push(`${rel}:${i + 1}${where}: ${line.length > 200 ? `${line.slice(0, 197)}…` : line}`);
+        hits.push(`${rel}:${i + 1}${where}: ${cut(line, 200)}`);
       } else {
         more++;
       }
@@ -659,7 +655,7 @@ async function askUserTool(args: ToolArgs['ask_user'], env: ToolEnv): Promise<To
   const d = await env.ask({ type: 'question', question: args.question, options: args.options, recommended: args.recommended });
   if (d.choice === 'stop') return stopped();
   const answer = d.text ?? '';
-  return { content: `The user answered: ${answer}`, state: 'done', meta: answer.length > 40 ? `${answer.slice(0, 37)}…` : answer, details: `${args.question}\n→ ${answer}` };
+  return { content: `The user answered: ${answer}`, state: 'done', meta: cut(answer, 40), details: `${args.question}\n→ ${answer}` };
 }
 
 /** Saves an editor's unsaved changes first, with the user's OK, so nothing of theirs is lost. */

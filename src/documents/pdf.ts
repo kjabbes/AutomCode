@@ -1,7 +1,7 @@
 import { getDocument } from 'unpdf/pdfjs';
 import { picturesOf } from './images';
 import { linesOf, type Piece, sameLine, wholeWords } from './layout';
-import { plural } from '../shared/text';
+import { oneLine, plural } from '../shared/text';
 import { pagesNamed, type Reading, type Room, tidy, UNREAD } from './text';
 
 // The text of a PDF, page by page. PDF.js reads the file, layout.ts puts its pieces into lines.
@@ -173,6 +173,6 @@ const NO_COMMENT = new Set(['Widget', 'FreeText', 'Link', 'Popup']);
 
 function commentOf(note: Annotation): string[] {
   const { subtype, contentsObj, titleObj } = note;
-  const text = contentsObj?.str.replace(/\s+/g, ' ').trim();
+  const text = oneLine(contentsObj?.str ?? '');
   return text && !isHidden(note) && !NO_COMMENT.has(subtype) ? [`[Comment${titleObj?.str ? ` by ${titleObj.str}` : ''}: ${text}]`] : [];
 }

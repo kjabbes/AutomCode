@@ -6,6 +6,7 @@ import { DIAG_SYSTEM_COMMANDS, entryFor, SHOWS_NAMES } from '../exec/reads';
 import type { RunOptions } from '../exec/run';
 import { pipesIn } from '../exec/sh';
 import { isSensitiveFile } from '../secrets/filter';
+import { cut, oneLine } from '../shared/text';
 import { Parsed, parsePowerShell, ScriptNode } from './parse';
 import { AUTOMATIC_VARIABLES, commandName, fold, Known, realName, Script, systemValue, Value, variableName } from './values';
 
@@ -60,10 +61,7 @@ export interface ScriptPlace {
 const lower = (names: readonly string[]): Set<string> => new Set(names.map((n) => n.toLowerCase()));
 
 /** A part of the script as a card shows it. */
-function short(part: string): string {
-  const line = part.replace(/\s+/g, ' ').trim();
-  return line.length > 80 ? `${line.slice(0, 79)}…` : line;
-}
+const short = (part: string): string => cut(oneLine(part), 80);
 
 /** Commands that only read. Every name is written out: Format-* would let Format-Volume through. */
 const READERS = lower([

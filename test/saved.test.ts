@@ -156,6 +156,8 @@ test('the title is the first message on one line, and it is masked before it is 
   const title = (text: string): string => JSON.parse(renderChat(chat({ items: [{ kind: 'user', id: 'u1', text, mode: 'ask' }] })).split('\n')[0]).title;
   assert.equal(title(' Why\n\tdoes it   fail?\n'), 'Why does it fail?');
   assert.equal(title('y'.repeat(300)), `${'y'.repeat(99)}…`);
+  assert.equal(title('y'.repeat(100)), 'y'.repeat(100), 'it just fits');
+  assert.equal(title(`${'y'.repeat(98)} and more`), `${'y'.repeat(98)}…`, 'no blank before the dots');
   // cut first, too little of the key would be left to recognise it
   assert.equal(title(`${'x'.repeat(80)} ${SECRET}`), `${'x'.repeat(80)} ghp_«masked»`);
 });

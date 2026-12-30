@@ -1,6 +1,7 @@
 import { IS_WINDOWS } from '../context/paths';
 import type { EditBlock } from '../edits/matcher';
 import type { ToolName } from '../shared/protocol';
+import { cut, oneLine } from '../shared/text';
 import { TOOL_NAMES } from './tools';
 
 export interface ToolArgs {
@@ -297,10 +298,7 @@ function unwrapped(script: string): string {
 const MAX_PURPOSE = 200;
 
 /** On one line, and cut like that, a purpose leaves the command below it and the buttons of its card in view. */
-function shortPurpose(text: string): string {
-  const line = text.replace(/\s+/g, ' ').trim();
-  return line.length > MAX_PURPOSE ? `${line.slice(0, MAX_PURPOSE - 1).trimEnd()}…` : line;
-}
+const shortPurpose = (text: string): string => cut(oneLine(text), MAX_PURPOSE);
 
 /** What a script without a purpose says about itself: its first comment, except for #Requires, #region and #! */
 export function purposeOf(script: string): string {

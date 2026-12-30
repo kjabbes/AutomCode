@@ -95,7 +95,7 @@ test('a folder with valid skills lists them sorted, and every other folder with 
   );
   assert.deepEqual(result.problems, [
     'Bad_Name: name "Bad_Name" is not lowercase letters, digits and hyphens (max 64)',
-    `long-name: name "${'x '.repeat(38)}x..." is not lowercase letters, digits and hyphens (max 64)`,
+    `long-name: name "${'x '.repeat(39)}x…" is not lowercase letters, digits and hyphens (max 64)`,
     'no-file: no SKILL.md',
     'no-name: no name',
     'utf-16: SKILL.md is UTF-16 text; save it as UTF-8',

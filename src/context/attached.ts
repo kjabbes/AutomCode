@@ -6,7 +6,7 @@ import { makeFolder, projectFolder } from '../home';
 import type { Picture } from '../providers/types';
 import { maskSecrets } from '../secrets/filter';
 import type { PictureLimits } from '../shared/protocol';
-import { plural } from '../shared/text';
+import { cut, oneLine, plural } from '../shared/text';
 import { writeAtomic } from '../transcript/writer';
 import { type Kind, pictureSize } from './kinds';
 import { pathProblem } from './paths';
@@ -178,10 +178,7 @@ async function readNotes(dir: string): Promise<Record<string, FileNote>> {
 }
 
 /** The start of the message that a file came with. */
-export function aboutOf(message: string): string {
-  const line = maskSecrets(message).text.replace(/\s+/g, ' ').trim();
-  return line.length > 120 ? `${line.slice(0, 119)}…` : line;
-}
+export const aboutOf = (message: string): string => cut(oneLine(maskSecrets(message).text), 120);
 
 /** Remembers when these files were attached, and with which words. Of the files that are gone, nothing stays. */
 export async function noteFiles(dir: string, files: readonly { path: string; what: string }[], message = ''): Promise<void> {

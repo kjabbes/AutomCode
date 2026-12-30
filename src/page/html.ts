@@ -8,6 +8,8 @@
  * loads nothing. Broken markup is read as well as it can be; nothing here throws on bad input.
  */
 
+import { oneLine } from '../shared/text';
+
 export interface HtmlText {
   title?: string;
   description?: string;
@@ -168,8 +170,6 @@ function absoluteLink(href: string, base: string): string | undefined {
   }
 }
 
-const collapse = (s: string): string => s.replace(/\s+/g, ' ').trim();
-
 /** Joins blocks with a blank line, except list items, which stay together. */
 function joinBlocks(parts: string[]): string {
   const endsWithItem = (p = ''): boolean => p.startsWith('- ', p.lastIndexOf('\n') + 1);
@@ -231,7 +231,7 @@ export function htmlToText(input: string, base: string): HtmlText {
       flush();
     } else if (name === 'meta') {
       const key = (attrs.get('name') ?? attrs.get('property') ?? '').toLowerCase();
-      const content = collapse(attrs.get('content') ?? '');
+      const content = oneLine(attrs.get('content') ?? '');
       if (!content) return;
       if (!description && (key === 'description' || key === 'og:description')) description = content;
       if (!title && key === 'og:title') title = content;
@@ -359,7 +359,7 @@ export function htmlToText(input: string, base: string): HtmlText {
         // the title is read apart from the text of the page
         const close = lower.indexOf('</title', i);
         const raw = html.slice(i, close < 0 ? html.length : close);
-        if (!title) title = collapse(decodeEntities(raw)) || undefined;
+        if (!title) title = oneLine(decodeEntities(raw)) || undefined;
         const gt = close < 0 ? -1 : html.indexOf('>', close);
         i = gt < 0 ? html.length : gt + 1;
         continue;
