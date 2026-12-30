@@ -17,6 +17,7 @@ test('the main part of a page is read; navigation, footer, scripts and styles ar
   const doc = htmlToText(
     `<html><head><title>Guide</title><meta name="description" content="About the guide."></head>
     <body><nav><a href="/home">Home</a></nav>
+    <p>We use cookies.</p>
     <main><article><h1>Setup</h1><p>${'Install the tool first. '.repeat(12)}</p></article></main>
     <footer>Copyright</footer><script>var x = 1;</script><style>p { color: red }</style></body></html>`,
     BASE,
@@ -24,7 +25,7 @@ test('the main part of a page is read; navigation, footer, scripts and styles ar
   assert.equal(doc.title, 'Guide');
   assert.equal(doc.description, 'About the guide.');
   assert.match(doc.text, /^# Setup\n\nInstall the tool first\./);
-  assert.doesNotMatch(doc.text, /Home|Copyright|var x|color/);
+  assert.doesNotMatch(doc.text, /Home|cookies|Copyright|var x|color/);
 });
 
 test('without a main part, the body is read, minus the navigation', () => {
@@ -51,12 +52,29 @@ test('a table is read row by row, with its cells separated by bars', () => {
 });
 
 test('broken markup is read as well as it can be: a stray < stays, a nested paragraph closes the first, a br is a line break', () => {
-  const doc = htmlToText('<!-- hidden --><p>One <b>two<p>Three & four</p>\n<p>Five <br> six</p><script>alert("x")</script>a < b', BASE);
+  const doc = htmlToText('<!-- hidden --><p>One <b> two<p>Three & four</p>\n<p>Five <br> six</p><script>alert("x")</script>a < b', BASE);
   assert.equal(doc.text, 'One two\n\nThree & four\n\nFive\nsix\n\na < b');
 });
 
 test('the description is decoded once, so a page about HTML keeps its entities', () => {
   assert.equal(htmlToText('<head><meta name="description" content="Write &amp;lt;b&amp;gt; for &lt;b&gt;"></head><p>x</p>', BASE).description, 'Write &lt;b&gt; for <b>');
+});
+
+test('a page without </head> is read from its first element on', () => {
+  const doc = htmlToText(`<html><head><title>Guide</title><meta name="description" content="About it.">\n<script>x</script><link rel="icon" href="/i.png">\n<body><h1>Setup</h1><p>One.</p></body></html>`, BASE);
+  assert.deepEqual(doc, { title: 'Guide', description: 'About it.', text: '# Setup\n\nOne.' });
+  assert.equal(htmlToText('<head><title>x</title><p>One.<p>Two.', BASE).text, 'One.\n\nTwo.');
+});
+
+test('a form is left out, but not when the whole page is in one', () => {
+  assert.equal(htmlToText('<h1>Rooms</h1><form><label>Search</label></form>', BASE).text, '# Rooms');
+  const doc = htmlToText('<title>Rooms</title><body><Form method="post"><script>x</script><h1>Rooms</h1><p>Open from 8.</p><form><p>Two.</p></form></FORM></body>', BASE);
+  assert.deepEqual([doc.title, doc.text], ['Rooms', '# Rooms\n\nOpen from 8.\n\nTwo.']);
+});
+
+test('a letter that gets longer in lower case moves nothing in a page', () => {
+  const doc = htmlToText(`<title>İzmir</title><p>${'İ'.repeat(20)}</p><script>x</script><p>Two.</p>`, BASE);
+  assert.deepEqual([doc.title, doc.text], ['İzmir', `${'İ'.repeat(20)}\n\nTwo.`]);
 });
 
 test('the title and the description come from the head, and Open Graph is the fallback', () => {

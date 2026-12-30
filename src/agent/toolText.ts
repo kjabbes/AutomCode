@@ -79,27 +79,23 @@ function tryCall(raw: string, strict: boolean): RawCall | undefined {
 /**
  * Finds the first tool call in a reply: a ```tool block, a ```json block shaped like a call,
  * <tool_call> tags, or a reply that is one JSON object. Only that call runs; everything after it is
- * dropped, so an invented "[Result of …]" or a second block never counts. A block runs to the first
- * closing fence after which its JSON parses, so a fence inside a string (a README) doesn't cut it.
+ * dropped, so an invented "[Result of …]" or a second block never counts. A fence inside a string
+ * (a README) doesn't end a block.
  */
 export function parseTextToolCalls(text: string): ParsedText {
   for (const m of text.matchAll(/```(tool|json)\b[ \t]*\r?\n?/g)) {
     const strict = m[1] !== 'tool';
-    const start = m.index + m[0].length;
     const visible = text.slice(0, m.index).trim();
-    const ends: number[] = [];
-    for (let end = text.indexOf('```', start); end >= 0; end = text.indexOf('```', end + 3)) ends.push(end);
-    for (const end of [...ends, text.length]) {
-      const call = tryCall(text.slice(start, end), strict);
-      if (call) return { visible, calls: [call] };
-    }
+    const body = text.slice(m.index + m[0].length);
+    const call = tryCall(body, strict);
+    if (call) return { visible, calls: [call] };
     if (strict) continue;
     // a broken ```tool block: its name if it can be found, so the model hears what was wrong
-    const body = text.slice(start, ends[0] ?? text.length);
-    const name = /"(?:name|tool)"\s*:\s*"([^"]+)"/.exec(body)?.[1] ?? 'invalid';
-    return { visible, calls: [{ name, args: body }] };
+    const [args] = body.split('```', 1);
+    const name = /"(?:name|tool)"\s*:\s*"([^"]+)"/.exec(args)?.[1] ?? 'invalid';
+    return { visible, calls: [{ name, args }] };
   }
-  const tag = /<tool_call>\s*([\s\S]*?)\s*(?:<\/tool_call>|$)/.exec(text);
+  const tag = /<tool_call>([\s\S]*?)(?:<\/tool_call>|$)/.exec(text);
   const tagged = tag ? tryCall(tag[1], true) : undefined;
   if (tag && tagged) return { visible: text.slice(0, tag.index).trim(), calls: [tagged] };
   const whole = text.trim();

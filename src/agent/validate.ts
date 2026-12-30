@@ -114,7 +114,7 @@ function aliasOf(table: Record<string, string>, name: string): string | undefine
 /**
  * Repairs what small models get wrong in JSON: a trailing comma before a closing bracket, and raw
  * line breaks and tabs inside a string, which is how they write file contents. A comma inside a
- * string stays: it is code that goes into a file.
+ * string stays: it is code that goes into a file. The JSON ends at the first ``` outside a string.
  */
 function repairJson(text: string): string {
   const closing = /\s*[}\]]/y;
@@ -132,6 +132,7 @@ function repairJson(text: string): string {
       out += ch === '\n' ? '\\n' : ch === '\r' ? '\\r' : ch === '\t' ? '\\t' : ch;
       continue;
     }
+    if (text.startsWith('```', i)) break;
     closing.lastIndex = i + 1;
     if (ch !== ',' || !closing.test(text)) out += ch;
   }
@@ -140,9 +141,7 @@ function repairJson(text: string): string {
 
 /** Parses JSON the way models write it: in code fences, with the mistakes above, sometimes twice encoded. */
 export function parseLenient(raw: string): unknown {
-  let text = raw.trim();
-  const fence = /^```[a-z]*([\s\S]*)```$/i.exec(text);
-  if (fence) text = fence[1].trim();
+  const text = raw.trim().replace(/^```[a-z]*/i, '');
   for (const t of [text, repairJson(text)]) {
     try {
       const v = JSON.parse(t) as unknown;

@@ -534,6 +534,9 @@ test('the padding of a printed table shrinks, and its columns stay lined up', ()
   const started = Date.now();
   squeeze(`${'x'.repeat(500_000)}\n${'a b\n'.repeat(50_000)}`);
   assert.ok(Date.now() - started < 2000, `${Date.now() - started} ms`);
+  // and very many lines are only a long output
+  const lines = '1\n'.repeat(200_000);
+  assert.ok(squeeze(lines) === lines);
 });
 
 test('AutomCode uses no folder that is a link', async () => {

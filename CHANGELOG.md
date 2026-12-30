@@ -1,7 +1,7 @@
 # Changelog
 
 ## Unreleased
-Some gaps in the check of commands are closed, and a path with many slashes can't stop VS Code any more.
+Some gaps in the check of commands are closed, and long replies, big web pages and paths with many slashes can't stop VS Code any more.
 
 **Commands**
 - **Git can't show a file with secrets without its name any more.** Git also finds a committed file by the ID of its content. While **Auto** was on, `git show` with that ID showed a `.env` without a card. So did a tag on the content, and options that stand for many things at once, such as `--all`. Now these ask, and Diag refuses them. With a commit, a branch or a tag on a commit, `git show` and `git diff` run as before. All versions up to 0.18.1 have this gap.
@@ -13,10 +13,18 @@ Some gaps in the check of commands are closed, and a path with many slashes can'
 **Diag**
 - **A correct script no longer goes back to the model because of its names.** Before a script runs, AutomCode looks up whether its commands, parameters and properties exist. It called many missing that do exist: what `Group-Object` or `Get-ScheduledTaskInfo` gives behind another command, the name and version of installed programs, the date of a certificate, `-File` of `Get-ChildItem`, and the properties of devices, VPN connections and shares. Of 129 scripts that a model wrote for everyday questions, 30 correct ones went back for another try. Now none of them does, and the ten with a real mistake still do.
 - **Diag reads the errors of PowerShell 7 like those of 5.1:** one line for each, with the line of the script. It also notices there that a script found nothing.
+- **A script can print more than 125,000 lines.** Before, its output was lost with an internal error.
 
 **Chat**
-- **A path with many slashes in a row can't stop VS Code any more.** Small models sometimes write twice as many backslashes with each new try. With about 30 in a row, a check of the path took many seconds, and with a few more hours, and all extensions of the window stood still meanwhile. All versions since 0.9.0 have this fault.
-- **Other long rows are read fast now too,** such as thousands of spaces in the output of a script or in a web page, empty lines in a reply, or brackets in the index of a second brain. In older versions of VS Code, such as 1.106, thousands of spaces took long in any text.
+- **A path with many slashes in a row can't stop VS Code any more.** Small models sometimes write twice as many backslashes with each new try. With about 30 in a row, a check of the path took many seconds, with 40 it took hours, and all extensions of the window stood still meanwhile. All versions since 0.9.0 have this fault.
+- **A long reply with many blocks of JSON can't do it either.** One with 100 examples stopped VS Code for about three seconds, and one of a small model that repeats itself for up to half a minute.
+- **Other long rows are read fast now too,** such as tens of thousands of spaces in the output of a script or in a web page, empty lines in a reply, or brackets in the index of a second brain. In older versions of VS Code, such as 1.106, tens of thousands of spaces took long in any text.
+
+**Links**
+- **Big web pages are read fast.** The specification of JavaScript stopped VS Code for more than 10 seconds, and the index of the Python documentation for more than 3. Now each takes less than one.
+- **A page without `</head>` isn't empty any more.** HTML doesn't need it, and the model got only the title of such a page.
+- **A page that is one big form isn't empty either,** as many old ASP.NET pages are.
+- **On a Turkish page, no text goes missing.** Each `İ` moved the places where AutomCode looked for the end of a script or of the title.
 
 ## 0.18.1
 A gap in the check of commands on Windows is closed, and Git formats in quotes no longer ask.

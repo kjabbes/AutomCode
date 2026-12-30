@@ -112,13 +112,13 @@ const MAIN_MIN_CHARS = 200;
 
 interface Open {
   name: string;
-  /** inside an element whose content is skipped */
+  /** an element whose content is skipped, or in one */
   skip: boolean;
-  /** inside main, article or role="main" */
+  /** main, article or role="main", or in one */
   main: boolean;
   /** the address of a link, when its text is kept */
   href?: string;
-  /** where the link's text starts in the paragraph */
+  /** the piece of the paragraph where the link's text starts */
   at: number;
   /** a flush happened after the link opened: its text can't be rewritten */
   flushes: number;
@@ -135,7 +135,7 @@ interface Block {
 
 const START = /<([a-zA-Z][\w:-]*)((?:[^>"']|"[^"]{0,4000}"|'[^']{0,4000}'){0,400})>/y;
 const START_LOOSE = /<([a-zA-Z][\w:-]*)([^>]{0,4000})>/y;
-const END = /<\/([a-zA-Z][\w:-]*)[^>]*>/y;
+const END = /<\/([a-zA-Z][\w:-]*)[^>]{0,400}>/y;
 
 function matchAt(re: RegExp, s: string, at: number): RegExpExecArray | null {
   re.lastIndex = at;
@@ -172,40 +172,35 @@ const collapse = (s: string): string => s.replace(/\s+/g, ' ').trim();
 
 /** Joins blocks with a blank line, except list items, which stay together. */
 function joinBlocks(parts: string[]): string {
-  let out = '';
-  for (const p of parts) {
-    if (!out) {
-      out = p;
-      continue;
-    }
-    const lastLine = out.slice(out.lastIndexOf('\n') + 1);
-    out += lastLine.startsWith('- ') && p.startsWith('- ') ? `\n${p}` : `\n\n${p}`;
-  }
-  return out;
+  const endsWithItem = (p = ''): boolean => p.startsWith('- ', p.lastIndexOf('\n') + 1);
+  return parts.map((p, i) => (p.startsWith('- ') && endsWithItem(parts[i - 1]) ? '\n' : '\n\n') + p).join('').slice(2);
 }
 
 export function htmlToText(input: string, base: string): HtmlText {
   const html = input.replace(/\r\n?/g, '\n');
-  const lower = html.toLowerCase();
+  // to look for end tags. In lower case, İ would be two characters, and all places behind it would move
+  const lower = html.replace(/İ/g, 'i').toLowerCase();
   const stack: Open[] = [];
   const blocks: Block[] = [];
-  let para = '';
+  /** The paragraph in pieces: as one text, it would be copied for each look at its end. */
+  let para: string[] = [];
   let flushes = 0;
   let title: string | undefined;
   let description: string | undefined;
   let pre: { lang: string; text: string } | undefined;
   let rowCells = 0;
 
-  const inSkip = (): boolean => stack.some((o) => o.skip);
-  const inMain = (): boolean => stack.some((o) => o.main);
+  const inSkip = (): boolean => stack.at(-1)?.skip ?? false;
+  const inMain = (): boolean => stack.at(-1)?.main ?? false;
 
   const flush = (): void => {
     flushes++;
     const t = para
+      .join('')
       .replace(/[ \t]*\n[ \t]*/g, '\n')
       .replace(/\n{3,}/g, '\n\n')
       .trim();
-    para = '';
+    para = [];
     if (t && t !== '-') blocks.push({ text: t, main: inMain() });
   };
 
@@ -217,8 +212,8 @@ export function htmlToText(input: string, base: string): HtmlText {
     }
     let s = decodeEntities(raw).replace(/\s+/g, ' ');
     // one space between inline pieces, none at the start of a paragraph
-    if (/^ /.test(s) && (para === '' || /[ \n]$/.test(para))) s = s.slice(1);
-    if (s) para += s;
+    if (/^ /.test(s) && /^$|[ \n]$/.test(para.at(-1) ?? '')) s = s.slice(1);
+    if (s) para.push(s);
   };
 
   const closePre = (): void => {
@@ -231,7 +226,7 @@ export function htmlToText(input: string, base: string): HtmlText {
   const voidTag = (name: string, attrs: Map<string, string>): void => {
     if (name === 'br') {
       if (pre) pre.text += '\n';
-      else if (!inSkip()) para += '\n';
+      else if (!inSkip()) para.push('\n');
     } else if (name === 'hr') {
       flush();
     } else if (name === 'meta') {
@@ -248,11 +243,13 @@ export function htmlToText(input: string, base: string): HtmlText {
       voidTag(name, attrs);
       return;
     }
+    // </head> can be missing: then it ends in front of the first element that isn't for it
+    if (stack.at(-1)?.name === 'head') stack.pop();
     const skip = SKIP.has(name) || inSkip();
     const entry: Open = {
       name,
       skip,
-      main: MAIN.has(name) || attrs.get('role') === 'main',
+      main: MAIN.has(name) || attrs.get('role') === 'main' || inMain(),
       at: para.length,
       flushes,
     };
@@ -265,7 +262,7 @@ export function htmlToText(input: string, base: string): HtmlText {
         if (pre) {
           if (!pre.lang) pre.lang = languageOf(attrs);
         } else if (!skip) {
-          para += '`';
+          para.push('`');
           entry.code = true;
         }
         break;
@@ -276,7 +273,7 @@ export function htmlToText(input: string, base: string): HtmlText {
       }
       case 'li':
         flush();
-        if (!skip) para = '- ';
+        if (!skip) para = ['- '];
         break;
       case 'tr':
         flush();
@@ -284,7 +281,7 @@ export function htmlToText(input: string, base: string): HtmlText {
         break;
       case 'td':
       case 'th':
-        if (!skip && rowCells > 0) para += ' | ';
+        if (!skip && rowCells > 0) para.push(' | ');
         rowCells++;
         break;
       case 'h1':
@@ -304,14 +301,14 @@ export function htmlToText(input: string, base: string): HtmlText {
 
   const closeEntry = (o: Open): void => {
     if (o.name === 'pre') closePre();
-    if (o.code) para += '`';
+    if (o.code) para.push('`');
     if (o.href && o.flushes === flushes) {
-      const inner = para.slice(o.at).trim();
-      if (inner) para = `${para.slice(0, o.at)}[${inner}](${o.href})`;
+      const inner = para.slice(o.at).join('').trim();
+      if (inner) para.splice(o.at, para.length, `[${inner}](${o.href})`);
     }
     if (o.heading) {
-      const t = para.trim();
-      para = '';
+      const t = para.join('').trim();
+      para = [];
       if (t) blocks.push({ text: `${'#'.repeat(o.heading)} ${t}`, main: inMain() });
       return;
     }
@@ -387,6 +384,8 @@ export function htmlToText(input: string, base: string): HtmlText {
   }
   flush();
   closePre();
+  // a page can be one big form, as ASP.NET makes them
+  if (!blocks.length && /<form\b/i.test(html)) return htmlToText(html.replace(/(<\/?)form\b/gi, '$1div'), base);
 
   // the main part of the page is used when it has enough text; navigation around it is left out
   const main = blocks.filter((b) => b.main);

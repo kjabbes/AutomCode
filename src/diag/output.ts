@@ -9,7 +9,7 @@ const UNDERLINE = /^ *-+(?: +-+)+ *$/m;
 
 function squeezeBlock(block: string): string {
   const lines = block.split('\n');
-  const width = Math.min(MAX_WIDTH, Math.max(...lines.map((l) => l.length)));
+  const width = Math.min(MAX_WIDTH, lines.reduce((n, l) => Math.max(n, l.length), 0));
   const drop = new Set<number>();
   let started = false;
   let blanks = 0;

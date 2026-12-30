@@ -91,6 +91,7 @@ test('lenient JSON parsing repairs what small models get wrong', () => {
   assert.deepEqual(parseLenient('```json\n{"path": "a.ts"}\n```'), { path: 'a.ts' });
   assert.deepEqual(parseLenient('{"path": "a.ts",}'), { path: 'a.ts' });
   assert.deepEqual(parseLenient('"{\\"path\\": \\"a.ts\\"}"'), { path: 'a.ts' }, 'double-encoded');
+  assert.deepEqual(parseLenient('{"path": "a.ts",}\n```\nThis reads "a.ts".'), { path: 'a.ts' }, 'text behind the fence');
   assert.throws(() => parseLenient('{path: a.ts'));
 });
 
@@ -165,14 +166,15 @@ test('a ```tool block becomes a call and disappears from the visible text', () =
   assert.deepEqual(parseTextToolCalls(json).calls, [{ name: 'list_files', args: {} }]);
   const plainJson = '```json\n{"name": "Ada", "age": 36}\n```';
   assert.deepEqual(parseTextToolCalls(plainJson).calls, [], 'ordinary JSON is not a call');
-  const broken = parseTextToolCalls(`${TEXT_TOOL_MARKER}\n{"name": "read_file", "arguments": \n\`\`\``);
-  assert.equal(broken.calls[0]?.name, 'read_file', 'the name is recovered, so the model hears what was wrong');
-  assert.equal(typeof broken.calls[0]?.args, 'string');
+  const broken = parseTextToolCalls(`${TEXT_TOOL_MARKER}\n{"name": "read_file", "arguments": \n\`\`\`\nI read it.`);
+  assert.deepEqual(broken.calls, [{ name: 'read_file', args: '{"name": "read_file", "arguments": \n' }], 'the name is recovered, so the model hears what was wrong');
 });
 
 test('the text format reads the shapes small models write, and runs only the first call', () => {
   const readme = `${TEXT_TOOL_MARKER}\n{"name": "write_file", "arguments": {"path": "README.md", "content": "# App\\n\\n\`\`\`sh\\nnpm test\\n\`\`\`\\n"}}\n\`\`\``;
   assert.deepEqual(parseTextToolCalls(readme).calls, [{ name: 'write_file', args: { path: 'README.md', content: '# App\n\n\`\`\`sh\nnpm test\n\`\`\`\n' } }], 'a fence inside the content');
+  const twice = `Reading.\n${TEXT_TOOL_MARKER}\n\`\`\`json\n{"name": "read_file", "arguments": {"path": "a.ts"}}\n\`\`\`\nThis reads "a.ts".\n\`\`\``;
+  assert.deepEqual(parseTextToolCalls(twice), { visible: 'Reading.', calls: [{ name: 'read_file', args: { path: 'a.ts' } }] }, 'a block in a block, with text behind it');
   const oneLine = 'Reading.\n\`\`\`tool {"name": "read_file", "arguments": {"path": "a.ts"}}\`\`\`';
   assert.deepEqual(parseTextToolCalls(oneLine), { visible: 'Reading.', calls: [{ name: 'read_file', args: { path: 'a.ts' } }] });
   const tagged = 'Let me look.\n<tool_call>\n{"name": "list_files", "arguments": {"path": "src"}}\n</tool_call>';
