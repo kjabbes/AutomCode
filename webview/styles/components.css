@@ -953,6 +953,29 @@
   color: var(--text);
 }
 
+/* The name of a file says most, so the folders before it give way first. */
+.tool-title.in-parts {
+  display: flex;
+}
+
+.tool-title.in-parts > span {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  white-space: pre;
+  text-overflow: ellipsis;
+}
+
+.tool-title.in-parts > :first-child {
+  flex: none;
+}
+
+/* its "…" stays, because "/name.ts" would be a file at the top */
+.tool-title.in-parts > :nth-child(2) {
+  flex-shrink: 1000000;
+  min-width: 1em;
+}
+
 .tool.rejected .tool-title,
 .tool.stopped .tool-title,
 .tool.undone .tool-title {

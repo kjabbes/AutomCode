@@ -1353,7 +1353,7 @@ body.vscode-high-contrast-light[data-look] {
 ### 19.2 Typography
 - **UI and controls:** Sans, 13 px / 1.4.
 - **Chat prose:** `--font-reading`, 13.5 px / 1.6. Paragraph spacing is 8 px, and lists are indented 16 px.
-- **Code blocks, paths, diffs and commands:** mono, 12.5 px / 1.5. Paths in tool rows are mono and muted.
+- **Code blocks, diffs and commands:** mono, 12.5 px / 1.5.
 - **Headings in replies** are at most 15 px, semibold. They never reach title sizes in a sidebar.
 
 ### 19.3 Icons (`webview/icons.ts`)
@@ -1462,7 +1462,7 @@ body.vscode-high-contrast-light[data-look] {
   - Rejected, stopped and undone: a muted title; undone is also struck through.
   - Masked secrets: a lock and "2 secrets masked".
   - Clicking a row opens its details (output or error in mono, at most 240 px high with scroll). Above them stands what a command is for (section 12), but not while its card says the same.
-  - **Narrow sidebar:** the meta gives way first and ends in "…", with the full text in its tooltip, so the title stays readable.
+  - **Narrow sidebar:** the meta gives way first and ends in "…", with the full text in its tooltip, so the title stays readable. Then the folders of a path are cut, and the name of the file stays (0.19.0).
 - **Auto:** Ⓐ, a circled A, is muted for Manual. With Auto on it gets the accent colour on `--accent-soft`, and the composer's border takes the accent.
 - **Send ↔ Stop:** a round 28 px accent button with an up-arrow, which becomes a square icon while a reply runs.
 

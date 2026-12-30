@@ -267,6 +267,16 @@ async function checkView(): Promise<void> {
   const undoLine = (): string[] => all('.undo-line').map((el) => el.innerText.replace(/\s+/g, ' ').trim());
   const user = (id: string): ThreadItem => ({ kind: 'user', id, text: 'Go on', mode: 'build' });
   chat(user('1'), change('a', 'a.ts'), change('b', 'b.ts'), user('2'), change('c', 'a.ts'), step({ id: 'run' }), reply('A line.\n\n'.repeat(80)));
+  tell({ type: 'itemAdd', item: change('long', 'src/components/forms/fields/LoginForm.tsx', { meta: '+12 −4' }) });
+  const rowTitle = all('.tool-title').at(-1) as HTMLElement;
+  const cut = (): [string | null, boolean][] => [...rowTitle.children].map((el) => [el.textContent, el.scrollWidth > el.clientWidth]);
+  const roomy = cut();
+  const narrow = (width: string): void => rowTitle.closest<HTMLElement>('.tool')?.style.setProperty('width', width);
+  narrow('300px');
+  check('in a narrow side bar, a row cuts the folders and not the name of the file', [roomy.filter(([, isCut]) => isCut), cut(), rowTitle.title], [[], [['Edit ', false], ['src/components/forms/fields', true], ['/LoginForm.tsx', false]], 'src/components/forms/fields/LoginForm.tsx']);
+  narrow('220px');
+  check('and there is always a sign that it stands in a folder', [cut().map(([, isCut]) => isCut), (rowTitle.children[1] as HTMLElement).clientWidth > 8], [[false, true, true], true]);
+  tell({ type: 'itemRemove', id: 'long' });
   check('one change has its Undo in its row', [undoLine(), buttons().filter((b) => b === 'Undo').length], [[], 3]);
   await drawn();
   tell({ type: 'busy', busy: true });
