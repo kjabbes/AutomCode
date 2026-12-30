@@ -106,7 +106,7 @@ function atRest(item: ThreadItem): ThreadItem {
   switch (item.kind) {
     case 'assistant': {
       if (item.status !== 'streaming') return item;
-      const { note, ...reply } = item; // it said when a busy server is asked again
+      const { note, progress, quiet, ...reply } = item; // they said what went on just then
       return { ...reply, status: 'stopped' };
     }
     case 'tool': {

@@ -3,11 +3,12 @@ import { test } from 'node:test';
 import { callSignature, ConvMessage, ModelReply, runTurn, ToolRun, TurnHost } from '../src/agent/loop';
 import { announcesWork, ANSWER_NUDGE, defaultModeText, learnRequest, looksLikePlan, APPLY_NUDGE, nextRule, NUDGE, savesNothing, showsCode, systemPrompt } from '../src/agent/prompts';
 import { specsFor, TOOL_SPECS, toolsFor } from '../src/agent/tools';
-import { parseTextToolCalls, textToolPrompt, TEXT_TOOL_MARKER, toTextConversation } from '../src/agent/toolText';
+import { parseTextToolCalls, progressOf, textToolPrompt, TEXT_TOOL_MARKER, toTextConversation } from '../src/agent/toolText';
 import { normalizeToolName, parseLenient, validateCall } from '../src/agent/validate';
 import type { ToolCall } from '../src/providers/types';
 import type { Mode } from '../src/shared/protocol';
-import { hideNext, splitNext, stripToolBlocks, visibleText } from '../src/shared/think';
+import { slashRows } from '../src/shared/slash';
+import { hideNext, splitNext, stripToolBlocks, toolBlockIn, visibleText } from '../src/shared/think';
 
 // ---------- tools per mode ----------
 
@@ -76,7 +77,7 @@ test('the Diag prompt says that the model reaches this PC, looks before it asks,
   assert.match(native, /For another computer, call check_system with its name first/);
   assert.match(native, /First the result in one or two sentences\. Then, if there are several items, a table/);
   const { commands = '' } = defaultModeText('diag');
-  assert.ok(native.length + commands.length < 5150, `with the commands, which go in front of the question, the prompt stays short (${native.length} + ${commands.length})`);
+  assert.ok(native.length + commands.length < 5450, `with the commands, which go in front of the question, the prompt stays short (${native.length} + ${commands.length})`);
   assert.ok(!native.includes(commands.split('\n')[0]));
   // the text format also takes the script as it is, which weak models get right more often
   assert.match(systemPrompt({ mode: 'diag', format: 'text', tools: toolsFor('diag') }), /you can write only the script, in one ```\w+ block/);
@@ -266,6 +267,29 @@ test('streaming text hides a tool block as soon as it starts', () => {
   assert.equal(stripToolBlocks(example), example);
   assert.deepEqual(visibleText('<think>hmm</think>Hello'), { text: 'Hello', thinking: false });
   assert.deepEqual(visibleText('<think>still thinking'), { text: '', thinking: true });
+  assert.equal(toolBlockIn('<think>A ```tool block.</think>Reading now.\n```tool\n{"name": "rea'), '\n```tool\n{"name": "rea');
+  assert.deepEqual([toolBlockIn('Reading now. '), toolBlockIn('<think>A ```tool block')], ['', '']);
+});
+
+test('while the model writes a call, its reply says once a second what it is and how long', () => {
+  let time = 0;
+  const progress = progressOf(() => time);
+  const at = (seconds: number, args: string, tool?: string): string | undefined => {
+    time = seconds * 1000;
+    return progress(() => args, tool);
+  };
+  const file = (lines: number): string => `{"path": "src\\\\app.ts", "content": "${'a line\\n'.repeat(lines)}`;
+  assert.deepEqual([at(5, file(1), 'write_file'), at(5.9, file(90), 'write_file')], [undefined, undefined], 'a short call is not worth a word');
+  assert.deepEqual([at(6, file(120), 'write_file'), at(6.5, file(170), 'write_file')], ['Writing src\\app.ts… 120 lines', undefined]);
+  const said = [
+    at(7, '{"command": "npm', 'run_command'),
+    at(8, '{"script": "Get-Date\\nGet-Host\\n', 'run_diag_script'),
+    at(9, '{"title": "NAS', 'save_page'),
+    at(10, '{"pa', 'write_file'),
+    at(11, '\n```tool\n{"name": "write_file", "arguments": {"path": "a.md", "content": "One\\nTwo'),
+    at(12, ''),
+  ];
+  assert.deepEqual(said, ['Writing a command…', 'Writing a script… 2 lines', 'Writing the page…', 'Writing…', 'Writing a.md… 3 lines', undefined]);
 });
 
 // ---------- prompts ----------
@@ -283,12 +307,22 @@ test('the system prompt states the mode and the tool format', () => {
   assert.ok(native.length < 2500, `the prompt stays short (${native.length})`);
 });
 
+test('every mode knows the four modes and the commands that only the user can send, under the names of the menu', () => {
+  for (const mode of ['ask', 'plan', 'build', 'diag'] as Mode[]) {
+    const prompt = systemPrompt({ mode, format: 'native', tools: toolsFor(mode) });
+    assert.match(prompt, /: Ask answers, Plan plans, Build changes files and runs commands, Diag runs checks that change nothing\./);
+    assert.deepEqual([...prompt.matchAll(/(\/\w+) \(/g)].map((m) => m[1]), ['/brains', '/learn', '/remember']);
+  }
+  const menu = slashRows('/', []).map((row) => row.label);
+  assert.deepEqual(['/ask', '/plan', '/build', '/diag', '/brains', '/learn', '/remember'].filter((name) => !menu.includes(name)), []);
+});
+
 test('only Build hears where the rules for the pages of a brain are, and only when there is a brain', () => {
   const prompt = (mode: Mode, brains?: string): string => systemPrompt({ mode, format: 'native', tools: toolsFor(mode), brains });
   const rules = 'Before you add or change a page of a brain, read its brains/<name>/BRAIN.md: it has the rules for the pages.';
   for (const mode of ['ask', 'plan', 'build', 'diag'] as const) {
     assert.ok(prompt(mode, 'The brains: a, b').endsWith(mode === 'build' ? `\n\nThe brains: a, b\n${rules}` : '\n\nThe brains: a, b'), mode);
-    assert.doesNotMatch(prompt(mode), /brain/, mode);
+    assert.doesNotMatch(prompt(mode), /BRAIN\.md|brains\//, mode);
   }
 });
 
@@ -399,12 +433,17 @@ async function loop(s: Script) {
   const again: string[] = [];
   let modelCalls = 0;
   let planCards = 0;
+  /** which of the replies are quiet ones */
+  const quiet: boolean[] = [];
   const host: TurnHost = {
     mode: s.mode ?? 'build',
     signal: new AbortController().signal,
     maxIterations: s.maxIterations ?? 25,
     toolsOn: () => true,
-    callModel: async () => s.replies[Math.min(modelCalls++, s.replies.length - 1)],
+    callModel: async (isQuiet) => {
+      quiet.push(isQuiet);
+      return s.replies[Math.min(modelCalls++, s.replies.length - 1)];
+    },
     runTool: async (call, twice) => {
       ran.push(call.name);
       if (twice) again.push(`${ran.length}: ${call.name}`);
@@ -419,7 +458,7 @@ async function loop(s: Script) {
     planCard: () => planCards++,
   };
   await runTurn(host);
-  return { remembered, pauses, ran, again, modelCalls, planCards };
+  return { remembered, pauses, ran, again, modelCalls, planCards, quiet };
 }
 
 const reply = (text: string, ...calls: [string, unknown][]): ModelReply => ({
@@ -553,13 +592,22 @@ test('one nudge when a turn would end with something left to do', async () => {
 test('one nudge when a Build reply shows code but changed nothing', async () => {
   const code = 'Here is the fix:\n```ts\nexport const x = 1;\n```';
   const r = await loop({ replies: [reply(code), reply(code)] });
-  assert.equal(r.modelCalls, 2, 'nudged once, not twice');
+  assert.deepEqual(r.quiet, [false, true], 'nudged once, not twice, and quietly, because the code can be the answer');
   assert.deepEqual(
     r.remembered.filter((m) => m.role === 'user').map((m) => m.content),
     [APPLY_NUDGE],
   );
+  const changed = await loop({ replies: [reply(code), reply('', ['write_file', { path: 'a.ts', content: '' }]), reply('Done.')] });
+  assert.deepEqual([changed.ran, changed.quiet], [['write_file'], [false, true, false]]);
   const ask = await loop({ mode: 'ask', replies: [reply(code)] });
   assert.equal(ask.modelCalls, 1, 'Ask may show code');
+});
+
+test('a reply that was cut gets no nudge: the next one would be as long again', async () => {
+  for (const text of ['```js\n// the same line\n// the same line', "Now I'll update the config."]) {
+    assert.equal((await loop({ replies: [{ ...reply(text), cut: true }] })).modelCalls, 1, text);
+    assert.equal((await loop({ replies: [reply(text)] })).modelCalls, 2, text);
+  }
 });
 
 test('a few lines for a shell are commands to type, not a change that a Build reply only shows', () => {

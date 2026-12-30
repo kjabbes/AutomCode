@@ -38,6 +38,12 @@ export function visibleText(raw: string): { text: string; thinking: boolean } {
   return { text: stripToolBlocks(text), thinking };
 }
 
+/** The tool block that a reply ends with, as far as it is written; empty without one. */
+export function toolBlockIn(raw: string): string {
+  const { text } = stripThinking(raw);
+  return text.slice(stripToolBlocks(text).length);
+}
+
 /** More than the 12 words that the model is asked for need. */
 const MAX_NEXT = 160;
 const NEXT_LINE = /^(?:[-*>]\s+)?([*_]*)next(?: step)?([*_]*):([*_]*)(.*)$/i;

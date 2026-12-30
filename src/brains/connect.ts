@@ -29,15 +29,18 @@ const INDEX_RULE = '- A new page gets its line in `wiki/index.md`: `- [[Name of 
 const OLDER = ['| `wiki/log.md` | What was added or changed, and when |', `${INDEX_RULE} Every change gets one in \`wiki/log.md\`.`];
 
 /**
- * What a BRAIN.md says, and what the user has `added` to the text that AutomCode wrote. That is missing when a brain follows
- * other rules altogether, in there or for another program: then /learn can't know what a page of it needs.
+ * What a BRAIN.md says, and what the user has `added` to the text that AutomCode wrote. That is missing when /learn can't know
+ * what a page needs: the brain has `other` rules altogether, in there or for another program, or none at all.
  */
-export async function rulesOf(brain: Pick<Brain, 'dir' | 'name' | 'description'>): Promise<{ text: string; added?: string }> {
+export async function rulesOf(brain: Pick<Brain, 'dir' | 'name' | 'description'>): Promise<{ text: string; added?: string; other?: string }> {
   const text = await readFile(path.join(brain.dir, HEAD_FILE), 'utf8').then(toLf, () => '');
-  const others = await Promise.all(['CLAUDE.md', 'AGENTS.md'].map((name) => stat(path.join(brain.dir, name)).then(() => true, () => false)));
-  if (others.includes(true) || ![TITLE_RULE, INDEX_RULE].every((rule) => text.includes(rule))) return { text };
+  const { body } = splitHead(text);
+  const programs = await Promise.all(['CLAUDE.md', 'AGENTS.md'].map((name) => stat(path.join(brain.dir, name)).then(() => true, () => false)));
+  if (programs.includes(true) || ![TITLE_RULE, INDEX_RULE].every((rule) => text.includes(rule))) {
+    return { text, other: programs.includes(true) || body.trim() ? 'has rules of its own' : 'has no rules for its pages' };
+  }
   const ours = [...rules(brain).split('\n'), ...OLDER];
-  return { text, added: splitHead(text).body.split('\n').filter((line) => line.trim() && !ours.includes(line)).join('\n') };
+  return { text, added: body.split('\n').filter((line) => line.trim() && !ours.includes(line)).join('\n') };
 }
 
 const rules = ({ name, description }: Pick<BrainHead, 'name' | 'description'>): string => `

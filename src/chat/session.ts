@@ -5,7 +5,7 @@ import path from 'node:path';
 import { ConvMessage, ModelReply, parsedArgs, runTurn, ToolRun, TurnHost } from '../agent/loop';
 import { defaultModeText, LEARN_NUDGE, learnRequest, ModeText, OPENED, PromptContext, savesNothing, systemPrompt, ToolFormat, withCommands } from '../agent/prompts';
 import { specsFor, toolsFor } from '../agent/tools';
-import { diagScriptIn, ParsedText, parseTextToolCalls, toTextConversation } from '../agent/toolText';
+import { diagScriptIn, ParsedText, parseTextToolCalls, progressOf, toTextConversation } from '../agent/toolText';
 import { normalizeToolName, validateCall } from '../agent/validate';
 import { promptOutline } from '../api/render';
 import { BrainReader } from '../brains/brain';
@@ -40,7 +40,7 @@ import { defaultFiles, installDefaults } from '../skills/defaults';
 import { folderNotes, problemWith, readLibrary, Skill, SkillLibrary, skillPlaces, skillSources } from '../skills/library';
 import { activeBlock, catalogText, hasBlock, parseSkill, plain, readMode } from '../skills/skills';
 import { few, messageOf, oneLine, plural } from '../shared/text';
-import { splitNext, stripThinking, visibleText } from '../shared/think';
+import { splitNext, stripThinking, toolBlockIn, visibleText } from '../shared/think';
 import { Decision, executeTool, HostHooks, titleText, ToolEnv, ToolOutcome, toolTitle } from '../tools/execute';
 import { noTaker } from '../tools/learn';
 import { rememberNote } from '../tools/remember';
@@ -1909,7 +1909,7 @@ export class ChatSession {
       signal,
       maxIterations: this.deps.settings().maxIterations,
       toolsOn: () => this.toolFormat(chat, mode, route) !== 'none',
-      callModel: () => this.callModel(chat, mode, route, signal),
+      callModel: (quiet) => this.callModel(chat, mode, route, signal, quiet),
       runTool: (call, again) => this.runTool(chat, call, mode, signal, again),
       remember: (m) => {
         if (m.role === 'user') this.diagnostics.note(chat, 'AutomCode asks the model again', () => block('It writes in the name of the user', m.content));
@@ -1929,7 +1929,9 @@ export class ChatSession {
   /** Stop between two steps shows nothing by itself, so the chat says that the turn ended there. */
   private sayStopped(chat: Chat, mode: Mode, start: number): void {
     const last = chat.items.length > start ? chat.items[chat.items.length - 1] : undefined;
-    const shown = last?.kind === 'card' || (last?.kind === 'tool' && last.state === 'stopped') || (last?.kind === 'assistant' && last.status !== 'done');
+    const said = chat.conversation.at(-1);
+    const isAnswer = said?.role === 'assistant' && !said.toolCalls; // nothing was to come behind it
+    const shown = last?.kind === 'card' || (last?.kind === 'tool' && last.state === 'stopped') || (last?.kind === 'assistant' && (last.status !== 'done' || isAnswer));
     if (!shown) this.add(chat, { kind: 'assistant', id: randomUUID(), text: '', status: 'stopped', mode });
   }
 
@@ -1941,7 +1943,7 @@ export class ChatSession {
   }
 
   /** Streams one reply into a new assistant item and records it in the conversation. */
-  private async callModel(chat: Chat, mode: Mode, route: Route, signal: AbortSignal, mayRetry = true): Promise<ModelReply> {
+  private async callModel(chat: Chat, mode: Mode, route: Route, signal: AbortSignal, quiet: boolean, mayRetry = true): Promise<ModelReply> {
     const { provider, model } = route;
     const s = this.deps.settings();
     const format = this.toolFormat(chat, mode, route);
@@ -1979,6 +1981,7 @@ export class ChatSession {
     };
     const item: AssistantItem = { kind: 'assistant', id: randomUUID(), text: '', status: 'streaming', mode, model, server: route.server.entry.name };
     if (route.routed) item.routed = true;
+    if (quiet) item.quiet = true;
     this.add(chat, item);
 
     let raw = '';
@@ -1990,6 +1993,13 @@ export class ChatSession {
     let cutOff: ToolCall['cut'];
     let usage = '';
     const started = Date.now();
+    const progress = progressOf();
+    const tell = (written: () => string, tool?: string): void => {
+      const sign = progress(written, tool);
+      if (!sign) return;
+      item.progress = sign;
+      this.update(chat, item);
+    };
     try {
       const request: ChatRequest = {
         model,
@@ -2009,6 +2019,9 @@ export class ChatSession {
           raw += ev.delta;
           item.text = raw;
           this.show(chat, { type: 'itemDelta', id: item.id, delta: ev.delta });
+          if (format === 'text') tell(() => toolBlockIn(raw));
+        } else if (ev.type === 'writing') {
+          tell(() => ev.args, ev.tool);
         } else if (ev.type === 'tool_call') {
           calls.push(ev.call);
         } else if (ev.type === 'usage') {
@@ -2037,6 +2050,7 @@ export class ChatSession {
       error = status === 'error' ? messageOf(e) : undefined;
       cause = e;
     }
+    delete item.progress;
     this.log(`Reply ${status} after ${Date.now() - started} ms${usage}${calls.length ? `, ${calls.length} tool call(s)` : ''}${error ? `: ${error}` : ''}`);
 
     // a refusal can say something about the model: then the request goes there once more, in another form
@@ -2050,7 +2064,7 @@ export class ChatSession {
       }
       this.refreshToolsNotes();
       if (again.shorten) await this.compactIfFull(chat, mode, route, await this.buildSystemPrompt(chat, mode, format, route, place), tools, signal, true);
-      const reply = await this.callModel(chat, mode, route, signal, mayRetry && !again.shorten);
+      const reply = await this.callModel(chat, mode, route, signal, quiet, mayRetry && !again.shorten);
       if (again.undo && reply.status !== 'done') {
         again.undo();
         this.refreshToolsNotes();
@@ -2089,6 +2103,14 @@ export class ChatSession {
       return { ...c, id: this.uniqueCallId(chat, c.id), ...(cut ? { cut } : { args: parsedArgs(c.args) }) };
     });
 
+    delete item.quiet;
+    if (quiet && calls.length === 0) {
+      // nothing to change: the nudge and this answer to it go, and the chat ends with the first one
+      this.remove(chat, item.id);
+      chat.conversation.pop();
+      return { status, text: '', calls };
+    }
+
     // the next step stands apart from the reply. The conversation keeps the line, so that the model knows what a
     // "yes" is about; it can then copy it in Plan too, where nobody asked for it
     const { text: shown, next } = status === 'done' && !cutOff && s.suggestNextStep ? splitNext(clean) : { text: clean };
@@ -2107,7 +2129,7 @@ export class ChatSession {
     if ((status === 'done' && (clean || calls.length > 0)) || (status === 'stopped' && clean)) {
       this.remember(chat, { role: 'assistant', content: clean, toolCalls: calls.length > 0 ? calls : undefined, itemId: item.id });
     }
-    return { status, text: shown, calls };
+    return { status, text: shown, calls, cut: cutOff !== undefined };
   }
 
   /**

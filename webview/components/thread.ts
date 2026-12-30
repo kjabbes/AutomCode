@@ -302,7 +302,7 @@ export class Thread {
   private renderAssistant(node: Node, m: AssistantItem): void {
     const { text: visible, thinking } = visibleText(m.text);
     // the host takes the next step off once the reply is finished
-    const text = m.status === 'streaming' ? hideNext(visible) : visible;
+    const text = m.quiet ? '' : m.status === 'streaming' ? hideNext(visible) : visible;
     const body = node.body as HTMLElement;
     const next = h('template');
     next.innerHTML = text.trim() ? renderMarkdown(text) : '';
@@ -313,7 +313,7 @@ export class Thread {
     if (m.status === 'streaming') {
       foot.append(h('span', { class: 'stream-dot', 'aria-hidden': 'true' }));
       // a note before the end: the server is busy, and when AutomCode asks it again
-      const sign = m.note ?? (thinking && !text.trim() ? 'Thinking…' : undefined);
+      const sign = m.note ?? m.progress ?? (thinking && !text.trim() ? 'Thinking…' : undefined);
       if (sign) foot.append(h('span', { class: 'meta' }, sign));
       return;
     }

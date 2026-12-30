@@ -510,20 +510,41 @@ test('pages that may not be shown are left out, and the others are still found',
 const INTRO = "The user's brains: their own notes, one folder per topic. You may read them at any time with read_file, search_code and list_files, without asking. Write each path as it stands here.";
 const OUTRO = 'When a question can be about one of these topics, look there before you answer: brains/<name>/wiki/index.md has one line for each page.';
 
+/** What a model hears of the notes in an inbox, by brain. */
+const waits = (where: string): string => `New notes, also those from /learn, wait in the inbox of a brain until the user moves them to wiki/: ${where}. You can't open them there. So when you don't find something, say that it can still be in the inbox.`;
+
 test('the Main Brain names each brain with what it holds and its topics', async () => {
   const kitchen = await folder({ 'BRAIN.md': '---\nname: kitchen\ndescription: Recipes that worked!\n---\n' });
   const home = await folder(HOMELAB);
   const inside = await gateOf(false, home, kitchen);
-  assert.equal(inside.gate.main(4000), [INTRO, '- brains/homelab: My servers and network at home. Topics: Network, Backups, Family.', '- brains/kitchen: Recipes that worked!', OUTRO].join('\n'));
+  assert.equal(inside.gate.main(4000), [INTRO, '- brains/homelab: My servers and network at home. Topics: Network, Backups, Family.', '- brains/kitchen: Recipes that worked!', OUTRO, waits('1 in homelab')].join('\n'));
   // the topic Family has only a local page, so its name could say too much
   const outside = await gateOf(true, home, kitchen);
-  assert.equal(outside.gate.main(4000), [INTRO, '- brains/homelab: My servers and network at home. Topics: Network, Backups.', '- brains/kitchen: Recipes that worked!', OUTRO, "Some of these notes stay in the user's network, so you don't get them."].join('\n'));
+  assert.equal(outside.gate.main(4000), [INTRO, '- brains/homelab: My servers and network at home. Topics: Network, Backups.', '- brains/kitchen: Recipes that worked!', OUTRO, waits('1 in homelab'), "Some of these notes stay in the user's network, so you don't get them."].join('\n'));
   assert.equal((await gateOf(true, kitchen)).gate.main(4000)?.includes('stay in'), false, 'nothing is held back there');
   assert.equal((await gateOf(false, path.join(home, 'raw'))).gate.main(4000), "The user's brains: their own notes, one folder per topic.\n- brains/raw can't be used right now, so you can't read it: it has no BRAIN.md. Only the user can repair it, by typing /brains into this chat and clicking the brain. Tell the user so when they ask about their brains.");
   assert.equal(new BrainGate(await new BrainReader().read([], [home]), false, new Set()).main(4000), undefined, 'one that is off is not named');
   // in a small context the lines are short, but the paths stay whole
   assert.match(inside.gate.main(60) ?? '', /\n- brains\/homelab: My servers…\n- brains\/kitchen: Recipes tha…\n/);
   assert.deepEqual([[...inside.given], [...outside.given]], [[], []]);
+});
+
+test('a model hears how many notes wait in an inbox, and nothing of it while there are none', async () => {
+  const page = { 'BRAIN.md': '---\nname: kitchen\n---\n', 'wiki/Bread.md': '# Bread\n' };
+  const kitchen = await folder(page);
+  const garden = await folder({ 'BRAIN.md': '---\nname: garden\n---\n', 'inbox/Roses.md': '', 'inbox/plan.pdf': '', 'inbox/old/Beans.md': '' });
+  const reader = new BrainReader();
+  const gate = async (): Promise<BrainGate> => new BrainGate(await reader.read([kitchen, garden]), true, new Set());
+  const heard = async (): Promise<string | undefined> => (await gate()).main(4000)?.split('\n').find((l) => l.startsWith('New notes'));
+  assert.equal(await heard(), waits('1 in garden'), 'only the notes that lie in it');
+
+  await mkdir(path.join(kitchen, 'inbox'));
+  for (const name of ['2026-12-30 Pizza.md', '2026-12-30 Pasta.MD']) await writeFile(path.join(kitchen, 'inbox', name), '# Dough\n');
+  assert.equal(await heard(), waits('2 in kitchen and 1 in garden'), 'the next message knows of new ones');
+  assert.deepEqual([await (await gate()).waitingIn(kitchen), await (await gate()).waitingIn(path.join(kitchen, 'wiki')), await (await gate()).waitingIn(path.dirname(kitchen))], [2, 0, 0], 'only the folder of the brain has one');
+
+  await Promise.all([rm(path.join(kitchen, 'inbox'), { recursive: true }), unlink(path.join(garden, 'inbox', 'Roses.md'))]);
+  assert.equal(await heard(), undefined);
 });
 
 test('the pages for a message come with their month, title and line in the index', async () => {

@@ -151,7 +151,7 @@ class ToolCallCollector {
   endless: string | undefined;
 
   /** One piece, shaped like OpenAiToolDelta; each field is checked. Without an index, its place in the list counts. */
-  add(delta: Record<string, unknown>, position: number): void {
+  add(delta: Record<string, unknown>, position: number): StreamEvent {
     const index = typeof delta.index === 'number' && Number.isInteger(delta.index) ? delta.index : position;
     const id = textOf(delta.id);
     let slot = this.byIndex.get(index);
@@ -171,6 +171,7 @@ class ToolCallCollector {
       call.args += args;
       this.endless = endlessCall(call.name, call.args, args.length);
     } else if (args && typeof args === 'object') call.args = JSON.stringify(args);
+    return { type: 'writing', tool: call.name, args: call.args };
   }
 
   *events(): Generator<StreamEvent> {
@@ -251,7 +252,7 @@ export class OpenAiProvider implements Provider {
       }
       for (const [position, tc] of listOf(delta?.tool_calls).entries()) {
         const piece = objectOf(tc);
-        if (piece) calls.add(piece, position);
+        if (piece) yield calls.add(piece, position);
       }
       if (calls.endless) break; // this closes the connection, and the server stops
       if (choice?.finish_reason === 'content_filter') throw declined("The server's content filter stopped the reply.");

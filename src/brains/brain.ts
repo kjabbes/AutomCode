@@ -198,6 +198,8 @@ export class Brain {
     readonly index?: readonly string[],
     /** its file, which can also be called Index.md: Linux tells the two apart */
     readonly indexFile = path.join(dir, WIKI, INDEX),
+    /** so many notes are in its inbox */
+    readonly waiting = 0,
   ) {
     this.name = head.name;
     this.description = head.description;
@@ -347,6 +349,9 @@ async function notesIn(root: string, rel = ''): Promise<NoteFile[]> {
   return lists.flat();
 }
 
+/** The notes in the inbox of a brain, by the names of their files. Chats don't look into them. */
+export const inboxOf = async (dir: string): Promise<string[]> => (await readdir(path.join(dir, INBOX)).catch(() => [])).filter((f) => /\.md$/i.test(f));
+
 const readText = (file: string): Promise<string | undefined> => readFile(file, 'utf8').then(toLf, () => undefined);
 
 async function readNote(root: string, { rel, stamp, changed }: NoteFile): Promise<Note> {
@@ -467,7 +472,8 @@ export class BrainReader {
     if (fault?.away) return { brain: before?.brain ?? new Brain(head, dir, dir, []), fault };
     const wiki = path.join(dir, WIKI);
     const files = (await notesIn(wiki)).sort((a, b) => (a.rel < b.rel ? -1 : 1));
-    const stamp = JSON.stringify([head, files.map((f) => [f.rel, f.stamp])]);
+    const waiting = (await inboxOf(dir)).length;
+    const stamp = JSON.stringify([head, waiting, files.map((f) => [f.rel, f.stamp])]);
     if (before?.stamp === stamp) return { brain: before.brain, fault };
 
     const index = files.find((f) => f.rel.toLowerCase() === INDEX);
@@ -481,7 +487,7 @@ export class BrainReader {
       };
       notes.push(...(await Promise.all(pages.slice(i, i + BATCH).map(read))));
     }
-    const brain = new Brain(head, dir, await canonical(dir), notes, lines, index && path.join(wiki, index.rel));
+    const brain = new Brain(head, dir, await canonical(dir), notes, lines, index && path.join(wiki, index.rel), waiting);
     // what couldn't be read is tried again with the next message
     const whole = notes.every((n) => n.tags) && (!index || lines !== undefined);
     this.known.set(dir, { stamp: whole ? stamp : '', brain, notes: new Map(notes.map((n) => [n.rel, n])) });

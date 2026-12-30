@@ -28,6 +28,8 @@ export interface ModelReply {
   /** the reply without thinking, tool blocks and the next step it suggests */
   text: string;
   calls: ToolCall[];
+  /** the output limit ended it, or AutomCode did, because the model repeated itself */
+  cut?: boolean;
 }
 
 export interface ToolRun {
@@ -47,8 +49,8 @@ export interface TurnHost {
   readonly signal: AbortSignal;
   readonly maxIterations: number;
   toolsOn(): boolean;
-  /** streams one reply into the thread and records it in the conversation */
-  callModel(): Promise<ModelReply>;
+  /** streams one reply into the thread and records it in the conversation. `quiet`: the user has the answer already, so only a tool call counts */
+  callModel(quiet: boolean): Promise<ModelReply>;
   /** `again`: the model has got the same result twice in this turn, so it gets a hint instead */
   runTool(call: ToolCall, again: boolean): Promise<ToolRun>;
   remember(message: ConvMessage): void;
@@ -101,7 +103,7 @@ const manyChecks = (times: number): string => `[${times} checks so far. If the o
  * Guards: an iteration limit, at most 2 automatic retries after failed calls, a pause after
  * 3 identical calls in a row, a hint instead of the third identical read, a reminder to answer from the
  * third check of Diag on, and one nudge when a Build or Diag reply only announces work, a Build reply only
- * shows code, or something is left to do.
+ * shows code, or something is left to do. Code can be all that the user asked for, so that nudge is a quiet one.
  */
 export async function runTurn(h: TurnHost): Promise<void> {
   let calls = 0;
@@ -109,6 +111,7 @@ export async function runTurn(h: TurnHost): Promise<void> {
   let failures = 0;
   let lastProblem = '';
   let nudged = false;
+  let quiet = false;
   let toolRan = false;
   let checks = 0;
   let emptyChecks = 0;
@@ -123,18 +126,20 @@ export async function runTurn(h: TurnHost): Promise<void> {
       limit = calls + h.maxIterations;
     }
     calls++;
-    const reply = await h.callModel();
-    if (reply.status !== 'done') return;
+    const reply = await h.callModel(quiet);
+    if (reply.status !== 'done' || (quiet && reply.calls.length === 0)) return;
 
     if (reply.calls.length === 0) {
       const empty = !reply.text.trim();
       let nudge: string | undefined;
       if (empty) nudge = ANSWER_NUDGE;
+      else if (reply.cut) nudge = undefined; // the next one would be as long again
       else if ((h.mode === 'build' || h.mode === 'diag') && announcesWork(reply.text)) nudge = NUDGE;
       else if (h.mode === 'build' && !toolRan && showsCode(reply.text)) nudge = APPLY_NUDGE;
       else nudge = await h.leftToDo(reply.text);
       if (nudge && (empty || h.toolsOn()) && !nudged) {
         nudged = true;
+        quiet = nudge === APPLY_NUDGE;
         h.remember({ role: 'user', content: nudge });
         continue;
       }
@@ -143,6 +148,7 @@ export async function runTurn(h: TurnHost): Promise<void> {
     }
 
     toolRan = true;
+    quiet = false;
     let end = false;
     let failedHere = false;
     for (const call of reply.calls) {

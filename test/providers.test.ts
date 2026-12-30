@@ -121,13 +121,13 @@ const answer =
 const sse = (...data: unknown[]): string => data.map((d) => `data: ${typeof d === 'string' ? d : JSON.stringify(d)}\n\n`).join('');
 const messageOf = (ev: StreamEvent): string => (ev.type === 'done' ? (ev.message ?? '') : '');
 
-/** What a provider makes of a server that sends 1,500 pieces, one after the other, unless the connection closes before. */
-async function streamed(style: ApiStyle, piece: (n: number) => unknown): Promise<{ events: StreamEvent[]; pieces: number; closed: boolean }> {
+/** What a provider makes of a server that sends so many pieces, one after the other, unless the connection closes before. */
+async function streamed(style: ApiStyle, piece: (n: number) => unknown, many = 1500): Promise<{ events: StreamEvent[]; pieces: number; closed: boolean }> {
   let pieces = 0;
   let closed = false;
   const body = new ReadableStream<Uint8Array>({
     pull(stream) {
-      if (pieces === 1500) return stream.close();
+      if (pieces === many) return stream.close();
       const data = piece(pieces++);
       stream.enqueue(new TextEncoder().encode(style === 'ollama' ? `${JSON.stringify(data)}\n` : sse(data)));
     },
@@ -146,6 +146,18 @@ const argsPiece = (style: ApiStyle, n: number, name: string, json: string): unkn
   const block = n === 0 ? { content_block: { type: 'tool_use', id: 'a', name, input: {} } } : { delta: { type: 'input_json_delta', partial_json: json } };
   return { type: n === 0 ? 'content_block_start' : 'content_block_delta', index: 0, ...block };
 };
+
+test('while a call is written, its arguments so far come in too', async () => {
+  const written = ['', '{"path": "a.ts", "content": "One', '\\nTwo"}'];
+  for (const style of ['openai', 'anthropic'] as const) {
+    const { events } = await streamed(style, (n) => argsPiece(style, n, 'write_file', written[n] ?? ''), written.length);
+    const [first, second] = [written[1], written[1] + written[2]];
+    const said = events.flatMap((e) => (e.type === 'writing' && e.args ? [[e.tool, e.args]] : []));
+    assert.deepEqual(said, [['write_file', first], ['write_file', second]], style);
+    assert.deepEqual(callsOf(events).map((c) => c.args), [{ path: 'a.ts', content: 'One\nTwo' }], style);
+  }
+});
+
 const REPEATED = 'The model repeated itself without end, so AutomCode ended the reply.';
 
 async function chatText(endpoint: Endpoint, model: string, key?: string): Promise<string> {

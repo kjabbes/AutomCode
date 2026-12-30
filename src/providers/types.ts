@@ -137,6 +137,8 @@ export type StreamEvent =
   | { type: 'text'; delta: string }
   | { type: 'tool_call'; call: ToolCall }
   | { type: 'usage'; input?: number; output?: number }
+  /** one more piece of a call, whose arguments go so far: the call itself comes at its end */
+  | { type: 'writing'; tool: string; args: string }
   /** the server is busy, and `message` says when the request goes there again. Without one, it goes there now */
   | { type: 'waiting'; message?: string }
   /**

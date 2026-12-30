@@ -1,5 +1,6 @@
 import { IS_WINDOWS } from '../context/paths';
 import { type ChatMessage, joinUser, type ToolSpec } from '../providers/types';
+import { maskedLine } from '../secrets/filter';
 import type { ToolName } from '../shared/protocol';
 import { functionTag } from '../shared/think';
 import { specsFor, TOOL_NAMES } from './tools';
@@ -36,6 +37,28 @@ export function textToolPrompt(names: readonly ToolName[], folders: readonly str
     ...(names.includes('run_diag_script') ? [`Instead of calling run_diag_script you can write only the script, in one \`\`\`${IS_WINDOWS ? 'powershell' : 'sh'} block.`] : []),
     'When you are done, answer without a tool block.',
   ].join('\n');
+}
+
+/** What the model writes with these tools, when no path says it. */
+const WRITES: Record<string, string> = { run_command: ' a command', run_diag_script: ' a script', save_page: ' the page' };
+
+/**
+ * What a running reply says while the model writes a call: nothing of the call shows before its end, and a whole file can take
+ * minutes. It changes once a second, and a call that takes no longer isn't worth a word. `written`: the arguments so far, or
+ * the block in the text.
+ */
+export function progressOf(now = Date.now): (written: () => string, tool?: string) => string | undefined {
+  let told: number | undefined;
+  return (written, tool = '') => {
+    told ??= now();
+    if (now() - told < 1000) return undefined;
+    told = now();
+    const args = written();
+    if (!args) return undefined;
+    const file = /"path"\s*:\s*"((?:[^"\\]|\\.)*)"/.exec(args)?.[1].replace(/\\\\/g, '\\');
+    const lines = args.match(/\\n|\n/g)?.length ?? 0;
+    return `Writing${file ? ` ${maskedLine(file, 80)}` : (WRITES[tool] ?? '')}…${lines > 1 ? ` ${lines} lines` : ''}`;
+  };
 }
 
 export interface ParsedText {

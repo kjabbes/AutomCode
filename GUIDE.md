@@ -341,7 +341,7 @@ A note with this tag, as `tags: [private]` at its top or as `#private` in its te
 
 AutomCode does what models forget: the name of the file, the title with one sentence below it, and the line in `wiki/index.md`. The last line of a page says where it comes from: the date of the chat, and the files, pages and links that the model names, but only those that this chat has really read or got from you. Values that look like passwords or keys are masked.
 
-**At first, a page goes into `inbox`,** as a note with the date in its name. Chats don't look in there, and the card says so. Read it, move it to `wiki`, and give it a line in the index. If `/learn` should do all that, add this line to the ones at the top of `BRAIN.md`:
+**At first, a page goes into `inbox`,** as a note with the date in its name. Chats don't look in there, and the card says so. The model only hears how many notes wait there, so that it can tell you. Read it, move it to `wiki`, and give it a line in the index. If `/learn` should do all that, add this line to the ones at the top of `BRAIN.md`:
 
 ```text
 learn: wiki

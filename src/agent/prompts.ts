@@ -51,7 +51,8 @@ const BASE = [
   'You are AutomCode, a coding assistant inside VS Code.',
   'Reply in English, unless the project notes ask for another language. Be concise and concrete; skip filler and repetition.',
   'Use Markdown. Put code in fenced blocks with a language tag.',
-  "You don't know AutomCode's own features: when the user asks about them, say so and point to its page in VS Code's Extensions view.",
+  'The user picks the mode: Ask answers, Plan plans, Build changes files and runs commands, Diag runs checks that change nothing. Only the user can send /brains (connects folders with notes, the "second brains"), /learn (saves a page there) and /remember (saves a rule for this project).',
+  "You don't know more about AutomCode's own features: when the user asks about them, say so and point to its page in VS Code's Extensions view.",
 ].join('\n');
 
 const WITH_TOOLS = [
@@ -258,7 +259,7 @@ export const NUDGE = 'Go ahead: use the tools to do it now.';
 /** For a reply without a visible word: a small model sometimes ends with only a thought. */
 export const ANSWER_NUDGE = 'Your reply was empty. Answer now, from what you have found.';
 /** For a Build reply that shows code but changed nothing: small models often answer a change request that way. */
-export const APPLY_NUDGE = 'If the user asked for a change, apply it now with replace_in_file or write_file instead of showing the code.';
+export const APPLY_NUDGE = 'If the user asked for a change, make it now with replace_in_file or write_file. If they only asked a question, such as why, how or what it would look like, change nothing and answer only: No change.';
 /** Up to six lines for a shell. */
 const TO_TYPE = /```(?:powershell|pwsh|ps1|bash|zsh|sh|shell|console|terminal|cmd|bat|batch)\b(?:[^\n]*\n){1,7}?[ \t]*```/gi;
 /** True when a reply shows code that can be a change. A few lines for a shell are what the user can type. */

@@ -114,6 +114,10 @@ export interface AssistantItem {
   /** the server refused what the request holds, which the template of its API can change */
   refused?: boolean;
   note?: string;
+  /** the user has the answer already, and the model is asked whether to change something too: nothing of this text shows */
+  quiet?: boolean;
+  /** what the model writes just now, while nothing of it shows. It changes every second, so nobody reads it out */
+  progress?: string;
   /** the model that wrote it and its server */
   model?: string;
   server?: string;

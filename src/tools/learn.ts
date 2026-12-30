@@ -1,7 +1,7 @@
-import { readdir, readFile, unlink, writeFile } from 'node:fs/promises';
+import { readFile, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import type { ToolArgs } from '../agent/validate';
-import { Brain, entryLink, INBOX, INDEX, splitHead, WIKI } from '../brains/brain';
+import { Brain, entryLink, INBOX, inboxOf, INDEX, splitHead, WIKI } from '../brains/brain';
 import { rulesOf } from '../brains/connect';
 import type { BrainGate } from '../brains/gate';
 import { likeness, saysNoMore } from '../brains/search';
@@ -201,7 +201,7 @@ interface Known {
 /** The notes in the inbox, if the page goes there, and the pages that the model may know of: those that it can be like, the best fit first. */
 async function alike(title: string, brain: Brain, brains: BrainGate, inbox: string | undefined): Promise<Known[]> {
   const name = pageName(title);
-  const notes = inbox ? (await readdir(inbox).catch(() => [])).filter((f) => /\.md$/i.test(f)) : [];
+  const notes = inbox ? await inboxOf(brain.dir) : [];
   const known = [
     ...notes.map((f) => ({ file: path.join(inbox ?? '', f), name: nameOf(f).replace(/^\d{4}-\d{2}-\d{2} /, '') })).map((n) => ({ ...n, title: n.name })),
     ...brains.pagesOf(brain).map((p) => ({ file: p.file, name: nameOf(p.file), title: p.title })),
@@ -278,7 +278,7 @@ async function save(args: ToolArgs['save_page'], env: ToolEnv): Promise<ToolOutc
   if (!name) return fail('The title needs letters or digits, because the file gets its name from it.', 'invalid title');
 
   // a page has to follow the rules of its brain, and AutomCode only knows its own
-  const other = brain.index === undefined ? `has no ${WIKI}/${INDEX}` : (await rulesOf(brain)).added === undefined ? 'has rules of its own' : undefined;
+  const other = brain.index === undefined ? `has no ${WIKI}/${INDEX}` : (await rulesOf(brain)).other;
   const inbox = other || brain.learn !== 'wiki' ? path.join(brain.dir, INBOX) : undefined;
 
   /** The text goes to the end of such a page. One in the wiki stays as it is when the brain only gets notes. */

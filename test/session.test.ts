@@ -272,6 +272,19 @@ test('a busy server is asked again, and the reply says so only while it waits', 
   assert.equal(logs.filter((line) => line.endsWith(BUSY)).length, 2);
 });
 
+test('while the model writes a file, the reply says how far it is, and no longer than that', async (t) => {
+  let time = Date.now();
+  t.mock.method(Date, 'now', () => (time += 300)); // so the reply takes a while
+  for (const model of ['mock-coder:7b', 'mock-notools:1b']) {
+    const { session, events } = await makeSession({ root: await project(), settings: { apiStyle: 'openai', serverUrl: `${mock.url}/v1`, model }, decide: choose('edit', 'apply') });
+    await session.send('create src/long.ts 200', 'build');
+    const said = events.flatMap((e) => (e.type === 'itemUpdate' && e.item.kind === 'assistant' && e.item.progress ? [e.item.progress] : []));
+    assert.deepEqual(said.filter((s) => !/^Writing(?: src\/long\.ts)?…(?: \d+ lines)?$/.test(s)), [], model);
+    assert.ok(Number(/\d+/.exec(said.at(-1) ?? '')?.[0]) > 150, `${model}: ${said}`);
+    assert.deepEqual(replies(session).filter((r) => r.progress), [], model);
+  }
+});
+
 test('for a request beside the chat, a line says it while the server is busy, and Stop takes it away too', async () => {
   const root = await project({ 'AUTOMCODE.md': NOTES });
   const { session, events, logs } = await makeSession({ root });
@@ -1738,6 +1751,22 @@ test('a Build reply that only announces work gets one nudge', async () => {
   assert.match(lastReply(session), /^Done\./);
 });
 
+test('code in a Build reply can be the answer: whether to change something too is asked quietly, and Stop ends that without a word', async (t) => {
+  const { session, events } = await makeSession({ root: await project() });
+  await session.send('What does readConfig do?', 'build');
+  assert.match(bodyText(lastBody()), /If the user asked for a change, make it now/);
+  assert.deepEqual(events.flatMap((e) => (e.type === 'itemAdd' && e.item.kind === 'assistant' ? [e.item.quiet] : [])), [undefined, true]);
+  assert.deepEqual([replies(session).length, session.history().map((m) => m.role)], [1, ['user', 'assistant']]);
+
+  const held = await heldServer(t, (_url, body) => body.includes('If the user asked for a change'));
+  const { session: stopped } = await makeSession({ root: await project(), settings: { serverUrl: held.url } });
+  const sending = stopped.send('What does readConfig do?', 'build');
+  await waitFor(() => held.waiting.length === 1);
+  stopped.stop();
+  await sending;
+  assert.deepEqual([replies(stopped).map((r) => r.status), stopped.history().map((m) => m.role)], [['done'], ['user', 'assistant']]);
+});
+
 test('a plan gets the Build card, which switches to Build', async () => {
   const root = await project();
   const { session, modes } = await makeSession({ root, settings: { brains: [await homelab()] } });
@@ -1745,8 +1774,7 @@ test('a plan gets the Build card, which switches to Build', async () => {
   const card = session.items.find((i): i is CardItem => i.kind === 'card' && i.card === 'plan');
   assert.equal(card?.state, 'open');
   assert.equal(session.decide(card?.id ?? '', 'build'), true);
-  // the mock's Build reply shows code without a tool call, so it gets the one nudge to apply it
-  await waitFor(() => !session.busy && replies(session).length === 3);
+  await waitFor(() => !session.busy && replies(session).length === 2);
   assert.deepEqual(modes, ['build']);
   const user = session.items.filter((i) => i.kind === 'user').at(-1);
   assert.equal(user?.kind === 'user' && user.mode, 'build');
@@ -2040,8 +2068,8 @@ test('Plan can use its own server and model; Build keeps the default', async () 
 
   const card = session.items.find((i): i is CardItem => i.kind === 'card' && i.card === 'plan');
   assert.equal(session.decide(card?.id ?? '', 'build'), true);
-  // the code-only Build reply gets one nudge, so the default server answers twice
-  await waitFor(() => !session.busy && replies(session).length === 3);
+  // the Build reply only shows code, so the default server is asked once more, whether to change something
+  await waitFor(() => !session.busy && replies(session).length === 2);
   assert.deepEqual([mock.stats.chatRequests - a, mockB.stats.chatRequests - b], [2, 1]);
   const build = replies(session).at(-1);
   assert.deepEqual([build?.model, build?.server, build?.routed], ['mock-coder:7b', 'local', undefined]);
@@ -2526,7 +2554,7 @@ test('pins, AUTOMCODE.md, brains and earlier files stay whole while the prompt f
 });
 
 test('a refused prompt that only fits without the pins is answered at the second try, and the size stays', async () => {
-  const gw = await startMockServer({ port: 0, quiet: true, tokenDelayMs: 0, apis: ['openai'], contextLength: 3500, contextFrom: 'error' });
+  const gw = await startMockServer({ port: 0, quiet: true, tokenDelayMs: 0, apis: ['openai'], contextLength: 3580, contextFrom: 'error' });
   try {
     const { session, parts } = await withContext(gw.url, gw.stats.bodies);
     await session.send('hello', 'ask');
@@ -2535,10 +2563,10 @@ test('a refused prompt that only fits without the pins is answered at the second
     const [refused, answered, ...more] = parts();
     assert.deepEqual([refused, more], [WHOLE, []]);
     muchLess(answered);
-    assert.deepEqual([replies(session).at(-1)?.status, session.context?.size], ['done', 3500]);
+    assert.deepEqual([replies(session).at(-1)?.status, session.context?.size], ['done', 3580]);
     // the size is known now, so nothing is refused any more: the first turn is summarised, and the answer comes
     await session.send(`hello ${'b'.repeat(1300)}`, 'ask');
-    assert.deepEqual([gw.stats.bodies.length, gw.stats.special.summary, replies(session).at(-1)?.status, session.context?.size], [2, 1, 'done', 3500]);
+    assert.deepEqual([gw.stats.bodies.length, gw.stats.special.summary, replies(session).at(-1)?.status, session.context?.size], [2, 1, 'done', 3580]);
   } finally {
     await gw.close();
   }
@@ -2682,14 +2710,14 @@ test('a turn that wrote more than fits in becomes a summary for the next message
 test('what the latest message needs of one that became a summary goes along again: the skill, the pages of the brains and the names of its files', async () => {
   // the second one leaves the context nearly full, also with the summary
   for (const more of ['', ` ${'y'.repeat(5750)}`]) {
-    const gw = await startMockServer({ port: 0, quiet: true, tokenDelayMs: 0, apis: ['openai'], contextLength: 3500, contextFrom: 'error' });
+    const gw = await startMockServer({ port: 0, quiet: true, tokenDelayMs: 0, apis: ['openai'], contextLength: 3580, contextFrom: 'error' });
     try {
       const { session } = await makeSession({ root: await project(), settings: { servers: [{ url: gw.url }], brains: [await homelab()] }, defaultSkills: await project({ 'git-review/SKILL.md': GIT_SKILL }) });
       await session.attachFiles([path.join(await project({ 'disk.txt': 'Disk full\n' }), 'disk.txt')]);
       await session.send(`/git-review ${ATTIC} ${'z'.repeat(13_000)}`, 'ask');
       assert.equal(replies(session).at(-1)?.status, 'error');
       await session.send(`/git-review ${ATTIC}${more}`, 'ask');
-      assert.deepEqual([replies(session).at(-1)?.status, kept(session), (session.context?.used ?? 0) > 3500 * 0.85], ['done', ['request'], more !== '']);
+      assert.deepEqual([replies(session).at(-1)?.status, kept(session), (session.context?.used ?? 0) > 3580 * 0.85], ['done', ['request'], more !== '']);
       const [system, user] = (gw.stats.bodies.at(-1)?.messages as { content: string }[]).map((m) => m.content);
       assert.match(system, /\n- attached\/disk\.txt \(text file, 1 line, /);
       assert.match(user, /^\[Earlier conversation, [^<]*\n\n<active_skill name="git-review"[^<]*<\/active_skill>\n\n\[Pages of the user's brains [^\]]*Backups\.md [^\]]*\]\n\n\/git-review Which attic has the disk for the backups\?(?: y{5750})?$/);
@@ -3726,7 +3754,7 @@ test('an open plan can still be built after the chat was opened again', async ()
   const card = session.items.find((i): i is CardItem => i.kind === 'card');
   assert.equal(card?.state, 'open');
   assert.equal(session.decide(card?.id ?? '', 'build'), true);
-  await waitFor(() => !session.busy && replies(session).length === 3);
+  await waitFor(() => !session.busy && replies(session).length === 2);
   assert.deepEqual(modes, ['plan', 'build']);
 });
 
@@ -4362,7 +4390,7 @@ test('a message about something else gets no lines, and without a brain nothing 
   assert.deepEqual([userTexts(), notices(session)], [['Rename the variable, please'], []]);
   settings.brains = [];
   await session.send(ATTIC, 'ask');
-  assert.doesNotMatch(bodyText(lastBody()), /brains/);
+  assert.doesNotMatch(bodyText(lastBody()), /user's brains|brains\/\w/);
 });
 
 test('with a brain, Ask and Plan work without a folder, and its pages are read without a card', async () => {
@@ -5158,13 +5186,13 @@ test('a page of a chat with a private note is private too, and without a place f
   const { session, settings, asked } = await makeSession({ root: await project(), settings: twoServers({ brains: [home, garden] }), decide: () => 'apply' });
   await session.send('read brains/homelab/wiki/Logins.md', 'ask');
   await session.send('/learn save The attic', 'ask');
-  // that brain has rules of its own, so it is a note in the inbox, and garden isn't offered at all
+  // that brain has no rules, so it is a note in the inbox, and garden isn't offered at all
   const [note] = await readdir(path.join(home, 'inbox'));
   assert.match(note, /^\d{4}-\d\d-\d\d The attic\.md$/);
   assert.match(await readFile(path.join(home, 'inbox', note), 'utf8'), /^# The attic\n\n.*\n\n#private\n\n/);
   assert.doesNotMatch(userTexts().at(-1) ?? '', /garden/);
   const card = cardOf(asked[0]);
-  assert.match((card?.type === 'edit' && card.notes?.[0]) || '', /^This brain has rules of its own, so its pages go to inbox\/\. Chats don't look into inbox\//);
+  assert.match((card?.type === 'edit' && card.notes?.[0]) || '', /^This brain has no rules for its pages, so its pages go to inbox\/\. Chats don't look into inbox\//);
 
   settings.brains = [garden];
   const from = mock.stats.bodies.length;

@@ -3,13 +3,14 @@ import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { startOf } from '../context/attached';
 import { canonical, IS_WINDOWS, isInside } from '../context/paths';
+import { listed } from '../context/place';
 import { outOfReach, serverOf } from '../context/share';
 import type { Entry, WalkResult } from '../context/tree';
 import { toLf } from '../edits/text';
 import { MASK, maskSecrets } from '../secrets/filter';
 import { withoutNames } from '../shared/slash';
 import { cut } from '../shared/text';
-import { awayFault, Brain, BrainSet, Fault, HEAD_FILE, INDEX, LOG, Page, WIKI, withBreaks } from './brain';
+import { awayFault, Brain, BrainSet, Fault, HEAD_FILE, INBOX, INDEX, LOG, Page, WIKI, withBreaks } from './brain';
 import { rulesOf } from './connect';
 
 /** A page that the chat has already, by its line in front of a message or by the first line of read_file. */
@@ -229,6 +230,7 @@ export class BrainGate {
     const broken = this.unusable();
     if (brains.length === 0) return broken.length > 0 ? ["The user's brains: their own notes, one folder per topic.", ...broken].join('\n') : undefined;
     const each = Math.min(MAX_LINE, Math.floor(maxChars / brains.length));
+    const waiting = brains.filter((b) => b.waiting > 0).map((b) => `${b.waiting} in ${b.name}`);
     const lines = brains.map((b) => {
       const topics = b.topics(!outside).join(', ');
       const about = [b.description && sentence(b.description), topics && `Topics: ${topics}.`].filter(Boolean).join(' ');
@@ -240,6 +242,7 @@ export class BrainGate {
         ...lines,
         ...broken,
         'When a question can be about one of these topics, look there before you answer: brains/<name>/wiki/index.md has one line for each page.',
+        ...(waiting.length > 0 ? [`New notes, also those from /learn, wait in the ${INBOX} of a brain until the user moves them to ${WIKI}/: ${listed(waiting)}. You can't open them there. So when you don't find something, say that it can still be in the ${INBOX}.`] : []),
         ...(outside && brains.some((b) => b.localOnly.length > 0) ? ["Some of these notes stay in the user's network, so you don't get them."] : []),
       ].join('\n'),
     ).text;
@@ -380,6 +383,12 @@ export class BrainGate {
       .map((p) => ({ rel: `${WIKI}/${p.rel}`, file: p.file }))
       .filter((p) => p.rel.startsWith(start))
       .map((p) => ({ rel: p.rel.slice(start.length), file: p.file }));
+  }
+
+  /** So many notes wait in the inbox of the brain whose own folder this is. */
+  async waitingIn(folder: string): Promise<number> {
+    const { brain, rel } = (await this.around(folder)).at(0) ?? {};
+    return brain && rel === '' ? brain.waiting : 0;
   }
 
   /** The page a missing file means by its name: a link such as [[Backup plan]] doesn't say in which folder it is. The index can be called Index.md. */

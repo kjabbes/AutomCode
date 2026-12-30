@@ -10,7 +10,7 @@ import { asVerdict, rateScript, ScriptPlace, unchecked } from '../diag/rate';
 import { commandsLike, commandsOf, Computer, knownComputer, parseSystem, systemCheck, systemLabel, systemText } from '../diag/system';
 import { findOperation, findSchema, operationText, outlineText, schemaProblem, schemaText } from '../api/render';
 import type { LoadedApi } from '../api/types';
-import { HEAD_FILE } from '../brains/brain';
+import { HEAD_FILE, INBOX, WIKI } from '../brains/brain';
 import type { BrainGate } from '../brains/gate';
 import { classifyLink } from '../link/classify';
 import type { LoadedLink } from '../link/classify';
@@ -514,6 +514,8 @@ async function listFilesTool(args: ToolArgs['list_files'], env: ToolEnv): Promis
     }
     if (env.brains) result = await env.brains.visible(abs, result);
     trees.push(renderTree(result, rel === '.' ? './' : `${rel}/`));
+    const waiting = pages && (await env.brains?.waitingIn(abs));
+    if (waiting) trees.push(`  ${INBOX}/ (${plural(waiting, 'new note')}, which you can't open until the user has moved ${waiting === 1 ? 'it' : 'them'} to ${WIKI}/)`);
     count += result.entries.length + result.more;
     if (result.capped) capped = true;
   }

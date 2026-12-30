@@ -198,11 +198,17 @@ async function checkReplies(): Promise<void> {
 
   const below = (): string => all('.msg-foot')[0].textContent ?? '';
   const WAIT = 'The server answered 529: Overloaded. AutomCode asks again in 5 s.';
-  const waits: Partial<AssistantItem>[] = [{ note: WAIT }, {}, { text: '<think>Well' }];
+  const WRITING = 'Writing src/app.ts… 120 lines';
+  const waits: Partial<AssistantItem>[] = [{ text: '<think>Well' }, { progress: WRITING }, { progress: WRITING, note: WAIT }, {}];
   chat(reply('', { status: 'streaming' }));
-  check('while the server is busy, the reply says when it is asked again', waits.map((more) => (tell({ type: 'itemUpdate', item: reply('', { status: 'streaming', ...more }) }), below())), [WAIT, '', 'Thinking…']);
+  check('while the server is busy, the reply says when it is asked again', waits.map((more) => (tell({ type: 'itemUpdate', item: reply('', { status: 'streaming', ...more }) }), below())), ['Thinking…', WRITING, WAIT, '']);
+
+  tell({ type: 'itemUpdate', item: reply('No change.', { status: 'streaming', quiet: true }) });
+  check('what the model says to a quiet question does not show', [all('.msg .md').map((el) => el.textContent), below(), all('.stream-dot').length], [[''], '', 1]);
 
   const read = (): string => all('.sr-only[aria-live]').map((el) => el.textContent).join();
+  tell({ type: 'itemUpdate', item: reply('', { status: 'streaming', progress: WRITING }) });
+  check('nobody reads out what changes every second', [below(), read()], [WRITING, WAIT]);
   const line = (id: string, text: string, passing?: true): ThreadItem => ({ kind: 'notice', id, text, passing });
   const reads = [line('a', 'A line that stays.'), line('b', WAIT.replace('5 s', '15 s'), true)].map((item) => (tell({ type: 'itemAdd', item }), read()));
   check('a line that goes away again is read out at once', reads, [WAIT, WAIT.replace('5 s', '15 s')]);

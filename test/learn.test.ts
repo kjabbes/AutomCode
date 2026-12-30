@@ -406,6 +406,7 @@ test('a brain with rules of its own only gets notes in its inbox, whatever its h
     [{ 'BRAIN.md': own }, 'has rules of its own'],
     [{ 'CLAUDE.md': 'Write into People/ or Projects/.' }, 'has rules of its own'],
     [{ 'AGENTS.md': 'Write into People/ or Projects/.' }, 'has rules of its own'],
+    [{ 'BRAIN.md': '---\nname: homelab\nlearn: wiki\n---\n' }, 'has no rules for its pages'],
   ];
   for (const [files, why] of cases) {
     const { save, cards } = await learning([await brainWith(files)]);

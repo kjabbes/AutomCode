@@ -177,6 +177,7 @@ export class AnthropicProvider implements Provider {
               tool.json += part;
               endless = endlessCall(tool.name, tool.json, part.length);
               if (endless) break read; // this closes the connection, and the server stops
+              yield { type: 'writing', tool: tool.name, args: tool.json };
             }
           }
         }

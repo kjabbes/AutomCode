@@ -519,6 +519,7 @@ const BRAIN = {
   'wiki/Backups.md': '# Backups\n\nThe backups run at 2:40.\nThe second copy goes to the attic.\n',
   'wiki/people/Logins.md': '---\ntags: [private]\n---\n\nThe login for the backups is in the safe.\n',
   'raw/invoice.md': 'The disk for the backups cost 120.\n',
+  'inbox/2026-12-30 New disk.md': '# New disk\n\nIt has 4 TB.\n',
 };
 
 /** A call in a project, or without one, with a brain that is switched on, and maybe others. Its folder isn't in the focus, unless it is the project itself. `dir`: its folder, when it isn't a new one. */
@@ -748,8 +749,11 @@ test('"brains" lists and searches all pages of all brains, and nothing else in t
     const content = await list(folder);
     assert.match(content, /^brains\/homelab\/\n/, folder);
     for (const name of ['index.md', 'Backups.md', 'Logins.md']) assert.ok(content.includes(name), `${name} in ${folder}`);
-    assert.doesNotMatch(content, /invoice|BRAIN/);
+    assert.doesNotMatch(content, /invoice|BRAIN|New disk/);
+    // without a word about it, a model tells the user that a page of /learn was never saved
+    assert.match(content, /\n {2}inbox\/ \(1 new note, which you can't open until the user has moved it to wiki\/\)$/, folder);
   }
+  assert.doesNotMatch(await list('brains/homelab/wiki'), /inbox/);
   assert.doesNotMatch(await list('brains/homelab/wiki/people'), /Backups/);
   assert.doesNotMatch(await list(), /homelab/);
 
