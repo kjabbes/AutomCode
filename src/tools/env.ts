@@ -14,7 +14,8 @@ import { CheckpointStore } from '../edits/checkpoints';
 import { isToolSetting } from '../exec/git';
 import { CommandPolicy } from '../exec/policy';
 import { programFolders } from '../exec/run';
-import { isSensitiveFile, maskedLine } from '../secrets/filter';
+import { isSensitiveFile } from '../secrets/files';
+import { maskedLine } from '../secrets/filter';
 import type { Approval, ToolItem } from '../shared/protocol';
 import { SkillMeta } from '../skills/skills';
 

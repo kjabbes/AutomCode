@@ -10,7 +10,7 @@ import { createBrain } from '../src/brains/connect';
 import { BrainGate } from '../src/brains/gate';
 import { Place } from '../src/context/place';
 import { CheckpointStore } from '../src/edits/checkpoints';
-import { isSensitiveFile } from '../src/secrets/filter';
+import { isSensitiveFile } from '../src/secrets/files';
 import type { Decision, HostHooks, ToolEnv } from '../src/tools/env';
 import { executeTool } from '../src/tools/execute';
 import { pageName, pageText, withEntry, withPart } from '../src/tools/learn';

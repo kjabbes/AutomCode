@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { isInside, placeOfWord, realPathOrUndefined, samePath } from '../context/paths';
 import { cacheFolder, makeFolder } from '../home';
-import { isSecretFolder, secretFilesForGit } from '../secrets/filter';
+import { isSecretFolder, secretFilesForGit } from '../secrets/files';
 import { writeAtomic } from '../transcript/writer';
 import { askGit, isThere, programFolders, shQuoted } from './run';
 

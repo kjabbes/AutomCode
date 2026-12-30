@@ -4,7 +4,8 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
-import { countMasked, errorLine, isSensitiveFile, MASK, maskedLine, maskSecrets, maskSecretsKeepingLines, secretFilesForGit } from '../src/secrets/filter';
+import { isSensitiveFile, secretFilesForGit } from '../src/secrets/files';
+import { countMasked, errorLine, MASK, maskedLine, maskSecrets, maskSecretsKeepingLines } from '../src/secrets/filter';
 import { takesNoTime } from './cpu';
 
 test('files that typically hold secrets are recognized', () => {

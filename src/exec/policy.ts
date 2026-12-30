@@ -1,6 +1,6 @@
 import path from 'node:path';
 import { behindWildcard, IS_WINDOWS, placeOfWord, samePath } from '../context/paths';
-import { isSecretFolder, isSensitiveFile } from '../secrets/filter';
+import { isSecretFolder, isSensitiveFile } from '../secrets/files';
 import { canNameFiles, gitAsks, gitDiffs, gitFolder, gitShows, namesGit } from './git';
 import { DIAG_SYSTEM_COMMANDS, entryFor, READ_ONLY, readOnlyForms, takesAnyFile } from './reads';
 import { startsScript } from './run';

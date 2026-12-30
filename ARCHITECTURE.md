@@ -118,7 +118,7 @@ AutomCode/
 │  │                          lines and columns of a PDF page), word.ts, excel.ts, powerpoint.ts, office.ts (parts and
 │  │                          links), zip.ts, xml.ts, text.ts (limits, and what all of them share); for scans images.ts
 │  │                          (the pictures on a PDF page) and scan.ts (such a page as pictures for a model)
-│  ├─ secrets/filter.ts
+│  ├─ secrets/                files.ts (which files hold secrets, by name), filter.ts (masks the secrets in a text)
 │  ├─ skills/                 skills.ts (reads and checks a folder of skills and a mode's file, bounds their text),
 │  │                          library.ts (the sources skills come from, and which one wins a name), defaults.ts (puts
 │  │                          the modes and the default skills into the user's folder)
@@ -1002,8 +1002,8 @@ The pages of a scan are pictures, so there is no text to take out. A model that 
 - **Secrets** are masked in the text, as in any other. In the picture they can't be.
 - **In a second brain,** a page is a picture until it is read, so a tag in it can't keep it at home (section 14.2). Once its text is there, it counts.
 
-## 15. Secret protection (`secrets/filter.ts`)
-- **Sensitive files by name.** There is one list, `SECRET_FILES`. Git gets the same one (`secretFilesForGit`, section 12).
+## 15. Secret protection (`secrets/`)
+- **Sensitive files by name.** There is one list, `SECRET_FILES` in `files.ts`. Git gets the same one (`secretFilesForGit`, section 12).
   - `.env*`, except names that end in `.example`, `.sample`, `.template` or `.dist`.
   - `*.pem`, `*.key`, `*.pfx`, `*.p12`, `*key*.p8` (a game for PICO-8 is a `.p8` too), `*.kdbx`, `*.keystore`, `*.jks`, `*.ppk`, and `id_rsa*`, `id_ed25519*`, `id_ecdsa*`, `id_dsa*`.
   - `credentials`, `credentials*.json`, `credentials.toml`, `secret.*`, `secrets.*`, `.npmrc`, `.netrc`, `.pgpass`, `.git-credentials`, `.pypirc`, `.my.cnf`, `.dockercfg`, `.aws/credentials`, `.aws/config`, `.kube/config` and `.docker/config.json`.
@@ -1015,7 +1015,7 @@ The pages of a scan are pictures, so there is no text to take out. A model that 
 - **Reading a sensitive file:** a card asks "Share .env with the model?" with "Share" and "Skip". Values that look like secrets are masked either way. "Skip" tells the model that you chose not to share the file.
 - **Writing, deleting or naming one:** edits and deletes of sensitive files always get a card, even in Auto, and a command that names one is never safe (section 12).
 - **Pictures can't be masked.** A server outside the user's network gets one only after a card (section 14.4).
-- **Content rules** (`RULES`, each with an example) apply to everything the model reads, and to transcripts, handoffs and saved chats. What the user types goes to the model as it is.
+- **Content rules** (`RULES` in `filter.ts`, each with an example) apply to everything the model reads, and to transcripts, handoffs and saved chats. What the user types goes to the model as it is.
   - **Secrets with a shape of their own:** private keys, also those of age and OpenVPN, in base64, or when the start or the end is cut off. The tokens of AWS, GitHub, GitLab, OpenAI, Anthropic, Google, Slack, Discord, Stripe, npm, PyPI, Vault, Hugging Face and some others, and JWTs. A login in an address, in `Authorization:` or behind `curl -u`, and the hash of a password behind its user. In an address, a user without a password is masked too when the name has 20 characters or more and a digit: that is a token, and `git remote -v` shows it.
   - **Names:** a name is secret when it ends in a secret word (`SECRET_WORD`), such as `apiKey`, `DB_PASS` or `API_KEYS[0]`. So `token_type` and `pass_threshold` are not. The words of German, French and Spanish count too: `Kennwort`, `mot de passe`, `contraseña`. At the beginning of a line, `_KEY` at the end is enough.
   - **Behind a sign** (`password: x`, `'password' => 'x'`, `KEY=x`), any value is masked that is no code, type or fill-in (`isCode`, `harmless`), also a plain word. A name with dots is code (`config.token`), unless one part of it is long and has digits between its letters, as in the tokens of Vault. It may hold any character: in quotes it goes up to its own closing quote, and in `KEY=value` to the end of the line. A `# comment` stays.

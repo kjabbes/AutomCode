@@ -5,7 +5,7 @@ import { classifyCommand, CommandPolicy, deniedIn, DIAG_POLICY, isRemoteParamete
 import { DIAG_SYSTEM_COMMANDS, entryFor, LISTED_PROGRAMS, SHOWS_NAMES } from '../exec/reads';
 import type { RunOptions } from '../exec/run';
 import { pipesIn } from '../exec/sh';
-import { isSensitiveFile } from '../secrets/filter';
+import { isSensitiveFile } from '../secrets/files';
 import { cut, oneLine } from '../shared/text';
 import { Parsed, parsePowerShell, ScriptNode } from './parse';
 import { AUTOMATIC_VARIABLES, commandName, fold, Known, realName, Script, systemValue, Value, variableName } from './values';
