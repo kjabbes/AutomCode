@@ -13,6 +13,7 @@ import { formatOf, shown } from '../src/documents/excel';
 import { attr, parseXml } from '../src/documents/xml';
 import { Zip } from '../src/documents/zip';
 import { closeNetwork } from '../src/net/guard';
+import { maskSecretsKeepingLines } from '../src/secrets/filter';
 import { box, button, excelOf, field, links, para, pdfOf, type PdfPage, type Placed, powerPointOf, shape, THREAD, wordOf, wordTable, zipOf } from './documents';
 
 // The text of documents. The files are made here: see documents.ts.
@@ -503,6 +504,22 @@ test('a PowerPoint presentation, slide by slide in the order of the show', async
 });
 
 // ---------- files that aren't in order ----------
+
+test('a list of logins stays masked on the next page and slide, and below a long row', async () => {
+  const first = [['System', 'User', 'Password'], ['SAP', 'anna', 'Winter2026!']];
+  const next = [['VPN', 'bob', 'Summer2027!']];
+  const page = (rows: string[][]): Placed[] => rows.flatMap((row, y) => row.map((text, x) => at(text, 50 + x * 130, 100 + y * 16)));
+  const cell = (text: string): string => `<a:tc><a:txBody><a:p><a:r><a:t>${text}</a:t></a:r></a:p></a:txBody></a:tc>`;
+  const slide = (rows: string[][]): { shapes: string } => ({ shapes: `${shape('Logins')}<p:graphicFrame><p:xfrm><a:off x="0" y="3000000"/></p:xfrm><a:graphic><a:graphicData><a:tbl>${rows.map((row) => `<a:tr>${row.map(cell).join('')}</a:tr>`).join('')}</a:tbl></a:graphicData></a:graphic></p:graphicFrame>` });
+  // too long for one line, so each line of its first cell stands on its own
+  const long = ['ERP\nBern', 'eve', 'Autumn2028!', 'A remark on this login. '.repeat(14)];
+  const word = wordTable([...first, long, ...next].map((row) => row.map((text) => text.split('\n').map((line) => para(line)).join(''))));
+  for (const file of [pdfOf([page(first), [at('Logins', 50, 40), ...page(next)]]), powerPointOf([slide(first), slide(next)]), wordOf(word)]) {
+    const { text } = await textOf(file);
+    assert.match(text, /VPN \| bob \| Summer2027!/);
+    assert.doesNotMatch(maskSecretsKeepingLines(text), /20\d\d!/);
+  }
+});
 
 test('why an Office document can\'t be read', async () => {
   const word = wordOf(para('Hello'));

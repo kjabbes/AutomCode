@@ -293,9 +293,9 @@ test('code that handles a password stays readable: a masked line could not be ed
   assert.equal(masked('password = supersecret; // todo'), `password = ${MASK}; // todo`);
 });
 
-/** Masks each text with this secret in place of its «masked». */
+/** Masks each text with this secret in place of its «masked». Masking the result again changes nothing. */
 function hides(secret: string, texts: readonly string[]): void {
-  for (const text of texts) assert.equal(masked(text.replaceAll(MASK, () => secret)), text, `${secret} in ${text}`);
+  for (const text of texts) for (const given of [text.replaceAll(MASK, () => secret), text]) assert.equal(masked(given), text, `${secret} in ${text}`);
 }
 /** Behind a sign any value is masked. Without one, only a value that looks like a secret. */
 const WORD = 'correcthorse';
@@ -576,16 +576,17 @@ test('a table can have any titles and headings, and a cell several lines or a na
     hides(SECRET, [`System | ${title} | Password\nSAP | anna | ${MASK}`]);
   }
   // the name of the column, and the same as a name on the left
-  for (const name of ['Passwords', 'Passwörter', 'Kennwörter', 'PW', 'Login/Passwort', 'Login / Passwort', "The domain's password", 'Password*', '**Password**', '\`db_password\`', 'API-Schlüssel', 'WLAN-Schlüssel', 'Zugangscode']) {
-    hides(SECRET, [`System | ${name}\nSAP | ${MASK}`, `${name} | ${MASK}`]);
+  for (const name of ['Passwords', 'Passwörter', 'Kennwörter', 'PW', 'Login/Passwort', 'Login / Passwort', "The domain's password", 'Password*', '**Password**', '\`db_password\`', 'API-Schlüssel', 'WLAN-Schlüssel', 'Zugangscode', 'MDP', 'Mots de passe', 'Recovery keys', 'BitLocker Recovery Key', 'Wiederherstellungsschlüssel']) {
+    for (const secret of [SECRET, 'a1b2c3']) hides(secret, [`System | ${name}\nSAP | ${MASK}`, `${name} | ${MASK}`]);
   }
   // a longer name counts with a strong value only
-  for (const name of ['Passwort Admin', 'Password for SAP', 'Mot de passe Wi-Fi', 'PW neu', 'Pass']) {
-    for (const strong of ['Winter2026!', 'correct2horse!']) hides(strong, [`${name} | ${MASK}`, `System | ${name}\nSAP | ${MASK}`, `| System | ${name} |\n|---|---|\n| SAP | ${MASK} |`, `System,${name}\nSAP,${MASK}`]);
+  for (const name of ['Passwort Admin', 'Password for SAP', 'Mot de passe Wi-Fi', 'PW neu', 'Pass', 'Password_SAP', 'Password-SAP', 'Passwort #1', 'MDP admin', 'Reset password', 'No password']) {
+    for (const strong of ['Winter2026!', 'correct2horse!', 'Keg54639']) hides(strong, [`${name} | ${MASK}`, `System | ${name}\nSAP | ${MASK}`, `| System | ${name} |\n|---|---|\n| SAP | ${MASK} |`, `System,${name}\nSAP,${MASK}`]);
     for (const other of ['1Password', 'ISO-27001', 'TEST-12', 'sha-9f2']) {
       for (const text of [`${name} | ${other}`, `| System | ${name} |\n|---|---|\n| SAP | ${other} |`]) assert.equal(masked(text), text);
     }
   }
+  hides('Winter2026!', [`System | Passwort – neu\nSAP | ${MASK}`]);
   hides(SECRET, [
     // a heading between the rows, and a row that has only its first cell
     `System | User | Password\nSAP | anna | ${MASK}\nTest systems\nOther ones\nJira | bob | ${MASK}`,
@@ -609,6 +610,53 @@ test('a table can have any titles and headings, and a cell several lines or a na
   assert.equal(masked(long), long);
 });
 
+test('the titles of a table count until a text ends it, whatever stands between its rows', () => {
+  hides(SECRET, [
+    // a remark about a password, and a system that is named for one
+    `System | User | Password | Note\nSAP | anna | ${MASK} |\nWiki | all |  | no password\nGit | bot |  | uses access token\nPassword Safe | all | \nVPN | bob | ${MASK} |`,
+    `System | Password | Note\nWiki |  | no password\nSAP | ${MASK} | INC0012345`,
+    // a heading with a date beside it, also with an empty line below
+    `Passwords (IT) |  | As of 12/2026\nSystem | User | Password\nSAP | anna | ${MASK}`, `Passwords (IT) |  | As of 12/2026\n\nSystem | User | Password\nSAP | anna | ${MASK}`,
+    // a second table with more columns, and one beside the first that begins lower
+    `Wi-Fi | Password\nGuests | ${MASK}\nDevice | IP | User | Password\nRouter | 10.0.0.1 | anna | ${MASK}`,
+    `System | Password\nSAP | ${MASK} |  | Device | Password\nVPN | ${MASK} |  | Router | ${MASK}`,
+    // the next page of a PDF and the next slide, also with a heading between two gaps
+    `[Page 1 of 2]\nSystem | User | Password\nSAP | anna | ${MASK}\n\n[Page 2 of 2]\nLogins, page 2\n\nVPN | bob | ${MASK}\n\nNetwork\nRouter | eve | ${MASK}`,
+    `[Slide 1 of 2]\nSystem | Password\nSAP | ${MASK}\n\n[Slide 2 of 2, hidden]\n\nVPN | ${MASK}`,
+    // a long row of a table in Word, whose first cell has two lines
+    `System | User | Password\nSAP | anna | ${MASK}\n\nERP\nBern | bob | ${MASK}\n\nVPN | eve | ${MASK}`,
+    // the names in the first column, with a value for each stage
+    `Stage | Test | Int | Prod\nUser | anna | bob | eve\nPassword | ${MASK} | ${MASK} | ${MASK}\nServer | db1 | db22 | db33`,
+  ]);
+  const text = 'System | Password\nSAP | in the safe\n\nThe devices\n\nDevice | Serial number\nPrinter | 5CG1234XYZ';
+  assert.equal(masked(text), text, 'a text of its own ends a table');
+});
+
+test('a strong password is found whatever sign it begins with, and among other words', () => {
+  for (const strong of ['$aYmhg6jh%yY7e', '@1a3qA9iXnvS5q', 'w:bZ18GSvIpNEoq', '%Berlin2026', '~Berlin2026', '/50rnOimLPirr8PxF', '<Berlin2026!', '[Berlin2026!']) {
+    hides(strong, [`System | User | Password\nSAP | anna | ${MASK}`, `Password | ${MASK}`, `| System | PW Admin |\n|---|---|\n| SAP | ${MASK} |`, `System,Password\nSAP,${MASK}`]);
+  }
+  hides('Winter2026!', [
+    `System | User / Password\nSAP | anna, ${MASK}\nVPN | bob (${MASK})\nCRM | ${MASK} (old: ${MASK})\nERP | new ${MASK}, old ${MASK}`,
+    // behind its name in a sentence, in a table or a note
+    `SAP | Login eve, Passwort ${MASK} | old`, `Login eve, password ${MASK} (old), and a PIN`, `The Wi-Fi has the Kennwort ${MASK}, for all`, `User: eve MDP ${MASK}`,
+  ]);
+  const readable = [
+    // fill-ins, paths and an address
+    ...['<Password1>', '{{Password1}}', '${Db_Pass1}', '%DbPass1%', 'process.env.DB_PASSWORD_2', 'C:\\Tools\\App1', '/Users/Ann1/key', 'https://Help1.example.com/a', 'AES-256-gcm', 'Ctrl+Shift+F12'].map((value) => `Password | ${value}`),
+    'Password | at least 12 characters, see ISO-27001 (4.2)', 'Password | in vault2.example.com, folder it-2026',
+    // words behind the name in code and prose
+    'password process.env.DB_PASSWORD_2', 'syn keyword netrcKeyword password nextgroup=netrcPassword', 'ansible-vault view --vault-password-file vault-password format_1_1_AES256.yml', '[{label:__("Password protected"),value:"password1",text:(0,$0.__)("Only visible")}]', 'def key(self) -> Ed448PrivateKey | X25519PrivateKey | X448PrivateKey: ...', 'a [password generator][1]', 'password SHA-256-encoded', 'the password is in KeePass2',
+  ];
+  for (const text of readable) assert.equal(masked(text), text, text);
+});
+
+test('the short name PW counts behind a sign when the value looks like a secret', () => {
+  for (const secret of [SECRET, 'Winter2026!']) hides(secret, [`PW: ${MASK}`, `PW=${MASK}`, `pw = "${MASK}"`, `DB_PW=${MASK}`, `Login eve, PW: ${MASK}, since May`, `SAP | eve, PW: ${MASK} | old`, `mdp: ${MASK}`]);
+  const readable = ['pw = hash(x)', 'pw: string', 'pw = hash2(x)', 'pw = args[1]', 'pw = user1.password', 'pw = pass2 + salt', 'pw = &fallback;', 'PW=pwd.${{ github.run_number }}', 'var pw=Y2().Buffer;', 'var Pw=class{constructor(t){this.a1=t}}', 'pw: "string"', 'pw = 100', 'PW: same as for SAP', '.wp-hide-pw:hover{padding:0 9px}', 'login(user, pw=pw)', 'mdp = GridWorld()'];
+  for (const text of readable) assert.equal(masked(text), text, text);
+});
+
 test('dates, amounts and other ordinary things stay readable in a table, also next to the name of a secret', () => {
   const values = [
     '2026-12-30', '2026-12-30T10:00:00Z', '31/12/2026', '10:30', '15-20', '2026-2027', 'Q1/2027', 'KW52', '128,000', "128'000", '1,299.00', '€0.15', '12,50€', '12.5%', '1.2k', '0.35s', '350ms', '365d', '30min.', '90days', '16GiB',
@@ -618,6 +666,12 @@ test('dates, amounts and other ordinary things stay readable in a table, also ne
   for (const value of values) {
     for (const text of [`Reset password | ${value} | anna`, `Task | Password\nx | ${value}`, `| Task | Password |\n|---|---|\n| x | ${value} |`, `name,password\nx,"${value}"`]) assert.equal(masked(text), text, text);
   }
+  // limits and prices of tokens, the names of design tokens and of standards
+  for (const value of ['30,000/min', '8k/min', '1-2M', '3.00$', '1.5e6', '2x1M', 'text-2xl', 'heading1', 'NTLMv2', 'TLS1.3']) {
+    for (const text of [`Model | Output tokens\nsmall | ${value}`, `| Tier | Token |\n|---|---|\n| 1 | ${value} |`]) assert.equal(masked(text), text, text);
+  }
+  // what stands next to a task
+  for (const value of ['KB0010234', '+41441234567', 'it-help@example.com', 'PROJ-1235']) for (const task of ['Reset password', 'Forgot password', 'Lost token']) assert.equal(masked(`${task} | ${value}`), `${task} | ${value}`);
   // the numbers of articles and tickets next to a token or a key. Next to a password, they could be one
   for (const value of ['AB-88123', 'INC0012345', 'E1234']) assert.equal(masked(`API key | ${value}`), `API key | ${value}`);
   hides('WLAN2026', [`Password | ${MASK}`]);

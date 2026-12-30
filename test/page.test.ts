@@ -52,6 +52,61 @@ test('a table is read row by row, with its cells separated by bars', () => {
   assert.equal(doc.text, 'Name | Default\n\nregion | eu');
 });
 
+test('a row of data is one line, whatever its cells hold; a row that holds a page together keeps its text', () => {
+  const text = (html: string): string => htmlToText(html, BASE).text;
+  const long = 'More about it. '.repeat(20).trim();
+  const data: [string, string][] = [
+    ['<td><p>timeout</p></td>\n<td><p>int</p></td>\n<td><p>30</p></td>', 'timeout | int | 30'],
+    ['<td><p>timeout<td><div>int<br>str</div><td>30', 'timeout | int / str | 30'],
+    ['<td>1 Main Road<br>Springfield</td><td>open</td>', '1 Main Road / Springfield | open'],
+    ['<td><p>Wiki</p><p>Blog</p></td><td>ann<br>bob</td>', 'Wiki / Blog | ann / bob'],
+    ['<th>Modes</th><td><ul><li>fast</li><li>safe</li></ul></td>', 'Modes | - fast / - safe'],
+    ['<td rowspan="2"><p>a</p></td><td></td><td><p>b</p></td><td></td>', 'a |  | b |'],
+    ['<td></td><td></td><td><p>c</p></td>', ' |  | c'],
+    [`<td><p>a</p></td><td>b<br>c</td><td><p>${long}</p><p>Two.</p></td>`, `a | b\nc | ${long}\nTwo.`],
+    ['<td><p><code>int | None</code></p></td><td><p>a||b</p></td>', '`int | None` | a||b'],
+    [`<td><p>timeout</p></td><td><p>int</p></td><td><p>${long}</p><p>Two.</p><ul><li>a<li>b</ul></td>`, `timeout | int | ${long}\nTwo.\n- a\n- b`],
+  ];
+  for (const [row, line] of data) assert.equal(text(`<table><tr>${row}</tr></table>`), line);
+  assert.equal(text('<table><tr><td><p>a<td><p>b<tr><td><p>c<td><p>d</table><p>After it.</p>'), 'a | b\n\nc | d\n\nAfter it.', 'without end tags');
+  assert.equal(text('<table><tr><td><p>a<td><p>b'), 'a | b', 'a page that ends in a table');
+  assert.equal(text(`<p>Cookies.</p><main><p>${long}</p><table><tr><td><p>a</p></td><td><p>b</p></td></tr></table></main>`), `${long}\n\na | b`, 'a table in the main part belongs to it');
+
+  // a cell over several rows or columns repeats its text, so that each value stands below its title
+  const spans: [string, string][] = [
+    ['<tr><th rowspan="2">System<th colspan="2">Login<tr><th>User<th>Password<tr><td rowspan="2">SAP<td>ann<td>one<tr><td>bob<td>two<tr><td>Wiki<td>eve<td>six', 'System | Login | Login\n\nSystem | User | Password\n\nSAP | ann | one\n\nSAP | bob | two\n\nWiki | eve | six'],
+    ['<tr><td>a<td rowspan="3">b<td rowspan="2"><p>c<p>d<tr><td>e<tr><td>f<td>g<tr><td>h', 'a | b | c / d\n\ne | b |\n\nf | b | g\n\nh'],
+    ['<tr><th colspan="3">Ports<tr><td colspan="2">80<td>web', 'Ports\n\n80 | 80 | web'],
+    ['<tr><td>int | str<td rowspan="2">b<tr><td>c', 'int | str | b\n\nc'],
+    ['<tr><td rowspan="3">a<td>b<tr><td>int | str<tr><td>c', 'a | b\n\nint | str\n\nc'],
+    ['<thead><tr><th>a<th rowspan="9">b</tr></thead><tbody><tr><td>c</tr></tbody>', 'a | b\n\nc'],
+    [`<tr><td rowspan="9">a<td>b<tr><td><h2>Title</h2><p>One.</p><tr><td>c<td>d`, 'a | b\n\n## Title\n\nOne.\n\nc | d'],
+    [`<tr><td rowspan="9">a<td>b<tr><td>One.<br>Two.<tr><td>c<td>d`, 'a | b\n\na | One. / Two.\n\na | c | d'],
+    ['<tr><td rowspan="2">a<td rowspan="2">b<tr><td><tr><td>c<td>d', 'a | b\n\nc | d'],
+    [`<tr><td colspan="2">${long}<td>b`, `${long} |  | b`],
+    ['<tr><td colspan="900000">a<td>b', `${'a | '.repeat(20)}b`],
+  ];
+  for (const [rows, lines] of spans) assert.equal(text(`<table>${rows}</table>`), lines);
+
+  const page: [string, string][] = [
+    [`<td>- Home<br>- News</td><td><p>${long}</p><p>Two.</p></td>`, `- Home\n- News |\n\n${long}\n\nTwo.`],
+    ['<td><p>Menu</p></td><td><h1>Title</h1><p>One.</p></td>', 'Menu\n\n|\n\n# Title\n\nOne.'],
+    ['<td><p>Run</p></td><td><pre>a\nb</pre></td>', 'Run\n\n|\n\n```\na\nb\n```'],
+    ['<td>Home<br>News</td><td><p>One.</p><table><tr><td><p>a</p></td><td><p>b</p></td></tr></table><p>Two.</p></td>', 'Home\nNews |\n\nOne.\n\na | b\n\nTwo.'],
+    ['<td><p>One.</p><p>Two.</p></td>', 'One.\n\nTwo.'],
+    ['<td>&nbsp;</td><td><p>One.</p><p>Two.</p></td><td></td>', '|\n\nOne.\n\nTwo.\n\n|'],
+    [`<td><p>Menu</p></td><td role="main"><p>${long}</p></td>`, `|\n\n${long}`],
+  ];
+  for (const [row, same] of page) assert.equal(text(`<table><tr>${row}</tr></table>`), same);
+});
+
+test('a password in a table of a web page is masked, also with a paragraph in each cell', () => {
+  const long = 'More about it. '.repeat(20).trim();
+  const row = (...cells: string[]): string => `<tr>${cells.map((c) => `<td><p>${c}</p></td>`).join('\n')}</tr>`;
+  const page = pageOf(`<body><h1>Access</h1><table>${row('System', 'User', 'Password')}${row('Wiki', 'admin', `Winter2026!</p></td><td><p>${long}</p><p>Two.`)}${row('VPN', 'bob<br>eve', 'kX9#mQ2vLp')}${row('', 'eve', 'Crm!4711x')}</table></body>`, 'text/html');
+  assert.equal(page.text, `# Access\n\nSystem | User | Password\n\nWiki | admin | «masked» | ${long}\nTwo.\n\nVPN | bob / eve | «masked»\n\n | eve | «masked»`);
+});
+
 test('broken markup is read as well as it can be: a stray < stays, a nested paragraph closes the first, a br is a line break', () => {
   const doc = htmlToText('<!-- hidden --><p>One <b> two<p>Three & four</p>\n<p>Five <br> six</p><script>alert("x")</script>a < b', BASE);
   assert.equal(doc.text, 'One two\n\nThree & four\n\nFive\nsix\n\na < b');

@@ -1,13 +1,15 @@
 /**
  * Reads the HTML of a web page into text the model can use: headings as #, paragraphs, lists,
  * links as [text](address), inline code in backticks, code blocks fenced with their language,
- * and tables with cells separated by |. Navigation, footers, forms, scripts and styles are left
- * out, and the main part of the page (main, article or role="main") is used when it has enough text.
+ * and tables with a line for each row and | between its cells. Navigation, footers, forms, scripts
+ * and styles are left out, and the main part of the page (main, article or role="main") is used when
+ * it has enough text.
  *
  * This is a tokenizer, not a full HTML parser, and it is plain code: it never runs scripts and it
  * loads nothing. Broken markup is read as well as it can be; nothing here throws on bad input.
  */
 
+import { again, joinLines, LONG_ROW, whole } from '../documents/text';
 import { oneLine } from '../shared/text';
 
 export interface HtmlText {
@@ -188,7 +190,15 @@ export function htmlToText(input: string, base: string): HtmlText {
   let title: string | undefined;
   let description: string | undefined;
   let pre: { lang: string; text: string } | undefined;
-  let rowCells = 0;
+  /** The cells of the open row: how many columns each one takes, and how many rows. */
+  let sizes: { columns: number; rows: number }[] = [];
+  /** The cells above that reach into the next rows, by their column, and into how many. */
+  const above = new Map<number, { text: string; rows: number }>();
+  let repeated = 0;
+  /** A cell can ask for a thousand rows, and a small page for millions of cells. */
+  const mayRepeat = (): boolean => repeated++ < 1000 + html.length / 10;
+  /** Where the blocks of the open row begin. Nothing for a row that holds a page together: its text stays as it is. */
+  let row: number | undefined;
 
   const inSkip = (): boolean => stack.at(-1)?.skip ?? false;
   const inMain = (): boolean => stack.at(-1)?.main ?? false;
@@ -221,6 +231,48 @@ export function htmlToText(input: string, base: string): HtmlText {
     const body = pre.text.replace(/^\n+/, '').trimEnd();
     if (body) blocks.push({ text: `\`\`\`${pre.lang}\n${body}\n\`\`\``, main: inMain() });
     pre = undefined;
+  };
+
+  /** The cells of a row with a text for each column, as in a Word document: a cell over several rows or columns repeats its own. */
+  const spread = (cells: string[]): string[] => {
+    // a text with a bar of its own looks like two cells
+    if (cells.length !== sizes.length) above.clear();
+    // and a title over the whole table stands there once
+    if (cells.length !== sizes.length || (cells.length === 1 && above.size === 0)) return cells;
+    const all: string[] = [];
+    const fromAbove = (): void => {
+      for (let cell; (cell = above.get(all.length)) && mayRepeat(); all.push(again(cell.text))) {
+        if (--cell.rows === 0) above.delete(all.length);
+      }
+    };
+    cells.forEach((text, i) => {
+      fromAbove();
+      const { columns, rows } = sizes[i];
+      for (let k = 0; k === 0 || (k < columns && mayRepeat()); k++) {
+        if (rows > 1) above.set(all.length, { text, rows: rows - 1 });
+        else above.delete(all.length);
+        all.push(k === 0 ? text : again(text));
+      }
+    });
+    fromAbove();
+    return all;
+  };
+
+  /** Puts a row of data together again, as in a Word document: timeout | int | 30, with " / " between the lines of a cell. */
+  const endRow = (): void => {
+    if (row === undefined) return;
+    const parts = blocks.slice(row);
+    row = undefined;
+    // next to a paragraph, the bar between two cells stands on a line of its own; in a||b it is text
+    const cells = spread(parts.map((b) => b.text).join('\n').split(/\s*(?<!\S)\|(?!\S)\s*/));
+    if (parts.length === 0) return;
+    const long = cells.join(' | ').length > LONG_ROW;
+    const filled = cells.filter(Boolean);
+    // several lines in each cell that has text: these are the columns of a page, as in an index
+    if ((long || filled.length < 2) && filled.every((c) => c.includes('\n'))) return;
+    // the blank in front of the first bar says that the first cell is empty, so each value stays below its title
+    const text = (long ? cells : cells.map(joinLines)).join(' | ').trimEnd();
+    blocks.splice(-parts.length, parts.length, { text, main: parts[0].main });
   };
 
   const voidTag = (name: string, attrs: Map<string, string>): void => {
@@ -277,12 +329,14 @@ export function htmlToText(input: string, base: string): HtmlText {
         break;
       case 'tr':
         flush();
-        rowCells = 0;
+        endRow(); // the end tag of the last one can be missing
+        row = blocks.length;
+        sizes = [];
         break;
       case 'td':
       case 'th':
-        if (!skip && rowCells > 0) para.push(' | ');
-        rowCells++;
+        if (!skip && sizes.length > 0) para.push(' | ');
+        sizes.push({ columns: whole(attrs.get('colspan'), 20) || 1, rows: whole(attrs.get('rowspan'), 1000) || 1 });
         break;
       case 'h1':
       case 'h2':
@@ -296,6 +350,9 @@ export function htmlToText(input: string, base: string): HtmlText {
       default:
         if (BLOCK.has(name)) flush();
     }
+    // a row with a heading, code, a table or the main part in it holds the page together
+    if (entry.heading || name === 'pre' || name === 'table' || entry.main !== inMain()) row = undefined;
+    if (row === undefined) above.clear(); // no cell reaches out of its table, nor of its tbody
     if (!selfClosing) stack.push(entry);
   };
 
@@ -313,6 +370,7 @@ export function htmlToText(input: string, base: string): HtmlText {
       return;
     }
     if (BLOCK.has(o.name) || o.name === 'pre') flush();
+    if (o.name === 'tr') endRow();
   };
 
   const closeTag = (name: string): void => {
@@ -384,6 +442,7 @@ export function htmlToText(input: string, base: string): HtmlText {
   }
   flush();
   closePre();
+  endRow();
   // a page can be one big form, as ASP.NET makes them
   if (!blocks.length && /<form\b/i.test(html)) return htmlToText(html.replace(/(<\/?)form\b/gi, '$1div'), base);
 

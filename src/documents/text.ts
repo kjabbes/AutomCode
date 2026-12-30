@@ -89,7 +89,7 @@ export const again = (text: string): string => (text.length <= REPEATED && !text
 /** The lines of a cell in one: Bahnhofstrasse 1 / 3000 Bern. */
 export const joinLines = (text: string): string => text.trim().replace(/\s*\n\s*/g, ' / ');
 /** Longer than that, a row with several lines in a cell keeps them: such a table often only holds a page together. */
-const LONG_ROW = 300;
+export const LONG_ROW = 300;
 
 /** The rows of a table, a line for each. A long row with several lines in a cell stands on its own. */
 export function tableLines(rows: readonly (readonly string[])[]): string[] {
