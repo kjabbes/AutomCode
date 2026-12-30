@@ -1,17 +1,20 @@
-import { rename, unlink, writeFile } from 'node:fs/promises';
+import { readFile, rename, unlink, writeFile } from 'node:fs/promises';
+
+let writes = 0;
 
 /**
- * Writes the whole file to a temporary file next to it, then moves it into place, so a reader
- * never sees half a transcript. Where the move fails (a scanner holding the file), it writes in place.
+ * Writes the whole file to a temporary file next to it, then moves it into place, so a reader never sees half of it, also when
+ * several write it at the same time. Where the move fails (a scanner holding the file), it writes in place, unless another one
+ * has just moved the same there.
  */
 export async function writeAtomic(file: string, text: string): Promise<void> {
-  const tmp = `${file}.${process.pid}.tmp`;
+  const tmp = `${file}.${process.pid}-${++writes}.tmp`;
   try {
     await writeFile(tmp, text, 'utf8');
     await rename(tmp, file);
   } catch {
     await unlink(tmp).catch(() => undefined);
-    await writeFile(file, text, 'utf8');
+    if ((await readFile(file, 'utf8').catch(() => undefined)) !== text) await writeFile(file, text, 'utf8');
   }
 }
 

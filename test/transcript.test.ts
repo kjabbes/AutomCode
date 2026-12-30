@@ -98,6 +98,19 @@ test('a file is replaced whole, without a temporary file left behind', async () 
   assert.deepEqual(await readdir(dir), ['a.md']);
 });
 
+test('while several write the same file at the same time, a reader always finds the whole of it', async () => {
+  const dir = await tempDir();
+  const text = '*.pem -diff\n'.repeat(500);
+  const writeAndRead = async (name: string): Promise<void> => {
+    for (let i = 0; i < 8; i++) {
+      await writeAtomic(path.join(dir, name), text);
+      assert.ok((await readFile(path.join(dir, name), 'utf8')) === text, 'from half a list, Git would show files with secrets');
+    }
+  };
+  await Promise.all(['a', 'b', 'c', 'd'].flatMap((name) => Array.from({ length: 5 }, () => writeAndRead(name))));
+  assert.deepEqual((await readdir(dir)).sort(), ['a', 'b', 'c', 'd'], 'no temporary file stays');
+});
+
 test('a record file collects changes and writes the newest text', async () => {
   const dir = await tempDir();
   let n = 0;
