@@ -751,9 +751,9 @@ class Check {
   }
 }
 
-/** The paths of Git stay in the folder where it runs, because the notes and the Git settings there were looked at. */
+/** The paths of Git stay in the folder where it runs, because the notes and the Git settings there were looked at. The user can have opened it through a link. */
 const forGit = ({ base, inside, realPath, namelessContent }: ScriptPlace, windows: boolean): PathCheck => ({
-  base, realPath, namelessContent, windows, inside: (p) => isInside(p, base) && (inside?.(p) ?? true),
+  base, realPath, namelessContent, windows, inside: (p) => [base, realPath(base) ?? base].some((dir) => isInside(p, dir)) && (inside?.(p) ?? true),
 });
 
 /** Why AutomCode's own list doesn't let a command through: undefined when it does, and without a reason when it doesn't have it. */

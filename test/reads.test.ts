@@ -338,6 +338,16 @@ test('for sh, files outside the focus and notes that stay in the network ask', a
   assert.deepEqual((await rate('cat ~/notes/a.md', { guards: atHome })).unknown, ['cat ~/notes/a.md (notes there stay in your network)']);
 });
 
+test('Git in a line of several commands reads the files of a project that is opened through a link', async () => {
+  const [link, real] = [path.join(base, 'link'), path.join(base, 'real')];
+  const more = path.join(base, 'more', 'app.ts');
+  const realPath = (p: string): string => (p.endsWith('out.ts') ? more : isInside(p, link) ? path.join(real, path.relative(link, p)) : p);
+  const at = { base: link, realPath, inside: (p: string) => isInside(p, link) || isInside(p, real) || p === more, windows: false };
+  const rated = async (c: string): Promise<string> => (await rateScript(c, at, { shell: 'powershell', signal: new AbortController().signal })).verdict;
+  assert.equal(await rated('git log --oneline -3 -- src/app.ts; git blame src/app.ts'), 'readonly');
+  assert.equal(await rated('git log --oneline -3; git blame src/out.ts'), 'unknown', 'another folder of the focus, where nobody looked at the settings of Git');
+});
+
 test("in Build, a chain follows the user's lists: what is denied there asks, and so does the system", async () => {
   const own = { safe: [...DEFAULT_SAFE_COMMANDS, 'npm test'], denied: [...DEFAULT_DENIED_COMMANDS, 'git log'] };
   const reason = async (c: string): Promise<string> => asVerdict(await rate(c, { policy: own }), classifyCommand(c, own, place(false))).reason;
