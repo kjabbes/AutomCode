@@ -16,13 +16,13 @@ test('the server of a network path is its first part, and other paths have none'
 });
 
 test('a folder that is blocked or out of reach says so, and one that is only missing does not', async (t) => {
-  const codes: Record<string, string> = { gone: 'ENOENT', file: 'ENOTDIR', off: 'UNKNOWN', host: 'EHOSTUNREACH', login: 'EPERM', blocked: 'ERR_UNC_HOST_NOT_ALLOWED' };
+  const codes: Record<string, string> = { gone: 'ENOENT', file: 'ENOTDIR', long: 'ENAMETOOLONG', off: 'UNKNOWN', host: 'EHOSTUNREACH', login: 'EPERM', blocked: 'ERR_UNC_HOST_NOT_ALLOWED' };
   beforeFiles(t, (p) => {
     const code = codes[serverOf(p) ?? ''];
     if (code) throw failure(code);
   });
   const states = Object.fromEntries(await Promise.all(Object.keys(codes).map(async (server) => [server, await outOfReach(`\\\\${server}\\notes`)])));
-  assert.deepEqual(states, { gone: undefined, file: undefined, off: 'away', host: 'away', login: 'away', blocked: 'blocked' });
+  assert.deepEqual(states, { gone: undefined, file: undefined, long: undefined, off: 'away', host: 'away', login: 'away', blocked: 'blocked' });
   assert.equal(await outOfReach(process.cwd()), undefined);
 });
 
@@ -70,6 +70,16 @@ test("a server that doesn't answer gets three seconds the first time and one aft
   back = false;
   assert.deepEqual(await wait('\\\\silent\\other'), [3000, 'away']);
   await end();
+});
+
+test('on macOS and Linux, a share that is off takes the folders next to it along, but none on this computer', { timeout: 10_000 }, async (t) => {
+  const looks: string[] = [];
+  beforeFiles(t, (p) => (p.startsWith('/Volumes/off/') ? (looks.push(p), new Promise(() => undefined)) : undefined));
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const [homelab, garden, work] = ['/Volumes/off/homelab', '/Users/me/garden', '/Volumes/off/work'].map(outOfReach);
+  assert.equal(await garden, undefined);
+  t.mock.timers.tick(3000);
+  assert.deepEqual([await homelab, await work, looks], ['away', 'away', ['/Volumes/off/homelab']]);
 });
 
 test('a read is joined while it runs, also by somebody who waits less, and starts anew after that', async () => {

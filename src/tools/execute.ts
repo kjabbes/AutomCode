@@ -18,10 +18,11 @@ import type { LoadedLink } from '../link/classify';
 import { linksIn, MAX_LINKS_PER_CHAT, pageAddress, readLink } from '../link/read';
 import { pageFind, pageOverview, pagePart, pageSection, pageTitle, partCount } from '../page/page';
 import type { LoadedPage } from '../page/page';
-import { canonical, displayPath, Focus, IS_WINDOWS, isInside, pathProblem, placesOf, realPathOrUndefined, samePath } from '../context/paths';
+import { behindWildcard, canonical, displayPath, Focus, IS_WINDOWS, isInside, pathProblem, placeOfWord, realPathOrUndefined, samePath } from '../context/paths';
 import { kindOf } from '../context/kinds';
 import { isAllAttached, isAllBrains, isEverything, listed, Place, withoutLead } from '../context/place';
 import { unreadIn } from '../context/scans';
+import { outOfReach } from '../context/share';
 import { charsThatFit, weight } from '../context/tokens';
 import { isBinaryBuffer, renderTree, startOfFile, walk, WalkResult } from '../context/tree';
 import type { DocumentReader } from '../documents/reader';
@@ -865,7 +866,7 @@ const placeOf = (cwd: string, foreign: boolean, env: ToolEnv): ScriptPlace & Pat
   inside: (p) => env.focus.containsLexically(p),
   realPath: realPathOrUndefined,
   namelessContent: foreign ? undefined : namelessContent,
-  guards: (p) => env.brains?.guards(p) === true,
+  guards: (p, real) => env.brains?.guards(p, real) === true,
 });
 
 async function runCommandTool(args: ToolArgs['run_command'], env: ToolEnv): Promise<ToolOutcome> {
@@ -880,32 +881,38 @@ async function runCommandTool(args: ToolArgs['run_command'], env: ToolEnv): Prom
   const foreign = !temporary && !place.inWorkspace(cwd);
   const folder = temporary ? "this chat's temporary folder" : foreign ? cwd : place.name(cwd);
   const where = placeOf(cwd, foreign, env);
+  const words = tokenize(args.command);
+  const named = words.map((t) => placeOfWord(t, cwd));
+  // a command can print a note in more ways than one, such as git diff, so what counts is where it can look
+  const places = [cwd, ...env.focus.roots, ...named];
+  // the checks below look at each place at once. On a server that is off, that would stop all extensions for half a minute
+  const off = new Set<string>();
+  await Promise.all(places.map(async (p) => (await outOfReach(p)) === 'away' && off.add(p)));
+  const lost = named.find((p) => off.has(p));
   let verdict: Verdict;
+  if (lost) verdict = { safe: false, reason: `Needs your OK: ${lost} can't be reached.` };
+  else verdict = env.readOnly ? classifyDiagCommand(args.command, where) : classifyCommand(args.command, env.policy, where);
   if (env.readOnly) {
-    verdict = classifyDiagCommand(args.command, where);
     // models often send a pipe here, so what only reads goes the way of a script. The rest is refused without a card
     if (!verdict.safe) return runDiagScriptTool({ purpose: args.purpose ?? purposeOf(args.command), script: args.command }, env, { verdict, cwd, folder, foreign });
-  } else {
-    verdict = classifyCommand(args.command, env.policy, where);
+  } else if (!lost && !verdict.safe && env.denied.length === 0 && allowsReading(env.policy)) {
     // it can still be several commands that only read, or one that only the check of scripts knows
-    if (!verdict.safe && env.denied.length === 0 && allowsReading(env.policy)) {
-      const left = besideOwn(args.command, env.policy, where);
-      if (left !== '') {
-        env.update({ meta: 'checking…' });
-        const rating = await rateScript(left ?? args.command, { ...where, policy: env.policy }, { shell: env.shell, signal: env.signal });
-        if (env.signal.aborted) return stopped();
-        // the shell would refuse it too, so there is nothing to ask the user: the model corrects it
-        if (rating.broken) return { ...fail(`Nothing ran: the command has a syntax error. ${rating.problem}`, 'syntax error'), details: `${rating.problem}\n\n${args.command}` };
-        verdict = asVerdict(rating, verdict);
-      }
-      // it runs as the user's own command does alone, with the whole environment
-      if (left === '' || (left && verdict.safe)) verdict = { safe: true, reason: 'Safe: your own list has it.' };
+    const left = besideOwn(args.command, env.policy, where);
+    if (left !== '') {
+      env.update({ meta: 'checking…' });
+      const rating = await rateScript(left ?? args.command, { ...where, policy: env.policy }, { shell: env.shell, signal: env.signal });
+      if (env.signal.aborted) return stopped();
+      // the shell would refuse it too, so there is nothing to ask the user: the model corrects it
+      if (rating.broken) return { ...fail(`Nothing ran: the command has a syntax error. ${rating.problem}`, 'syntax error'), details: `${rating.problem}\n\n${args.command}` };
+      verdict = asVerdict(rating, verdict);
     }
+    // it runs as the user's own command does alone, with the whole environment
+    if (left === '' || (left && verdict.safe)) verdict = { safe: true, reason: 'Safe: your own list has it.' };
   }
   if (foreign && verdict.safe) verdict = { ...verdict, safe: false, reason: 'Needs your OK: the folder is outside the workspace.' };
-  // a command can print a note in more ways than one, such as git diff, so what counts is where it can look
-  const places = [cwd, ...env.focus.roots, ...placesOf(tokenize(args.command), cwd)];
-  const guarded = places.filter((p) => env.brains?.guards(realPathOrUndefined(p) ?? p)); // each is asked: for a model inside, that is noted
+  // a wildcard also finds links, and they lead somewhere else
+  const linked = words.filter((_w, i) => !off.has(named[i])).flatMap((w) => behindWildcard(w, cwd)).map((w) => placeOfWord(w, cwd));
+  const guarded = [...places, ...linked].filter((p) => env.brains?.guards(p, off.has(p) ? undefined : realPathOrUndefined(p))); // each is asked: for a model inside, that is noted
   if (guarded.length > 0) verdict = { ...verdict, safe: false, reason: `${verdict.safe ? 'Needs your OK: it' : `${verdict.reason} It`} can print notes that stay in your network, and the model runs outside it.` };
   const mayInAuto = (): boolean => env.autoScope === 'editsAndSafeCommands' && verdict.safe;
   env.trace?.('May this command run without a card?', () => `${env.auto && mayInAuto() ? 'Yes' : 'No'}. Auto is ${env.auto ? 'on' : 'off'}, automcode.auto.scope is ${env.autoScope}. ${verdict.reason}`);
@@ -922,7 +929,7 @@ async function runCommandTool(args: ToolArgs['run_command'], env: ToolEnv): Prom
     if (d.choice !== 'run') return { content: "The user didn't run this command.", state: 'rejected', meta: 'not run', details: all, endTurn: true };
   }
   const live = liveOutput(env, inRow);
-  const reads = verdict.reads || isGitView(args.command, where);
+  const reads = !lost && (verdict.reads || isGitView(args.command, where));
   env.update({ meta: 'running…' });
   const res = await runCommand(args.command, {
     cwd,
@@ -1170,8 +1177,8 @@ async function runDiagScriptTool({ purpose, script, computer }: ToolArgs['run_di
   }
   if (env.signal.aborted) return { ...stopped(), details: script };
   const { outside = [] } = rating;
-  // without a path, a command looks at the folder it runs in
-  const notes = !there && env.brains?.guards(cwd) === true;
+  // without a path, a command looks at the folder it runs in, or where that leads
+  const notes = !there && env.brains?.guards(cwd, realPathOrUndefined(cwd)) === true;
   // after a Deny too: a script can reach that folder in more ways than the check of it sees
   const asks = there !== undefined || command?.foreign || notes || outside.length > 0 || env.denied.length > 0;
   const mayInAuto = (): boolean => !asks && env.autoScope === 'editsAndSafeCommands' && rating.verdict === 'readonly';

@@ -439,11 +439,12 @@ export class BrainGate {
 
   /**
    * True when a command or script that looks at this place could print notes that the model may not have. A model
-   * inside the network may have them, and then the chat counts as one that has.
+   * inside the network may have them, and then the chat counts as one that has. `real`: the real path of the place,
+   * if there is one.
    */
-  guards(place: string): boolean {
+  guards(place: string, real?: string): boolean {
     // a pattern can match everything in the folder around it
-    const p = existsSync(place) ? place : place.replace(/(?<![^\\/])[^\\/]*[*?[\]].*$/s, '');
+    const p = real ?? place.replace(/(?<![^\\/])[^\\/]*[*?[\]].*$/s, '');
     const near = this.guarded.filter((b) => [b.real, b.dir].some((dir) => isInside(p, dir) || isInside(dir, p)));
     if (!this.outside) for (const { name } of near) this.given.add(`what a command printed in or around brains/${name}`);
     return this.outside && near.length > 0;

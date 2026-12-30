@@ -21,7 +21,7 @@ import type { Approval } from '../src/shared/protocol';
 import { Decision, executeTool, ToolEnv } from '../src/tools/execute';
 import { cpuMs } from './cpu';
 import { excelOf, para, pdfOf, type PdfPage, scanOf, wordOf } from './documents';
-import { asShare, beforeFiles, NO_SHARE } from './network-share';
+import { asShare, beforeFiles, failure, looksAtOnce, NO_SHARE } from './network-share';
 import { pngOf } from './pictures';
 
 // One tool call at a time, without a session or a model: what happens on disk, and what the model reads.
@@ -1052,6 +1052,37 @@ test('a Git that gives no answer is left alone for a while, so a script with man
     process.env.PATH = PATH;
   }
   assert.equal(ask(), undefined, 'later it is asked again');
+});
+
+test('a command that names a server that is off asks, and nothing stops for a look at it', async (t) => {
+  const off = process.platform === 'win32' ? '\\\\127.0.0.2\\notes\\' : '/off/notes/';
+  beforeFiles(t, (p) => {
+    if (p.startsWith(off)) throw failure('EHOSTUNREACH');
+  });
+  const root = await project({ 'a.txt': 'x\n' });
+  const reasons: string[] = [];
+  const answer = (card: Approval): string => (card.type === 'command' && reasons.push(card.reason), 'reject');
+  const { run } = await withBrain({ root, broken: [`${off}homelab`], outside: true, answer, over: AUTO });
+  const looks = looksAtOnce(t);
+  const notes = "can't be reached. It can print notes that stay in your network, and the model runs outside it.";
+  for (const [text, place, why] of [
+    ['git diff --no-index a.txt', 'homelab', notes],
+    ['git -C', 'homelab', notes],
+    ['ls', '*', notes],
+    ['git status', 'work', "can't be reached."],
+  ]) {
+    assert.equal((await run(command(`${text} ${off}${place}`))).meta, 'not run', text);
+    assert.equal(reasons.pop(), `Needs your OK: ${off}${place} ${why}`);
+  }
+  assert.ok(looks.length > 0);
+  assert.deepEqual(looks.filter((p) => p.startsWith(off)), []);
+  // also after an OK. Git ends at once, because it doesn't know the option
+  const { run: approved } = await withBrain({ root, answer: () => 'run', over: AUTO });
+  assert.equal((await approved(command(`git --no-such-option -C ${off}homelab status`))).meta, 'exit 129');
+  // a folder there in the focus stops no command that doesn't name it
+  const pinned = await withBrain({ root, answer, over: { ...AUTO, focus: await Focus.create([root, `${off}work`]) } });
+  assert.equal((await pinned.run(command('node --version'))).meta, 'exit 0');
+  assert.deepEqual(looks.filter((p) => p.startsWith(off)), []);
 });
 
 test('a clone that is not complete fetches nothing before the OK', async () => {

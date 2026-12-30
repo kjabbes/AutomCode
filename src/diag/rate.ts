@@ -49,8 +49,8 @@ export interface ScriptPlace {
   inside?(p: string): boolean;
   /** outside the focus, only what is in a file counts, and not its name: a script looks at the whole PC */
   everywhere?: boolean;
-  /** true when notes that the model may not have are at or around this path */
-  guards?(p: string): boolean;
+  /** true when notes that the model may not have are at or around this path. `real`: its real path */
+  guards?(p: string, real?: string): boolean;
   /** in Build, the user's lists: what is denied there asks, and so does what looks at the PC. Missing in Diag */
   policy?: CommandPolicy;
   /** a script for PowerShell, else for sh (default: the shell of this system) */
@@ -705,7 +705,7 @@ class Check {
     const abs = this.absolute(p);
     const real = this.place.realPath(abs);
     if (isSensitiveFile(p) || (real && isSensitiveFile(real))) return 'may hold secrets';
-    if (placesOf([p], this.place.base, true).some((x) => this.place.guards?.(this.place.realPath(x) ?? x))) return 'notes there stay in your network';
+    if (placesOf([p], this.place.base, true).some((x) => this.place.guards?.(x, this.place.realPath(x)))) return 'notes there stay in your network';
     // the wildcard rule of the command check: `.en*` reads .env
     if (content && /[*?[\]]/.test(p)) return 'a wildcard can match files with secrets';
     return pathProblem(p, { windows: true }) ? 'an unusual path' : undefined;
@@ -792,7 +792,7 @@ function rateSh(script: string, place: ScriptPlace): Rating {
         if (inside && !inside(p) && !(everywhere && SHOWS_NAMES.test(name))) outside.add(p);
         return true;
       };
-      const notes = placesOf(rest, base, false).some((p) => guards?.(realPath(p) ?? p));
+      const notes = placesOf(rest, base, false).some((p) => guards?.(p, realPath(p)));
       const why = notes ? 'notes there stay in your network' : name === 'xargs' && !paths ? 'it can get other words than paths' : whyNot(command, policy, name === 'git' ? forGit(place, false) : { base, realPath, windows: false, inside: seen });
       if (why !== undefined) unknown.push(why ? `${short(command)} (${why})` : short(command));
       paths = name === 'find' ? !rest.some((t) => /^-(?:ls|printf)$/.test(t)) : paths && /^(?:head|sort)$/.test(name) && rest.every((t) => /^-\w+$/.test(t));

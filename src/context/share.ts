@@ -48,11 +48,13 @@ const lost = new Set<string>();
  * out of reach, that is one second.
  */
 export async function outOfReach(dir: string): Promise<'blocked' | 'away' | undefined> {
-  const server = (serverOf(dir) ?? path.parse(dir).root).toLowerCase();
+  // on macOS and Linux, a share is a folder like any other. Brains often lie next to each other, so the folder around it stands for the server
+  const { root } = path.parse(dir);
+  const server = (serverOf(dir) ?? (root === '/' ? path.dirname(dir) : root)).toLowerCase();
   const look = readOnce(`look ${server}`, () =>
     stat(dir).then(
       () => undefined,
-      (e: NodeJS.ErrnoException) => (isBlocked(e) ? 'blocked' : e.code === 'ENOENT' || e.code === 'ENOTDIR' ? undefined : 'away'),
+      (e: NodeJS.ErrnoException) => (isBlocked(e) ? 'blocked' : ['ENOENT', 'ENOTDIR', 'ENAMETOOLONG'].includes(e.code ?? '') ? undefined : 'away'),
     ),
   );
   const state = await within(look, lost.has(server) ? 1000 : 3000, 'away');

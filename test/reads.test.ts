@@ -329,12 +329,12 @@ test('for sh, files outside the focus and notes that stay in the network ask', a
   assert.deepEqual((await rate('ls /etc; du -sh /var; df -h /; cat /etc/hosts; find / -name x; wc -l /etc/passwd', { everywhere: true })).outside, [path.resolve('/etc/hosts')]);
   assert.match((await rate('git log -- /etc/x', { everywhere: true })).unknown[0], /outside the focus/, 'Git stays where it runs');
   const notes = path.join(base, 'notes');
-  const guards = (p: string): boolean => isInside(p, notes);
+  const guards = (p: string, real = p): boolean => isInside(real, notes);
   assert.deepEqual((await rate('ls; cat notes/a.md; ls link', { guards, realPath: (p: string) => (p.endsWith('link') ? notes : undefined) })).unknown, ['cat notes/a.md (notes there stay in your network)', 'ls link (notes there stay in your network)']);
   // docs leads to a folder in there, so docs/.. is the one with the notes
   const realPath = (p: string): string | undefined => (p === `${base}/docs/..` ? notes : undefined);
   assert.deepEqual((await rate('ls docs/..', { guards, realPath, everywhere: true })).unknown, ['ls docs/.. (notes there stay in your network)']);
-  const atHome = (p: string): boolean => isInside(p, path.join(homedir(), 'notes'));
+  const atHome = (p: string, real = p): boolean => isInside(real, path.join(homedir(), 'notes'));
   assert.deepEqual((await rate('cat ~/notes/a.md', { guards: atHome })).unknown, ['cat ~/notes/a.md (notes there stay in your network)']);
 });
 

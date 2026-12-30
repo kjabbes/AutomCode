@@ -1,4 +1,4 @@
-import { existsSync } from 'node:fs';
+import sync, { existsSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
@@ -36,6 +36,23 @@ export function beforeFiles(t: TestContext, check: (path: string) => unknown): v
     for (const m of mocks) m.mock.restore();
     syncBuiltinESMExports();
   });
+}
+
+/** The paths that are looked at in this test while everything else has to wait. */
+export function looksAtOnce(t: TestContext): string[] {
+  const looks: string[] = [];
+  const note = (on: object, name: string): void => {
+    const real = (on as Record<string, (path: unknown, ...rest: unknown[]) => unknown>)[name];
+    t.mock.method(on as Record<string, typeof real>, name, (path: unknown, ...rest: unknown[]) => (looks.push(String(path)), real(path, ...rest)));
+  };
+  for (const name of ['existsSync', 'lstatSync', 'statSync']) note(sync, name);
+  note(sync.realpathSync, 'native');
+  syncBuiltinESMExports();
+  t.after(() => {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  });
+  return looks;
 }
 
 /** The names of all files with this name, in small or capital letters, that are asked for in this test: on Linux, Index.md and index.md are two. */

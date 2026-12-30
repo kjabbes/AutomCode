@@ -860,6 +860,9 @@ test('a command in or around a brain with local notes needs an OK for a server o
   assert.deepEqual([...near, path.join(path.dirname(outside.dir), 'project')].map((p) => outside.gate.guards(p)), [true, true, true, false]);
   // a pattern stands for everything in the folder around it
   assert.deepEqual([['*', 'wiki'], ['br[a-c]in'], ['project', '*.md']].map((parts) => outside.gate.guards(path.join(path.dirname(outside.dir), ...parts))), [true, true, false]);
+  // unless a folder has that name
+  const old = path.join(path.dirname(outside.dir), 'project [old]');
+  assert.deepEqual([outside.gate.guards(old, old), outside.gate.guards(old, outside.dir)], [false, true]);
   assert.equal(outside.given.size, 0);
   const from = cpuMs();
   outside.gate.guards(path.join(outside.dir, 'a'.repeat(100_000)));

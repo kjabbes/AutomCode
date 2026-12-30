@@ -646,7 +646,7 @@ test('remote parameters, drives, network paths and files with secrets are unknow
   await expectAll('unknown', ['Get-Content C:\\work\\notes.txt'], { base: 'C:\\work', realPath: () => 'C:\\work\\.env' });
   await expectAll('readonly', ['Get-Content C:\\work\\notes.txt']);
   // so does one to a note that the model may not have, and around it the names of such notes could show
-  const guarded = { base: 'C:\\work', realPath: (p: string) => (p.endsWith('link') ? 'C:\\brain\\wiki' : undefined), guards: (p: string) => isInside(p, 'C:\\brain') || isInside('C:\\brain', p) };
+  const guarded = { base: 'C:\\work', realPath: (p: string) => (p.endsWith('link') ? 'C:\\brain\\wiki' : undefined), guards: (p: string, real = p) => isInside(real, 'C:\\brain') || isInside('C:\\brain', real) };
   for (const { unknown } of await expectAll('unknown', ['Get-Content C:\\brain\\wiki\\a.md', 'Get-ChildItem C:\\ -Recurse', 'Get-ChildItem C:\\work\\link'], guarded)) assert.match(unknown.join(), /notes there stay in your network/);
   await expectAll('readonly', ['Get-ChildItem C:\\work', 'Get-Service'], guarded);
 });

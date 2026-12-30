@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { readFileSync, rmSync } from 'node:fs';
-import fs, { access, chmod, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import fs, { access, chmod, mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { createServer as createHttpServer } from 'node:http';
 import { syncBuiltinESMExports } from 'node:module';
 import { createServer } from 'node:net';
@@ -4600,13 +4600,18 @@ test('nothing of a private note reaches a server outside the network, by whateve
 
 test('in Diag, a pipe that lists a brain by itself in Auto asks when the model is outside the network', { skip: process.platform !== 'win32' }, async () => {
   const brain = await homelab();
-  const listed = async (server: string) => {
-    const { session, asked } = await makeSession({ root: brain, settings: twoServers({ models: { diag: server }, brains: [brain] }), decide: () => 'reject' });
+  // also when the project is only a link to it
+  const link = path.join(await project({}), 'link');
+  await symlink(brain, link, 'junction');
+  const listed = async (server: string, root = brain, step = 'run Get-ChildItem -Recurse | Select-Object Name') => {
+    const { session, asked } = await makeSession({ root, settings: twoServers({ models: { diag: server }, brains: [brain] }), decide: () => 'reject' });
     session.setAuto(true);
-    await session.send('run Get-ChildItem -Recurse | Select-Object Name', 'diag');
+    await session.send(step, 'diag');
     return [asked.map((a) => cardOf(a)).map((c) => c?.type === 'script' && c.unknown), toolRows(session).at(-1)?.meta];
   };
   assert.deepEqual(await listed('cloud'), [[['homelab: notes there stay in your network']], 'not run']);
+  assert.deepEqual(await listed('cloud', link), [[['link: notes there stay in your network']], 'not run']);
+  assert.deepEqual(await listed('cloud', await project({}), `script Get-ChildItem '${link}\\wiki'`), [[[`Get-ChildItem ${link}\\wiki (notes there stay in your network)`]], 'not run']);
   assert.deepEqual(await listed('home'), [[], 'exit 0']);
 });
 
