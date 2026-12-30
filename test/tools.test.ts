@@ -948,7 +948,7 @@ test("in Auto, a line with an entry of the user's own runs like that entry alone
     assert.doesNotMatch(content, /walrus/, c);
   }
   assert.equal(asked.length, 4);
-  assert.match(reasons[3], /^Needs your OK: in a line like this, each command has to be one that only reads, and node\b.* isn't\.$/);
+  assert.match(reasons[3], /^Needs your OK: in a line like this, only commands that just read run without it, and node\b.* isn't one\.$/);
 });
 
 test('in Auto, git asks when a word stands for a file without its name: the ID of what is in it, a tag on that, or a folder', async () => {
@@ -1396,11 +1396,11 @@ test('in Auto, several commands that only read run as one without a card, and on
 
   // the reason names what asks. Nothing of it ran
   const asks: [command: string, reason: RegExp][] = [
-    ['git status; npm test', / has to be one that only reads, and npm(?: test)? isn't\.$/],
+    ['git status; npm test', / only commands that just read run without it, and npm(?: test)? isn't one\.$/],
     [windows ? 'cat a.txt; cat .env' : 'cat a.txt && cat .env', /\.env \(.*secrets\)\.$/],
-    [windows ? 'cat a.txt; Remove-Item b.txt' : 'cat a.txt; rm b.txt', windows ? /: Remove-Item changes something\.$/ : / and rm b\.txt isn't\.$/],
+    [windows ? 'cat a.txt; Remove-Item b.txt' : 'cat a.txt; rm b.txt', windows ? /: Remove-Item changes something\.$/ : / and rm b\.txt isn't one\.$/],
     [windows ? 'cat ../x.txt | Select-Object -First 1' : 'cat ../x.txt | head -1', /x\.txt is outside the focus\.$/],
-    [windows ? 'Get-Process | Select-Object -First 1' : 'ps -eo pid,comm | head -1', windows ? /\(about the PC, not the project\)\.$/ : / and ps -eo pid,comm isn't\.$/],
+    [windows ? 'Get-Process | Select-Object -First 1' : 'ps -eo pid,comm | head -1', windows ? /\(about the PC, not the project\)\.$/ : / and ps -eo pid,comm isn't one\.$/],
     [windows ? 'cat *.txt; pwd' : 'cat *.txt', /wildcard/],
   ];
   for (const [c, reason] of asks) {

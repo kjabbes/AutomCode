@@ -786,7 +786,7 @@ test('Auto asks for a chained command', async () => {
   session.setAuto(true);
   await session.send('run node --version; Remove-Item -Recurse .', 'build');
   const card = cardOf(asked[0]);
-  assert.match(card?.type === 'command' ? card.reason : '', /^Needs your OK: .*Remove-Item .*(?:changes something|isn't)\.$/);
+  assert.match(card?.type === 'command' ? card.reason : '', /^Needs your OK: .*Remove-Item .*(?:changes something|isn't one)\.$/);
   assert.equal(await exists(root), true);
 });
 

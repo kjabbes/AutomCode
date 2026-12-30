@@ -821,6 +821,6 @@ export function asVerdict({ verdict, changing, unknown, outside = [], problem }:
   // behind some of them, the reason stands in brackets
   const told = changing.length === 0 && first.endsWith(')');
   if (problem || !(single.several || (single.unlisted && told))) return single;
-  const why = changing.length > 0 ? `${changing[0]} changes something` : told ? first : `in a line like this, each command has to be one that only reads, and ${first} isn't`;
+  const why = changing.length > 0 ? `${changing[0]} changes something` : told ? first : `in a line like this, only commands that just read run without it, and ${first} isn't one`;
   return { safe: false, reason: `Needs your OK: ${why}.` };
 }

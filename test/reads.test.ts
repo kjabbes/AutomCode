@@ -355,8 +355,8 @@ test("in Build, a chain follows the user's lists: what is denied there asks, and
   const reason = async (c: string): Promise<string> => asVerdict(await rate(c, { policy: own }), classifyCommand(c, own, place(false))).reason;
   assert.equal(await reason('git status | head'), 'Safe: it only reads.');
   assert.equal(await reason('git status; git log'), 'Needs your OK: git log ("git log" always asks).');
-  assert.equal(await reason('git status && npm test'), "Needs your OK: in a line like this, each command has to be one that only reads, and npm test isn't.");
-  assert.equal(await reason('df -h; ls'), "Needs your OK: in a line like this, each command has to be one that only reads, and df -h isn't.");
+  assert.equal(await reason('git status && npm test'), "Needs your OK: in a line like this, only commands that just read run without it, and npm test isn't one.");
+  assert.equal(await reason('df -h; ls'), "Needs your OK: in a line like this, only commands that just read run without it, and df -h isn't one.");
   assert.equal(await reason('ls; cat /etc/hosts'), `Needs your OK: ${path.resolve('/etc/hosts')} is outside the focus.`);
   // alone, or when it can't be taken apart, the reason of the single command stays
   assert.equal(await reason('npm run build'), 'Needs your OK: "npm" isn\'t on the list of safe commands.');
