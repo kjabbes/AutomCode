@@ -350,7 +350,7 @@ learn: wiki
 - **Your rules for the pages,** such as "All pages are in German", stand in `BRAIN.md`. The model gets what you have added there.
 - **In a brain with other rules,** a page always goes into `inbox`, because AutomCode can't know what it needs. That is a brain without AutomCode's own rules for the title and for the line in the index in its `BRAIN.md`, or one with a `CLAUDE.md` or an `AGENTS.md`.
 - **With several brains,** the model takes the one that fits best by its description, and the card shows which. To choose it yourself, name it with an `@`: `/learn @homelab how the backup runs`. That also works for a brain that is off. If it can't take the page, nothing is saved, and no other brain gets it. If no brain has the name that you typed, the card or the chat says so.
-- **If there is a page about the same thing,** the new text goes to its end, below a heading. What is there stays as it is, so correct by hand what isn't right any more. As long as `/learn` only writes into `inbox`, it doesn't touch a page in `wiki`: you get a note with a link to that page.
+- **If that brain has a page about the same thing,** the new text goes to its end, below a heading. What is there stays as it is, so correct by hand what isn't right any more. As long as `/learn` only writes into `inbox`, it doesn't touch a page in `wiki`: you get a note with a link to that page.
 - **A page is as private as its chat.** If the chat can hold [notes that must not leave your network](#second-brains), the page gets their tag. If no brain for it has such a tag, nothing is saved, and the chat says how to give it one.
 - **Read the page before you save it.** A model can leave something out or get it wrong, a small one more often than a large one.
 

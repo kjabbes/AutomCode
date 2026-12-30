@@ -327,7 +327,7 @@ The guide has [more about second brains](GUIDE.md#second-brains).
 learn: wiki
 ```
 
-Type `/learn` when the chat has found something out, or say what to save, such as `/learn how the backup runs`. The model writes the page. AutomCode adds the title, the line in `index.md`, and the files and links that the page is based on. If there is a page about the same thing, the new text goes to its end, or into a note in the `inbox` that links to it. A card shows everything before it is saved, in Auto too, and **Undo** takes it back.
+Type `/learn` when the chat has found something out, or say what to save, such as `/learn how the backup runs`. The model writes the page. AutomCode adds the title, the line in `index.md`, and the files and links that the page is based on. If the brain has a page about the same thing, the new text goes to its end, or into a note in the `inbox` that links to it. A card shows everything before it is saved, in Auto too, and **Undo** takes it back.
 
 The guide has [the details](GUIDE.md#save-what-a-chat-found-out).
 

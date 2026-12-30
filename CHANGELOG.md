@@ -53,7 +53,7 @@ A gap in the check of Git commands is closed, more passwords are masked, and a p
 **Second brains**
 - **`/learn` saves a page.** Type it when a chat has found something out, or say what to save, such as `/learn how the backup runs`. The model writes the page. AutomCode adds its title, where it comes from, and its line in the index. A card shows all of it first, in Auto too, and one Undo takes back the page and its line ([how](GUIDE.md#save-what-a-chat-found-out)).
 - **It goes into `inbox` until you say otherwise.** Chats don't look there, and the card says so. With the line `learn: wiki` at the top of `BRAIN.md`, it goes into `wiki` at once. A brain with rules of its own always gets it in `inbox`.
-- **If there is a page about the same thing,** the new text goes to its end, or into a note in the `inbox` that links to it. What is there stays as it is.
+- **If the brain has a page about the same thing,** the new text goes to its end, or into a note in the `inbox` that links to it. What is there stays as it is.
 - **A page is as private as its chat.** If the chat can hold notes that must not leave your network, the page gets their tag.
 - **`/learn @homelab` saves into this brain,** also when it is off. Without a name, the model takes the one that fits best.
 - **`learn` is the name of a command now,** so a skill of yours with this name needs another one.

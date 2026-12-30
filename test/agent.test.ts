@@ -492,17 +492,7 @@ test('a rejected step ends the turn; later calls are answered "Not run"', async 
   assert.deepEqual(r.ran, ['replace_in_file']);
   assert.equal(r.modelCalls, 1);
   const results = r.remembered.filter((m) => m.role === 'tool').map((m) => m.content);
-  assert.deepEqual(results, ['The user rejected the change.', 'Not run: the user turned down an earlier step.']);
-});
-
-test('a page that is saved ends the turn too, and a second one in the same reply is not', async () => {
-  const r = await loop({
-    mode: 'ask',
-    replies: [reply('', ['save_page', { title: 'a' }], ['save_page', { title: 'b' }]), reply('never')],
-    run: () => ({ endTurn: true, over: true, content: 'Saved as a.md.' }),
-  });
-  assert.deepEqual([r.ran, r.modelCalls], [['save_page'], 1]);
-  assert.deepEqual(r.remembered.map((m) => m.content), ['Saved as a.md.', 'Not run: an earlier step ended the turn.']);
+  assert.deepEqual(results, ['The user rejected the change.', 'Not run: an earlier step ended the turn.']);
 });
 
 test('one nudge when Build only announces work', async () => {

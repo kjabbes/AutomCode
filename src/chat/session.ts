@@ -2232,7 +2232,6 @@ export class ChatSession {
       summary: `${item.title} · ${outcome.meta ?? outcome.state}`,
       failed: Boolean(outcome.failed),
       endTurn: Boolean(outcome.endTurn) || outcome.state === 'stopped',
-      over: outcome.endTurn && outcome.state !== 'rejected',
       empty: outcome.empty,
     };
   }

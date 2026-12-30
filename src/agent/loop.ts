@@ -34,10 +34,8 @@ export interface ToolRun {
   summary: string;
   /** counts toward the correction-retry limit */
   failed: boolean;
-  /** the user turned down a change, or pressed Stop */
+  /** the user turned down a change, or pressed Stop. Or /learn has saved its page, or can't */
   endTurn: boolean;
-  /** the turn ends, and nobody turned anything down: /learn has saved its page, or can't */
-  over?: boolean;
   /** a check that found nothing */
   empty?: boolean;
 }
@@ -146,12 +144,11 @@ export async function runTurn(h: TurnHost): Promise<void> {
     }
 
     toolRan = true;
-    /** why no further call of this reply runs */
-    let end = '';
+    let end = false;
     let failedHere = false;
     for (const call of reply.calls) {
       if (end || h.signal.aborted) {
-        const why = h.signal.aborted ? 'the user pressed Stop' : end;
+        const why = h.signal.aborted ? 'the user pressed Stop' : 'an earlier step ended the turn';
         h.remember({ role: 'tool', callId: call.id, name: call.name, content: `Not run: ${why}.`, summary: `${call.name} · not run` });
         continue;
       }
@@ -173,7 +170,7 @@ export async function runTurn(h: TurnHost): Promise<void> {
         failures = 0;
         failedHere = false;
       }
-      if (run.endTurn) end = run.over ? 'an earlier step ended the turn' : 'the user turned down an earlier step';
+      if (run.endTurn) end = true;
       recent.push(signature);
       if (recent.length > 3) recent.shift();
     }
