@@ -20,6 +20,7 @@ const COMMANDS = [
   { name: 'brains', hint: 'Connect your second brains, and switch them on or off', icon: 'library' },
   { name: 'compact', hint: 'Summarise older turns to free context', icon: 'compact' },
   { name: 'handoff', hint: 'Write a handoff document', icon: 'handoff' },
+  { name: 'learn', hint: 'Save what this chat found out as a page in a second brain', icon: 'library' },
   { name: 'new', hint: 'Start a new chat', icon: 'plus' },
   { name: 'remember', hint: 'Add a note to the project notes, and correct older ones', icon: 'bookmark' },
   { name: 'skills', hint: 'Show the modes and skills, and open their instructions', icon: 'book' },
@@ -29,7 +30,11 @@ const COMMANDS = [
 type CommandName = (typeof COMMANDS)[number]['name'];
 
 /** A command, as the chat runs it (chat/session.ts). A mode's name alone is one too: it only switches. */
-export type Command = { name: Exclude<CommandName, 'remember'> } | { name: 'remember'; note: string } | { name: 'mode'; mode: Mode };
+export type Command =
+  | { name: Exclude<CommandName, 'learn' | 'remember'> }
+  | { name: 'learn'; what: string }
+  | { name: 'remember'; note: string }
+  | { name: 'mode'; mode: Mode };
 
 export interface SlashRow {
   group: 'Modes' | 'Commands' | 'Skills' | 'Second brains';
@@ -57,13 +62,14 @@ export function modeIn(text: string): { mode: Mode; rest: string } | undefined {
   return first && mode ? { mode, rest: first.rest } : undefined;
 }
 
-/** The command a message is; undefined when it is none, so it goes to the model. Only /remember takes a text. */
+/** The command a message is; undefined when it is none, so it goes to the model. Only /learn and /remember take a text. */
 export function commandIn(text: string): Command | undefined {
   const chosen = modeIn(text);
   if (chosen) return chosen.rest ? undefined : { name: 'mode', mode: chosen.mode };
   const first = firstWord(text);
   const name = COMMANDS.find((c) => c.name === first?.word)?.name;
   if (!first || !name) return undefined;
+  if (name === 'learn') return { name, what: first.rest };
   if (name === 'remember') return { name, note: first.rest };
   return first.rest ? undefined : { name };
 }
@@ -100,11 +106,11 @@ export function slashWord(field: string): string | undefined {
 export function slashRows(field: string, skills: readonly SkillEntry[]): SlashRow[] {
   const typed = slashWord(field);
   if (typed === undefined) return [];
-  // Enter switches the mode; Tab leaves a space behind the name, for the text to send in it
+  // Enter runs it. Tab puts `text` into the field, with a space behind a name that a text can follow
   const rows: SlashRow[] = MODES.filter((m) => m.startsWith(typed)).map((m) => ({ group: 'Modes', label: `/${m}`, hint: MODE_HINT[m], icon: MODE_ICON[m], act: 'run', text: `/${m} ` }));
   for (const c of COMMANDS.filter((x) => x.name.startsWith(typed))) {
     const label = `/${c.name}`;
-    rows.push({ group: 'Commands', label, hint: c.hint, icon: c.icon, ...(c.name === 'remember' ? { act: 'insert', text: `${label} ` } : { act: 'run', text: label }) });
+    rows.push({ group: 'Commands', label, hint: c.hint, icon: c.icon, ...(c.name === 'remember' ? { act: 'insert', text: `${label} ` } : { act: 'run', text: c.name === 'learn' ? `${label} ` : label }) });
   }
 
   for (const s of fitting(skills, typed)) rows.push({ group: 'Skills', label: `/${s.name}`, hint: s.description, icon: 'book', act: 'insert', text: `/${s.name} ` });
@@ -128,8 +134,8 @@ export function rowToSelect(rows: readonly SlashRow[], typed: string, before?: s
 
 /** What a brain's name consists of (isBrainName in brains/brain.ts). */
 const IN_NAME = '[\\p{L}\\p{N}_-]';
-/** An "@" that can start one. In "ann@example.com" it doesn't. */
-const AT = '(?<![^\\s(,])@';
+/** An "@" that can start one, also in **bold** or in brackets. In "ann@example.com" it doesn't. */
+const AT = '(?<![^\\s(,*[])@';
 /**
  * Code and quotes: an "@" in there is no word of the user. A code block without an end goes on to the end of the text.
  * A sign that opens a quote stands in none, or a long row of them without an end would take half a minute.
@@ -142,6 +148,15 @@ const NAMED = new RegExp(`${AT}(${IN_NAME}+)(?!${IN_NAME}|[@/\\\\(]|[.:][\\p{L}\
 export function namesIn(message: string): Set<string> {
   return new Set([...message.replace(NOT_OWN, '`').matchAll(NAMED)].map((m) => m[1].toLowerCase()));
 }
+
+/** A message without the names of these brains. */
+export function withoutNames(message: string, brains: Iterable<string>): string {
+  const names = new Set([...brains].map((n) => n.toLowerCase()));
+  return message.replace(NAMED, (word, name: string) => (names.has(name.toLowerCase()) ? ' ' : word)).trim();
+}
+
+/** True when a message says more than the names behind an "@": "/learn @homelab." only says where the page goes. */
+export const saysMore = (message: string): boolean => /[\p{L}\p{N}]/u.test(withoutNames(message, namesIn(message)));
 
 /** The "@" right in front of the cursor, or with the start of a name between the two: where it is, and that start in small letters. */
 export function atWord(field: string, cursor: number): { from: number; typed: string } | undefined {

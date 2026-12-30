@@ -51,6 +51,17 @@ function topicWords(text: string, max: number): string[] {
   return [...new Set(wordsIn(text))].filter((w) => w.length >= 3 && !FILLER.has(w)).slice(0, max);
 }
 
+/**
+ * How well two titles fit each other, from 0 to 1. They have to share more than half of the words of the shorter one:
+ * "Backup of the NAS" and "NAS backups" can mean one page, "Docker volumes" and "Docker networks" don't.
+ */
+export function likeness(a: string, b: string): number {
+  const [few, many] = [topicWords(a, MAX_WORDS), topicWords(b, MAX_WORDS)].sort((x, y) => x.length - y.length);
+  const same = (x: string, y: string): boolean => x === y || (Math.min(x.length, y.length) >= PART_LENGTH && (x.includes(y) || y.includes(x)));
+  const shared = few.filter((w) => many.some((m) => same(w, m))).length;
+  return shared * 2 > few.length ? shared / many.length : 0;
+}
+
 export interface Hit<P> {
   page: P;
   /** the words of the message that led to it, the one that counts most first */

@@ -16,6 +16,7 @@ export interface ToolArgs {
   check_system: { computer?: string };
   read_link: { url?: string; operation?: string; schema?: string; filter?: string; part?: number; section?: string; find?: string };
   read_skill: { name: string; path?: string };
+  save_page: { title: string; summary: string; content: string; topic?: string; sources?: string[]; brain?: string };
 }
 
 export type ValidCall = { [K in ToolName]: { name: K; args: ToolArgs[K] } }[ToolName];
@@ -441,5 +442,11 @@ export function validateCall(rawName: string, rawArgs: unknown, allowed: readonl
     }
     case 'check_system':
       return { ok: true, call: { name: tool, args: { computer: asString(a.computer) } } };
+    case 'save_page': {
+      const { title = '', summary = '', content = '' } = { title: asString(a.title), summary: asString(a.summary), content: asString(a.content) };
+      const error = required(title, 'title', tool) ?? required(summary, 'summary', tool) ?? required(content, 'content', tool);
+      if (error) return { ok: false, name, error };
+      return { ok: true, call: { name: tool, args: { title, summary, content, topic: asString(a.topic), sources: asStringList(a.sources), brain: asString(a.brain) } } };
+    }
   }
 }

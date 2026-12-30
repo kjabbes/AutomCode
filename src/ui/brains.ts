@@ -37,10 +37,10 @@ function about(brain: Brain): string {
 /** The brains that are on come first when they are read: of two with the same name, the other one has the problem. */
 async function rows(reader: BrainReader): Promise<Row[]> {
   const list = Object.entries(connected()).map(([folder, on]) => ({ folder, on: on === true, dir: folderOf(folder) }));
-  const { brains, problems } = await reader.read([...list.filter((x) => x.on), ...list.filter((x) => !x.on)].map((x) => x.dir));
+  const { brains, others } = await reader.read([...list.filter((x) => x.on), ...list.filter((x) => !x.on)].map((x) => x.dir));
   const brainRows = list.map(({ folder, on, dir }): Row => {
     const brain = brains.find((b) => b.dir === dir);
-    const { problem = 'it is listed twice', blocked, repair } = problems.find((p) => p.dir === dir) ?? {};
+    const { problem = 'it is listed twice', away, repair } = others.find((o) => o.brain.dir === dir)?.fault ?? {};
     return {
       label: `${!brain ? '$(warning)' : on ? '$(pass-filled)' : '$(circle-large-outline)'} ${brain?.name ?? path.basename(dir)}`,
       description: brain ? `${on ? 'on' : 'off'} · ${about(brain)}` : `${repair ? 'click to repair it' : "isn't used"}: ${problem}`,
@@ -48,7 +48,7 @@ async function rows(reader: BrainReader): Promise<Row[]> {
       buttons: [OPEN, DISCONNECT],
       folder,
       on,
-      blocked,
+      blocked: away === 'blocked',
       repair,
     };
   });
@@ -148,7 +148,7 @@ async function connect(dir: string, failed: Failed): Promise<void> {
 /** What BRAIN.md gets in a folder that is no brain yet, or again: `old` is what its broken one says. Undefined when the user closes a question. */
 async function askHead(dir: string, old?: BrainHead): Promise<BrainHead | undefined> {
   // read while the user types: a folder in the network can take a while
-  const tags = new BrainReader().read([dir]).then(({ others }) => others.flatMap((b) => b.pages.map((p) => p.tags)), () => []);
+  const tags = new BrainReader().read([dir]).then(({ others }) => others.flatMap((o) => o.brain.pages.map((p) => p.tags)), () => []);
   const taken = (await new BrainReader().read(Object.keys(connected()).map(folderOf))).brains.map((b) => b.name.toLowerCase());
   const title = `AutomCode: ${old ? 'Repair' : 'New'} Brain`;
   const name = await vscode.window.showInputBox({

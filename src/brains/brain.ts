@@ -13,10 +13,12 @@ import { countWords, WordSearch } from './search';
  *   inbox/, raw/    what is new, and the sources
  *   wiki/           a page for each topic, and index.md with a line for each page
  *
- * This file reads them. What a model gets of them is decided in gate.ts, and only connect.ts writes in there.
+ * This file reads them. What a model gets of them is decided in gate.ts. connect.ts creates them, and tools/learn.ts
+ * adds the pages of /learn.
  */
 
 export const HEAD_FILE = 'BRAIN.md';
+export const INBOX = 'inbox';
 export const WIKI = 'wiki';
 export const INDEX = 'index.md';
 /** What was changed, and when. AutomCode doesn't create it, but a folder that had notes before can have one, and it is no page. */
@@ -29,6 +31,8 @@ export interface BrainHead {
   description: string;
   /** notes with one of these tags are local: they stay in the user's network. In small letters */
   localOnly: string[];
+  /** /learn writes its pages into the wiki, with their line in the index. Without it, they go to inbox/ */
+  learn?: 'wiki';
 }
 
 export interface Page {
@@ -69,11 +73,12 @@ export const isBrainName = (name: string): boolean => NAME.test(name);
 export const brainNameFrom = (dir: string): string =>
   path.basename(dir).replace(/[^\p{L}\p{N}_-]+/gu, '-').replace(/^[-_]+/, '').slice(0, 40).replace(/-+$/, '') || 'brain';
 
-export const cut = (text: string, max: number): string => (text.length > max ? `${text.slice(0, max - 1).trimEnd()}…` : text);
+/** Without half of a character that takes two places, such as a picture. */
+export const cut = (text: string, max: number): string => (text.length > max ? `${text.slice(0, max - 1).replace(/[\s\p{Cs}]+$/u, '')}…` : text);
 const oneLine = (text: string): string => text.replace(/\s+/g, ' ').trim();
 
 /** The lines between the first two "---", and the text behind them. */
-function splitHead(text: string): { head: string; body: string } {
+export function splitHead(text: string): { head: string; body: string } {
   const m = /^\uFEFF?---\n((?:(?!---[ \t]*(?:\n|$)).*\n)*)---[ \t]*(?:\n|$)/.exec(text);
   return m ? { head: m[1], body: text.slice(m[0].length) } : { head: '', body: text };
 }
@@ -137,7 +142,7 @@ function placeOf(link: string): string {
 /** A page's line in the index is a list item or a table row. Other text can name a page too. */
 const isEntry = (line: string): boolean => /^\s*(?:[-*+]\s|\d+[.)]\s|\|)/.test(line);
 /** The link of such a line that says which page it is about. */
-const entryLink = (line: string): string | undefined => (isEntry(line) ? linksIn(line).at(0) : undefined);
+export const entryLink = (line: string): string | undefined => (isEntry(line) ? linksIn(line).at(0) : undefined);
 
 /**
  * The new text of an index, where the line for a page never stands behind a line that was there before. Small models forget
@@ -177,6 +182,7 @@ export class Brain {
   readonly name: string;
   readonly description: string;
   readonly localOnly: readonly string[];
+  readonly learn?: 'wiki';
   /** every page of wiki/, without index.md and log.md */
   readonly pages: readonly Page[];
   private readonly byPath = new Map<string, Page>();
@@ -193,10 +199,13 @@ export class Brain {
     notes: readonly Note[],
     /** the lines of wiki/index.md; missing without one */
     readonly index?: readonly string[],
+    /** its file, which can also be called Index.md: Linux tells the two apart */
+    readonly indexFile = path.join(dir, WIKI, INDEX),
   ) {
     this.name = head.name;
     this.description = head.description;
     this.localOnly = head.localOnly;
+    this.learn = head.learn;
     this.pages = notes.map(({ rel, title, month, tags, words }) => ({
       path: `brains/${head.name}/${WIKI}/${rel}`,
       file: path.join(dir, WIKI, ...rel.split('/')),
@@ -360,13 +369,13 @@ async function readNote(root: string, { rel, stamp, changed }: NoteFile): Promis
   };
 }
 
-/** Without its BRAIN.md nobody knows which notes of a brain are local, so all of them are. */
-const headless = (dir: string): BrainHead => ({ name: brainNameFrom(dir), description: '', localOnly: [EVERY] });
-
-/** Why a folder can't be used. It quotes nothing from the folder, because models get it too. `repair`: a new header in its BRAIN.md makes it a brain again (connect.ts). */
-interface Fault {
+/** Why a folder can't be used. It quotes nothing from the folder, because models get it too. */
+export interface Fault {
   problem: string;
+  /** a new header in its BRAIN.md makes it a brain again (connect.ts) */
   repair?: boolean;
+  /** its server doesn't answer, or VS Code blocks it */
+  away?: 'away' | 'blocked';
 }
 
 const LOCAL_ONLY = 'local[-_ ]?only';
@@ -384,7 +393,8 @@ export function headOf(text: string, dir: string): BrainHead | Fault {
   if (name && !isBrainName(name)) return fault('has a name with other characters than letters, digits, - and _, or with more than 40');
   const localOnly = localOnlyIn(text);
   if (new RegExp(keyIn(LOCAL_ONLY), 'im').test(text) && (localOnly.length === 0 || localOnly.some((t) => NO_TAG.includes(t)))) return fault('has a local-only without the name of a tag, such as private');
-  return { name: name || brainNameFrom(dir), description: oneLine(description), localOnly };
+  const [learn] = tagsBehind('learn', splitHead(text).head);
+  return { name: name || brainNameFrom(dir), description: oneLine(description), localOnly, ...(learn?.replace(/\/$/, '') === WIKI && { learn: WIKI }) };
 }
 
 /** What BRAIN.md says, or why the folder can't be used. */
@@ -396,18 +406,17 @@ export async function readHead(dir: string): Promise<BrainHead | Fault> {
 }
 
 /** Why nothing is read in a folder whose server doesn't answer. */
-export const awayFault = (away: 'blocked' | 'away', dir: string): Fault => ({ problem: away === 'blocked' ? `VS Code blocks the server ${serverOf(dir)} until you allow it` : "the folder can't be reached" });
+export const awayFault = (away: 'away' | 'blocked', dir: string): Fault => ({ problem: away === 'blocked' ? `VS Code blocks the server ${serverOf(dir)} until you allow it` : "the folder can't be reached", away });
 
-/** The brains that are on, with one search over all their pages. */
+/** The brains as one message finds them. */
 export interface BrainSet {
+  /** those that chats look into, each with a name of its own, and one search over all their pages */
   brains: readonly Brain[];
   search: WordSearch<Page>;
-  /** those of them that the message names, as in "@homelab" */
-  mentioned: readonly Brain[];
-  /** those that are off or can't be used: chats don't look into them, but their folder can be in the focus, and their local notes stay local */
-  others: readonly Brain[];
-  /** the folders that can't be used, and why. `blocked`: only because VS Code blocks their server */
-  problems: (Fault & { dir: string; blocked?: boolean; mentioned?: boolean })[];
+  /** those that are off, and with a fault those that can't be used. Their folder can be in the focus, and their local notes stay local */
+  others: readonly { brain: Brain; fault?: Fault }[];
+  /** the words behind an "@" in the message, in small letters. One of them can be the name of a brain */
+  names: ReadonlySet<string>;
 }
 
 /** Reads brains, and keeps what it read until a file changes. */
@@ -418,52 +427,51 @@ export class BrainReader {
   /** `names`: the words behind an "@" in the message, in small letters. A brain with such a name counts as switched on. */
   async read(folders: readonly string[], off: readonly string[] = [], names: ReadonlySet<string> = new Set()): Promise<BrainSet> {
     const brains: Brain[] = [];
-    const others: Brain[] = [];
-    const problems: BrainSet['problems'] = [];
-    const isMentioned = ({ name }: Brain): boolean => names.has(name.toLowerCase());
+    const others: { brain: Brain; fault?: Fault }[] = [];
     for (const [i, dir] of [...folders, ...off].entries()) {
-      const { brain, broken, blocked } = await this.brain(dir);
-      const mentioned = isMentioned(brain);
-      const taken = brains.some((b) => b.name.toLowerCase() === brain.name.toLowerCase());
-      const isOn = i < folders.length || (mentioned && !taken);
-      const fault = isOn ? (broken ?? (taken ? { problem: `another brain is called ${brain.name} too` } : undefined)) : undefined;
-      if (fault) problems.push({ dir, ...fault, blocked, ...(mentioned ? { mentioned } : {}) });
-      (isOn && !fault ? brains : others).push(brain);
+      const { brain, fault } = await this.brain(dir);
+      const name = brain.name.toLowerCase();
+      const taken = brains.some((b) => b.name.toLowerCase() === name);
+      if (i >= folders.length && (taken || !names.has(name))) others.push({ brain });
+      else if (fault || taken) others.push({ brain, fault: fault ?? { problem: `another brain is called ${brain.name} too` } });
+      else brains.push(brain);
     }
     for (const dir of this.known.keys()) if (!folders.includes(dir) && !off.includes(dir)) this.known.delete(dir);
     const { last } = this;
     if (last.brains.length !== brains.length || last.brains.some((b, i) => b !== brains[i])) this.last = { brains, search: new WordSearch(brains.flatMap((b) => b.pages)) };
-    return { ...this.last, mentioned: brains.filter(isMentioned), others, problems };
+    return { ...this.last, others, names };
   }
 
   /** The brains for the menu behind "@", those that are on first. Of each only BRAIN.md is read, so the menu comes at once. */
   async list(folders: readonly string[], off: readonly string[]): Promise<{ name: string; description: string }[]> {
     const entries = await Promise.all(
       [...folders, ...off].map(async (dir, i) => {
-        const away = await outOfReach(dir);
-        const head = away ? awayFault(away, dir) : await readHead(dir);
-        if ('problem' in head) return { name: this.known.get(dir)?.brain.name ?? brainNameFrom(dir), description: `Can't be used: ${head.problem}` };
-        return { name: head.name, description: [i >= folders.length && 'Off', head.description].filter(Boolean).join(' · ') };
+        const { head, fault } = await this.head(dir);
+        return { name: head.name, description: fault ? `Can't be used: ${fault.problem}` : [i >= folders.length && 'Off', head.description].filter(Boolean).join(' · ') };
       }),
     );
     return entries.filter((e, i) => entries.findIndex((x) => x.name.toLowerCase() === e.name.toLowerCase()) === i);
   }
 
-  /** One brain, and why it can't be used. Its files are listed each time, and only those that changed are read. */
-  private async brain(dir: string): Promise<{ brain: Brain; broken?: Fault; blocked?: boolean }> {
-    const before = this.known.get(dir);
+  /** What BRAIN.md says, and why the folder can't be used. Then the brain goes by the name that it had. */
+  private async head(dir: string): Promise<{ head: BrainHead; fault?: Fault }> {
     const away = await outOfReach(dir);
-    if (away) {
-      // none of its files is touched, because each one could take half a minute. What is known of its tags still counts
-      return { brain: before?.brain ?? new Brain(headless(dir), dir, dir, []), broken: awayFault(away, dir), blocked: away === 'blocked' };
-    }
-    const found = await readHead(dir);
-    const broken = 'problem' in found ? found : undefined;
-    const head = 'problem' in found ? headless(dir) : found;
+    const found = away ? awayFault(away, dir) : await readHead(dir);
+    if (!('problem' in found)) return { head: found };
+    // nobody knows which of its notes are local, so all of them are
+    return { head: { name: this.known.get(dir)?.brain.name ?? brainNameFrom(dir), description: '', localOnly: [EVERY] }, fault: found };
+  }
+
+  /** One brain, and why it can't be used. Its files are listed each time, and only those that changed are read. */
+  private async brain(dir: string): Promise<{ brain: Brain; fault?: Fault }> {
+    const before = this.known.get(dir);
+    const { head, fault } = await this.head(dir);
+    // none of its files is touched, because each one could take half a minute. What is known of its tags still counts
+    if (fault?.away) return { brain: before?.brain ?? new Brain(head, dir, dir, []), fault };
     const wiki = path.join(dir, WIKI);
     const files = (await notesIn(wiki)).sort((a, b) => (a.rel < b.rel ? -1 : 1));
     const stamp = JSON.stringify([head, files.map((f) => [f.rel, f.stamp])]);
-    if (before?.stamp === stamp) return { brain: before.brain, broken };
+    if (before?.stamp === stamp) return { brain: before.brain, fault };
 
     const index = files.find((f) => f.rel.toLowerCase() === INDEX);
     const lines = index && (await readText(path.join(wiki, index.rel)))?.split('\n');
@@ -476,10 +484,10 @@ export class BrainReader {
       };
       notes.push(...(await Promise.all(pages.slice(i, i + BATCH).map(read))));
     }
-    const brain = new Brain(head, dir, await canonical(dir), notes, lines);
+    const brain = new Brain(head, dir, await canonical(dir), notes, lines, index && path.join(wiki, index.rel));
     // what couldn't be read is tried again with the next message
     const whole = notes.every((n) => n.tags) && (!index || lines !== undefined);
     this.known.set(dir, { stamp: whole ? stamp : '', brain, notes: new Map(notes.map((n) => [n.rel, n])) });
-    return { brain, broken };
+    return { brain, fault };
   }
 }

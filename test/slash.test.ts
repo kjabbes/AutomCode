@@ -17,7 +17,14 @@ test('a command is the whole message', () => {
   assert.deepEqual(['skills', 'undo', 'skill', 'git-review'].map(isCommandName), [true, true, false, false]);
 });
 
-test('/remember is the one command with a text behind it', () => {
+test('/learn and /remember are the commands with a text behind them', () => {
+  assert.deepEqual(commandIn('/learn'), { name: 'learn', what: '' });
+  assert.deepEqual(commandIn(' /Learn how the\n\nbackup runs '), { name: 'learn', what: 'how the\n\nbackup runs' });
+  for (const text of ['/learning x', '/learn-this x', '/learn/x', 'please /learn x']) assert.equal(commandIn(text), undefined, text);
+  assert.ok(isCommandName('learn'), 'no skill can take its name');
+  // it needs no text, so Enter sends it; Tab leaves room for one
+  assert.deepEqual(slashRows('/le', skills).map((r) => [r.label, r.act, r.text]), [['/learn', 'run', '/learn ']]);
+
   assert.deepEqual(commandIn('/remember Use tabs'), { name: 'remember', note: 'Use tabs' });
   assert.deepEqual(commandIn(' /Remember\n- Use tabs\n- Use npm\n'), { name: 'remember', note: '- Use tabs\n- Use npm' });
   assert.deepEqual(commandIn('/remember '), { name: 'remember', note: '' });
@@ -56,6 +63,7 @@ test('"/" opens three groups: the modes, the commands and every skill', () => {
     ['Commands', '/brains'],
     ['Commands', '/compact'],
     ['Commands', '/handoff'],
+    ['Commands', '/learn'],
     ['Commands', '/new'],
     ['Commands', '/remember'],
     ['Commands', '/skills'],
@@ -113,6 +121,7 @@ test('an "@" in front of a word names it, wherever it stands in the message', ()
     'The 19" rack in @homelab has no 24" screen': ['homelab'],
     'The 19“ rack in @homelab is “full”': ['homelab'],
     '```\nan @example\n```\n`@code` and then @homelab': ['homelab'],
+    '**@homelab** or [@garden]': ['homelab', 'garden'],
     // the whole word counts, never a part of it
     '@home-lab @homelab2 @lab': ['home-lab', 'homelab2', 'lab'],
   };

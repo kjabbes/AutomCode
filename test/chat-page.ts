@@ -62,6 +62,12 @@ const CARDS: { [K in Approval['type']]: [card: Omit<Extract<Approval, { type: K 
       { Apply: 'apply', 'Open diff': 'openDiff', Reject: 'reject' },
     ],
     [{ path: 'b.ts', isNew: true, added: 1, removed: 0, diff: [{ kind: 'add', text: 'new' }] }, ['Create b.ts?', 'new'], { Create: 'apply', 'Open diff': 'openDiff', Reject: 'reject' }],
+    // a page of /learn
+    [
+      { path: 'brains/homelab/wiki/Router.md', isNew: true, added: 1, removed: 0, diff: [{ kind: 'add', text: '# Router' }], notes: ['Its line in the index: - [[Router]]: <b>ports</b>', 'It gets the tag #private.'] },
+      ['Create brains/homelab/wiki/Router.md?', '# Router', 'Its line in the index: - [[Router]]: <b>ports</b>', 'It gets the tag #private.'],
+      { Create: 'apply', 'Open diff': 'openDiff', Reject: 'reject' },
+    ],
   ],
   delete: [[{ path: 'old.ts', lines: 3 }, ['Delete old.ts?', '3 lines'], { Delete: 'delete', Keep: 'keep' }]],
   command: [
@@ -140,6 +146,13 @@ function checkCards(): void {
   check('card "pause"', pressAll('pause', { kind: 'card', id: 'card', card: 'pause', state: 'open' }, ['Continue', 'Stop']), { Continue: 'continue', Stop: 'stop' });
   check('a scan that is being read', pressAll('scan', step({ state: 'running', enough: true }), ['Answer now']), { 'Answer now': 'enough' });
   check('the cards offer each choice that the chat accepts, and no other', Object.fromEntries([...offered].map(([kind, choices]) => [kind, [...choices].sort()])), Object.fromEntries(Object.entries(CHOICES).map(([kind, choices]) => [kind, [...choices].sort()])));
+
+  const isWide = (notes?: string[]): boolean => {
+    chat(step({ state: 'waiting', approval: { type: 'edit', ...CARDS.edit[1][0], diff: [{ kind: 'add', text: 'word '.repeat(200) }], notes } }));
+    const [diff] = all('.approval .diff');
+    return diff.scrollWidth > diff.clientWidth;
+  };
+  check('a page to read wraps its lines, and code keeps them', [isWide([]), isWide()], [false, true]);
 
   // what is typed or unticked goes along
   chat(step({ state: 'waiting', approval: { type: 'question', question: 'Which name?', options: [] } }));
@@ -281,6 +294,12 @@ async function checkView(): Promise<void> {
   check('Send sends the text in the mode that is on', [answers().filter((m) => m.type === 'send'), field.value], [[{ type: 'send', text: 'hello', mode: 'ask' }], '']);
   tell({ type: 'status', status: CONNECTED });
 
+  chat();
+  press('Explain code', '.welcome');
+  check('a quick action puts its text into the field, with the line breaks', [field.value, field.selectionStart], ['Explain this code:\n\n', 20]);
+  type('', field);
+  answers();
+
   press('Diag', '.composer');
   all('.status')[0].click();
   check('the model picker knows the mode', answers(), [{ type: 'selectModel', mode: 'diag' }]);
@@ -288,6 +307,15 @@ async function checkView(): Promise<void> {
   chat(reply('Fixed.', { next: 'Run the tests' }));
   key('Tab', field);
   check('Tab puts the next step into the field and sends nothing', [field.value, answers()], ['Run the tests', []]);
+  const nextAfter = (text: string): string => {
+    chat(reply('Fixed.', { next: 'Run the tests' }));
+    type(text, field);
+    press('Send', '.composer');
+    key('Tab', field);
+    answers();
+    return field.value;
+  };
+  check('a command leaves the next step there, and /learn is a message like any other', ['/skills', '/learn', '/learn the port'].map(nextAfter), ['Run the tests', '', '']);
   type('/', field);
   tell({ type: 'busy', busy: true });
   answers();
@@ -302,7 +330,7 @@ async function checkView(): Promise<void> {
 
 // ---------- the menu behind "@" ----------
 
-function checkBrains(): void {
+async function checkBrains(): Promise<void> {
   chat();
   press('Ask', '.composer');
   const field = all<HTMLTextAreaElement>('.composer textarea')[0];
@@ -333,11 +361,31 @@ function checkBrains(): void {
   write('in @g| the tomatoes');
   all('.slash-item')[0].click();
   check('and so does a click, in the middle of the text', [now(), document.activeElement === field], ['in @Garden |the tomatoes', true]);
+  write('|');
+  document.execCommand('insertText', false, 'about @h'); // as if it was typed
+  key('Enter', field);
+  const taken = now();
+  document.execCommand('undo');
+  check('Ctrl+Z takes back the name, and nothing else', [taken, now()], ['about @homelab |', 'about @h|']);
+  write('is @hom|, my flat, warm?');
+  key('ArrowDown', field);
+  key('Enter', field);
+  check('in front of a comma, the choice closes the menu too', [now(), rows()], ['is @home|, my flat, warm?', []]);
+  write('hello @ho|');
+  const moved = [];
+  for (const place of [8, 0, 9]) {
+    field.setSelectionRange(place, place);
+    await drawn();
+    moved.push(rows().length);
+  }
+  check('the menu closes when the cursor leaves the name, and opens again with the next letter', [moved, (write('hello @hom|'), rows().length)], [[2, 0, 0], 2]);
   tell({ type: 'busy', busy: true });
   write('@|');
   answers();
   key('Escape', field);
   check('Esc only closes the menu', [rows(), now(), answers()], [[], '@|', []]);
+  const after = ['@h|', '@ho|', '@ho or @h|', '@ho or |', '@ho or @h|'].map((text) => (write(text), rows().length));
+  check('and it stays closed for this "@", but not for another one', after, [0, 0, 2, 0, 2]);
   tell({ type: 'busy', busy: false });
   const pasted = ['mail ann@home|', 'npm i @home|/ui', '```\n@home|', "import { Component } from '@angular/core';\n\n@Component({})|", '@nobody|'].map((text) => (write(text), rows()));
   check('an address, a package and pasted code open none', pasted, [[], [], [], [], []]);
@@ -356,7 +404,7 @@ async function run(): Promise<void> {
   checkCards();
   await checkReplies();
   await checkView();
-  checkBrains();
+  await checkBrains();
 }
 
 addEventListener('error', (ev) => check(`an error in the page: ${ev.message}`, String((ev.error as Error)?.stack), undefined));

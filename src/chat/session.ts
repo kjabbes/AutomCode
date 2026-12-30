@@ -3,7 +3,7 @@ import { existsSync } from 'node:fs';
 import { mkdir, readdir, readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { ConvMessage, ModelReply, parsedArgs, runTurn, ToolRun, TurnHost } from '../agent/loop';
-import { defaultModeText, ModeText, OPENED, PromptContext, systemPrompt, ToolFormat, withCommands } from '../agent/prompts';
+import { defaultModeText, LEARN_NUDGE, learnRequest, ModeText, OPENED, PromptContext, savesNothing, systemPrompt, ToolFormat, withCommands } from '../agent/prompts';
 import { specsFor, toolsFor } from '../agent/tools';
 import { diagScriptIn, ParsedText, parseTextToolCalls, toTextConversation } from '../agent/toolText';
 import { normalizeToolName, validateCall } from '../agent/validate';
@@ -13,7 +13,7 @@ import { BrainGate, FOUND, heldIn } from '../brains/gate';
 import { linksIn, MAX_LINKS_PER_MESSAGE } from '../link/read';
 import { pagePromptText } from '../page/page';
 import { aboutOf, ATTACHED, attachedFolder, attachedIndex, cleanName, describeFile, documentNote, fileBlock, keepFile, keptFiles, KeptFile, limitsFor, MessageFile, noteFiles, pictureOf, readyPicture, startOf, THUMB, tooSmallToRead } from '../context/attached';
-import { compactionCut, giveWay, KEEP_TURNS, shortResult, SUMMARY_END, SUMMARY_SYSTEM, summaryInput, summaryMessage } from '../context/compact';
+import { compactionCut, dropOlderIndexes, giveWay, KEEP_TURNS, shortResult, SUMMARY_END, SUMMARY_SYSTEM, summaryInput, summaryMessage } from '../context/compact';
 import { COMPARE_SYSTEM, comparison, flaggedIn, FlaggedNote, missingPaths, Note, NOTES_FILE, NOTES_FILES, NOTES_LINES, notesFrom, notesIn } from '../context/notes';
 import { type Kind, kindOf, pictureSize } from '../context/kinds';
 import { expandFolder, Focus, folderLabel, isInside, pinLabel, samePath, withoutHome } from '../context/paths';
@@ -35,13 +35,14 @@ import { isSensitiveFile, maskSecrets, maskSecretsKeepingLines } from '../secret
 import { block, Diagnostics } from '../diagnostics';
 import { logsFolder, makeFolder, skillsFolder } from '../home';
 import { findTools, hostBlock, today } from '../host/profile';
-import { callIn, commandIn, MODE_HINT, modeIn, namesIn } from '../shared/slash';
+import { callIn, commandIn, MODE_HINT, modeIn, namesIn, saysMore } from '../shared/slash';
 import { defaultFiles, installDefaults } from '../skills/defaults';
 import { folderNotes, problemWith, readLibrary, Skill, SkillLibrary, skillPlaces, skillSources } from '../skills/library';
 import { activeBlock, catalogText, hasBlock, parseSkill, plain, readMode } from '../skills/skills';
 import { messageOf, plural } from '../shared/text';
 import { splitNext, stripThinking, visibleText } from '../shared/think';
 import { Decision, executeTool, HostHooks, titleText, ToolEnv, ToolOutcome, toolTitle } from '../tools/execute';
+import { noTaker } from '../tools/learn';
 import { rememberNote } from '../tools/remember';
 import { conversationText, HANDOFF_SYSTEM, renderHandoff } from '../transcript/handoff';
 import { chatsDir, handoffDir, prepareRoot, RecordRoot, recordRoot, transcriptsDir } from '../transcript/location';
@@ -185,6 +186,10 @@ const HOW_TO_USE = 'Start a message with / and one of these names. Click a name 
 
 const HOW_TO_REMEMBER = `Write the note behind the command, such as "/remember Run npm run build before each commit". It goes into the project notes, which the model gets with every message, and older ones that no longer fit are corrected.`;
 
+const NO_BRAIN = 'No second brain is on: type /brains to connect one, then send /learn again.';
+const ALL_OFF = 'Your second brains are switched off: type /brains to switch one on, or name the one that gets the page, as in "/learn @homelab".';
+const NOTHING_YET = 'There is nothing to save yet. Send /learn when a chat has found something out, or write behind it what the page should say.';
+
 /** Waits for `work`, but no longer than until Stop. */
 function untilStop(work: Promise<void>, signal: AbortSignal): Promise<void> {
   return new Promise((resolve, reject) => {
@@ -246,10 +251,12 @@ export class ChatSession {
   private modeText?: ModeText;
   /** the mode's commands, in front of the latest question; empty when it has none, or no tools */
   private commands = '';
+  /** the same for /learn. While it isn't empty, the model has save_page, and else never */
+  private learn = '';
   private readonly brainReader = new BrainReader();
   private readonly documents: DocumentReader;
   readonly diagnostics: Diagnostics;
-  /** the second brains in the current turn, as its model may read them; missing when none is connected, and without tools */
+  /** the second brains in the current turn, as its model may read them; missing when the tools are off */
   private brains?: BrainGate;
   /** the message of the current turn names a second brain */
   private namesBrain = false;
@@ -373,9 +380,9 @@ export class ChatSession {
 
   // ---------- tools on or off ----------
 
-  private toolsOffReason(chat: Chat, mode: Mode): string | undefined {
+  private toolsOffReason(chat: Chat, mode: Mode, namesBrain = this.namesBrain): string | undefined {
     // Diag examines the PC, and the user's brains can be asked anywhere: neither needs a folder
-    const needless = mode === 'diag' || (mode !== 'build' && (this.deps.settings().brains.length > 0 || this.namesBrain));
+    const needless = mode === 'diag' || (mode !== 'build' && (this.deps.settings().brains.length > 0 || namesBrain));
     if (this.place(chat).projects.length === 0 && !needless) return "No folder is open, so AutomCode can't read or change files. Open a folder to use the tools, or pin one.";
     if (!this.deps.workspace().trusted) return "This workspace isn't trusted, so AutomCode's tools are off. Trust the workspace to let it read and change files.";
     return undefined;
@@ -496,7 +503,7 @@ export class ChatSession {
       } else if (m.role === 'assistant') {
         msg = m.toolCalls?.length ? { role: 'assistant', content: m.content, toolCalls: m.toolCalls } : { role: 'assistant', content: m.content };
       } else {
-        const text = i === latest && this.commands ? withCommands(this.commands, m.content) : m.content;
+        const text = i !== latest ? m.content : this.learn ? `${this.learn}\n\n${m.content}` : this.commands ? withCommands(this.commands, m.content) : m.content;
         const pictures: Picture[] = [];
         const before = last?.role === 'user' ? (last.pictures?.length ?? 0) : 0;
         const files = (m.files ?? []).map((f) => {
@@ -504,8 +511,11 @@ export class ChatSession {
           if (picture) pictures.push(picture);
           return fileBlock(f.name, picture ? `Picture ${before + pictures.length} of this message (${f.what}).` : (f.text ?? `${f.what}. ${this.notShown(chat, f)}`));
         });
-        const head = files.length > 0 && m.request ? [ATTACHED] : [];
-        msg = { role: 'user', content: [[...head, ...files].join('\n'), text].filter(Boolean).join('\n\n') };
+        const indexes = (m.indexes ?? []).filter((x) => x.text !== undefined);
+        const blocks = [...files, ...indexes.flatMap((x) => (x.text ? [fileBlock(x.path, x.text)] : []))];
+        const head = blocks.length > 0 && m.request ? [ATTACHED] : [];
+        const uses = indexes.map((x) => `[${x.use}]`).join('\n');
+        msg = { role: 'user', content: [[...head, ...blocks].join('\n'), uses, text].filter(Boolean).join('\n\n') };
         if (pictures.length > 0) msg.pictures = pictures;
       }
       if (msg.role === 'user' && last?.role === 'user') joinUser(last, msg);
@@ -569,6 +579,8 @@ export class ChatSession {
         return this.compact();
       case 'handoff':
         return this.handoffCommand();
+      case 'learn':
+        return this.cannotLearn(command.what);
       case 'remember':
         return this.addNotes(command.note);
       case 'skills':
@@ -581,6 +593,25 @@ export class ChatSession {
       case undefined:
         return undefined;
     }
+  }
+
+  /** Why /learn can't save anything, as far as the settings show it. */
+  private noLearning(chat: Chat, what: string): string | undefined {
+    const { brains, brainsOff } = this.deps.settings();
+    const isNamed = namesIn(what).size > 0; // one of the names can be a brain that is off
+    if (brains.length === 0 && !(isNamed && brainsOff.length > 0)) return brainsOff.length > 0 ? ALL_OFF : NO_BRAIN;
+    return this.toolsOffReason(chat, 'ask', isNamed);
+  }
+
+  /** Says why /learn can't save anything, without asking a model. Undefined when it can: then it is a message like any other. */
+  private cannotLearn(what: string): Promise<void> | undefined {
+    const { chat } = this;
+    const isText = saysMore(what);
+    const isEmpty = !isText && this.waiting.length === 0 && !this.lastMessage(chat);
+    const why = this.noLearning(chat, what) ?? (isEmpty ? NOTHING_YET : undefined);
+    if (!why) return undefined;
+    this.notice(chat, isText ? `Not saved: "${oneSpace(maskSecrets(what).text)}". ${why}` : why);
+    return Promise.resolve();
   }
 
   private async handoffCommand(): Promise<void> {
@@ -1057,7 +1088,7 @@ export class ChatSession {
   private async openAttached(chat: Chat, mode: Mode, route: Route, signal: AbortSignal): Promise<boolean> {
     const tools = this.toolFormat(chat, mode, route) !== 'none';
     const requests = chat.conversation.filter((m) => m.role === 'user' && m.request);
-    const files = (requests.at(-1)?.files ?? []).filter((f) => !f.isIndex);
+    const files = requests.at(-1)?.files ?? [];
     const half = this.models.contextSizeOf(route) / 2;
     // without tools the model can't look at a picture again, so there it goes on seeing the ones of the latest three requests.
     // Not where the user said no: a new message must not ask about an old picture
@@ -1535,10 +1566,10 @@ export class ChatSession {
     return undefined;
   }
 
-  /** The mode's tools; read_skill only once a skill was called in this chat. */
+  /** The mode's tools; read_skill only once a skill was called in this chat, and save_page only for /learn. */
   private toolsOf(mode: Mode): ToolName[] {
-    const names = toolsFor(mode);
-    return this.catalog.length > 0 ? names : names.filter((n) => n !== 'read_skill');
+    const names = toolsFor(mode).filter((n) => n !== 'read_skill' || this.catalog.length > 0);
+    return this.learn ? [...names, 'save_page'] : names;
   }
 
   /** The skills the model may use in this turn: the ones this chat called with /name. */
@@ -1597,32 +1628,35 @@ export class ChatSession {
    */
   private async openBrains(chat: Chat, mode: Mode, route: Route): Promise<BrainGate | undefined> {
     const { brains, brainsOff } = this.deps.settings();
-    const names = namesIn(this.lastMessage(chat)?.text ?? '');
+    const text = this.lastMessage(chat)?.text ?? '';
+    const names = namesIn(text);
     const message = chat.conversation.filter((m) => m.role === 'user' && m.request).at(-1);
     // Retry gets each index anew: the model can be another one, and the brain can have changed
-    if (message?.files) message.files = message.files.filter((f) => !f.isIndex);
+    if (message) message.indexes = undefined;
     this.namesBrain = names.size > 0;
     if (this.toolFormat(chat, mode, route) === 'none') return undefined;
     const found = await this.brainReader.read(brains, brainsOff, names);
-    this.namesBrain = found.mentioned.length > 0;
-    for (const { dir, problem, repair, mentioned } of found.problems) {
-      const text = `The brain in ${dir} isn't used: ${problem}. Type /brains ${repair ? 'and click the brain to repair it' : 'to see your brains'}.`;
-      const since = mentioned ? chat.items.map((i) => i.kind).lastIndexOf('user') + 1 : 0;
-      if (chat.items.slice(since).some((i) => i.kind === 'notice' && i.text === text)) continue;
-      this.notice(chat, text);
-      this.log(`The brain in ${dir} isn't used: ${problem}.`);
-    }
-    if (this.toolFormat(chat, mode, route) === 'none') return undefined;
     const gate = new BrainGate(found, this.models.where(route.server).kind === 'remote', chat.localNotes);
-    // a quarter of the context, at 4 characters per token, as for a skill
-    if (message && this.namesBrain) message.files = [...(message.files ?? []), ...(await gate.indexes(this.models.contextSizeOf(route)))];
+    this.namesBrain = gate.mentioned.length > 0;
+    for (const { brain, fault } of found.others) {
+      if (!fault) continue;
+      const why = `The brain in ${brain.dir} isn't used: ${fault.problem}. Type /brains ${fault.repair ? 'and click the brain to repair it' : 'to see your brains'}.`;
+      // another brain can have the name, and then the message gets that one
+      const isMissed = names.has(brain.name.toLowerCase()) && gate.faultOf(brain.name);
+      const since = isMissed ? chat.items.map((i) => i.kind).lastIndexOf('user') + 1 : 0;
+      if (chat.items.slice(since).some((i) => i.kind === 'notice' && i.text === why)) continue;
+      this.notice(chat, why);
+      this.log(`The brain in ${brain.dir} isn't used: ${fault.problem}.`);
+    }
+    // a quarter of the context, at 4 characters per token, as for a skill. With /learn, a name only says where the page goes
+    if (message && this.namesBrain && commandIn(text)?.name !== 'learn') message.indexes = await gate.indexes(this.models.contextSizeOf(route));
     return gate;
   }
 
   /** The pages that share words with the latest message go in front of it. They stay there, so the server doesn't have to read the chat again. */
   private lookUp(chat: Chat): void {
     const last = [...chat.conversation].reverse().find((m) => m.role === 'user' && m.request);
-    if (this.brains?.mentioned.length) this.noticeOnce(chat, `Brains for this message: ${this.brains.mentioned.join(', ')}`);
+    if (this.brains?.mentioned.length) this.noticeOnce(chat, `Brains for this message: ${this.brains.mentioned.map((b) => b.name).join(', ')}`);
     if (!this.brains || !last || last.content.includes(FOUND)) return; // after Retry they are there
     const typed = chat.items.flatMap((i) => (i.kind === 'user' ? [callIn(i.text)?.rest ?? i.text] : []));
     const known = this.historyOf(chat).map((m) => m.content).join('\n');
@@ -1795,6 +1829,7 @@ export class ChatSession {
         this.notice(chat, `Something went wrong: ${messageOf(e).replace(/[^.?!]$/, '$&.')} To report it, run "AutomCode: Report a Problem".`);
         return undefined;
       } finally {
+        this.learn = '';
         if (signal.aborted) this.sayStopped(chat, mode, start);
         // a picture goes along for one turn: each further request would send all of it again
         if (chat.pictures.size > 0) {
@@ -1855,8 +1890,11 @@ export class ChatSession {
   }
 
   /** The turn's work: finds the model, checks the system, reads links and attached files, looks into the brains, adds the skill, then runs the agent loop. Returns the model used. */
-  private async answer(chat: Chat, mode: Mode, signal: AbortSignal): Promise<Route | undefined> {
-    await untilStop(this.models.reconnectIfNeeded(mode), signal);
+  private async answer(chat: Chat, chosen: Mode, signal: AbortSignal): Promise<Route | undefined> {
+    const command = commandIn(this.lastMessage(chat)?.text ?? '');
+    /** /learn reads, and saves a page. It builds, plans and checks nothing, so it goes like Ask, but with the model of the user's mode */
+    const mode = command?.name === 'learn' ? 'ask' : chosen;
+    await untilStop(this.models.reconnectIfNeeded(chosen), signal);
     if (await this.models.readApis()) await untilStop(this.models.reroute(), signal);
     if (signal.aborted) return undefined;
     if (this.models.apisProblem) {
@@ -1865,7 +1903,7 @@ export class ChatSession {
     }
     this.catalog = await this.loadCatalog(chat, signal);
     this.modeText = await this.readModeText(chat, mode, signal);
-    const route = this.models.routeFor(mode);
+    const route = this.models.routeFor(chosen);
     if (signal.aborted) return route;
     if (!route) {
       this.add(chat, { kind: 'assistant', id: randomUUID(), text: '', status: 'error', mode, error: this.models.noRouteProblem() });
@@ -1879,6 +1917,16 @@ export class ChatSession {
     this.commands = this.toolFormat(chat, mode, route) === 'none' ? '' : ((this.modeText ?? defaultModeText(mode)).commands ?? '');
     this.noteRoute(chat, mode, route);
     const coming = await this.notesComing(chat, mode, route);
+    /** Says why /learn can't save a page of this chat, with what comes along. */
+    const noPage = (): boolean => {
+      const why = command?.name === 'learn' ? (this.noLearning(chat, command.what) ?? noTaker(this.brains, chat.localNotes.size + coming.length > 0)) : undefined;
+      if (!why) return false;
+      this.notice(chat, why);
+      // unanswered, it would go along with the next message, and that model would write the page by other means
+      this.remember(chat, { role: 'assistant', content: why });
+      return true;
+    };
+    if (noPage()) return undefined;
     if (!(await this.mayLeave(chat, route, signal, coming))) return undefined;
     for (const n of coming) chat.localNotes.add(n);
     await this.checkSystem(chat, mode, route, signal);
@@ -1890,6 +1938,9 @@ export class ChatSession {
     }
     if (!(await this.openAttached(chat, mode, route, signal))) return undefined;
     this.lookUp(chat);
+    // what was attached or found can be a note that stays in the network
+    if (noPage()) return undefined;
+    if (command?.name === 'learn' && this.brains) this.learn = maskSecrets(learnRequest(await this.brains.aboutTakers(), saysMore(command.what))).text;
     await this.activateSkill(chat, route, signal);
     const host: TurnHost = {
       mode,
@@ -1902,11 +1953,14 @@ export class ChatSession {
         if (m.role === 'user') this.diagnostics.note(chat, 'AutomCode asks the model again', () => block('It writes in the name of the user', m.content));
         this.remember(chat, m);
       },
-      leftToDo: async () => this.brains?.leftToDo(),
+      leftToDo: async (said) => (!this.learn ? this.brains?.leftToDo() : savesNothing(said) ? undefined : LEARN_NUDGE),
       pause: (text) => this.pause(chat, text, signal),
       planCard: () => this.planCard(chat),
     };
     await runTurn(host);
+    const last = chat.items.at(-1);
+    // small models say that they have saved it
+    if (this.learn && last?.kind === 'assistant' && last.status === 'done' && !savesNothing(visibleText(last.text).text)) this.notice(chat, 'No page was saved.');
     return route;
   }
 
@@ -2164,6 +2218,7 @@ export class ChatSession {
       const at = computerIn(v.call.args.computer);
       if (!('problem' in at)) chat.elsewhere = at.name;
     }
+    if (outcome.notice) this.noticeOnce(chat, outcome.notice);
     // a pipe that came as a command counts too
     if (outcome.ran) chat.ranScripts.add(oneSpace(v.call.name === 'run_diag_script' ? v.call.args.script : v.call.name === 'run_command' ? v.call.args.command : ''));
     // results are masked already, so cutting one to the budget can't leave half a secret
@@ -2177,6 +2232,7 @@ export class ChatSession {
       summary: `${item.title} · ${outcome.meta ?? outcome.state}`,
       failed: Boolean(outcome.failed),
       endTurn: Boolean(outcome.endTurn) || outcome.state === 'stopped',
+      over: outcome.endTurn && outcome.state !== 'rejected',
       empty: outcome.empty,
     };
   }
@@ -2220,6 +2276,7 @@ export class ChatSession {
       links: chat.links,
       chatHosts: chat.chatHosts,
       written: chat.items.flatMap((i) => (i.kind === 'user' ? [i.text] : [])),
+      seen: [...where.place.files, ...chat.items.flatMap((i) => (i.kind === 'user' ? (i.files ?? []).map((f) => f.path) : i.kind === 'tool' && i.state === 'done' ? [i.path] : []))].filter((f) => f !== undefined),
       allowedHosts: allowedHostsFor(s),
       shell: s.shell,
       excludes: ws.excludes,
@@ -2306,7 +2363,7 @@ export class ChatSession {
       old.choice = 'keep';
       this.update(chat, old);
     }
-    const card: CardItem = { kind: 'card', id: randomUUID(), card: 'plan', state: 'open' };
+    const card: CardItem = { kind: 'card', id: randomUUID(), card: 'plan', state: 'open', brains: this.brains?.mentioned.map((b) => b.name) };
     this.add(chat, card);
     this.awaitPlan(chat, card);
   }
@@ -2323,7 +2380,7 @@ export class ChatSession {
         this.update(chat, card);
         if (d.choice === 'build') {
           this.emit({ type: 'mode', mode: 'build' });
-          void this.start('Build the plan above.', 'build');
+          void this.start(['Build the plan above.', ...(card.brains ?? []).map((name) => `@${name}`)].join(' '), 'build');
         }
       },
     });
@@ -2460,7 +2517,11 @@ export class ChatSession {
     const toolsChars = tools ? JSON.stringify(tools).length : 0;
     const used = (): number => this.countOf(chat, key, system.length + toolsChars);
     const full = (): boolean => used() >= size * AUTO_COMPACT;
-    if (!refused && !full()) return false;
+    const enough = (): boolean => !refused && !full();
+    if (enough()) return false;
+    // that loses nothing, so it comes before everything else
+    dropOlderIndexes(chat.conversation);
+    if (enough()) return false;
     const percent = (): number => (refused ? 100 : Math.round((used() / size) * 100));
     let compacted = false;
     // once more when there is no room for the summary next to the latest two requests

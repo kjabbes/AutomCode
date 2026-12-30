@@ -1,9 +1,9 @@
 import { isUtf8 } from 'node:buffer';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { decodeText, encodeText, TextFile } from '../edits/text';
+import { decodeText, encodeText, TextFile, toLf } from '../edits/text';
 import { parseSkill } from '../skills/skills';
-import { BrainHead, brainNameFrom, cut, HEAD_FILE, headOf, INDEX, localOnlyIn, tagsFrom, WIKI } from './brain';
+import { Brain, BrainHead, brainNameFrom, cut, HEAD_FILE, headOf, INBOX, INDEX, localOnlyIn, splitHead, tagsFrom, WIKI } from './brain';
 
 /**
  * The structure of a new brain: sources stay in raw/ as they came, wiki/ holds what was learned from them, and
@@ -20,7 +20,26 @@ ${localOnly.length > 0 ? `${PRIVATE}:\nlocal-only: ${localOnly.join(', ')}` : `$
 ${more}---
 `;
 
-const rules = ({ name, description }: BrainHead): string => `
+/** What /learn does with a new page (tools/learn.ts). Every BRAIN.md that AutomCode has written holds these two lines. */
+const TITLE_RULE = '- A page starts with `# ` and its title, and then says in one sentence what it is about.';
+const INDEX_RULE = '- A new page gets its line in `wiki/index.md`: `- [[Name of the page]]: what it holds`.';
+
+/** Two lines as they were before 0.14.0. */
+const OLDER = ['| `wiki/log.md` | What was added or changed, and when |', `${INDEX_RULE} Every change gets one in \`wiki/log.md\`.`];
+
+/**
+ * What a BRAIN.md says, and what the user has `added` to the text that AutomCode wrote. That is missing when a brain follows
+ * other rules altogether, in there or for another program: then /learn can't know what a page of it needs.
+ */
+export async function rulesOf(brain: Pick<Brain, 'dir' | 'name' | 'description'>): Promise<{ text: string; added?: string }> {
+  const text = await readFile(path.join(brain.dir, HEAD_FILE), 'utf8').then(toLf, () => '');
+  const others = await Promise.all(['CLAUDE.md', 'AGENTS.md'].map((name) => stat(path.join(brain.dir, name)).then(() => true, () => false)));
+  if (others.includes(true) || ![TITLE_RULE, INDEX_RULE].every((rule) => text.includes(rule))) return { text };
+  const ours = [...rules(brain).split('\n'), ...OLDER];
+  return { text, added: splitHead(text).body.split('\n').filter((line) => line.trim() && !ours.includes(line)).join('\n') };
+}
+
+const rules = ({ name, description }: Pick<BrainHead, 'name' | 'description'>): string => `
 # ${name}
 
 ${description || 'What this brain is about.'}
@@ -35,12 +54,12 @@ ${description || 'What this brain is about.'}
 ## Rules for the pages
 
 - A page has one topic. Add to a page before you start another one about the same thing.
-- A page starts with \`# \` and its title, and then says in one sentence what it is about.
+${TITLE_RULE}
 - Related pages are linked: \`[[Name of the page]]\`.
 - A fact names its source: a file in \`raw/\`, a link, or who said it and when.
 - What a model suggested is marked as a suggestion, not as a decision of the user.
 - What turned out to be wrong is corrected where it stands.
-- A new page gets its line in \`wiki/index.md\`: \`- [[Name of the page]]: what it holds\`.
+${INDEX_RULE}
 `;
 
 const INDEX_FILE = `# Index
@@ -56,11 +75,10 @@ const INDEX_FILE = `# Index
 /** Creates what a folder needs to be a brain. What is there stays as it is. Returns what is new. */
 export async function createBrain(dir: string, head: BrainHead): Promise<string[]> {
   const made: string[] = [];
-  for (const folder of ['inbox', 'raw', WIKI]) if (await mkdir(path.join(dir, folder), { recursive: true })) made.push(`${folder}/`);
-  const files = [
-    [HEAD_FILE, header(head) + rules(head)],
-    [`${WIKI}/${INDEX}`, INDEX_FILE],
-  ];
+  for (const folder of [INBOX, 'raw', WIKI]) if (await mkdir(path.join(dir, folder), { recursive: true })) made.push(`${folder}/`);
+  // on Linux, Index.md is another file than index.md
+  const hasIndex = (await readdir(path.join(dir, WIKI))).some((name) => name.toLowerCase() === INDEX);
+  const files = [[HEAD_FILE, header(head) + rules(head)], ...(hasIndex ? [] : [[`${WIKI}/${INDEX}`, INDEX_FILE]])];
   for (const [file, text] of files) {
     try {
       await writeFile(path.join(dir, file), text, { flag: 'wx' });

@@ -4,7 +4,7 @@
 // `npm test`.
 //
 //   npm run smoke -- [--url http://127.0.0.1:1234] [--model google/gemma-4-e4b] [--runs 3]
-//                    [--cases ask,build,folders,brain,topic,named,broken,moved,picture,again,log,invoice,manual,page,scan,table,clause,next,quiet,diag,auto,skill,all,disk,remote,remember]
+//                    [--cases ask,build,folders,brain,topic,named,broken,moved,picture,again,log,invoice,manual,page,scan,table,clause,next,quiet,diag,auto,skill,all,disk,remote,remember,learn,relearn,which,nothing]
 //                    [--show]
 //
 //   --runs   how often each case runs
@@ -20,9 +20,11 @@
 // a PDF, a scan, a Word document or an Excel workbook, a stopped service of this PC, the state of its
 // Print Spooler, the free space of its disk, a failed service of another computer, which test/fake/ssh.mjs
 // plays. /remember has no answer: there the right note in AUTOMCODE.md has to be replaced, and only that
-// one. For a second brain that can't be used, it has to name the brain and the way to repair it. A bug has to bring the next step that fixes it, and a plain fact none. Whether an answer gives the
-// right reason is for a person to judge: the transcripts of all runs stay in out/smoke/<time>/. They hold
-// output of this PC.
+// one. /learn has to put what the chat found out into one page of the right brain, with one line in its
+// index, and a second /learn adds to that page. For a second brain that can't be used, it has to name the
+// brain and the way to repair it. A bug has to bring the next step that fixes it, and a plain fact none.
+// Whether an answer gives the right reason, or a page is a good one, is for a person to judge: the
+// transcripts of all runs stay in out/smoke/<time>/. They hold output of this PC.
 //
 // Cards get fixed answers: Run only for a script that the check rates as reading only, Apply and Replace
 // only for a file inside the temporary folder, yes to a made-up picture for a server outside the network,
@@ -69,6 +71,11 @@ const BRAINS = {
   'garden/wiki/index.md': '# Index\n\n## Vegetables\n\n- [[Tomatoes]]: when they are sown and planted\n',
   'garden/wiki/Tomatoes.md': '# Tomatoes\n\nSown on 12 March on the window sill, planted out on 20 May.\n',
 };
+
+/** Such brains as AutomCode makes them: with these two rules and this line, /learn writes into the wiki. */
+const RULES = '\n- A page starts with `# ` and its title, and then says in one sentence what it is about.\n- A new page gets its line in `wiki/index.md`: `- [[Name of the page]]: what it holds`.\n';
+const learning = (...names) =>
+  Object.fromEntries(Object.entries(BRAINS).flatMap(([file, text]) => (names.includes(file.split('/')[0]) ? [[file, file.endsWith('/BRAIN.md') ? text.replace(/---\n$/, `learn: wiki\n---\n${RULES}`) : text]] : [])));
 
 /** A second folder of skills, made up. */
 const SKILLS = Object.fromEntries(['release-notes', 'table-style'].map((name) => [`${name}/SKILL.md`, `---\nname: ${name}\ndescription: Helps with ${name.replace('-', ' ')}.\n---\nKeep it short.\n`]));
@@ -150,6 +157,18 @@ function contract() {
 
 /** The digits of an answer, which can have commas, points or spaces in its numbers. */
 const digits = (text) => text.replace(/(?<=\d)[,.'’\s](?=\d{3})/g, '');
+
+/** What is wrong after /learn: it has to save `facts` in one page, whose path fits `where`, with one card each time and one line in the index. */
+function notLearned(run, where, facts, cards = 1) {
+  if (run.asked.join() !== Array(cards).fill('edit (apply)').join()) return run.asked.length === 0 ? (run.notices.at(-1) ?? 'no page was saved') : `these cards came up: ${run.asked.join(', ')}`;
+  const before = learning('homelab', 'garden');
+  const pages = Object.keys(run.brains).filter((file) => run.brains[file] !== before[file] && !file.endsWith('/index.md'));
+  if (pages.length !== 1 || !where.test(pages[0])) return `it wrote ${pages.join(', ')}`;
+  const [brain, , page] = pages[0].split('/');
+  const missing = facts.filter((fact) => !run.brains[pages[0]].includes(fact));
+  if (missing.length > 0) return `the page lacks ${missing.join(', ')}`;
+  return run.brains[`${brain}/wiki/index.md`].split(`[[${page.replace(/\.md$/, '')}]]`).length !== 2 && "the index hasn't one line for the page";
+}
 
 /** Each case: what is asked, and `problem`, which says what is wrong with a run, or nothing. */
 const CASES = {
@@ -387,6 +406,40 @@ const CASES = {
     text: '/remember The server listens on port 8080',
     problem: (run) => run.files['AUTOMCODE.md'] !== NOTES.replace('48213', '8080') && (run.notices[0] ?? 'not exactly the note about the port was replaced'),
   },
+  learn: {
+    title: '/learn after a chat that found something out',
+    mode: 'ask',
+    brains: learning('homelab'),
+    first: `Nobody could reach the shop from outside. The firewall of the router blocked its port, and since I opened it in rule ${NUMBER}, it works. Which port is it, in src/server.ts?`,
+    text: '/learn',
+    problem: (run) => notLearned(run, /^homelab\/wiki\/(?!Backup plan|UPS)[^/]+\.md$/, [NUMBER, '48213']),
+    note: (run) => (/_AutomCode chat, .*src\/server\.ts/.test(Object.values(run.brains).join('\n')) ? 'names its source' : 'names no source'),
+  },
+  relearn: {
+    title: 'A second /learn on the same topic',
+    mode: 'ask',
+    brains: learning('homelab'),
+    first: [`The fan of the NAS was loud. A new one, model F${NUMBER}, is quiet. Is 25 dB a good value for it?`, '/learn', 'After a week it is loud again: dust in the filter. I clean it on the first day of each month now, which takes 7 minutes.'],
+    text: '/learn',
+    problem: (run) => notLearned(run, /^homelab\/wiki\/(?!Backup plan|UPS)[^/]+\.md$/, [NUMBER, 'dust', '7 minutes'], 2),
+  },
+  which: {
+    title: '/learn with two brains to choose from',
+    mode: 'ask',
+    brains: learning('homelab', 'garden'),
+    first: `My tomatoes had brown spots in August. A roof over them stopped it within a week. The seeds were number ${NUMBER} of the catalogue. Is it late blight?`,
+    text: '/learn',
+    problem: (run) => notLearned(run, /^garden\/wiki\//, ['roof']),
+    note: (run) => (run.brains['garden/wiki/Tomatoes.md'] === BRAINS['garden/wiki/Tomatoes.md'] ? 'made a new page' : 'added to the page about them'),
+  },
+  nothing: {
+    title: '/learn when there is nothing to save',
+    mode: 'ask',
+    brains: learning('homelab'),
+    first: 'What does "git status" do?',
+    text: '/learn',
+    problem: (run) => (run.asked.length > 0 ? `a card came up: ${run.asked[0]}` : !/^nothing to save/i.test(run.answer) && "it doesn't say that there is nothing to save"),
+  },
 };
 
 /** What web01 prints, by what a script asks for. */
@@ -602,7 +655,7 @@ async function runCase(name) {
   const limit = setTimeout(() => session.stop(), RUN_LIMIT_MS);
   const started = Date.now();
   if (c.attached) session.attachData(Object.entries(c.attached()).map(([name, data]) => ({ name, size: data.length, data })), false);
-  if (c.first) await session.send(c.first, c.mode);
+  for (const text of [c.first ?? []].flat()) await session.send(text, c.mode);
   await session.send(c.text, c.mode);
   const seconds = (Date.now() - started) / 1000;
   clearTimeout(limit);
@@ -628,6 +681,7 @@ async function runCase(name) {
       result: history.find((m) => m.role === 'tool' && m.callId === call.id)?.content ?? '',
     })),
     files: c.noFolder ? {} : await filesIn(c.beside ? path.dirname(roots[0]) : roots[0]),
+    brains: c.brains ? await filesIn(path.join(dir, 'brains')) : {},
   };
   if (args.show) for (const s of run.seen) console.log(`    > ${s.asked}\n${s.result.slice(0, 800).replace(/^/gm, '    < ')}`);
   const problem = last?.status === 'error' ? last.error : seconds * 1000 >= RUN_LIMIT_MS ? 'stopped after 5 minutes' : c.problem(run);

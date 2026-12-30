@@ -27,8 +27,6 @@ export interface MessageFile {
   picture?: true;
   /** what the message holds of it: its text, or why there is none */
   text?: string;
-  /** the index of a second brain, there because the message names the brain */
-  isIndex?: true;
 }
 
 /** Where a project keeps the files attached in its chats. */

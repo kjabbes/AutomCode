@@ -1,7 +1,6 @@
 # Changelog
 
 ## Unreleased
-In Auto, many more commands that only read run without a card. Some gaps in the check of commands are closed, and long replies, big web pages and paths with many slashes can't stop VS Code any more.
 A gap in the check of Git commands is closed, more passwords are masked, and a path with many slashes can't stop VS Code any more.
 
 **Commands**
@@ -42,6 +41,7 @@ A gap in the check of Git commands is closed, more passwords are masked, and a p
 - **A path with many slashes in a row can't stop VS Code any more.** Small models sometimes write twice as many backslashes with each new try. With about 30 in a row, a check of the path took many seconds, with 40 it took hours, and all extensions of the window stood still meanwhile. All versions since 0.9.0 have this fault.
 - **A long reply with many blocks of JSON can't do it either.** One with 100 examples stopped VS Code for about three seconds, and one of a small model that repeats itself for up to half a minute.
 - **Other long rows are read fast now too,** such as tens of thousands of spaces in the output of a script or in a web page, a very long address, empty lines in a reply, colons in a command, or brackets in the index of a second brain. In older versions of VS Code, such as 1.106, tens of thousands of spaces took long in any text.
+- **Ctrl+Z also takes back what you chose in the menu behind `/`,** and the next step that Tab put into the field. Before, it did nothing after that. And after Esc, the menu stays closed while you type on.
 
 **Links**
 - **Big web pages are read fast.** The specification of JavaScript stopped VS Code for more than 10 seconds, and the index of the Python documentation for more than 3. Now each takes less than one.
@@ -50,9 +50,17 @@ A gap in the check of Git commands is closed, more passwords are masked, and a p
 - **On a Turkish page, no text goes missing.** Each `İ` moved the places where AutomCode looked for the end of a script or of the title.
 
 **Second brains**
+- **`/learn` saves a page.** Type it when a chat has found something out, or say what to save, such as `/learn how the backup runs`. The model writes the page. AutomCode adds its title, where it comes from, and its line in the index. A card shows all of it first, in Auto too, and one Undo takes back the page and its line ([how](GUIDE.md#save-what-a-chat-found-out)).
+- **It goes into `inbox` until you say otherwise.** Chats don't look there, and the card says so. With the line `learn: wiki` at the top of `BRAIN.md`, it goes into `wiki` at once. A brain with rules of its own always gets it in `inbox`.
+- **If there is a page about the same thing,** the new text goes to its end, or into a note in the `inbox` that links to it. What is there stays as it is.
+- **A page is as private as its chat.** If the chat can hold notes that must not leave your network, the page gets their tag.
+- **`/learn @homelab` saves into this brain,** also when it is off. Without a name, the model takes the one that fits best.
+- **`learn` is the name of a command now,** so a skill of yours with this name needs another one.
 - **`@homelab` in a message asks this brain,** for this message only, and also when it is off. The model then gets the whole index of the brain, which helps when you ask in other words than your notes. Typing `@` lists your brains, and the chat says which ones a message used.
 - **The model can open a page on a NAS by its full path,** such as `\\nas\notes\homelab\wiki\Backup.md`, with the same rules as for `brains/homelab/`. Before, it was refused, as every other network path still is.
 - **A NAS that goes off during a reply holds it up for three seconds only.** Then the reply goes on without the brain, and the model says so. Before, each step that needed the brain could wait for half a minute or longer.
+- **The names of private notes in `inbox` and `raw` stay in your network too.** Before, a server outside could get them in the list of files, for example while the folder of the brain was open or pinned. It never got their text.
+- **On Linux, the index of a brain can also be called `Index.md`.** Before, the model couldn't open it there, and **Add a brain** put an empty `index.md` next to it.
 - **A transcript no longer names a private page that stayed in your network.** Before, a server outside could get that name when you went on from the transcript of a chat with such a server.
 
 ## 0.18.1

@@ -36,12 +36,13 @@ const TOOL_ICONS: Record<RowTool, IconName> = {
   run_diag_script: 'terminal',
   remember: 'bookmark',
   check_system: 'computer',
+  save_page: 'library',
   read_scan: 'file',
   unknown: 'alert',
 };
 
 /** Rows whose file can be opened from the row. */
-const OPENS_FILE = new Set<RowTool>(['read_file', 'replace_in_file', 'write_file', 'run_diag_script', 'check_system', 'remember', 'read_scan']);
+const OPENS_FILE = new Set<RowTool>(['read_file', 'replace_in_file', 'write_file', 'run_diag_script', 'check_system', 'save_page', 'remember', 'read_scan']);
 
 /** What the button for the file is called where the title doesn't name it. */
 const OPEN_LABEL: Partial<Record<RowTool, string>> = { run_diag_script: 'Open the script', check_system: 'Open the script', remember: 'Open the notes', read_scan: 'Open the text' };
@@ -441,7 +442,8 @@ export class Thread {
       case 'edit': {
         card.append(
           head(a.isNew ? `Create ${a.path}?` : `Change ${a.path}?`, a.isNew ? plural(a.added, 'line') : `+${a.added} −${a.removed}`),
-          diffPreview(a.diff),
+          diffPreview(a.diff, a.notes !== undefined),
+          ...(a.notes ?? []).map((n) => note(n)),
           row(
             this.choice(t.id, a.isNew ? 'Create' : 'Apply', 'apply', true),
             h('button', { class: 'btn-ghost', type: 'button', onclick: () => this.actions.onOpenDiff(t.id) }, icon('diff'), 'Open diff'),
@@ -675,7 +677,8 @@ function scriptFindings(a: Extract<Approval, { type: 'script' }>): HTMLElement[]
   return [...found, ...list('Outside the focus', a.outside ?? [])];
 }
 
-function diffPreview(lines: DiffLine[]): HTMLElement {
+/** `prose`: long lines wrap, because it is a page to read and no code. */
+function diffPreview(lines: DiffLine[], prose = false): HTMLElement {
   const inner = h('div', { class: 'diff-inner' });
   for (const l of lines) {
     if (l.kind === 'gap') {
@@ -686,5 +689,5 @@ function diffPreview(lines: DiffLine[]): HTMLElement {
     const sr = l.kind === 'add' ? 'added: ' : l.kind === 'del' ? 'removed: ' : '';
     inner.append(h('div', { class: `dl ${l.kind}` }, h('span', { class: 'sign', 'aria-hidden': 'true' }, sign), h('span', { class: 'code' }, sr ? h('span', { class: 'sr-only' }, sr) : '', l.text || ' ')));
   }
-  return h('div', { class: 'diff', role: 'group', 'aria-label': 'Preview of the change', tabindex: 0 }, inner);
+  return h('div', { class: prose ? 'diff prose' : 'diff', role: 'group', 'aria-label': 'Preview of the change', tabindex: 0 }, inner);
 }

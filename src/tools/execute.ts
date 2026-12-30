@@ -26,7 +26,7 @@ import { charsThatFit, weight } from '../context/tokens';
 import { isBinaryBuffer, renderTree, startOfFile, walk, WalkResult } from '../context/tree';
 import type { DocumentReader } from '../documents/reader';
 import { partOf, type DocumentText } from '../documents/text';
-import { CheckpointStore, readIfExists } from '../edits/checkpoints';
+import { type Added, CheckpointStore, readIfExists } from '../edits/checkpoints';
 import { DiffSummary, summarizeDiff } from '../edits/diff';
 import { applyEdits, type EditBlock, secretsAfter } from '../edits/matcher';
 import { countLines, decodeText, encodeText, findMaskedLines, findPlaceholders, TextFormat, toLf } from '../edits/text';
@@ -39,6 +39,7 @@ import { countMasked, isSensitiveFile, MASK, maskSecrets, maskSecretsKeepingLine
 import { type Approval, MAX_FILE_BYTES, type ToolItem } from '../shared/protocol';
 import { escapeRegExp, plural } from '../shared/text';
 import { bodyForModel, escapeTags, loadSkill, MAX_FILE, parseSkill, SkillMeta } from '../skills/skills';
+import { savePage } from './learn';
 import { matchLines, SlowPatternError, WorkerMatcher } from './lineMatch';
 
 /** What only VS Code can do. Tests run without it. */
@@ -101,6 +102,8 @@ export interface ToolEnv {
   chatHosts: Set<string>;
   /** what the user wrote in this chat: a link in it is one the user gave */
   written: readonly string[];
+  /** the files that this chat has read, changed or got: only these can be the source of a page */
+  seen?: readonly string[];
   /** the hosts the settings allow */
   allowedHosts: readonly string[];
   shell: 'powershell' | 'pwsh';
@@ -143,7 +146,7 @@ export interface ToolOutcome {
   empty?: boolean;
   /** set when the change can be undone */
   checkpoint?: string;
-  /** the user turned down a change: the turn ends after this call */
+  /** the turn ends after this call: the user turned down a change, or nothing is left to do */
   endTurn?: boolean;
   /** counts toward the limit of automatic correction retries */
   failed?: boolean;
@@ -227,6 +230,8 @@ export function toolTitle(call: ValidCall, place: Place): Pick<ToolItem, 'title'
       const at = computerIn(call.args.computer);
       return { title: `System check: ${'problem' in at ? titleText(call.args.computer ?? '') : (at.name ?? 'this PC')}` };
     }
+    case 'save_page':
+      return { title: `Save ${titleText(call.args.title)}` };
   }
 }
 
@@ -684,8 +689,8 @@ export interface Change extends Resolved {
   format: TextFormat;
 }
 
-/** Writes the file with a checkpoint for Undo, unless it changed since it was read: then `again` says what to do. */
-export async function writeChange(c: Change, again: string, env: ToolEnv): Promise<ToolOutcome | { checkpoint: string }> {
+/** Writes the file with a checkpoint for Undo, unless it changed since it was read: then `again` says what to do. `added`: what its Undo takes out of a second file. */
+export async function writeChange(c: Change, again: string, env: ToolEnv, added?: Added): Promise<ToolOutcome | { checkpoint: string }> {
   // a card can stay open for long: what the user typed or saved in the file meanwhile must not be lost
   const unsaved = await settleUnsaved(c, env);
   if (unsaved) return unsaved;
@@ -694,14 +699,14 @@ export async function writeChange(c: Change, again: string, env: ToolEnv): Promi
   if (env.signal.aborted) return stopped(); // in Auto there was no card for Stop to answer
   const after = encodeText(c.afterText, c.format);
   await mkdir(path.dirname(c.abs), { recursive: true });
-  const checkpoint = await env.checkpoints.save(c.abs, c.before, after);
+  const checkpoint = await env.checkpoints.save(c.abs, c.before, after, added);
   await writeFile(c.abs, after);
   return { checkpoint };
 }
 
-/** What a change does, for its row: "+12 −4" or "new · 3 lines". The diff editor gets both versions. */
-export function proposeChange(c: Change, env: ToolEnv): DiffSummary & { meta: string } {
-  const sum = summarizeDiff(c.beforeText, c.afterText);
+/** What a change does, for its row: "+12 −4" or "new · 3 lines". The diff editor gets both versions. `limit`: so many lines go on its card. */
+export function proposeChange(c: Change, env: ToolEnv, limit?: number): DiffSummary & { meta: string } {
+  const sum = summarizeDiff(c.beforeText, c.afterText, undefined, limit);
   const meta = c.before ? `+${sum.added} −${sum.removed}` : `new · ${plural(countLines(c.afterText), 'line')}`;
   env.rememberDiff(c.abs, c.beforeText, c.afterText);
   env.update({ meta, diff: true, path: c.abs });
@@ -1419,5 +1424,7 @@ export async function executeTool(call: ValidCall, env: ToolEnv): Promise<ToolOu
       return readLinkTool(call.args, env);
     case 'read_skill':
       return readSkillTool(call.args, env);
+    case 'save_page':
+      return savePage(call.args, env);
   }
 }

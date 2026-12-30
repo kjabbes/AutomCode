@@ -1264,6 +1264,21 @@
   color: var(--text-faint);
 }
 
+/* the page of /learn is text to read, so its lines wrap */
+
+.diff.prose .diff-inner {
+  display: block;
+}
+
+.diff.prose .dl {
+  white-space: pre-wrap;
+}
+
+.diff.prose .code {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 /* question card */
 
 .question .approval-title {

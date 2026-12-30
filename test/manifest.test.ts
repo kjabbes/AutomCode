@@ -343,8 +343,8 @@ test('the slash menu is a listbox with groups, scrolls when it is long, and keep
   const menu = cssRules(COMPONENTS_CSS).find((r) => r.selector === '.slash-menu');
   assert.match(menu?.body ?? '', /max-height:[\s\S]*overflow-y: auto/);
   // the rows, and what a command is, come from the module that the chat uses too
-  assert.match(composer, /const rows = \[\.\.\.slashRows\(value, this\.skills\), \.\.\.atRows\(value, selectionStart, this\.brains\)\];/);
-  assert.match(composer, /const isCommand = \(text: string\): boolean => commandIn\(text\) !== undefined;/);
+  assert.match(composer, /\[\.\.\.slashRows\(value, this\.skills\), \.\.\.atRows\(value, selectionStart, this\.brains\)\];/);
+  assert.match(composer, /const isCommand = \(text: string\): boolean => \(commandIn\(text\)\?\.name \?\? 'learn'\) !== 'learn';/);
 });
 
 test('the welcome offers the last transcript in every state: with the quick actions, or in a row of its own', () => {

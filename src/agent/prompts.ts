@@ -128,6 +128,33 @@ export function defaultModeText(mode: Mode): ModeText {
 export const withCommands = (commands: string, question: string): string =>
   `[Commands that work on this PC, by task. Take the one that fits as it is:\n${commands}]\n\n${question}`;
 
+/** A brain that /learn can write into. */
+export interface LearnBrain {
+  name: string;
+  description: string;
+  /** some that it has, to write like them */
+  pages: readonly string[];
+  /** what the user has added to the rules in its BRAIN.md */
+  rules: string;
+}
+
+/** What /learn puts in front of the message, which can say itself what to save. What the model doesn't need to do, such as the line in the index, isn't in here. */
+export function learnRequest(brains: readonly LearnBrain[], saysWhat: boolean): string {
+  const like = (b: LearnBrain): string => (b.pages.length > 0 ? ` (it has pages such as ${b.pages.map((p) => `"${p}"`).join(' and ')})` : '');
+  const more = (b: LearnBrain): string => b.rules && `. The user's rules for its pages:\n${b.rules.replace(/^/gm, '  ')}`;
+  const about = brains.map((b) => `${b.name}${b.description && `: ${b.description}`}${like(b)}${more(b)}`);
+  return `[With /learn, the user wants to keep knowledge from this chat as one page in a second brain, so that later chats have it. Call save_page once: it is allowed in every mode.
+- Save ${saysWhat ? 'what the user names behind /learn' : 'what this chat found out and what stays useful: facts, decisions with their reasons, solutions that work'}.
+- Take it only from this chat and from what you read for it, and name these files and links as sources. Add nothing from your general knowledge, and don't guess.
+- Write for somebody who doesn't know this chat and reads the page in a year: the exact names, paths, values, commands and dates, short and in a clear order.
+- If the brain has a page about the same thing, take the title of that page: AutomCode then adds your text to it, or links the two. Link other pages of the brain that belong to this: [[Name of the page]].
+- Mark what is only your idea as the suggestion of a model, and say what nobody has checked.
+- Leave out passwords and keys.
+- Title, summary and content are in the language of the brain's pages. If it has none yet, they are in the language in which the user writes.
+- If nothing in this chat is worth a page, don't call save_page: answer "Nothing to save:" and why.
+${brains.length > 1 ? `These are the brains. Choose the one that fits, and give its name as brain:\n${about.map((a) => `- ${a}`).join('\n')}` : `The brain is ${about[0]}`}]`;
+}
+
 /**
  * The same as a SKILL.md for the skills folder, where the user can read and change it. What a mode may do
  * isn't in there on purpose: that is toolsFor() and the cards, and a comment in the file says so.
@@ -229,6 +256,11 @@ export const NUDGE = 'Go ahead: use the tools to do it now.';
 export const ANSWER_NUDGE = 'Your reply was empty. Answer now, from what you have found.';
 /** For a Build reply that shows code but changed nothing: small models often answer a change request that way. */
 export const APPLY_NUDGE = 'If the user asked for a change, apply it now with replace_in_file or write_file instead of showing the code.';
+
+/** For a reply to /learn that saved nothing: small models write the page as text, or say that they have saved it. */
+export const LEARN_NUDGE = 'No page is saved yet. Call save_page now, or answer "Nothing to save:" and why.';
+/** True when a model answers /learn with the words above. */
+export const savesNothing = (reply: string): boolean => /^\W*nothing to save\b/i.test(reply);
 
 /** Goes with a picture that read_file opened. Only a user message can hold one, and to a small model that looks like a new request. */
 export const OPENED = 'This is what you opened with read_file. Go on with my request.';

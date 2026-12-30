@@ -2,6 +2,7 @@ import { existsSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
+import path from 'node:path';
 import type { TestContext } from 'node:test';
 import { serverOf } from '../src/context/share';
 
@@ -35,6 +36,16 @@ export function beforeFiles(t: TestContext, check: (path: string) => unknown): v
     for (const m of mocks) m.mock.restore();
     syncBuiltinESMExports();
   });
+}
+
+/** The names of all files with this name, in small or capital letters, that are asked for in this test: on Linux, Index.md and index.md are two. */
+export function spellings(t: TestContext, file: string): Set<string> {
+  const names = new Set<string>();
+  beforeFiles(t, (p) => {
+    const name = path.basename(p);
+    if (name.toLowerCase() === file) names.add(name);
+  });
+  return names;
 }
 
 /** Blocks network servers as VS Code does: every call with a path there fails until the server is in process.uncHostAllowlist. Returns that list. */

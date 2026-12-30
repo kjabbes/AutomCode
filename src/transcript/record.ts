@@ -24,7 +24,7 @@ export interface Stamped {
   text: string;
 }
 
-const CHANGE_TOOLS = new Set<RowTool>(['replace_in_file', 'write_file', 'delete_file', 'remember']);
+const CHANGE_TOOLS = new Set<RowTool>(['replace_in_file', 'write_file', 'delete_file', 'remember', 'save_page']);
 
 /** A change in the Changes table of the transcript and in the handoff. */
 export interface ChangeRow {

@@ -28,8 +28,8 @@ const PLACEHOLDER: Record<Mode, string> = {
   diag: 'Describe the problem, or what to check…',
 };
 
-/** A command, or a mode's name alone, runs without a model, so it works while no server answers. A skill needs one. */
-const isCommand = (text: string): boolean => commandIn(text) !== undefined;
+/** A command, or a mode's name alone, runs without a model, so it works while no server answers. A skill needs one, and so does /learn. */
+const isCommand = (text: string): boolean => (commandIn(text)?.name ?? 'learn') !== 'learn';
 
 const MANUAL_HINT = 'Manual: every file change and command waits for your OK. Click for Auto.';
 const AUTO_HINT = 'Auto: changes inside the focus, safe commands and, in Diag, scripts that only read run without asking. Click for Manual.';
@@ -62,8 +62,10 @@ export class Composer {
   /** what the menu lists as skills, and as second brains; the host sends it when the menu opens */
   private skills: SkillEntry[] = [];
   private brains: SkillEntry[] = [];
-  /** what was typed and the menu not closed since: a list that arrives now belongs into it */
-  private typing?: '/' | '@';
+  /** the "/" or "@" that the menu is for (see `word`): a list that arrives now belongs into it */
+  private typing?: string;
+  /** Esc closed the menu for it */
+  private escaped = false;
   private mode: Mode = 'ask';
   /** the next step that the latest reply suggests */
   private next?: string;
@@ -75,6 +77,10 @@ export class Composer {
     this.input.addEventListener('input', () => this.onInput());
     this.input.addEventListener('keydown', (ev) => this.onKey(ev));
     this.input.addEventListener('blur', () => this.closeSlash());
+    // a key or the mouse can move the cursor away from the "@"; then Enter sends again
+    document.addEventListener('selectionchange', () => {
+      if (this.typing && this.word !== this.typing) this.closeSlash();
+    });
     this.nextKey = h('button', { class: 'next-key', type: 'button', title: 'Use the suggested next step (Tab)', 'aria-label': 'Use the suggested next step', onclick: () => this.takeNext() }, 'Tab');
     this.menu = h('div', { class: 'slash-menu hidden', id: 'slash-menu', role: 'listbox', 'aria-label': 'Modes, commands, skills and second brains' });
 
@@ -124,17 +130,20 @@ export class Composer {
     this.refreshSend();
   }
 
-  /** Puts text into the field as if it had been typed, with the cursor behind it. */
+  /** Makes this the field's text as if the part that is new had been typed, so Ctrl+Z takes it back. The cursor goes behind it. */
   private fill(text: string, cursor = text.length): void {
-    this.setDraft(text);
-    this.actions.onDraft(text);
-    this.input.setSelectionRange(cursor, cursor);
+    const { value } = this.input;
+    let same = 0;
+    while (same < cursor && value[same] === text[same]) same++;
+    this.input.focus();
+    this.input.setSelectionRange(same, value.length - text.length + cursor);
+    document.execCommand('insertText', false, text.slice(same, cursor));
+    this.closeSlash();
   }
 
   /** Sets the mode and puts text into the field, e.g. from a quick action. */
   prefill(mode: Mode, text: string): void {
     this.setMode(mode, true);
-    this.input.focus();
     this.fill(text);
   }
 
@@ -148,13 +157,13 @@ export class Composer {
   /** The skills for the slash menu. An open menu shows the news and keeps its selection. */
   setSkills(skills: SkillEntry[]): void {
     this.skills = skills;
-    if (this.typing === '/') this.showSlash(false);
+    if (this.typing) this.showSlash(false);
   }
 
   /** The same for the second brains. */
   setBrains(brains: SkillEntry[]): void {
     this.brains = brains;
-    if (this.typing === '@') this.showSlash(false);
+    if (this.typing) this.showSlash(false);
   }
 
   /** Auto lives in the host (it resets for every new chat); this only shows it. */
@@ -231,7 +240,6 @@ export class Composer {
   /** Puts it into the field, for the user to change or send. False when none is offered. */
   private takeNext(): boolean {
     if (this.next === undefined || this.input.value !== '') return false;
-    this.input.focus();
     this.fill(this.next);
     return true;
   }
@@ -242,20 +250,30 @@ export class Composer {
     return this.menuItems.length > 0;
   }
 
+  /** What the menu can be for: "/" with part of a name in the field, or an "@" with one in front of the cursor, such as "@12" for the one in that place. */
+  private get word(): string | undefined {
+    const { value, selectionStart } = this.input;
+    if (slashWord(value) !== undefined) return '/';
+    const at = atWord(value, selectionStart);
+    return at && `@${at.from}`;
+  }
+
   /** After typing: opens, filters or closes the menu. The skills are read again each time "/" is typed, and the brains with each "@". */
   private updateSlash(): void {
-    const before = this.typing;
-    const { value, selectionStart } = this.input;
-    this.typing = slashWord(value) !== undefined ? '/' : atWord(value, selectionStart) ? '@' : undefined;
-    if (this.typing === '/' && before !== '/') this.actions.onListSkills();
-    if (this.typing === '@' && before !== '@') this.actions.onListBrains();
+    const { word } = this;
+    if (word !== this.typing) {
+      this.typing = word;
+      this.escaped = false;
+      if (word === '/') this.actions.onListSkills();
+      else if (word) this.actions.onListBrains();
+    }
     this.showSlash(true);
   }
 
   /** The modes, commands and skills that fit what stands in the field, in three groups, or the second brains that fit the "@" in front of the cursor. */
   private showSlash(typed: boolean): void {
     const { value, selectionStart } = this.input;
-    const rows = [...slashRows(value, this.skills), ...atRows(value, selectionStart, this.brains)];
+    const rows = this.escaped ? [] : [...slashRows(value, this.skills), ...atRows(value, selectionStart, this.brains)];
     if (rows.length === 0) {
       this.hideSlash();
       return;
@@ -299,7 +317,7 @@ export class Composer {
     this.input.setAttribute('aria-activedescendant', `slash-${i}`);
   }
 
-  /** Takes the menu away until "/" or "@" is typed anew. */
+  /** Takes the menu away until the user types on. */
   private closeSlash(): void {
     this.typing = undefined;
     this.hideSlash();
@@ -344,7 +362,8 @@ export class Composer {
         break;
       case 'Escape':
         ev.stopPropagation(); // Esc closes the menu here; it doesn't stop a reply
-        this.closeSlash();
+        this.escaped = true; // until another "/" or "@" is typed: this one can be plain text
+        this.hideSlash();
         break;
       default:
         return false;

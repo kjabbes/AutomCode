@@ -1,3 +1,4 @@
+import type { NamedIndex } from '../brains/gate';
 import type { MessageFile } from '../context/attached';
 import type { ChatMessage, ToolCall } from '../providers/types';
 import type { Mode } from '../shared/protocol';
@@ -17,6 +18,8 @@ export type ConvMessage = ChatMessage & {
   compacted?: boolean;
   /** what the user attached to it, or the pictures that the model opened. They stand in front of its content */
   files?: MessageFile[];
+  /** the index of each second brain that it names. It stands there too */
+  indexes?: NamedIndex[];
 };
 
 export interface ModelReply {
@@ -33,6 +36,8 @@ export interface ToolRun {
   failed: boolean;
   /** the user turned down a change, or pressed Stop */
   endTurn: boolean;
+  /** the turn ends, and nobody turned anything down: /learn has saved its page, or can't */
+  over?: boolean;
   /** a check that found nothing */
   empty?: boolean;
 }
@@ -48,8 +53,8 @@ export interface TurnHost {
   /** `again`: the model has got the same result twice in this turn, so it gets a hint instead */
   runTool(call: ToolCall, again: boolean): Promise<ToolRun>;
   remember(message: ConvMessage): void;
-  /** what is still missing when the model wants to end the turn, whatever it says about it */
-  leftToDo(): Promise<string | undefined>;
+  /** what is still missing when the model wants to end the turn with this reply */
+  leftToDo(said: string): Promise<string | undefined>;
   /** a card with Continue / Stop here */
   pause(text: string): Promise<'continue' | 'stop'>;
   planCard(): void;
@@ -130,7 +135,7 @@ export async function runTurn(h: TurnHost): Promise<void> {
       if (empty) nudge = ANSWER_NUDGE;
       else if ((h.mode === 'build' || h.mode === 'diag') && announcesWork(reply.text)) nudge = NUDGE;
       else if (h.mode === 'build' && !toolRan && reply.text.includes('```')) nudge = APPLY_NUDGE;
-      else nudge = await h.leftToDo();
+      else nudge = await h.leftToDo(reply.text);
       if (nudge && (empty || h.toolsOn()) && !nudged) {
         nudged = true;
         h.remember({ role: 'user', content: nudge });
@@ -141,11 +146,12 @@ export async function runTurn(h: TurnHost): Promise<void> {
     }
 
     toolRan = true;
-    let end = false;
+    /** why no further call of this reply runs */
+    let end = '';
     let failedHere = false;
     for (const call of reply.calls) {
       if (end || h.signal.aborted) {
-        const why = h.signal.aborted ? 'the user pressed Stop' : 'the user turned down an earlier step';
+        const why = h.signal.aborted ? 'the user pressed Stop' : end;
         h.remember({ role: 'tool', callId: call.id, name: call.name, content: `Not run: ${why}.`, summary: `${call.name} · not run` });
         continue;
       }
@@ -167,7 +173,7 @@ export async function runTurn(h: TurnHost): Promise<void> {
         failures = 0;
         failedHere = false;
       }
-      if (run.endTurn) end = true;
+      if (run.endTurn) end = run.over ? 'an earlier step ended the turn' : 'the user turned down an earlier step';
       recent.push(signature);
       if (recent.length > 3) recent.shift();
     }

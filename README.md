@@ -33,6 +33,7 @@ Every feature has a line that starts with **Set up**. It says what to do before 
   - [Project notes](#project-notes): what the model should always know about a project
   - [Skills](#skills): instructions for one kind of task, and how to [build your own](#build-your-own-skill)
   - [Second brains](#second-brains): folders with your notes, which every chat looks into
+  - [Save what a chat found out](#save-what-a-chat-found-out): `/learn` writes a page for a second brain
   - [Private notes](#private-notes): notes that never leave your network
 - [**Settings and privacy**](#settings-and-privacy)
   - [Settings](#settings): the most common changes, each with its command or setting
@@ -125,6 +126,7 @@ Each [mode](#modes-and-commands) can have a model of its own, such as a fast one
 | `/brains` | Lists your [second brains](#second-brains), to connect them and to switch them on or off |
 | `/compact` | Replaces older turns with a summary, to free context. AutomCode does it by itself before the context is full |
 | `/handoff` | Writes a [document for the next session](#transcripts-and-handoffs) |
+| `/learn` | [Saves what the chat found out](#save-what-a-chat-found-out) as a page in a second brain |
 | `/new` | Starts a new chat. The old one stays in the [chat history](#chat-history) |
 | `/remember` | Adds a note to the [project notes](#project-notes), and corrects the older ones |
 | `/skills` | Lists the modes and skills, and opens their files |
@@ -149,6 +151,7 @@ Even in Auto, it asks before:
 - connecting to another computer, and every script for it
 - commands that could show [private notes](#private-notes) to a model outside your network
 - replacing more than one older note after `/remember`
+- saving a page with `/learn`
 - reading or changing files that may hold secrets
 
 ### The focus
@@ -315,6 +318,19 @@ For each message, AutomCode looks for pages that share words with it, on your PC
 
 The guide has [more about second brains](GUIDE.md#second-brains).
 
+### Save what a chat found out
+`/learn` saves what a chat found out as a page in a [second brain](#second-brains), so that later chats have it.
+
+**Set up:** connect a second brain. The pages then go into its `inbox`, where chats don't look, and you move them to `wiki` yourself. If they should go into `wiki` at once, open the `BRAIN.md` with the button in the list behind `/brains`, and add this line at the top, below the name:
+
+```text
+learn: wiki
+```
+
+Type `/learn` when the chat has found something out, or say what to save, such as `/learn how the backup runs`. The model writes the page. AutomCode adds the title, the line in `index.md`, and the files and links that the page is based on. If there is a page about the same thing, the new text goes to its end, or into a note in the `inbox` that links to it. A card shows everything before it is saved, in Auto too, and **Undo** takes it back.
+
+The guide has [the details](GUIDE.md#save-what-a-chat-found-out).
+
 ### Private notes
 Some notes should never leave your network. Give them a tag, and AutomCode keeps them away from every model outside it.
 
@@ -326,7 +342,7 @@ local-only: private
 
 Then give the tag to a page, as `tags: [private]` at its top or as `#private` in its text. A model outside your network gets nothing of this page: not its text, not its name and not its line in the index. A model on your PC or in your network still gets it. AutomCode asks before such a chat, its transcript or its handoff goes to a server outside.
 
-All other pages can go to the model you use, just like your code, even if they mention a private one.
+All other pages can go to the model you use, just like your code, even if they mention a private one. What `/learn` saves from a chat that had a private note gets the tag too.
 
 ## Settings and privacy
 
@@ -411,7 +427,7 @@ The guide shows [what an entry looks like, and what counts as a problem](GUIDE.m
 ### What has been tried
 - **More than 1,000 tests** cover the features above, against a test server and on Windows. On a real Mac or Linux computer, AutomCode hasn't been tried yet.
 - **Few real models have been tried** so far: three over the OpenAI-compatible API, among them `google/gemma-4-e4b` in LM Studio, and Claude over Anthropic's own. The other online APIs are set up from their docs. Ollama's own API has only been tried with the test server.
-- **Second brains** have been tried with two of the first three models, and one in the network only with a share on a Windows PC. The next step and attached files have been tried with one model.
+- **Second brains** have been tried with two of the first three models, and one in the network only with a share on a Windows PC. The next step, attached files and `/learn` have been tried with one model.
 - **Other computers in Diag** have been tried over SSH, with a server on the same PC. PowerShell remoting has only been tried up to the connection.
 
 If something doesn't work for you, please [report it](#report-a-problem).

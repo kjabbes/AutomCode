@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { ConvMessage } from '../src/agent/loop';
-import { compactionCut, giveWay, SUMMARY_MARK, summaryInput, summaryMessage } from '../src/context/compact';
+import { compactionCut, dropOlderIndexes, giveWay, SUMMARY_MARK, summaryInput, summaryMessage } from '../src/context/compact';
 import { charsThatFit, messageChars, promptChars, TokenMeter, weight } from '../src/context/tokens';
 import { MASK } from '../src/secrets/filter';
 
@@ -187,6 +187,19 @@ test('what the summary model reads takes no more room than it may, also when it 
 });
 
 // ---------- what gives way ----------
+
+test('of an index that several messages have, the latest copy stays, and in the latest message it gives way like a file', () => {
+  const index = (name: string, text = 'x'.repeat(3000)) => ({ path: `brains/${name}/wiki/index.md`, use: 'Use it.', text });
+  const conv: ConvMessage[] = [{ ...user('one'), indexes: [index('homelab'), index('garden')] }, reply('r1'), { ...user('two'), indexes: [index('homelab'), index('kitchen', '')] }];
+  const left = (): (number | undefined)[] => conv.flatMap((m) => (m.indexes ?? []).map((i) => i.text?.length));
+  dropOlderIndexes(conv);
+  assert.deepEqual(left(), [undefined, 3000, 3000, 0]);
+  let steps = 0;
+  giveWay(conv, false, () => ++steps < 3);
+  const [, garden, homelab = 0, none] = left();
+  assert.deepEqual([garden, none], [undefined, 0], 'the older one goes as a whole');
+  assert.ok(homelab > 1000 && homelab < 2500, String(homelab));
+});
 
 test('older results shrink to their one line, the latest two from their end, and only until it is enough', () => {
   const result = (name: string, chars: number): ConvMessage => ({ role: 'tool', callId: name, name: 'read_file', content: name.repeat(chars), summary: `Read ${name}` });

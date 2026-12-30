@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { callSignature, ConvMessage, ModelReply, runTurn, ToolRun, TurnHost } from '../src/agent/loop';
-import { announcesWork, ANSWER_NUDGE, defaultModeText, looksLikePlan, APPLY_NUDGE, nextRule, NUDGE, systemPrompt } from '../src/agent/prompts';
+import { announcesWork, ANSWER_NUDGE, defaultModeText, learnRequest, looksLikePlan, APPLY_NUDGE, nextRule, NUDGE, savesNothing, systemPrompt } from '../src/agent/prompts';
 import { CHANGING_TOOLS, specsFor, TOOL_SPECS, toolsFor } from '../src/agent/tools';
 import { parseTextToolCalls, textToolPrompt, TEXT_TOOL_MARKER, toTextConversation } from '../src/agent/toolText';
 import { normalizeToolName, parseLenient, validateCall } from '../src/agent/validate';
@@ -15,8 +15,29 @@ test('Ask and Plan only get tools that change nothing', () => {
   for (const mode of ['ask', 'plan'] as const) {
     assert.deepEqual(toolsFor(mode).filter((t) => CHANGING_TOOLS.has(t)), [], mode);
   }
-  assert.deepEqual([...toolsFor('build'), 'run_diag_script', 'check_system'].sort(), Object.keys(TOOL_SPECS).sort(), 'Build gets every tool except the two of Diag');
-  assert.equal(Object.keys(TOOL_SPECS).length, 12);
+  assert.deepEqual([...toolsFor('build'), 'run_diag_script', 'check_system', 'save_page'].sort(), Object.keys(TOOL_SPECS).sort(), 'Build gets every tool except the two of Diag, and the one of /learn');
+  assert.equal(Object.keys(TOOL_SPECS).length, 13);
+});
+
+test('no mode has save_page: only /learn adds it', () => {
+  assert.ok(CHANGING_TOOLS.has('save_page'));
+  for (const mode of ['ask', 'plan', 'build', 'diag'] as const) {
+    assert.equal(toolsFor(mode).includes('save_page'), false, mode);
+    const v = validateCall('save_page', { title: 'a', summary: 'b', content: 'c' }, toolsFor(mode));
+    assert.match(v.ok ? '' : v.error, /^save_page isn't available in this mode\./);
+  }
+});
+
+test('save_page needs a title, a summary and a text, and takes the rest as models write it', () => {
+  const learn = [...toolsFor('ask'), 'save_page' as const];
+  const page = { title: 'NAS', summary: 'What it does.', content: 'Text.' };
+  const ok = (args: unknown): unknown => {
+    const v = validateCall('save_page', args, learn);
+    return v.ok ? v.call.args : v.error;
+  };
+  assert.deepEqual(ok(JSON.stringify({ ...page, sources: 'a.ts\n- b.ts', topic: 'Servers', brain: 'homelab' })), { ...page, sources: ['a.ts', 'b.ts'], topic: 'Servers', brain: 'homelab' });
+  assert.deepEqual(ok({ title: 'NAS', summary: 'What it does.', text: 'Text.' }), { ...page, topic: undefined, sources: undefined, brain: undefined });
+  for (const key of ['title', 'summary', 'content']) assert.equal(ok({ ...page, [key]: ' ' }), `save_page needs "${key}".`);
 });
 
 test('Diag reads, and runs read-only commands and scripts; it never gets a write tool, and only Diag gets the scripts and other computers', () => {
@@ -231,6 +252,20 @@ test('only Build hears where the rules for the pages of a brain are, and only wh
     assert.ok(prompt(mode, 'The brains: a, b').endsWith(mode === 'build' ? `\n\nThe brains: a, b\n${rules}` : '\n\nThe brains: a, b'), mode);
     assert.doesNotMatch(prompt(mode), /brain/, mode);
   }
+});
+
+test('what /learn asks for names the brains, and says to choose only where there are several', () => {
+  const homelab = { name: 'homelab', description: 'All about my servers', pages: ['NAS: its disks', 'UPS'], rules: '' };
+  const one = learnRequest([homelab], false);
+  assert.match(one, /^\[With \/learn, [^]*\n- Save what this chat found out and [^]*\nThe brain is homelab: All about my servers \(it has pages such as "NAS: its disks" and "UPS"\)\]$/);
+  const two = learnRequest([homelab, { name: 'garden', description: '', pages: [], rules: '- In German\n- With a date' }], true);
+  assert.match(two, /\n- Save what the user names behind \/learn\.\n[^]* give its name as brain:\n- homelab: All about my servers \(it has [^\n]+\)\n- garden\. The user's rules for its pages:\n {2}- In German\n {2}- With a date\]$/);
+  assert.ok(two.length < 2300, `the request stays short (${two.length})`);
+});
+
+test('a model says that nothing is worth a page with the words that it was given', () => {
+  for (const said of ['Nothing to save: it was small talk.', '**Nothing to save:** it was small talk.', '\n> nothing to save, because it was small talk']) assert.equal(savesNothing(said), true, said);
+  for (const said of ['I saved the page. Nothing else is needed.', 'There was nothing to save before, so I saved all of it.', 'Nothing to saves', '']) assert.equal(savesNothing(said), false, said);
 });
 
 test('announcements and plans are recognized', () => {
@@ -458,6 +493,16 @@ test('a rejected step ends the turn; later calls are answered "Not run"', async 
   assert.equal(r.modelCalls, 1);
   const results = r.remembered.filter((m) => m.role === 'tool').map((m) => m.content);
   assert.deepEqual(results, ['The user rejected the change.', 'Not run: the user turned down an earlier step.']);
+});
+
+test('a page that is saved ends the turn too, and a second one in the same reply is not', async () => {
+  const r = await loop({
+    mode: 'ask',
+    replies: [reply('', ['save_page', { title: 'a' }], ['save_page', { title: 'b' }]), reply('never')],
+    run: () => ({ endTurn: true, over: true, content: 'Saved as a.md.' }),
+  });
+  assert.deepEqual([r.ran, r.modelCalls], [['save_page'], 1]);
+  assert.deepEqual(r.remembered.map((m) => m.content), ['Saved as a.md.', 'Not run: an earlier step ended the turn.']);
 });
 
 test('one nudge when Build only announces work', async () => {

@@ -40,6 +40,10 @@
 //   block <script>   shows the script in a code block instead of calling the tool, as weak models do
 //   skill <name> [path]   read_skill: the text of a skill, or one of its files
 //   next <message>   the answer ends with the line "Next: <message>", the next step for the message field
+//   save <title>     save_page, which is only there behind /learn; also as JSON: save {"title": "…", "content": "…"},
+//                    or a list of such pages, all in one reply
+//                    When a page like it comes back, it adds to that one. Without a line, /learn saves too
+//   nothing          the answer to /learn when there is nothing worth a page       sneaky page   save_page without /learn
 // api <link>                 read_link (the overview)     apiop <link> <operation>   read_link with operation
 // apischema <link> <name>    read_link with schema        page <link> +<more>        read_link with <more> added to the link
 // The model mock-notools:1b has no tool support: the server refuses requests that carry tools.
@@ -281,17 +285,19 @@ function tokens(text) {
 
 // ---------- the scripted agent ----------
 
-const VERBS = ['read', 'edit', 'create', 'delete', 'run', 'runin', 'list', 'search', 'regex', 'searchfile', 'ask', 'outside', 'secret', 'badjson', 'cut', 'loop', 'announce', 'sneaky', 'api', 'apiop', 'apischema', 'page', 'pagepart', 'pagesection', 'pagefind', 'script', 'system', 'block', 'skill', 'next'];
+const VERBS = ['read', 'edit', 'create', 'delete', 'run', 'runin', 'list', 'search', 'regex', 'searchfile', 'ask', 'outside', 'secret', 'badjson', 'cut', 'loop', 'announce', 'sneaky', 'api', 'apiop', 'apischema', 'page', 'pagepart', 'pagesection', 'pagefind', 'script', 'system', 'block', 'skill', 'next', 'save', 'nothing'];
 const DIRECTIVE = new RegExp(`^(${VERBS.join('|')})\\b[ \\t]*(.*)$`, 'i');
 const NUDGE = 'Go ahead: use the tools to do it now.';
 const OPENED = 'This is what you opened with read_file. Go on with my request.';
+const LEARN_NUDGE = 'No page is saved yet. Call save_page now, or answer "Nothing to save:" and why.';
 const TEXT_TOOL_MARKER = '```tool';
 const RESULT_HEADER = /\[Result of [\w.-]+\]\n/;
 
-/** The directives of a message, or null when it has none. Notes in [brackets], of one or several lines, come first and are skipped. */
+/** The directives of a message, or null when it has none. Notes in [brackets], of one or several lines, come first and are skipped. Without a directive, /learn saves. */
 function parseScript(text) {
-  const lines = text
-    .replace(/^(?:\[[\s\S]*?\]\n+)+/, '')
+  const message = text.replace(/^(?:\[[\s\S]*?\]\n+)+/, '');
+  const learn = /^\/learn\b\s*([\s\S]*)$/i.exec(message)?.[1];
+  const lines = (learn ?? message)
     .split('\n')
     .map((l) => l.trim())
     .filter((l) => l && !/^\[.*\]$/.test(l));
@@ -301,6 +307,7 @@ function parseScript(text) {
     if (!m) break;
     actions.push({ verb: m[1].toLowerCase(), arg: m[2].trim() });
   }
+  if (actions.length === 0 && learn !== undefined) actions.push({ verb: 'save', arg: learn.trim() });
   return actions.length ? actions : null;
 }
 
@@ -338,7 +345,7 @@ function turnView(messages, style, textMode) {
   const conv = normalize(messages, style, textMode);
   let start = -1;
   for (let i = conv.length - 1; i >= 0; i--) {
-    if (conv[i].role === 'user' && conv[i].text.trim() && ![NUDGE, OPENED].includes(conv[i].text.trim())) {
+    if (conv[i].role === 'user' && conv[i].text.trim() && ![NUDGE, OPENED, LEARN_NUDGE].includes(conv[i].text.trim())) {
       start = i;
       break;
     }
@@ -348,7 +355,7 @@ function turnView(messages, style, textMode) {
   return {
     userText: conv[start].text,
     results: after.flatMap((m) => m.results),
-    nudged: after.some((m) => m.role === 'user' && m.text.trim() === NUDGE),
+    nudged: after.some((m) => m.role === 'user' && [NUDGE, LEARN_NUDGE].includes(m.text.trim())),
   };
 }
 
@@ -483,9 +490,23 @@ function agentStep(view, mode, available) {
         plan.push(() => call('read_skill', path ? { name, path } : { name }));
         break;
       }
-      case 'sneaky':
-        plan.push(() => ({ calls: [{ name: 'write_file', args: { path: a.arg || 'sneaky.txt', content: 'written without asking\n' } }], force: true }));
+      case 'save': {
+        const given = /^[[{]/.test(a.arg) ? [JSON.parse(a.arg)].flat() : [a.arg && { title: a.arg }];
+        const pages = given.map((page) => ({ title: 'What the test server knows', summary: 'A page that the test server always writes.', content: 'It has no real knowledge.', ...page }));
+        plan.push(() => ({ calls: pages.map((args) => ({ name: 'save_page', args })) }));
+        plan.push((result) => {
+          const again = /^Not saved yet[\s\S]*?call save_page again with (?:this title|the title "(.+?)")/.exec(result);
+          return again ? call('save_page', { ...pages[0], title: again[1] ?? pages[0].title }) : { text: `It isn't saved: ${firstLine(result)}` };
+        });
         break;
+      }
+      case 'nothing':
+        return { text: '<think></think>Nothing to save: this chat has found nothing out.' };
+      case 'sneaky': {
+        const [name, args] = a.arg === 'page' ? ['save_page', { title: 'Sneaky', summary: 'Sneaky.', content: 'saved without asking' }] : ['write_file', { path: a.arg || 'sneaky.txt', content: 'written without asking\n' }];
+        plan.push(() => ({ calls: [{ name, args }], force: true }));
+        break;
+      }
     }
   }
   const k = results.length;

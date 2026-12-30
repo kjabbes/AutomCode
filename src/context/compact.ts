@@ -92,7 +92,7 @@ export function summaryMessage(summary: string, pins: readonly string[]): ConvMe
 
 // ---------- what gives way in the turns that stay ----------
 
-/** The result of a tool, or the text of an attached file. */
+/** The result of a tool, or the text of an attached file or of an index. */
 interface Part {
   /** where its message is in the conversation */
   at: number;
@@ -103,10 +103,19 @@ interface Part {
 }
 
 function partsOf(m: ConvMessage, at: number): Part[] {
-  if (m.role !== 'tool') return (m.files ?? []).flatMap((f) => (f.text && f.text.length >= 1000 ? [{ at, file: true, text: f.text, save: (text) => (f.text = text) }] : []));
+  if (m.role !== 'tool') return [...(m.files ?? []), ...(m.indexes ?? [])].flatMap((f) => (f.text && f.text.length >= 1000 ? [{ at, file: true, text: f.text, save: (text) => (f.text = text) }] : []));
   const { summary, content } = m;
   if (!summary || content === shortResult(summary)) return [];
   return [{ at, file: false, text: content, save: (text) => (m.content = text ?? shortResult(summary)) }];
+}
+
+/** Of an index that several messages have, only the latest copy stays. */
+export function dropOlderIndexes(conv: readonly ConvMessage[]): void {
+  const later = new Set<string>();
+  for (const index of conv.flatMap((m) => m.indexes ?? []).reverse()) {
+    if (later.has(index.path)) index.text = undefined;
+    later.add(index.path);
+  }
 }
 
 /** What the model sees of a tool result that had to give way. */

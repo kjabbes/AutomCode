@@ -41,6 +41,7 @@ Or one instruction per line. The test server then calls the tools the way a real
 | `run npm test`, `runin web npm test` | Runs the command; with several folders open, `runin` names the one to run it in. In Auto it asks first, since it runs the project's own code; `run git push` asks too. |
 | `list`, `search <text>` | Lists the files, or searches the code. |
 | `ask` | Asks you a question with two options. |
+| `/learn NAS backups` | Saves a page with this title in a second brain that is on. `/learn save {"title": "NAS backups", "content": "At 2:40."}` then adds this text to it, and `/learn nothing` answers that nothing is worth a page. |
 | `next /build Fix the loop` | Suggests the rest of the line as the [next step](README.md#the-next-step). |
 | `script Get-Service Spooler` | In Diag: runs the script on this PC. The card shows what the check found; in Auto a script that only reads runs by itself. Try `script Restart-Service Spooler` and reject it. |
 | `page https://example.com/docs +?q=words` | Reads the link, then asks for the same address with `?q=words` added. The card says that the model chose it. |
@@ -54,7 +55,7 @@ After three messages, `/compact` summarises the first one (the test server sends
 
 ## Test it
 - `npm test` checks the types, runs the unit and integration tests, scans for network calls and checks the colour contrast. One of the tests opens the chat page in Edge, Chrome or Chromium, without a window, and clicks through it. Without such a browser it is skipped, and the result says so. If yours is in an unusual place, put its path into the environment variable `CHROME_PATH`.
-- `npm run smoke -- --url http://127.0.0.1:1234 --model <name>` tries AutomCode with a model on your own server: 25 tasks and a note for `/remember`, three times each, in a temporary project. It takes some minutes and prints how often each one worked. For a server that needs a key, put `AUTOMCODE_URL`, `AUTOMCODE_KEY` and `AUTOMCODE_MODEL` into an `.env` file outside the project and run `node --env-file=<file> scripts/smoke-llm.mjs`. The questions about this PC send that server what the checks print.
+- `npm run smoke -- --url http://127.0.0.1:1234 --model <name>` tries AutomCode with a model on your own server: 25 tasks, a note for `/remember` and four chats with `/learn`, three times each, in a temporary project. It takes some minutes and prints how often each one worked. For a server that needs a key, put `AUTOMCODE_URL`, `AUTOMCODE_KEY` and `AUTOMCODE_MODEL` into an `.env` file outside the project and run `node --env-file=<file> scripts/smoke-llm.mjs`. The questions about this PC send that server what the checks print.
 
 ## Add a default skill
 Put its folder into `examples/skills`. Nothing else has to change: the tests check it, and AutomCode copies it into the user's skills folder.

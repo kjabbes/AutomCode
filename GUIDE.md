@@ -146,7 +146,7 @@ The footer has the modes on the left, and **Ⓐ** (Auto) and **Send** on the rig
 - **Enter** sends, **Shift+Enter** starts a new line, **Esc** stops a reply.
 - **Ctrl+V** pastes a screenshot or a file too, and the **paper clip** opens a dialog for files (see [Attach files](#attach-files)).
 - **Tab** in the empty field takes the gray [next step](#the-next-step), if there is one.
-- **/** in the empty field opens a menu with the [modes](#modes) (`/ask`, `/plan`, `/build`, `/diag`), the commands (`/brains`, `/compact`, `/handoff`, `/new`, `/remember`, `/skills`, `/undo`) and the [skills](#skills). Typing on filters it. The arrow keys and Enter choose, Tab completes and Esc closes it.
+- **/** in the empty field opens a menu with the [modes](#modes) (`/ask`, `/plan`, `/build`, `/diag`), the commands (`/brains`, `/compact`, `/handoff`, `/learn`, `/new`, `/remember`, `/skills`, `/undo`) and the [skills](#skills). Typing on filters it. The arrow keys and Enter choose, Tab completes and Esc closes it.
 - **@** anywhere in your message opens the same menu with your [second brains](#second-brains). `@homelab` uses that brain for this message.
 - **Stop** keeps what arrived so far. **Retry** below a stopped or failed reply sends the request again.
 - **Copy** below a reply copies all of it, and the button at a code block only the code. You can also select text while the reply still arrives.
@@ -295,7 +295,7 @@ The pages are ordinary Markdown files. Write them in VS Code, Obsidian or any ot
 
 **To ask one brain,** write its name with an `@` anywhere in your message, such as `@homelab how do I restart the proxy?` Typing `@` lists your brains.
 - **The model gets the whole index of this brain** instead of the pages that share words with your message. That helps when you ask in other words than your notes. If the index is too long for the model, it gets the start, and AutomCode still looks for the other pages by their words.
-- **It counts for this message only,** and for a brain that is off too. Your next message is as before.
+- **It counts for this message only,** and for a brain that is off too. Your next message is as before, but **Build this plan** takes the brain along. In Build, this needs an open folder, like all the tools there.
 - **The chat says it:** "Brains for this message: homelab". You can name several.
 - **Other words with an `@`** stay ordinary text, such as `@types/node` or an e-mail address, and so does a name in a code block or in quotes.
 
@@ -314,7 +314,7 @@ local-only: private
 AutomCode asks for the three answers again. What it can still read in the file is filled in. Then it writes the header anew and keeps all other text. **Add a brain…** offers the same with **Repair…** when you pick such a folder.
 
 - **A good index helps most.** The search goes by words, not by meaning. So give each page a line in `wiki/index.md` with the words you would use in a question. `/brains` says how many pages have none.
-- **New pages:** write them yourself, or ask for one in Build, for example "Add a page about the new router to brains/homelab". AutomCode shows each change and asks before it writes it. In Auto it asks too, unless the brain's folder is open or pinned. Read a page before you apply it: small models add details that nobody told them.
+- **New pages:** write them yourself, [let `/learn` save what a chat found out](#save-what-a-chat-found-out), or ask for one in Build, for example "Add a page about the new router to brains/homelab". AutomCode shows each change and asks before it writes it. In Auto it asks too, unless the brain's folder is open or pinned. Read a page before you apply it: small models add details that nobody told them.
 - **Your rules for the pages** are in `BRAIN.md`. In Build the model reads them before it writes. So put in there what matters to you, for example "All pages are in German" or "The index is a table". A brain from before 0.14.0 also has a rule for `wiki/log.md` there. If you don't need the log, take that sentence out.
 - **AutomCode checks where a model writes.** A new page has to go into `wiki`, because chats look only in there. The model is told when the new page has no line in `index.md`. If it leaves the line out all the same, the list behind `/brains` shows how many pages are not in the index. And no change may take out the line of another page that is still there. If you want such a line gone, delete it yourself.
 - **While a brain is off,** the model can't open or change its pages, unless your message names it with an `@`. It tells you so when you ask for one.
@@ -332,6 +332,27 @@ A note with this tag, as `tags: [private]` at its top or as `#private` in its te
 - **Commands** in or around such a brain ask, even in Auto, when the model is outside. The card says that they can print such notes.
 - **The file of the [diagnostic mode](#diagnostic-mode)** is there to be handed on. So from a chat with such notes it has only the steps, and none of the texts.
 - **Only the tag counts.** If a page without it tells what a private note says, that goes out. So do the name and the description of the brain.
+
+#### Save what a chat found out
+`/learn` saves what a chat found out as a page in a second brain, so that later chats have it. Type it alone, or say what to save, such as `/learn how the backup runs`. It works in every mode, with the model of that mode:
+1. The model writes the page from this chat, and from what it reads for it. If nothing is worth a page, it says so.
+2. A card shows the whole page and where it goes. It comes in Auto too.
+3. **Create** saves the page, and **Apply** adds to one that is there. **Undo** takes it back, together with its line in the index.
+
+AutomCode does what models forget: the name of the file, the title with one sentence below it, and the line in `wiki/index.md`. The last line of a page says where it comes from: the date of the chat, and the files, pages and links that the model names, but only those that this chat has really read or got from you. Values that look like passwords or keys are masked.
+
+**At first, a page goes into `inbox`,** as a note with the date in its name. Chats don't look in there, and the card says so. Read it, move it to `wiki`, and give it a line in the index. If `/learn` should do all that, add this line to the ones at the top of `BRAIN.md`:
+
+```text
+learn: wiki
+```
+
+- **Your rules for the pages,** such as "All pages are in German", stand in `BRAIN.md`. The model gets what you have added there.
+- **In a brain with other rules,** a page always goes into `inbox`, because AutomCode can't know what it needs. That is a brain without AutomCode's own rules for the title and for the line in the index in its `BRAIN.md`, or one with a `CLAUDE.md` or an `AGENTS.md`.
+- **With several brains,** the model takes the one that fits best by its description, and the card shows which. To choose it yourself, name it with an `@`: `/learn @homelab how the backup runs`. That also works for a brain that is off. If it can't take the page, nothing is saved, and no other brain gets it. If no brain has the name that you typed, the card or the chat says so.
+- **If there is a page about the same thing,** the new text goes to its end, below a heading. What is there stays as it is, so correct by hand what isn't right any more. As long as `/learn` only writes into `inbox`, it doesn't touch a page in `wiki`: you get a note with a link to that page.
+- **A page is as private as its chat.** If the chat can hold [notes that must not leave your network](#second-brains), the page gets their tag. If no brain for it has such a tag, nothing is saved, and the chat says how to give it one.
+- **Read the page before you save it.** A model can leave something out or get it wrong, a small one more often than a large one.
 
 ## 5. Working with the agent
 ### Plan, then build
@@ -427,6 +448,7 @@ Every new chat starts in **Manual**: each edit, delete, command and script waits
 - connecting to another computer, and every script for it
 - commands in or around a second brain with [notes that must not leave your network](#second-brains), when the model is outside it
 - more than one older note that `/remember` would replace
+- a page that `/learn` saves
 - files that may hold secrets, and AutomCode's own folder with its instructions
 
 #### Let Auto run more, or less
@@ -571,6 +593,8 @@ The **AutomCode** output channel (**View › Output**, then AutomCode) logs each
 | "UNC host '…' access is not allowed", or VS Code blocks the server of a skills folder | VS Code uses files on a network server only once you allow it. For a second brain, AutomCode asks you. For any other folder, add the server's name to the VS Code setting `security.allowedUNCHosts`, such as `["nas"]`. |
 | "VS Code opens files on … in an editor only after you restart it" | Close all windows of VS Code and start it again; **Reload Window** isn't enough. AutomCode reads and changes the files there without that. |
 | The model doesn't find a page of a second brain | Use a word that is on the page, or give the page a line in `wiki/index.md` with the words you use, below a heading for its topic. The page has to be in `wiki`. |
+| "No page was saved." after `/learn` | The model has only answered, or it didn't say which brain gets the page. Say what the page should hold and where it goes, such as `/learn @homelab how the backup runs`, or choose a larger model for this message. |
+| "No page was saved: this chat can hold notes that stay in your network, …" | Add `local-only: private` to the lines at the top of the brain's `BRAIN.md`, and send `/learn` again. The page then has this tag, so it stays in your network too. |
 | Lines from a second brain that have nothing to do with the question | Nothing to do: the model ignores them. If it happens often, switch the brain off with `/brains` while you work on something else. |
 | "Couldn't undo the change to …: its copy from before the change is gone" | The cache was deleted since. Git or VS Code's Timeline may still have the earlier version. |
 | "… changed in the meantime, so nothing was written" | The file changed on disk while its card was open. The model reads it again and makes the change anew. |

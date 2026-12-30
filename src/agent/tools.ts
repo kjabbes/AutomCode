@@ -155,6 +155,22 @@ export const TOOL_SPECS: Record<ToolName, ToolSpec> = {
       required: ['computer'],
     },
   },
+  save_page: {
+    name: 'save_page',
+    description: "Save one page in the user's second brain. AutomCode names the file, puts the title, the summary and the sources into it, and adds its line to the index. The user sees the whole page first.",
+    parameters: {
+      type: 'object',
+      properties: {
+        title: { type: 'string', description: 'What the page is about, in 2 to 6 words' },
+        summary: { type: 'string', description: 'One sentence that says what the page holds' },
+        content: { type: 'string', description: 'The text of the page in Markdown, without the title and the summary' },
+        topic: { type: 'string', description: "One of the brain's topics when one fits, else a new one in one or two words" },
+        sources: { type: 'array', items: { type: 'string' }, description: 'The files and links of this chat that the text is based on' },
+        brain: { type: 'string', description: 'The name of the brain' },
+      },
+      required: ['title', 'summary', 'content'],
+    },
+  },
 };
 
 /** The names of all tools. */
@@ -177,6 +193,7 @@ export function specsFor(names: readonly ToolName[], folders: readonly string[] 
   return names.map((n) => (folders.length > 0 ? withNames(TOOL_SPECS[n], folders) : TOOL_SPECS[n]));
 }
 
+/** What every mode can do. Only for /learn, save_page comes to them (chat/session.ts). */
 export const READ_TOOLS: ToolName[] = ['read_file', 'list_files', 'search_code', 'ask_user', 'read_link', 'read_skill'];
 const BUILD_TOOLS: ToolName[] = [...READ_TOOLS, 'replace_in_file', 'write_file', 'delete_file', 'run_command'];
 
@@ -192,4 +209,4 @@ export function toolsFor(mode: Mode): ToolName[] {
   return READ_TOOLS;
 }
 
-export const CHANGING_TOOLS = new Set<ToolName>(['replace_in_file', 'write_file', 'delete_file', 'run_command', 'run_diag_script']);
+export const CHANGING_TOOLS = new Set<ToolName>(['replace_in_file', 'write_file', 'delete_file', 'run_command', 'run_diag_script', 'save_page']);

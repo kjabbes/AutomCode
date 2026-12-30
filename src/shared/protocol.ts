@@ -20,7 +20,8 @@ export type ToolName =
   | 'delete_file'
   | 'run_command'
   | 'run_diag_script'
-  | 'check_system';
+  | 'check_system'
+  | 'save_page';
 
 /** What a tool row stands for: a tool of the model, a note of /remember, a scan that the model writes down, or 'unknown' for a call AutomCode couldn't make sense of. */
 export type RowTool = ToolName | 'remember' | 'read_scan' | 'unknown';
@@ -129,7 +130,8 @@ export interface DiffLine {
 
 /** What a tool waits for. The webview shows it as a card under the tool row. */
 export type Approval =
-  | { type: 'edit'; path: string; isNew: boolean; added: number; removed: number; diff: DiffLine[] }
+  /** `notes`: what else happens with the change, or what to know about it */
+  | { type: 'edit'; path: string; isNew: boolean; added: number; removed: number; diff: DiffLine[]; notes?: string[] }
   | { type: 'delete'; path: string; lines: number }
   /** the command exactly as it would run. `purpose`: what it does and why, in the model's words */
   | { type: 'command'; purpose?: string; command: string; cwd: string; reason: string }
@@ -202,6 +204,8 @@ export interface CardItem {
   id: string;
   card: 'plan' | 'pause';
   text?: string;
+  /** the second brains that the user named for the plan */
+  brains?: string[];
   state: 'open' | 'closed';
   choice?: string;
 }
