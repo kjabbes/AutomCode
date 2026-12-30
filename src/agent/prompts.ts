@@ -215,7 +215,7 @@ export function placeText(place: Place, tools: readonly ToolName[]): string {
  * Asks for the line that splitNext() in shared/think.ts takes off the reply. It isn't in the mode's text for
  * the same reason as above: the chat counts on its form, and a setting switches it off. The wording was
  * measured against others (HISTORY.md, "The next step"): the last sentence keeps out tips such as running
- * tests that aren't there.
+ * tests that aren't there, and without the project notes, a rule in them for the end of a reply got lost.
  */
 export function nextRule(mode: Mode, changes: boolean): string {
   const how = !changes
@@ -224,7 +224,7 @@ export function nextRule(mode: Mode, changes: boolean): string {
     : mode === 'diag' ? " This mode can't change files, so start it with /build when the step changes something."
     : " This mode can't change files or run commands, so start it with /build when the step changes something, and with /diag when it only looks something up with a command.";
   return [
-    'When your final answer leaves one step open that clearly follows from it, such as a fix or the option you recommend, add that step as the very last line, in exactly this form:',
+    'When your final answer leaves one step open that clearly follows from it, such as a fix or the option you recommend, add that step as the very last line, below any ending that the project notes ask for, in exactly this form:',
     'Next: <the message the user would send to get it done>',
     `Write it as the user's own short order of at most 12 words, and name the file or command it is about, one that you have seen.${how}`,
     "Leave the line out when the user only wanted to know something, when you ask the user something, or when the work is done: don't suggest tests, commits or checks that nobody mentioned.",

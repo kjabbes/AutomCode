@@ -451,6 +451,7 @@ Asked for by the user: the chat should suggest the next step to carry out. What 
 - **One step, and no button that sends.** Several would have to be read and compared, and a button would skip the look at what goes out.
 - **The conversation keeps the line.** The worry was that the model would then repeat it. Over several turns, the step was right 15 of 15 times with the line kept and 14 of 15 without it, and there was rightly none 18 of 18 and 17 of 18 times. Only in Plan did two of three replies copy the line, so it leaves the reply in every mode.
 - **`/build` only where Build has its tools.** In Diag without a folder, the first version suggested a change that nobody could have carried out there.
+- **A project can want the last line too (0.19.0).** Four rules in `AGENTS.md` were tried, such as "Finish each answer with …" and "End every reply with a line that says how sure you are". Asked for the step "as the very last line", the model left such an ending out in up to 14 of 24 replies. With the words "below any ending that the project notes ask for" it kept 309 of 320, and 0.18.1 kept 239 of 264. Two other wordings did well with one rule and badly with the next.
 
 ### Second brains in the network (0.11.0)
 A user picked a folder on a network share, and adding the brain ended with "UNC host '…' access is not allowed". The output channel said nothing about it. Section 14.3 describes how it works now.

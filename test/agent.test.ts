@@ -401,7 +401,8 @@ test('the rule for the next step ends the prompt, asks for the form that the cha
     assert.deepEqual([rule.includes('start it with /build'), rule.includes('never a change')], [changes && mode !== 'build', !changes], mode);
     const [intro, form] = rule.split('\n');
     assert.deepEqual(splitNext(`${intro}\n${form}`), { text: intro, next: '<the message the user would send to get it done>' }, mode);
-    assert.ok(rule.length < 720, `the rule stays short (${rule.length})`);
+    assert.match(rule, /below any ending that the project notes ask for/, 'both want the last line');
+    assert.ok(rule.length < 780, `the rule stays short (${rule.length})`);
   }
 });
 
@@ -410,6 +411,7 @@ test('the next step is the last line of a reply, in whatever dress the model giv
     assert.deepEqual(splitNext(`The test fails.\n\n${line}`), { text: 'The test fails.', next: 'Run npm test' }, line);
   }
   assert.deepEqual(splitNext('Next: Run npm test'), { text: '', next: 'Run npm test' });
+  assert.deepEqual(splitNext('Fixed.\n\nSure: 80 %\nNext: Run npm test'), { text: 'Fixed.\n\nSure: 80 %', next: 'Run npm test' }, 'the project has an ending of its own');
   for (const next of ['/build Fix the loop in src/sum.ts', '/diag Check why the disk is full', '/learn add that the update was version 7.4', 'Say "hello" in src/greet.ts', 'README.md auf Deutsch übersetzen', 'テストを実行して']) {
     assert.deepEqual(splitNext(`Done.\nNext: ${next}`), { text: 'Done.', next });
   }
