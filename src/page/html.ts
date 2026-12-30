@@ -137,8 +137,10 @@ interface Block {
   main: boolean;
 }
 
-const START = /<([a-zA-Z][\w:-]*)((?:[^>"']|"[^"]{0,4000}"|'[^']{0,4000}'){0,400})>/y;
-const START_LOOSE = /<([a-zA-Z][\w:-]*)([^>]{0,4000})>/y;
+// Behind a name nothing gives a part of it back: otherwise a very long word behind a < would take seconds
+const START = /<([a-zA-Z][\w:-]*)(?![\w:-])((?:[^>"']|"[^"]{0,4000}"|'[^']{0,4000}'){0,400})>/y;
+// for quotes that don't fit. It ends at the next <: otherwise many < without an end would take seconds
+const START_LOOSE = /<([a-zA-Z][\w:-]*)(?![\w:-])([^<>]{0,4000})>/y;
 const END = /<\/([a-zA-Z][\w:-]*)[^>]{0,400}>/y;
 
 function matchAt(re: RegExp, s: string, at: number): RegExpExecArray | null {
@@ -264,7 +266,7 @@ export function htmlToText(input: string, base: string): HtmlText {
     const parts = blocks.slice(row);
     row = undefined;
     // next to a paragraph, the bar between two cells stands on a line of its own; in a||b it is text
-    const cells = spread(parts.map((b) => b.text).join('\n').split(/\s*(?<!\S)\|(?!\S)\s*/));
+    const cells = spread(parts.map((b) => b.text).join('\n').split(/(?<!\S)\|(?!\S)/).map((c) => c.trim()));
     if (parts.length === 0) return;
     const long = cells.join(' | ').length > LONG_ROW;
     const filled = cells.filter(Boolean);

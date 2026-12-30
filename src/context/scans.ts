@@ -55,7 +55,7 @@ export function beforeNumber(answer: string, number: string): string | undefined
 }
 
 /** Letters and digits only. What a picture shows, each reading says in other words. */
-const plain = (text: string): string => text.replace(/\[[^\]\n]*\]/g, '').normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
+const plain = (text: string): string => text.replace(/\[[^[\]\n]*\]/g, '').normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
 
 /** Groups of five, and not words, because not every language has spaces between them. */
 const groupsOf = (text: string): Set<string> => new Set(Array.from({ length: Math.max(0, text.length - 4) }, (_, i) => text.slice(i, i + 5)));

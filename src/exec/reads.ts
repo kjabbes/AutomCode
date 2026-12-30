@@ -215,7 +215,7 @@ export const SHOWS_NAMES = /^(?:df|dir|du|file|find|ls|stat|wc)$/;
  * Where a wildcard can reach more than its folder and the links in there (behindWildcard). Behind one and a /, a name can be a
  * link again, and .* also stands for .., but .[!.]* doesn't. With a quote in the word, nobody looks closer.
  */
-const GOES_FAR = /["']|[*?[\]].*\/[^/]|(?:^|\/)(?:\[|\.{1,2}(?!\[!\.)[*?[])/;
+const GOES_FAR = /["']|[*?[\]][^*?[\]]*\/[^/]|(?:^|\/)(?:\[|\.{1,2}(?!\[!\.)[*?[])/;
 
 /**
  * Whether a wildcard for sh may bring in every file, because the command shows nothing of what is in one. A name can begin with

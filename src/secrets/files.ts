@@ -37,7 +37,7 @@ export function isSensitiveFile(path: string): boolean {
   const name = parts.pop() ?? '';
   const afterColon = (s: string): string => s.slice(s.lastIndexOf(':') + 1);
   const folder = afterColon(parts.pop() ?? '');
-  const names = [name, name.replace(/:.*$/, ''), afterColon(name)].flatMap((n) => [n, n.replace(/[. ]+$/, '')]);
+  const names = [name, name.split(':')[0], afterColon(name)].flatMap((n) => [n, n.replace(/(?<![. ])[. ]+$/, '')]);
   return names.some((n) => SECRET_FILE.test(`${folder}/${n}`) && !TEMPLATE.test(n));
 }
 

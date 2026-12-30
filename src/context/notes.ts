@@ -41,7 +41,7 @@ interface Heading {
   text: string;
 }
 
-const HEADING = /^ {0,3}(#{1,6})\s+(.*?)(?:\s+#+)?\s*$/;
+const HEADING = /^ {0,3}(#{1,6})\s+(?!\s)(.*?)(?:(?<!\s)\s+(?:#+\s*)?)?$/;
 const ITEM = /^(\s*(?:[-*+]|\d{1,9}[.)])\s+)(\S.*)$/;
 /** A rule, a table, a quote, HTML or the address of a link: no note, and nothing that goes on with one. */
 const OTHER = /^\s*(?:(?:[-*_]\s*){3,}$|=+\s*$|[|><]|\[[^\]]+\]:\s)/;
@@ -131,7 +131,7 @@ export const wholeNote = (n: Note): string => (n.under ? `${n.under}: ${n.text}`
 
 /** The same words, whatever the case, the quotes and the full stop at the end. */
 export function sameNote(a: string, b: string): boolean {
-  const bare = (s: string): string => oneLine(s.toLowerCase().replace(/\*\*|[`"“”]/g, '').replace(/[\s.!]+$/, ''));
+  const bare = (s: string): string => oneLine(s.toLowerCase().replace(/\*\*|[`"“”]/g, '').replace(/(?<![\s.!])[\s.!]+$/, ''));
   return bare(a) === bare(b);
 }
 

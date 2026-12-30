@@ -15,7 +15,7 @@ interface Events {
   text(text: string): void;
 }
 
-const TAG = /<(\/?)([^\s/>]+)([^>"']*(?:"[^"]*"[^>"']*|'[^']*'[^>"']*)*)>/y;
+const TAG = /<(\/?)([^\s/<>]+)(?=[\s/>])([^<>"']*(?:"[^<"]*"[^<>"']*|'[^<']*'[^<>"']*)*)>/y;
 /** The names for signs that every XML knows. A file can add its own, and a few lines of them can fill the memory: they stay as they are. */
 const NAMED: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" };
 

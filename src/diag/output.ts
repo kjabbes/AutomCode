@@ -65,7 +65,7 @@ export function unshown(text: string): string | undefined {
 const PLACE = String.raw`\n([^\n]*):(\d+) [^\s:]+:\d+(?:\n\+ [^\n]*){1,2}\n {0,4}\+ CategoryInfo +: `;
 const REST = String.raw`[^\n]*\n {0,4}\+ FullyQualifiedErrorId : [^\n]*`;
 const ERROR = new RegExp(PLACE + REST, 'g');
-const NO_SUCH_THING = new RegExp(String.raw`^[^\n]*${PLACE}ObjectNotFound: (?![^\n]*CommandNotFoundException)${REST}`, 'gm');
+const NO_SUCH_THING = new RegExp(String.raw`(?<![^\n])[^\n]*${PLACE}ObjectNotFound: (?![^\n]*CommandNotFoundException)${REST}`, 'g');
 
 /** An error takes PowerShell six lines, and only the first says what is wrong: of the others, "(line 3)" stays. */
 export const shortErrors = (text: string): string =>

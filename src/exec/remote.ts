@@ -83,7 +83,7 @@ export function connectionProblem(at: There, res: RunResult): string | undefined
     // the id of the error is the same in every language of Windows
     if (!output.includes('PSSessionStateBroken')) return undefined;
     // its first sentences say what is wrong, the others where to read more
-    const why = oneLine(output.split(/\n\s+\+ /)[0]);
+    const why = oneLine(output.split(/\n[^\S\n]+\+ /)[0]);
     return `${/^.{1,300}\.(?= |$)/.exec(why)?.[0] ?? said(why)} PowerShell remoting has to be on there (Enable-PSRemoting), and your Windows account needs the right to use it.`;
   }
   if (res.exitCode !== 255) return undefined; // ssh's own code for its errors

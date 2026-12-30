@@ -258,7 +258,7 @@ function asStringList(given: unknown): string[] | undefined {
     }
   }
   if (Array.isArray(v)) return v.map((x) => (typeof x === 'string' ? x : typeof x === 'object' && x ? (asString((x as Record<string, unknown>).label) ?? JSON.stringify(x)) : String(x))).filter((s) => s.trim() !== '');
-  if (typeof v === 'string') return v.split(/\r?\n|\s*\|\s*/).map((s) => s.replace(/^\s*(?:[-*]|\d+[.)])\s*/, '').trim()).filter(Boolean);
+  if (typeof v === 'string') return v.split(/[\n|]/).map((s) => s.replace(/^\s*(?:[-*]|\d+[.)])\s*/, '').trim()).filter(Boolean);
   return undefined;
 }
 

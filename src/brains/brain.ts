@@ -81,8 +81,11 @@ export function splitHead(text: string): { head: string; body: string } {
   return m ? { head: m[1], body: text.slice(m[0].length) } : { head: '', body: text };
 }
 
-/** A key at the start of a line, in any way that YAML, JSON and TOML have to write it: tags:, "tags" :, {tags: or tags = */
-const keyIn = (key: string): string => `^[^\\S\\n]*(?:\\{.*?)?["']?${key}["']?[^\\S\\n]*[:=]`;
+/**
+ * A key at the start of a line, in any way that YAML, JSON and TOML have to write it: tags:, "tags" :, {tags: or tags =
+ * Each line break begins a line, so it is no blank in front of a key: with thousands of them that would take seconds.
+ */
+const keyIn = (key: string): string => `^[^\\S\\r\\n\\u2028\\u2029]*(?:\\{.*?)?["']?${key}["']?[^\\S\\n]*[:=]`;
 
 /**
  * The tags behind a key, in small letters, in any form YAML has for a list: [a, b], "a, b", or "- a" on lines of
@@ -116,13 +119,13 @@ export function tagsFrom(typed: string): string[] | undefined {
 }
 
 /** [[Page]], [[folder/Page#part|text]], [text](folder/page.md) and [text](<my page.md>) */
-const LINK = /\[\[([^[\]|#\\]+)((?:[|#\\][^\]]*)?)\]\]|\[([^\]]*)\]\((?:<([^>]+)>[^)]*|((?:[^()]|\([^()]*\))+))\)/;
+const LINK = /\[\[([^[\]|#\\]+)((?:[|#\\][^[\]]*)?)\]\]|\[([^[\]]*)\]\((?:<([^<>]+)>[^)]{0,300}|((?:[^()]|\([^()]*\))+))\)/;
 const LINKS = new RegExp(LINK, 'g');
 
 /** Where the links of a line lead. Web addresses are left out. */
 function linksIn(line: string): string[] {
   return [...line.matchAll(LINKS)]
-    .map((m) => (m[1] ?? m[4] ?? m[5].replace(/\s+"[^"]*"$/, '')).replace(/#.*$/, '').trim())
+    .map((m) => (m[1] ?? m[4] ?? m[5].replace(/(?<!\s)\s+"[^"]*"$/, '')).replace(/#.*$/, '').trim())
     .filter((target) => target && !/^[a-z][a-z0-9+.-]*:/i.test(target));
 }
 
@@ -148,7 +151,9 @@ export const entryLink = (line: string): string | undefined => (isEntry(line) ? 
  */
 export function withBreaks(after: string, before: string): string {
   const old = before.split('\n').filter((l) => l.trim());
+  const known = new Set(old);
   const apart = (line: string): string => {
+    if (known.has(line)) return line;
     for (const start of old) {
       // after a space it can be meant as a part of the line
       const added = line.startsWith(start) && /^(?:(?:\s*\\n)+|(?=\S))(.+)/.exec(line.slice(start.length))?.[1];
@@ -309,7 +314,7 @@ export class Brain {
     let heading = '';
     for (const [i, line] of (this.index ?? []).entries()) {
       if (!local && this.localAt[i]) continue;
-      if (/^##?\s/.test(line)) heading = /^##\s+(.+?)[\s#]*$/.exec(line)?.[1] ?? '';
+      if (/^##?\s/.test(line)) heading = /^##\s+(?!\s)(.*[^\s#])/.exec(line)?.[1] ?? '';
       else if (heading && isEntry(line) && linksIn(line).some((link) => this.pageOf(link))) {
         topics.push(oneLine(heading));
         heading = '';
@@ -368,7 +373,7 @@ async function readNote(root: string, { rel, stamp, changed }: NoteFile): Promis
   const text = await readNoteText(path.join(root, rel));
   if (text === undefined) return { rel, stamp: '', title: name, month, words: new Map() };
   const { head, body } = splitHead(text);
-  const title = /^title:[ \t]*(.*\S)/m.exec(head)?.[1].replace(/^(["'])(.*)\1$/, '$2') ?? /^#[ \t]+(.+?)[ \t#]*$/m.exec(body)?.[1] ?? name;
+  const title = /^title:[ \t]*(.*\S)/m.exec(head)?.[1].replace(/^(["'])(.*)\1$/, '$2') ?? /^#[ \t]+(?![ \t])(.*[^\s#])/m.exec(body)?.[1] ?? name;
   return {
     rel,
     stamp,

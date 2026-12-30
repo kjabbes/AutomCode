@@ -31,7 +31,8 @@ marked.use({
     },
     code({ text, lang }) {
       const language = (lang ?? '').trim().split(/\s+/)[0].toLowerCase();
-      const known = language !== '' && hljs.getLanguage(language) !== undefined;
+      // the colours of a very long word, such as a picture as Base64, take seconds
+      const known = language !== '' && hljs.getLanguage(language) !== undefined && !/(?<!\S)\S{2000}/.test(text);
       const body = known ? hljs.highlight(text, { language, ignoreIllegals: true }).value : escapeHtml(text);
       return (
         `<div class="code-block"><div class="code-head"><span class="code-lang">${escapeHtml(language || 'text')}</span>` +
@@ -52,5 +53,11 @@ marked.use({
 });
 
 export function renderMarkdown(source: string): string {
-  return marked.parse(source, { async: false });
+  try {
+    return marked.parse(source, { async: false });
+  } catch {
+    // Thousands of lists or quotes in each other are too deep for marked. A small model that repeats itself writes them, as in
+    // "- - - -". Without this, a chat that is opened again would end in front of such a reply. The text stands there as it is.
+    return `<p>${escapeHtml(source).replaceAll('\n', '<br>')}</p>`;
+  }
 }

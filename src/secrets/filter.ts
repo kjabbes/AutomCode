@@ -212,6 +212,9 @@ function isCode(key: string, sep: string, value: string, line = value): boolean 
 
 /** A text whose secrets are masked, and how many they were. */
 type Masked = { text: string; count: number };
+/** user:password, and not the bytes of something else. */
+const isLogin = (text: string): boolean => /^[ -~]+$/.test(text) && text.includes(':');
+
 type Rule = [RegExp, (...m: string[]) => string];
 
 /** Masks the value behind what a pattern has in its first group, unless it is a fill-in. */
@@ -481,7 +484,7 @@ const RULES: Rule[] = [
   [/\b(AGE-SECRET-KEY-1)[0-9A-Z]{58}\b/g, behind],
   // GitLab, Vault, SendGrid, Google, PyPI, DigitalOcean, Grafana, Tailscale, Atlassian, Hugging Face, and the bots of Discord
   [/\b(glpat-|hv[brs]\.|SG\.|ya29\.|pypi-AgE|dop_v1_|glsa_|tskey-[a-z]+-|ATATT3x|hf_)(?=[\w.=-]{0,200}\d)[\w.=-]{20,}/g, behind],
-  [/\b[MNO](?=[\w-]*\d)[\w-]{23,27}\.[\w-]{6}\.(?=[\w-]*\d)[\w-]{27,40}/g, () => MASK],
+  [/\b[MNO](?=[\w-]{0,26}\d)[\w-]{23,27}\.[\w-]{6}\.(?=[\w-]*\d)[\w-]{27,40}/g, () => MASK],
   [/\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g, () => `eyJ${MASK}`],
   // in base64, as Kubernetes keeps them: a private key (-----BEGIN, and PRIVATE in one of the three ways that base64 can write
   // it) and the logins of Docker ({"auths":)
@@ -513,7 +516,7 @@ const RULES: Rule[] = [
   // the login of Docker and npm is user:password in base64: "auth": "…" and _auth=…
   [
     /(\b_?auth(?:\\{0,3}["'])?\s*[:=]\s*(?:\\{0,3}["'])?)([A-Za-z0-9+/]{8,}={0,2})/g,
-    (m, lead, value) => (/^[ -~]+:[ -~]+\s*$/.test(Buffer.from(value, 'base64').toString('latin1')) ? `${lead}${MASK}` : m),
+    (m, lead, value) => (isLogin(Buffer.from(value, 'base64').toString('latin1').trimEnd()) ? `${lead}${MASK}` : m),
   ],
   // curl -u user:password
   [/(\s-u\s*["']?(?!\d+:)[^\s:"'+%()]+:)(?!\/\/|\\)([^\s"']{4,})/g, behind],
@@ -541,7 +544,7 @@ const RULES: Rule[] = [
   // of PowerShell, <add key="DbPassword" value="…"/>, <entry key="db.password">…</entry>. Or the name stands in front of an
   // object: variable "db_password" { default = "…" }
   [
-    new RegExp(String.raw`((?:${NAME_FIELD}|${LINE_KEY_END}["']\s*[:=]?\s*\{)${BETWEEN}(?:${field('value|default')}|>))${fieldValue('\\2')}`, 'gim'),
+    new RegExp(String.raw`((?:${NAME_FIELD}|${LINE_KEY_END}["']\s*(?:[:=]\s*)?\{)${BETWEEN}(?:${field('value|default')}|>))${fieldValue('\\2')}`, 'gim'),
     maskField,
   ],
   // the new value in a diff: it stands below the old one, which is masked already
@@ -623,7 +626,7 @@ const RULES: Rule[] = [
   // the short name behind a sign, with a value that has a digit and no brackets: PW: x1, DB_PW=x1. pw = &fallback and pw = hash2(x) are code
   [
     /((?<![a-z\d.-])(pw|mdp)(["']?[ \t]*[:=][ \t]*)["'\x60]?)([^\s"'\x60,;]{4,})(?=([^\r\n]{0,200}))/gi,
-    (m, lead, key, sep, word, rest) => (/^[^(){}[\]]*\d[^(){}[\]]*$/.test(word) && looksSecret(word) && !harmless(key, word, sep) && !isCode(key, sep, word, word + rest) ? `${lead}${MASK}` : m),
+    (m, lead, key, sep, word, rest) => (/\d/.test(word) && !/[(){}[\]]/.test(word) && looksSecret(word) && !harmless(key, word, sep) && !isCode(key, sep, word, word + rest) ? `${lead}${MASK}` : m),
   ],
   // and a strong password in a sentence: Login eve, Passwort x1. A name of a file isn't one: --vault-password-file password v1_AES.yml
   [/((?<![a-z\d])(?:passwor[dt]|kennwort|pw|mdp)[ \t]+)([^\s"'\x60(){}[\]]{8,}?)(?=[,;)]?(?:\s|$))/gi, (m, lead, word) => (isStrong(word) && !/\.[a-z]{2,4}$/i.test(word) ? `${lead}${MASK}` : m)],

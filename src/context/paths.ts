@@ -8,16 +8,19 @@ const realpathNative = promisify(realpath.native);
 
 export const IS_WINDOWS = process.platform === 'win32';
 
+/** macOS opens no longer path. A small model that repeats itself can write thousands of folders, and each would be looked at. */
+const MAX_CHARS = 1000;
 const RESERVED = /^(con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³]|conin\$|conout\$)(\..*)?$/i;
 
 /**
  * Rejects paths a model should never use, before anything touches the disk:
- * device paths, network paths, alternate data streams and reserved Windows names.
+ * device paths, network paths, alternate data streams, reserved Windows names and endless ones.
  */
 export function pathProblem(raw: string, opts: { windows?: boolean; allowUnc?: boolean } = {}): string | undefined {
   const windows = opts.windows ?? IS_WINDOWS;
   if (typeof raw !== 'string' || raw.trim() === '') return 'The path is empty.';
   if (raw.includes('\0')) return 'The path contains a NUL character.';
+  if (raw.length > MAX_CHARS) return `The path is longer than ${MAX_CHARS} characters.`;
   if (/^[\\/]{2}[?.][\\/]/.test(raw)) return 'Device paths (\\\\?\\ and \\\\.\\) are not allowed.';
   if (!windows) return undefined;
   if (/^[\\/]{2}[^\\/]/.test(raw) && !opts.allowUnc) return 'Network (UNC) paths are not allowed.';
@@ -103,7 +106,7 @@ export function behindWildcard(word: string, base: string): string[] {
   const folder = word.slice(0, Math.max(word.lastIndexOf('/', at), word.lastIndexOf('\\', at)) + 1);
   // such a name begins and ends as the pattern does, so *.py stands for no link called data. With a , or a ` PowerShell reads others
   const pattern = word.slice(folder.length).split(/[\\/]/)[0].toLowerCase();
-  const [start, end] = /[,`]/.test(pattern) ? ['', ''] : [pattern.slice(0, pattern.search(/[*?[]/)), /[^*?\]]*$/.exec(pattern)?.[0] ?? ''];
+  const [start, end] = /[,`]/.test(pattern) ? ['', ''] : [pattern.slice(0, pattern.search(/[*?[]/)), pattern.split(/[*?\]]/).at(-1) ?? ''];
   const fits = (name: string): boolean => name.startsWith(start) && name.endsWith(end);
   let links: string[] = [];
   try {

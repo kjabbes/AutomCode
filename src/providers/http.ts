@@ -237,7 +237,7 @@ export async function* finish(ask: () => AsyncGenerator<ServerEvent>, signal: Ab
       const message = e instanceof Error ? e.message : String(e);
       const seconds = begun || signal.aborted ? undefined : pauseFor(e, asked);
       if (seconds !== undefined) {
-        yield { type: 'waiting', message: `${message.replace(/[.\s]+$/, '')}. AutomCode asks again in ${Math.ceil(seconds)} s.` };
+        yield { type: 'waiting', message: `${message.replace(/(?<![.\s])[.\s]+$/, '')}. AutomCode asks again in ${Math.ceil(seconds)} s.` };
         await pause(seconds * 1000, undefined, { signal }).catch(() => undefined); // Stop ends it
         if (!signal.aborted) {
           yield { type: 'waiting' };

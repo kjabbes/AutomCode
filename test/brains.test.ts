@@ -218,10 +218,12 @@ test('a line that names a local note next to an open page gives the open one no 
   assert.deepEqual(brain.localLines(['- [[Doctor]]', '- [[Results]]', '- [[Gone]]', '- no link']), [false, true, true, false]);
 });
 
-test('a long row of brackets in the index is read in no time', async () => {
+test('long rows in the index and in a page are read in no time', async () => {
+  const blanks = ' '.repeat(100_000);
   await takesNoTime(async () => {
-    const brain = await brainOf({ 'wiki/index.md': `- [[A]]: ${'['.repeat(3000)}\n- [[[B]]]: more\n`, 'wiki/A.md': '', 'wiki/B.md': '' });
-    assert.deepEqual(brain.pages.map((p) => p.listed), [true, true]);
+    const brain = await brainOf({ 'wiki/index.md': `- [[A]]: ${'['.repeat(3000)}\n- [[[B]]]: more\n##${blanks}\n- [[C]]\n## Topic ##\n- [[A]]\n`, 'wiki/A.md': '', 'wiki/B.md': '', 'wiki/C.md': `#${blanks}\n# Title #\n` });
+    assert.deepEqual(brain.pages.map((p) => [p.title, p.listed]), [['A', true], ['B', true], ['Title', true]]);
+    assert.deepEqual(brain.topics(true), ['Topic']);
   }, 2000);
 });
 

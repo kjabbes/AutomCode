@@ -1,14 +1,24 @@
+import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { looksLikePlan } from '../src/agent/prompts';
 import { parseTextToolCalls } from '../src/agent/toolText';
-import { realPathOrUndefined } from '../src/context/paths';
+import { validateCall } from '../src/agent/validate';
+import { entryLink, localOnlyIn, withBreaks } from '../src/brains/brain';
+import { notesIn, sameNote } from '../src/context/notes';
+import { behindWildcard, pathProblem, realPathOrUndefined } from '../src/context/paths';
 import { isAllAttached, isAllBrains } from '../src/context/place';
-import { squeeze } from '../src/diag/output';
+import { foundNothing, squeeze } from '../src/diag/output';
+import { joinLines, tableLines } from '../src/documents/text';
+import { parseXml } from '../src/documents/xml';
 import { classifyDiagCommand, withoutCd } from '../src/exec/policy';
+import { connectionProblem } from '../src/exec/remote';
 import { plainText } from '../src/exec/run';
 import { pipesIn } from '../src/exec/sh';
 import { htmlToText } from '../src/page/html';
+import { headingsOf } from '../src/page/page';
+import { isSensitiveFile } from '../src/secrets/files';
 import { maskSecretsKeepingLines } from '../src/secrets/filter';
+import { renderMarkdown } from '../webview/markdown';
 import { takesNoTime } from './cpu';
 
 // On a long row of the same characters, a search pattern can run for seconds, or forever. So can a function that reads the
@@ -42,7 +52,23 @@ const ROWS: [string, () => unknown][] = [
   ['spaces in a command', () => check(`ls${' '.repeat(19_900)}x`, false)],
   ['quotes and signs in a script for sh', () => ['""', '"a" ', "'", ' #', ' >/dev/null', '> ', '1>&2;', '@{1}', '| ls ', ' -exec wc', ' -exec wc -l', ' -exec ls {} +', '\\('].map((row) => pipesIn(`find . ${row.repeat(Math.ceil(19_900 / row.length))}x`))],
   ['the start of a command', () => ['\n', ' ', ' ;', '"', 'a'].map((row) => withoutCd(`cd ${row.repeat(100_000)}x`, '/work'))],
+  ['the start of a line', () => ['\r', '\u2028', ' '].map((sign) => [looksLikePlan(sign.repeat(100_000)), localOnlyIn(sign.repeat(100_000)), foundNothing(`${sign.repeat(100_000)}x`)])],
+  ['the end of a name', () => [' ', '.', ':'].map((sign) => [pathProblem(`a${sign.repeat(900)}b`, { windows: true }), isSensitiveFile(`a${sign.repeat(100_000)}b\n`), sameNote(`a${sign.repeat(100_000)}b`, 'a')])],
+  ['a sign for any letters behind a long name', () => behindWildcard(`${'a'.repeat(100_000)}*b`, '.')],
+  ['blanks in a list from the model', () => [' ', '\r'].map((sign) => validateCall('ask_user', { question: 'Which one?', options: `a${sign.repeat(100_000)}b` }, ['ask_user']))],
+  ['empty lines before a connection breaks off', () => connectionProblem({ via: 'winrm', name: 'pc' }, { output: `${'\n'.repeat(100_000)}PSSessionStateBroken`, exitCode: 1, truncated: false, timedOut: false, stopped: false })],
+  ['the end of a row in a document', () => [tableLines([['a', ...Array(30_000).fill(''), 'b']]), joinLines(`a${' '.repeat(100_000)}b`)]],
+  ['headings', () => [headingsOf([`# ${' '.repeat(100_000)}`, `# a${' '.repeat(100_000)}b`]), notesIn(`# a${' '.repeat(100_000)}b`), notesIn(`# a${' #'.repeat(50_000)}b`), notesIn(`#${' '.repeat(30_000)}${'a '.repeat(30_000)}\ra`)]],
+  ['links in the index of a second brain', () => ['['.repeat(200_000), '[[a#'.repeat(50_000), '[a](<'.repeat(80_000), '[a](<b>'.repeat(20_000), `[a](${' '.repeat(200_000)}`].map((links) => entryLink(`- ${links})`))],
+  ['lines in the index of a second brain', () => withBreaks('\na'.repeat(30_000), '\na'.repeat(30_000))],
+  ['< without an end in a page', () => ['<a'.repeat(200_000), `<${'a'.repeat(400_000)}`].map(page)],
+  ['a damaged Office file', () => ['<', '</a', '<a "'].map((sign) => assert.throws(() => parseXml(sign.repeat(50_000))))],
+  ['a code for a colour without an end', () => plainText(`\x1b[${';#'.repeat(100_000)}`)],
+  ['a long word in a block of code', () => ['a', '.'].map((sign) => renderMarkdown(`\`\`\`powershell\n${sign.repeat(100_000)}\n\`\`\``))],
+  ['lists in lists', () => assert.match(renderMarkdown(`**Files**\n\n${'- '.repeat(8_000)}<x>`), /^<p>\*\*Files\*\*<br><br>- - .* - &lt;x&gt;<\/p>$/)],
   // the rules that mask secrets look at each cell of a table (test/secrets.test.ts has more of them)
+  ['a login in base64', () => maskSecretsKeepingLines(`auth: ${Buffer.from(`a${':!'.repeat(3000)}${' '.repeat(3000)}\0`).toString('base64')}`)],
+  ['tokens of a bot', () => maskSecretsKeepingLines('M0-AA-'.repeat(30_000))],
   ['spaces in a cell of a table', () => maskSecretsKeepingLines(`a | x${' '.repeat(100_000)}y | b`)],
   ['line ends in the output of a program', () => plainText(`${'\r'.repeat(100_000)}${'\0'.repeat(100_000)}${'a\0'.repeat(50_000)}`)],
 ];

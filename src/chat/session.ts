@@ -2832,7 +2832,7 @@ export class ChatSession {
       const text = await this.complete(chat, route, HANDOFF_SYSTEM, input, signal);
       return { text: maskSecrets(text).text };
     } catch (e) {
-      const why = messageOf(e).replace(/[.\s]+$/, '');
+      const why = messageOf(e).replace(/(?<![.\s])[.\s]+$/, '');
       this.log(`The handoff paragraph wasn't written: ${why}.`);
       this.check('handoff', e);
       return { missing: why === 'Stopped' ? 'it was cancelled.' : `the model didn't answer (${why}).` };

@@ -440,7 +440,7 @@ test('a private key and a login are masked in base64 too, and so is the hash of 
   assert.equal(masked('ann:$apr1$salt1234$Zk3bQ1x9vK2pZk3bQ1x9vK'), `ann:$apr1$${MASK}`);
   const readable = [
     ...['CERTIFICATE', 'PUBLIC KEY', 'RSA PUBLIC KEY'].map((kind) => `certificate-authority-data: ${pem(kind)}`),
-    '"auth": "basic"', 'auth: "azureActiveDirectory2"', 'auth = HTTPDigestAuth(name, x)', `hash = "$2b$12$${'aB3.'.repeat(13)}a"`, 'var this$1$1=this,reversedSequence=reverse(this)',
+    '"auth": "basic"', 'auth: "azureActiveDirectory2"', `"auth": "${Buffer.from('\0\xffann:correct', 'latin1').toString('base64')}"`, 'auth = HTTPDigestAuth(name, x)', `hash = "$2b$12$${'aB3.'.repeat(13)}a"`, 'var this$1$1=this,reversedSequence=reverse(this)',
   ];
   for (const text of readable) assert.equal(masked(text), text, text);
 });
@@ -773,6 +773,8 @@ test('a very long line is masked in no time, whatever it holds', async () => {
   const lines = parts.map((part): [string, string] => [part, part.repeat(Math.ceil(300_000 / part.length))]);
   // a value that is one long run of the same mark
   for (const mark of [',', ' ', ';', '(', '\\', '|', '"']) lines.push([`a run of ${mark}`, `password = a${mark.repeat(300_000)}x`], [`: and a run of ${mark}`, `token: a${mark.repeat(300_000)}x`]);
+  // other names in front of a long run, and a bracket behind it
+  for (const name of ['"password"', 'pw=', 'mdp: ', 'Passwort ']) for (const run of [' ', '0', 'a1']) lines.push([`${name} and a run of ${run}`, `${name}${run.repeat(300_000 / run.length)}(`]);
   // a line can also begin behind U+2028, a cell of a table can be long, and the dashes below the titles can go on and on
   for (const text of ['\u2028', 'An ordinary line.\u2028']) lines.push([JSON.stringify(text), text.repeat(300_000 / text.length)]);
   // 600,000 characters, because the titles and the rows count only together

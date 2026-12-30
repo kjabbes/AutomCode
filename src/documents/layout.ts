@@ -158,7 +158,7 @@ function write(rows: readonly Row[], step: number): string[] {
       if (row.y < last.y - row.size / 2 || down > (cells.length > 1 && before > 1 ? 3 : 1.4)) lines.push('');
     }
     // the dots in a table of contents would only take room
-    lines.push(cells.map((c) => c.text).join(' | ').replace(/(?:[\s|]*\.){5,}[\s|]*/g, ' … '));
+    lines.push(cells.map((c) => c.text).join(' | ').replace(/(?<![\s|])(?:[\s|]*\.){5,}[\s|]*/g, ' … '));
     last = row;
     before = cells.length;
   }

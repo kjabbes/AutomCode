@@ -65,7 +65,7 @@ class WordReader {
 
   private paragraph(p: El): string[] {
     const boxes: string[] = [];
-    const text = this.inline(p, '', boxes).replace(/[ \t]*\t[ \t]*/g, '\t').trim();
+    const text = this.inline(p, '', boxes).replace(/(?<![ \t])[ \t]*\t[ \t]*/g, '\t').trim();
     const props = child(p, 'pPr');
     const style = attr(child(props, 'pStyle'), 'val');
     if (!text) return boxes.length > 0 ? boxes : [''];

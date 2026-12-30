@@ -71,7 +71,7 @@ export function countLines(text: string): number {
  */
 const PLACEHOLDERS = [
   /^\s*(?:\/\/|#|\/\*+|\*|<!--|--|;|')\s*(?:\.\.\.|…)\s*(?:the\s+)?(?:rest|remaining|existing|unchanged|other|previous|same|more|omitted|original)\b/i,
-  /^\s*(?:\/\/|#|\/\*+|\*|<!--|--|;|')\s*(?:\.\.\.|…)\s*(?:\*\/|-->)?\s*$/,
+  /^\s*(?:\/\/|#|\/\*+|\*|<!--|--|;|')\s*(?:\.\.\.|…)\s*(?:(?:\*\/|-->)\s*)?$/,
   /^\s*(?:\/\/|#|\/\*+|<!--|--|;|')\s*(?:rest of (?:the )?(?:file|code|class|function|method|component)|remaining (?:code|methods|functions)|existing code|(?:code|everything else) (?:unchanged|stays the same|remains the same))\b/i,
   /\(\s*unchanged\s*\)/i,
   /(?:\.\.\.|…)\s*existing code\s*(?:\.\.\.|…)/i,

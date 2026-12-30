@@ -33,7 +33,7 @@ export function readExcel(file: OfficeFile, room: Room): DocumentText {
     let shown = 0;
     for (const { row, hidden, cells } of rows) {
       if (room.full) break;
-      room.add(lines, `${row}${mark(hidden)} | ${columns.map((c) => cells.get(c) ?? '').join(' | ')}`.replace(/[\s|]+$/, ''));
+      room.add(lines, `${row}${mark(hidden)} | ${columns.map((c) => cells.get(c) ?? '').join(' | ')}`.replace(/(?<![\s|])[\s|]+$/, ''));
       shown++;
     }
     if (!whole || shown < rows.length) cut.push(name);

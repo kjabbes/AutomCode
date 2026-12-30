@@ -33,6 +33,10 @@ test('paths a model must never use are refused before any disk access', () => {
   assert.match(pathProblem('com1 . ', win) ?? '', /reserved Windows name/);
   assert.match(pathProblem('', win) ?? '', /empty/);
   assert.match(pathProblem('a\0b', win) ?? '', /NUL/);
+  for (const opts of [win, { windows: false }]) {
+    assert.match(pathProblem('src/'.repeat(251), opts) ?? '', /longer than 1000 characters/);
+    assert.equal(pathProblem('src/'.repeat(250), opts), undefined);
+  }
   for (const ok of ['src/app.ts', 'C:\\proj\\a.ts', '..\\x.ts', 'console.ts', 'com10.txt']) assert.equal(pathProblem(ok, win), undefined, ok);
   assert.equal(pathProblem('notes.txt:hidden', { windows: false }), undefined);
   assert.equal(pathProblem('\\\\server\\share\\x', { windows: true, allowUnc: true }), undefined);

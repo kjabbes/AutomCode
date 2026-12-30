@@ -87,20 +87,23 @@ const REPEATED = 40;
 export const again = (text: string): string => (text.length <= REPEATED && !text.includes('\n') ? text : '');
 
 /** The lines of a cell in one: Bahnhofstrasse 1 / 3000 Bern. */
-export const joinLines = (text: string): string => text.trim().replace(/\s*\n\s*/g, ' / ');
+export const joinLines = (text: string): string => text.split('\n').map((line) => line.trim()).filter(Boolean).join(' / ');
 /** Longer than that, a row with several lines in a cell keeps them: such a table often only holds a page together. */
 export const LONG_ROW = 300;
+
+/** A row without the empty cells at its end. */
+const withoutEnd = (row: string): string => row.replace(/(?<![\s|])[\s|]+$/, '');
 
 /** The rows of a table, a line for each. A long row with several lines in a cell stands on its own. */
 export function tableLines(rows: readonly (readonly string[])[]): string[] {
   const lines: string[] = [];
   for (const cells of rows) {
-    const row = cells.join(' | ').replace(/[\s|]+$/, '');
+    const row = withoutEnd(cells.join(' | '));
     if (!row) continue;
     // a cell with a table in it has rows of its own
     const long = row.length > LONG_ROW || cells.length < 2 || cells.some((cell) => cell.includes(' | '));
     if (row.includes('\n') && long) lines.push('', ...row.split('\n'), '');
-    else lines.push(row.includes('\n') ? cells.map(joinLines).join(' | ').replace(/[\s|]+$/, '') : row);
+    else lines.push(row.includes('\n') ? withoutEnd(cells.map(joinLines).join(' | ')) : row);
   }
   return lines;
 }

@@ -71,7 +71,7 @@ export function headingsOf(lines: string[]): PageHeading[] {
       return;
     }
     if (fenced) return;
-    const m = /^(#{1,6})\s+(.*\S)\s*$/.exec(line);
+    const m = /^(#{1,6})\s+(\S(?:.*\S)?)\s*$/.exec(line);
     if (m) out.push({ line: n, level: m[1].length, text: m[2] });
   });
   return out;

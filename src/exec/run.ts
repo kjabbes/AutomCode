@@ -226,9 +226,12 @@ export async function runCommand(command: string, opts: RunOptions): Promise<Run
  * - without the codes for colours, which can stand between the name of a secret and its value. PowerShell 7 writes them
  *   for errors and tables, also where nobody sees a colour.
  * - without the zero byte behind each letter of UTF-16, which some programs of Windows print, such as sfc and wsl.
+ * No code has 20 signs in a row at its beginning. With thousands of them, Node.js would look for its end for minutes.
  */
 export const plainText = (output: string): string =>
-  stripVTControlCharacters(output.replace(/(?:[^\0]\0){4,}/g, (utf16) => utf16.replaceAll('\0', ''))).replace(/\r{1,2}\n/g, '\n');
+  stripVTControlCharacters(
+    output.replace(/(?:[^\0]\0){4,}/g, (utf16) => utf16.replaceAll('\0', '')).replace(/([\x1b\x9b][[\]()#;?]{20})[[\]()#;?]+/g, '$1'),
+  ).replace(/\r{1,2}\n/g, '\n');
 
 /** Runs a program, given by its full path, and waits for its end. */
 export function runProgram(exe: string, args: readonly string[], opts: ProgramOptions): Promise<RunResult> {

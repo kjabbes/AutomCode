@@ -122,7 +122,7 @@ function realSources(named: readonly string[], brain: Brain, own: string | undef
     const link = linksIn(raw).at(0);
     if (link) return links.has(link) ? [`<${link}>`] : [];
     // "src/a.ts:12-40" means the file
-    const said = raw.replace(/[`'"[\]]/g, '').replace(/:\d[\d\s,:-]*$/, '').trim();
+    const said = raw.replace(/[`'"[\]]/g, '').replace(/:\d[\d\s,:-]{0,100}$/, '').trim();
     const meant = env.place.resolve(said);
     const file = env.seen.find((f) => ('abs' in meant && samePath(f, meant.abs)) || same(path.basename(f), said) || same(nameOf(f), said));
     if (!file || (own && samePath(file, own)) || samePath(file, brain.indexFile)) return [];
@@ -135,7 +135,7 @@ function realSources(named: readonly string[], brain: Brain, own: string | undef
 
 // ---------- its line in the index ----------
 
-const headingOf = (line: string): string | undefined => /^#{1,6}\s+(.*?)[\s#]*$/.exec(line)?.[1];
+const headingOf = (line: string): string | undefined => /^#{1,6}\s+((?:.*[^\s#])?)/.exec(line)?.[1];
 const LIST_MARK = /^\s*(?:[-*+]|\d+[.)])\s+/;
 /** A topic is the same whatever pictures, tags and capital letters its heading has. */
 const topicOf = (heading: string): string => oneLine(heading.replace(/(?<!\S)#\S+/g, '').replace(/[^\p{L}\p{N}]+/gu, ' ')).toLowerCase();
