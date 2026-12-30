@@ -161,8 +161,8 @@ AutomCode/
 ├─ examples/skills/           the default skills, one folder each; the only part of examples/ in the .vsix
 ├─ media/                     automcode.svg (Activity Bar and Secondary Side Bar), icon.png (the extension icon,
 │                             256 px, white on #524932 like the Marketplace header; vsce rejects SVG icons),
-│                             screenshot.png, next-step.png and second-brains.png (the README's pictures; not in
-│                             the .vsix)
+│                             screenshot.png, next-step.png, second-brains.png and diag.png (the README's
+│                             pictures; not in the .vsix)
 └─ .vscode/                   launch.json (F5), tasks.json (watch)
 ```
 

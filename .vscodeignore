@@ -13,6 +13,7 @@ examples/**
 media/screenshot.png
 media/second-brains.png
 media/next-step.png
+media/diag.png
 **/*.map
 **/*.ts
 tsconfig.json
