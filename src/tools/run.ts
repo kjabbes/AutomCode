@@ -61,7 +61,8 @@ function placeOf(text: string, cwd: string, foreign: boolean, env: ToolEnv) {
     realPath: once(realPathOrUndefined),
     namelessContent: foreign ? undefined : namelessContent,
     guards(p: string, real?: string): boolean {
-      const shown = git && real !== undefined ? trees(real) : [];
+      // behind a link, an old Git takes the repository around the link (gitAsks)
+      const shown = git && real !== undefined ? [...trees(real), ...trees(p)] : [];
       // all are asked: for a model inside, that is noted
       return [guards(p, real), ...shown.map((tree) => guards(tree))].includes(true);
     },

@@ -1272,6 +1272,9 @@ test('the working trees of a repository have the same commits, so Git asks in ea
   };
   for (const [brain, root] of [[shop, fix], [shop, path.join(docs, 'app')], [fix, shop], [fix, docs], [one, two]]) assert.equal(await asks(brain, root), true, `${brain} ${root}`);
   assert.equal(await asks(one, shop), false, 'another repository');
+  // an old Git, such as 2.20 on Windows, looks above the link
+  await symlink(await project({ 'a.ts': '' }), path.join(shop, 'link'), 'junction');
+  assert.equal(await asks(shop, path.join(shop, 'link')), true);
   // one that somebody has deleted stays on Git's list
   await rm(docs, { recursive: true, force: true });
   assert.equal(await asks(shop, fix), true);
