@@ -777,6 +777,14 @@ test('a script may look anywhere for what is there. What is in a file outside th
   scripts.forEach(([s, outside], i) => assert.deepEqual(ratings[i].outside, outside, s));
 });
 
+test('&& and || of PowerShell 7 join commands like a semicolon', WINDOWS, async (t) => {
+  const reads = ['Get-Date && Get-Location', 'Get-Service | Select-Object -First 1 || Get-Process', 'ipconfig && node --version; Get-Date'];
+  const asks = ['Get-Date && Remove-Item x', 'Get-Date || & $x', 'Get-Date && Get-Location > x.txt', 'Get-Date && Get-Content .env', 'Get-Date && Get-Location &', 'Get-Content (Get-Date && "x")'];
+  const ratings = await rateScripts([...reads, ...asks], { base: 'C:\\work', realPath: () => undefined }, { shell: 'pwsh', signal: new AbortController().signal });
+  if (ratings[0].problem) return t.skip('PowerShell 7 is not here');
+  [...reads, ...asks].forEach((s, i) => assert.equal(ratings[i].verdict === 'readonly', i < reads.length, `${s}\n${JSON.stringify(ratings[i])}`));
+});
+
 test('no answer from the parser means unknown', { skip: !IS_WINDOWS }, async () => {
   const stopped = AbortSignal.abort();
   const [r] = await rateScripts(['Get-Date'], { base: tmpdir(), realPath: () => undefined }, { shell: 'powershell', signal: stopped });

@@ -400,6 +400,7 @@ class Check {
         if (n.props.Unnamed !== 'True') this.ask(n, `${n.props.BlockKind.toLowerCase()} { }`);
         return;
       case 'PipelineAst':
+      case 'PipelineChainAst': // && and || of PowerShell 7
         if (n.props.Background === 'True') this.ask(n, `${this.text(n)} &`, 'runs in the background');
         return;
       case 'AssignmentStatementAst':
