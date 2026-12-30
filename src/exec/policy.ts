@@ -99,6 +99,8 @@ export interface Verdict {
   reads?: boolean;
   /** it can be several commands in one, which only the check of scripts takes apart (diag/rate.ts) */
   several?: boolean;
+  /** AutomCode's list doesn't have it, but the check of scripts can know it, such as cat on Windows */
+  unlisted?: boolean;
 }
 
 /**
@@ -107,6 +109,9 @@ export interface Verdict {
  * every word, so none has to be denied here: journalctl -u ssh reads.
  */
 export const DIAG_POLICY: CommandPolicy = { safe: [READ_ONLY], denied: [], system: true };
+
+/** The same with what the user has added to automcode.auto.deniedCommands. The entries it comes with would stop journalctl -u ssh. */
+export const diagPolicyOf = ({ denied }: CommandPolicy): CommandPolicy => ({ ...DIAG_POLICY, denied: denied.filter((entry) => !DEFAULT_DENIED_COMMANDS.includes(entry)) });
 
 /**
  * Splits a command into words the way a shell does: quotes group, also in the middle of a word
@@ -318,8 +323,9 @@ function classifyWords(command: string, policy: CommandPolicy, opts: PathCheck):
   const denied = deniedIn(tokens, policy.denied, allowed);
   if (denied) return asks(`"${denied}" always asks.`);
   if (!reads && allowed.length === 0) {
-    if (listed) return asks(`"${listed.start}" isn't on the list of safe commands with ${listed.misfit}.`);
-    return asks(matched.length > 0 ? `"${matched[0].join(' ')}" takes no other argument.` : `"${tokens.slice(0, git ? 2 : 1).join(' ')}" isn't on the list of safe commands.`);
+    if (listed) return asks(`"${listed.start}" is on the list of safe commands, but not with "${listed.misfit}".`);
+    if (matched.length > 0) return asks(`"${matched[0].join(' ')}" takes no other argument.`);
+    return { ...asks(`"${tokens.slice(0, git ? 2 : 1).join(' ')}" isn't on the list of safe commands.`), unlisted: true };
   }
   // sh puts in the names of files for a wildcard outside quotes. The others hand it on, and Git looks for the files itself
   const plain = reads && !windows && !git;
@@ -413,8 +419,8 @@ export const isGitView = (command: string, opts: PathCheck): boolean => gitShows
  * writes to Diag. The other checks are the same. Anything else is refused without a card, and so is a system command that asks
  * another computer.
  */
-export function classifyDiagCommand(command: string, opts: PathCheck): Verdict {
-  const verdict = classifyCommand(command, DIAG_POLICY, opts);
+export function classifyDiagCommand(command: string, opts: PathCheck, policy = DIAG_POLICY): Verdict {
+  const verdict = classifyCommand(command, policy, opts);
   if (!verdict.safe) return verdict;
   const [name, ...args] = tokenize(command.trim());
   if (DIAG_SYSTEM_COMMANDS.some((c) => sameWord(c, name))) {

@@ -114,7 +114,7 @@ Run **AutomCode: Add LLM Server**, choose **Another address…** and paste the U
 - **Per server:** an entry can set its own `contextWindow` and `temperature`, for a model that needs them. Summaries use that temperature too. If the [API template](#online-apis) of the server leaves the temperature out, as for Claude, none is sent.
 
 ### Models without tool calls
-Some models have no native tool calls, or their server's chat template has none. AutomCode notices this from the server, or from the server's refusal, and from then on describes the tools in the system prompt. The model answers with a `tool` block, and AutomCode also reads `json` blocks, `<tool_call>` tags and plain JSON. The call then shows as a normal tool row. Nothing needs to be set; the composer says which form a model uses.
+Some models have no native tool calls, or their server's chat template has none. AutomCode notices this from the server, or from the server's refusal, and from then on describes the tools in the system prompt. The model answers with a `tool` block, and AutomCode also reads `json` blocks, `<tool_call>` and `<function=…>` tags, and plain JSON. The call then shows as a normal tool row. Nothing needs to be set; the composer says which form a model uses.
 
 Other model quirks AutomCode handles by itself:
 - A model that refuses a setting, such as the temperature: AutomCode asks again without it, and leaves it out from then on. If the server's answer doesn't say what is wrong, it tries once more with only what a request needs. The chat shows an error only if that is refused too.
@@ -231,7 +231,16 @@ The **focus** is where AutomCode works without asking you for access:
 - **A pinned folder:** only that folder. You can pin several, also of different projects or from outside the workspace.
 - **A pinned file** is no limit: the model gets its text with every message, as much as fits its context, and works in the whole project the file is in. To show it a file only once, [attach](#attach-files) it instead.
 
-Pin with **Add to Chat** in the Explorer or an editor tab, by dropping on the **Focus** view under the chat, or with **+** in that view's title bar. Only folders and text files are pinned: a picture, a PDF or any other file [goes with your next message](#attach-files). The model also gets a list of the files in the folders. Without an open or pinned folder, only Diag has tools, because it can examine this PC, and Ask and Plan while a [second brain](#second-brains) is on. In a workspace you haven't trusted, AutomCode only chats.
+Pin with **Add to Chat** in the Explorer or an editor tab, by dropping on the **Focus** view under the chat, or with **+** in that view's title bar. Only folders and text files are pinned: a picture, a PDF or any other file [goes with your next message](#attach-files). Without an open or pinned folder, only Diag has tools, because it can examine this PC, and Ask and Plan while a [second brain](#second-brains) is on or named with `@`, or once you have attached a file that is no picture. In a workspace you haven't trusted, AutomCode only chats.
+
+**The names of your files:** the model also gets a list of the files in these folders. It has the names of up to 20 that Git ignores too, such as `.env`, but not what is in them. To keep names out of the list and files out of a search, put a file `.automcodeignore` into the project. It is written like a `.gitignore`:
+
+```text
+customers/
+*.local.json
+```
+
+This is no lock: when the model knows the path of such a file, for example from you, it can still open it.
 
 **Outside the focus** a card asks first and shows the full path:
 - **Allow once** lets this one step through.
@@ -246,7 +255,7 @@ Pin with **Add to Chat** in the Explorer or an editor tab, by dropping on the **
 - The chat pins only what is inside the workspace. To pin files from elsewhere, drop them on the Focus view or use **Add to Chat**.
 
 ### Project notes: AUTOMCODE.md
-Put an `AUTOMCODE.md` in the project root or in a pinned folder to tell the model what it should always know: the build command, the code style, folders to leave alone. It answers in English, unless a line there says otherwise, such as "Reply in German." AutomCode adds its first 200 lines to the system prompt of every request, masked like any other file. An `AGENTS.md`, which other coding agents read too, works in the same way in a folder without an `AUTOMCODE.md`.
+Put an `AUTOMCODE.md` in the project root or in a pinned folder to tell the model what it should always know: the build command, the code style, folders to leave alone. It answers in English, unless a line there says otherwise, such as "Reply in German." If you have changed the [file of a mode](#skills), look for a line about English in there too. AutomCode adds its first 200 lines to the system prompt of every request, masked like any other file. An `AGENTS.md`, which other coding agents read too, works in the same way in a folder without an `AUTOMCODE.md`.
 
 **`/remember` adds a note from the chat** and corrects the older ones, for example `/remember Use yarn, not npm`:
 1. If the file has notes already, the model compares them with the new one in one short request. Without older notes, no model is asked.
@@ -331,23 +340,23 @@ A note with this tag, as `tags: [private]` at its top or as `#private` in its te
 - **In `index.md`** the tag works for a single line, for a heading with all that stands below it, and at the top of the file for the whole index.
 - **Commands** in or around such a brain ask, even in Auto, when the model is outside. The card says that they can print such notes.
 - **The file of the [diagnostic mode](#diagnostic-mode)** is there to be handed on. So from a chat with such notes it has only the steps, and none of the texts.
-- **Only the tag counts.** If a page without it tells what a private note says, that goes out. So do the name and the description of the brain.
+- **Only the tag counts.** If a page without it tells what a private note says, that goes out. So do the name and the description of the brain. In a file that isn't Markdown, such as a PDF in `raw`, the tag keeps back the text, but not the name.
 
 #### Save what a chat found out
 `/learn` saves what a chat found out as a page in a second brain, so that later chats have it. Type it alone, or say what to save, such as `/learn how the backup runs`. It works in every mode, with the model of that mode:
-1. The model writes the page from this chat, and from what it reads for it. If nothing is worth a page, it says so.
+1. The model writes the page from this chat, and from what it reads for it. If nothing is worth a page, it should say so. Small models often offer one all the same: then click **Reject**.
 2. A card shows the whole page and where it goes. It comes in Auto too.
 3. **Create** saves the page, and **Apply** adds to one that is there. **Undo** takes it back, together with its line in the index.
 
-AutomCode does what models forget: the name of the file, the title with one sentence below it, and the line in `wiki/index.md`. The last line of a page says where it comes from: the date of the chat, and the files, pages and links that the model names, but only those that this chat has really read or got from you. Values that look like passwords or keys are masked.
+AutomCode does what models forget: the name of the file, the title with one sentence below it and, for a page in `wiki`, its line in `index.md`. The last line of a page says where it comes from: the date, and the files, pages and links that the model names, but only those that this chat has really read or got from you. Values that look like passwords or keys are masked.
 
-**At first, a page goes into `inbox`,** as a note with the date in its name. Chats don't look in there, and the card says so. The model only hears how many notes wait there, so that it can tell you. Read it, move it to `wiki`, and give it a line in the index. If `/learn` should do all that, add this line to the ones at the top of `BRAIN.md`:
+**At first, a page goes into `inbox`,** as a note with the date in its name. Chats don't look in there, and the card says so. The model only hears how many notes wait there, so that it can tell you. Read it, move it to `wiki`, and give it a line in the index. If `/learn` should do all that, add this line to `BRAIN.md`, between the two lines with `---` at its top, below `name:`:
 
 ```text
 learn: wiki
 ```
 
-- **Your rules for the pages,** such as "All pages are in German", stand in `BRAIN.md`. The model gets what you have added there.
+- **Your rules for the pages,** such as "All pages are in German", stand in `BRAIN.md`. The model gets the first 1,500 characters of what you have added there.
 - **In a brain with other rules,** a page always goes into `inbox`, because AutomCode can't know what it needs. That is a brain without AutomCode's own rules for the title and for the line in the index in its `BRAIN.md`, or one with a `CLAUDE.md` or an `AGENTS.md`.
 - **With several brains,** the model takes the one that fits best by its description, and the card shows which. To choose it yourself, name it with an `@`: `/learn @homelab how the backup runs`. That also works for a brain that is off. If it can't take the page, nothing is saved, and no other brain gets it. If no brain has the name that you typed, the card or the chat says so.
 - **If that brain has a page about the same thing,** the new text goes to its end, below a heading. What is there stays as it is, so correct by hand what isn't right any more. As long as `/learn` only writes into `inbox`, it doesn't touch a page in `wiki`: you get a note with a link to that page.
@@ -466,13 +475,15 @@ These are on AutomCode's own list, each in the forms that only read. So `git bra
 | Windows | `Get-ChildItem`, `Get-Content`, `Select-String`, and what the [check of scripts](#diag-find-problems) knows, such as `cat`, `Test-Path`, `Sort-Object`, `whoami` and `where.exe` |
 | macOS and Linux | `cat`, `head`, `tail`, `wc`, `grep`, `sort`, `uniq`, `find`, `file`, `stat`, `du`, `xargs wc`, `xargs -0 wc`, `pwd`, `echo`, `which`, `command -v`, `whoami`, `hostname`, `uname` |
 
-- **Several of them in one line** run too, such as `git status; git diff` or `git log --oneline | head`.
-- **Your own entries** can stand one after another (`npm run build; npm test`), or one of them with filters behind it (`npm test 2>&1 | tail -40`). Any other line with one asks, such as `npm test; git diff`.
+- **Several of them in one line** run too, such as `git status; git diff`, `git log --oneline | head` or, on Windows, `git log --oneline | Select-Object -First 10`.
+- **Your own entries** can stand one after another (`npm run build; npm test`), or one of them with filters behind it (`npm test 2>&1 | tail -40`, on Windows `npm test 2>&1 | Select-Object -Last 40`). For that, `read-only commands` has to be on the list too. Any other line with one asks, such as `npm test; git diff`.
 - **A `cd` to the folder where the command runs anyway** is left out, because models like to put one in front. Any other `cd` asks.
 - **A list that you already have** works as before, and its entries count only alone. Add `read-only commands` to it, and take out what this entry covers.
 - **On Windows, a line with a loop runs too** when it only counts or shows names and sizes, such as `Get-ChildItem src -Recurse -File | ForEach-Object { "$($_.Name): $((Get-Content $_.FullName).Count)" }`.
 
-Commands in `automcode.auto.deniedCommands`, such as `git push` and `npm install`, always ask. To let Auto change files but ask before every command and script, set its scope:
+Commands in `automcode.auto.deniedCommands`, such as `git push` and `npm install`, always ask. What you add to this list asks in Diag too. Of the entries it comes with, Diag runs the forms that only read, such as `sc.exe query`.
+
+To let Auto change files but ask before every command and script, set its scope:
 
 ```jsonc
 "automcode.auto.scope": "edits"
@@ -545,6 +556,7 @@ All its files are in one folder, and none are in your projects. On Windows it is
 - **Network guard.** AutomCode connects only to `localhost`, to the servers you set up, to hosts in `automcode.network.allowedHosts`, and to a link you pass on in the chat after you allow its host. Redirects to another host are refused. Everything else is blocked.
 - **Other computers.** In Diag, AutomCode can start your system's own `ssh` or PowerShell remoting, only for a computer that you allowed on a card in this chat, and every script for it asks first.
 - **Secrets.** `.env` files, keys, certificates and credential files reach the model only after you say yes, also when they are named another way, such as by a Windows short name. [Git](#commands) says only that they changed. Values that look like keys or passwords are masked in everything AutomCode reads for the model, and in transcripts, handoff documents and saved chats. AutomCode can't recognize every one: a password without a name in front of it looks like any other word. What you type or paste into a message goes as it is. In a picture nothing can be masked, so a card asks before one goes to a server outside your network. That goes for the pages of a scan too.
+- **Names of files** in the [focus](#focus) go to the model without a card, also of up to 20 that Git ignores. A file `.automcodeignore` keeps them back.
 - **Private notes.** In a [second brain](#second-brains), notes with a tag that you choose never go to a server outside your network.
 - **Folders on a network server.** Your system opens them, and signs in there with your account. AutomCode reads one only where you chose it, such as for a second brain, and on Windows only after you have allowed the server. If the model names a network path itself, its file tools refuse it, unless it leads into a second brain that is on, or your project is on one.
 - **The chat view** loads nothing from the internet: no fonts, scripts or images.

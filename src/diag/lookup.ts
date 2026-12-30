@@ -3,7 +3,7 @@ import { runOwnPowerShell, type RunOptions } from '../exec/run';
 /**
  * Models invent commands, such as Get-WinService, parameters, such as Get-Date -Days, and properties, such as
  * FreeSpace of Get-Volume. AutomCode finds that out before anything runs, and names what does exist, so the
- * model corrects the script in one step (ARCHITECTURE.md, section 11).
+ * model corrects the script in one step (ARCHITECTURE.md, section 12).
  */
 export interface MissingCommand {
   name: string;

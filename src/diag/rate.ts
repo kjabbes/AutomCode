@@ -11,7 +11,7 @@ import { Parsed, parsePowerShell, ScriptNode } from './parse';
 import { AUTOMATIC_VARIABLES, commandName, fold, Known, realName, Script, systemValue, Value, variableName } from './values';
 
 /**
- * What a diagnostic script would do (ARCHITECTURE.md, section 11), or several commands in one line. It decides whether
+ * What a diagnostic script would do (ARCHITECTURE.md, section 12), or several commands in one line. It decides whether
  * Auto runs the script without asking, and what the card points out. The check works from lists of what is known to be
  * harmless: anything that isn't on them is unknown, and asks. It can miss something, so no text calls a script safe.
  */
@@ -52,7 +52,7 @@ export interface ScriptPlace {
   everywhere?: boolean;
   /** true when notes that the model may not have are at or around this path. `real`: its real path */
   guards?(p: string, real?: string): boolean;
-  /** in Build, the user's lists: what is denied there asks, and so does what looks at the PC. Missing in Diag */
+  /** what asks because the user wants it, and whether a look at the PC does too, as in Build (default: DIAG_POLICY) */
   policy?: CommandPolicy;
   /** a script for PowerShell, else for sh (default: the shell of this system) */
   windows?: boolean;
@@ -330,12 +330,14 @@ class Check {
   /** nodes that are reported as a whole, such as a function: what is inside isn't listed as unknown again */
   private readonly whole = new Set<number>();
   private readonly script: Script;
+  private readonly policy: CommandPolicy;
 
   constructor(
     text: string,
     private readonly nodes: readonly ScriptNode[],
     private readonly place: ScriptPlace,
   ) {
+    this.policy = place.policy ?? DIAG_POLICY;
     this.script = new Script(text, nodes);
     nodes.forEach((n, i) => this.judge(n, i));
   }
@@ -413,7 +415,7 @@ class Check {
         if (/(?:split|replace)$/i.test(n.props.Operator)) this.judgeBlocks(n, this.script.all(n, 'Right'));
         return;
       case 'VariableExpressionAst':
-        if (n.props.Drive && (this.place.policy || this.isSet(i) || systemValue(n) === undefined)) this.ask(n, this.text(n), 'a PowerShell drive');
+        if (n.props.Drive && (!this.policy.system || this.isSet(i) || systemValue(n) === undefined)) this.ask(n, this.text(n), 'a PowerShell drive');
         else if (n.props.Splatted === 'True') this.ask(n, this.text(n), 'hides its parameters');
         else if (POWERFUL_VARIABLES.has(variableName(n))) this.ask(n, this.text(n));
         return;
@@ -561,9 +563,8 @@ class Check {
     if (name === undefined) return this.ask(n, operator + this.text(this.script.all(n, 'CommandElements')[0]));
     const real = realName(n);
     const label = `${operator}${name}${real.toLowerCase() === name.toLowerCase() ? '' : ` (${real})`}`;
-    const { policy } = this.place;
-    if (policy && FOR_THE_SYSTEM.has(programOf(real))) return this.ask(n, this.text(n), 'about the PC, not the project');
-    const denied = policy && this.denied(n, [name, real], policy.denied);
+    if (!this.policy.system && FOR_THE_SYSTEM.has(programOf(real))) return this.ask(n, this.text(n), 'about the PC, not the project');
+    const denied = this.denied(n, [name, real]);
     const program = SHOWING_PROGRAMS.get(programOf(real));
     const why = denied ?? (program && !operator ? this.whyMore(n, program, real) : '');
     if (why === undefined) return;
@@ -594,9 +595,9 @@ class Check {
   }
 
   /** Whether the user has this command on the list of what always asks, under one of its names. */
-  private denied(n: ScriptNode, names: readonly string[], entries: readonly string[]): string | undefined {
+  private denied(n: ScriptNode, names: readonly string[]): string | undefined {
     const rest = this.script.all(n, 'CommandElements').slice(1).map((e) => e.props.Value ?? this.script.written(e));
-    const entry = names.map((name) => deniedIn([name, ...rest], entries)).find(Boolean);
+    const entry = names.map((name) => deniedIn([name, ...rest], this.policy.denied)).find(Boolean);
     return entry && `"${entry}" always asks`;
   }
 
@@ -679,7 +680,7 @@ class Check {
     for (const { text, from } of paths ?? []) {
       const p = text ?? (content ? undefined : FOUND.get(from ?? ''));
       if (p === undefined) return false;
-      if (!p || (TAKES_NAMES.has(key) && !/[\\/:]/.test(p)) || (!content && !this.place.policy && isHarmlessKey(p))) continue;
+      if (!p || (TAKES_NAMES.has(key) && !/[\\/:]/.test(p)) || (!content && this.policy.system && isHarmlessKey(p))) continue;
       const why = this.pathProblem(p, content);
       if (why) this.ask(n, `${command} ${p}`, why);
       else if (content || !this.place.everywhere) [p, ...behindWildcard(p, this.place.base)].filter((x) => this.isOutside(x)).forEach((x) => this.outside.add(x));
@@ -816,9 +817,10 @@ export async function rateScript(script: string, place: ScriptPlace, opts: Pick<
 export function asVerdict({ verdict, changing, unknown, outside = [], problem }: Rating, single: Verdict): Verdict {
   if (verdict === 'readonly' && outside.length === 0) return { safe: true, reads: true, reason: 'Safe: it only reads.' };
   if (verdict === 'readonly') return { safe: false, reads: true, reason: `Needs your OK: ${outside[0]} is outside the focus.` };
-  if (!single.several || problem) return single;
-  const [first] = unknown;
+  const [first = ''] = unknown;
   // behind some of them, the reason stands in brackets
-  const why = changing.length > 0 ? `${changing[0]} changes something` : first.endsWith(')') ? first : `in a line like this, each command has to be one that only reads, and ${first} isn't`;
+  const told = changing.length === 0 && first.endsWith(')');
+  if (problem || !(single.several || (single.unlisted && told))) return single;
+  const why = changing.length > 0 ? `${changing[0]} changes something` : told ? first : `in a line like this, each command has to be one that only reads, and ${first} isn't`;
   return { safe: false, reason: `Needs your OK: ${why}.` };
 }

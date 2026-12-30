@@ -31,7 +31,7 @@ import { DiffSummary, summarizeDiff } from '../edits/diff';
 import { applyEdits, type EditBlock, secretsAfter } from '../edits/matcher';
 import { countLines, decodeText, encodeText, findMaskedLines, findPlaceholders, TextFormat, toLf } from '../edits/text';
 import { isToolSetting, namelessContent, onlyReading } from '../exec/git';
-import { allowsReading, besideOwn, classifyCommand, classifyDiagCommand, CommandPolicy, isGitView, PathCheck, tokenize, Verdict, withoutCd } from '../exec/policy';
+import { allowsReading, besideOwn, classifyCommand, classifyDiagCommand, CommandPolicy, diagPolicyOf, isGitView, PathCheck, tokenize, Verdict, withoutCd } from '../exec/policy';
 import { computerIn, connectionProblem, runThere, There, Via } from '../exec/remote';
 import { plainText, psQuoted, runCommand, RunResult, shQuoted, systemVariables } from '../exec/run';
 import { classifyHost, createGuardedFetch, isAllowlisted } from '../net/guard';
@@ -914,7 +914,7 @@ async function runCommandTool(args: ToolArgs['run_command'], env: ToolEnv): Prom
   const lost = [...named, ...far].find((p) => off.has(p));
   let verdict: Verdict;
   if (lost) verdict = { safe: false, reason: `Needs your OK: ${lost} can't be reached.` };
-  else verdict = env.readOnly ? classifyDiagCommand(args.command, where) : classifyCommand(args.command, env.policy, where);
+  else verdict = env.readOnly ? classifyDiagCommand(args.command, where, diagPolicyOf(env.policy)) : classifyCommand(args.command, env.policy, where);
   if (env.readOnly) {
     // models often send a pipe here, so what only reads goes the way of a script. The rest is refused without a card
     if (!verdict.safe) return runDiagScriptTool({ purpose: args.purpose ?? purposeOf(args.command), script: args.command }, env, { verdict, cwd, folder, foreign });
@@ -1162,6 +1162,7 @@ async function runDiagScriptTool({ purpose, script, computer }: ToolArgs['run_di
         inside: (p) => env.focus.containsLexically(p) || isInside(p, scratch.dir),
         // a command belongs to the project. A script looks at the whole PC, and so does a command without a project
         everywhere: !command || env.place.projects.length === 0,
+        policy: diagPolicyOf(env.policy),
       };
   const how = { shell: env.shell, signal: env.signal };
   const [away] = there ? [] : await placesAway(farPlaces(script));

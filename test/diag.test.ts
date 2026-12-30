@@ -9,9 +9,9 @@ import { validateCall } from '../src/agent/validate';
 import { IS_WINDOWS, isInside, samePath } from '../src/context/paths';
 import { ChatFolder, pruneChatFolders } from '../src/diag/folder';
 import { squeeze, squeezeWideTables } from '../src/diag/output';
-import { rateScripts, Rating, ScriptPlace } from '../src/diag/rate';
+import { asVerdict, rateScripts, Rating, ScriptPlace } from '../src/diag/rate';
 import { COMMANDS } from '../src/diag/system';
-import { DEFAULT_SAFE_COMMANDS } from '../src/exec/policy';
+import { classifyCommand, DEFAULT_DENIED_COMMANDS, DEFAULT_SAFE_COMMANDS, diagPolicyOf } from '../src/exec/policy';
 import type { ToolName } from '../src/shared/protocol';
 import { takesNoTime } from './cpu';
 import { exists, tempDir, WINDOWS } from './diag-chat';
@@ -217,12 +217,32 @@ test("in Build, several commands in one line follow the user's lists, and what l
     'gcim Win32_BIOS | Format-List': 'gcim Win32_BIOS (about the PC, not the project)',
     'git status; sc.exe query Spooler': 'sc.exe query Spooler (about the PC, not the project)',
     'git status; git push': 'git push',
-    'git status; git branch x': 'git branch x ("git branch" isn\'t on the list of safe commands with x)',
+    'git status; git branch x': 'git branch x ("git branch" is on the list of safe commands, but not with "x")',
   };
   const ratings = await expectAll('unknown', Object.keys(asks), place);
   assert.deepEqual(ratings.map((r) => r.unknown[0]), Object.values(asks));
-  // a script of Diag looks at the PC, and has no such list
-  await expectAll('readonly', ['git log -5; docker ps; Get-Process | sort CPU']);
+  // a script of Diag looks at the PC. Of the denied entries, only those count that are the user's own
+  const look = 'git log -5; docker ps; Get-Process | sort CPU; sc.exe query Spooler';
+  await expectAll('readonly', [look]);
+  await expectAll('readonly', [look], { ...place, policy: diagPolicyOf({ safe: [], denied: DEFAULT_DENIED_COMMANDS }) });
+  const [diag] = await expectAll('unknown', [look], { ...place, policy: diagPolicyOf({ safe: [], denied: [...DEFAULT_DENIED_COMMANDS, 'docker', 'Get-Process'] }) });
+  assert.deepEqual(diag.unknown, ['docker ps ("docker" always asks)', 'Get-Process ("Get-Process" always asks)']);
+});
+
+test('the card says why a command asks that only the check of scripts knows', WINDOWS, async () => {
+  const policy = { safe: DEFAULT_SAFE_COMMANDS, denied: DEFAULT_DENIED_COMMANDS };
+  const place = { base: 'C:\\work', realPath: () => undefined, inside: (p: string) => isInside(p, 'C:\\work') };
+  const why = {
+    'cat .env': 'Get-Content .env (may hold secrets).',
+    'cat ../notes.md': '../notes.md is outside the focus.',
+    'ps': 'ps (about the PC, not the project).',
+    // where the check knows no more, the reason of the single command stays
+    'npm test': '"npm" isn\'t on the list of safe commands.',
+    'git branch new': '"git branch" is on the list of safe commands, but not with "new".',
+    'rm a.txt': '"rm" always asks.',
+  };
+  const ratings = await rateScripts(Object.keys(why), { ...place, policy }, { shell: 'powershell', signal: new AbortController().signal });
+  assert.deepEqual(ratings.map((r, i) => asVerdict(r, classifyCommand(Object.keys(why)[i], policy, place)).reason), Object.values(why).map((w) => `Needs your OK: ${w}`));
 });
 
 /** A script of Diag: names may come from everywhere, the content of files only from the focus. */

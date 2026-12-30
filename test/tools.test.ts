@@ -1130,6 +1130,20 @@ test('a Diag script that names a server or a drive that is off asks, and nothing
   assert.deepEqual(looks.filter((p) => p.startsWith(off) || p.startsWith(drive)), []);
 });
 
+test("in Diag, a command on the user's own list of what always asks doesn't run alone, and brings a card in a script", async () => {
+  const root = await repository({ 'a.txt': 'x\n' });
+  const cards: string[][] = [];
+  const policy = { safe: [], denied: [...DEFAULT_DENIED_COMMANDS, 'git log'] };
+  const over = { ...AUTO, policy, readOnly: true, scratch: new ChatFolder(await project({})) };
+  const { run } = await toolEnv(root, (card) => (card.type === 'script' && cards.push([...card.unknown]), 'reject'), over);
+  const script = (text: string): ValidCall => ({ name: 'run_diag_script', args: { purpose: 'Look', script: text } });
+  for (const call of [command('git status'), script('git status; git branch')]) assert.match((await run(call)).meta ?? '', /^exit/);
+  assert.match((await run(command('git log -1'))).content, /isn't allowed: "git log" always asks\. For a check that only reads, use run_diag_script\.$/);
+  assert.deepEqual(cards, []);
+  assert.equal((await run(script('git log -1'))).meta, 'not run');
+  assert.deepEqual(cards, [['git log -1 ("git log" always asks)']]);
+});
+
 test('a clone that is not complete fetches nothing before the OK', async () => {
   const from = await repository({ '.env': 'note: walrus\n', 'app.ts': 'one\n' });
   const id = git(from, 'rev-parse', 'HEAD:.env').trim();

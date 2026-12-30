@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import { isInside } from '../src/context/paths';
 import { asVerdict, rateScript, type Rating } from '../src/diag/rate';
 import { COMMANDS } from '../src/diag/system';
-import { besideOwn, classifyCommand, classifyDiagCommand, DEFAULT_DENIED_COMMANDS, DEFAULT_SAFE_COMMANDS, tokenize, type Verdict, withoutCd } from '../src/exec/policy';
+import { besideOwn, classifyCommand, classifyDiagCommand, DEFAULT_DENIED_COMMANDS, DEFAULT_SAFE_COMMANDS, diagPolicyOf, tokenize, type Verdict, withoutCd } from '../src/exec/policy';
 import { entryFor, readOnlyForms } from '../src/exec/reads';
 import { pipesIn } from '../src/exec/sh';
 
@@ -205,8 +205,8 @@ test('what one shell knows says nothing about the other: there, the same name ca
 
 test('the card names the word that is not on the list', () => {
   assert.equal(inBuild('read-only commands', true).reason, 'Needs your OK: "read-only" isn\'t on the list of safe commands.');
-  assert.equal(inBuild('git branch feature', true).reason, 'Needs your OK: "git branch" isn\'t on the list of safe commands with feature.');
-  assert.equal(inBuild('tail -f app.log', false).reason, 'Needs your OK: "tail" isn\'t on the list of safe commands with -f.');
+  assert.equal(inBuild('git branch feature', true).reason, 'Needs your OK: "git branch" is on the list of safe commands, but not with "feature".');
+  assert.equal(inBuild('tail -f app.log', false).reason, 'Needs your OK: "tail" is on the list of safe commands, but not with "-f".');
   assert.equal(inBuild('git merge x', false).reason, 'Needs your OK: "git merge" isn\'t on the list of safe commands.');
   assert.equal(inBuild('wc -l "my docs"/*.md', false).reason, 'Needs your OK: "my docs"/*.md has a wildcard, so this check can\'t see which files it takes.');
 });
@@ -273,7 +273,7 @@ test('for sh, commands that only read may stand one after another or in a pipe. 
     assert.deepEqual(await rate(c), { verdict: 'readonly', changing: [], unknown: [], outside: [] }, c);
   }
   const { unknown } = await rate('ls; rm -r x; cat .env; git push; tail -f app.log; find . -delete');
-  assert.deepEqual(unknown, ['rm -r x', 'cat .env (.env may contain secrets)', 'git push', 'tail -f app.log ("tail" isn\'t on the list of safe commands with -f)', 'find . -delete ("find" isn\'t on the list of safe commands with -delete)']);
+  assert.deepEqual(unknown, ['rm -r x', 'cat .env (.env may contain secrets)', 'git push', 'tail -f app.log ("tail" is on the list of safe commands, but not with "-f")', 'find . -delete ("find" is on the list of safe commands, but not with "-delete")']);
   // a word of the shell is no command of the list
   for (const c of ['if ls; then ls; fi', 'while ls; do ls; done', '! ls', 'exec ls', 'eval ls', 'PATH=. ls', 'time ls', '. ./x', 'sh -c ls', 'cd .. && ls']) assert.equal((await rate(c)).verdict, 'unknown', c);
   // what can't be taken apart says why, and a character that doesn't show comes first
@@ -349,6 +349,16 @@ test("in Build, a chain follows the user's lists: what is denied there asks, and
   // alone, or when it can't be taken apart, the reason of the single command stays
   assert.equal(await reason('npm run build'), 'Needs your OK: "npm" isn\'t on the list of safe commands.');
   assert.equal(await reason('ls $HOME'), 'Needs your OK: contains "$", which sh reads in its own way.');
+});
+
+test("in Diag, the user's own denied entries ask too, alone and in a chain. The ones it comes with don't", async () => {
+  const both = async (denied: readonly string[]): Promise<unknown[]> => {
+    const policy = diagPolicyOf({ safe: [], denied });
+    const { verdict, unknown } = await rate('journalctl -u ssh -n 20; docker ps | head', { policy });
+    return [classifyDiagCommand('docker ps', place(false), policy).reason, verdict, unknown];
+  };
+  assert.deepEqual(await both(DEFAULT_DENIED_COMMANDS), [classifyDiagCommand('docker ps', place(false)).reason, 'readonly', []]);
+  assert.deepEqual(await both([...DEFAULT_DENIED_COMMANDS, 'docker']), ['Needs your OK: "docker" always asks.', 'unknown', ['docker ps ("docker" always asks)']]);
 });
 
 test("entries of the user's own count in a line too, one after another or one with filters behind it", async () => {

@@ -654,7 +654,7 @@
               "read-only commands"
             ],
             "scope": "machine",
-            "markdownDescription": "Commands Auto may run without asking. The entry `read-only commands` stands for AutomCode's own list of commands that only read, such as `git log`, `ls` or `Get-Content`, also several of them in one line. Every other entry allows each command that starts with its words: `npm test` also allows `npm test -- --watch`. If `read-only commands` is there too, several of them can stand in one line, or one with filters behind it, as in `npm test 2>&1 | tail -40`. Such a command still asks if it redirects or groups (`>`, `$(…)`, parentheses, commas), stands in a line with any other command, writes a file with `--output`, uses a wildcard (`*`, `?`, `[ ]`) that may match a secret file, names a path outside the focus, contains a URL or matches `#automcode.auto.deniedCommands#`. Build and test commands such as `npm test`, `npm run build` or `dotnet test` run the project's own code, so they ask unless you add them here."
+            "markdownDescription": "Commands Auto may run without asking. The entry `read-only commands` stands for AutomCode's own list of commands that only read, such as `git log`, `ls` or `Get-Content`, also several of them in one line. Every other entry allows each command that starts with its words: `npm test` also allows `npm test -- --watch`. If `read-only commands` is there too, several of them can stand in one line, or one with filters behind it, as in `npm test 2>&1 | tail -40`, or `npm test 2>&1 | Select-Object -Last 40` in PowerShell. Such a command still asks if it redirects or groups (`>`, `$(…)`, parentheses, commas), stands in a line with any other command, writes a file with `--output`, uses a wildcard (`*`, `?`, `[ ]`) that may match a secret file, names a path outside the focus, contains a URL or matches `#automcode.auto.deniedCommands#`. Build and test commands such as `npm test`, `npm run build` or `dotnet test` run the project's own code, so they ask unless you add them here."
           },
           "automcode.auto.deniedCommands": {
             "type": "array",
@@ -714,7 +714,7 @@
               "iex"
             ],
             "scope": "machine",
-            "markdownDescription": "Commands that always ask, even in Auto, wherever they appear in the command line. This list wins over `#automcode.auto.safeCommands#`, except where a safe entry extends a denied one (`npx tsc --noEmit` against `npx`)."
+            "markdownDescription": "Commands that always ask, even in Auto, wherever they appear in the command line. This list wins over `#automcode.auto.safeCommands#`, except where a safe entry extends a denied one (`npx tsc --noEmit` against `npx`). In Diag, the entries that you add count too. Of the ones it comes with, Diag runs the forms that only read, such as `sc.exe query`."
           },
           "automcode.agent.maxIterations": {
             "type": "number",

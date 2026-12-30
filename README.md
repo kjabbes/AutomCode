@@ -321,13 +321,13 @@ The guide has [more about second brains](GUIDE.md#second-brains).
 ### Save what a chat found out
 `/learn` saves what a chat found out as a page in a [second brain](#second-brains), so that later chats have it.
 
-**Set up:** connect a second brain. The pages then go into its `inbox`, where chats don't look, and you move them to `wiki` yourself. If they should go into `wiki` at once, open the `BRAIN.md` with the button in the list behind `/brains`, and add this line at the top, below the name:
+**Set up:** connect a second brain. The pages then go into its `inbox`, where chats don't look, and you move them to `wiki` yourself. If they should go into `wiki` at once, open the `BRAIN.md` with the button in the list behind `/brains`, and add this line between the two lines with `---` at its top, below `name:`:
 
 ```text
 learn: wiki
 ```
 
-Type `/learn` when the chat has found something out, or say what to save, such as `/learn how the backup runs`. The model writes the page. AutomCode adds the title, the line in `index.md`, and the files and links that the page is based on. If the brain has a page about the same thing, the new text goes to its end, or into a note in the `inbox` that links to it. A card shows everything before it is saved, in Auto too, and **Undo** takes it back.
+Type `/learn` when the chat has found something out, or say what to save, such as `/learn how the backup runs`. The model writes the page. AutomCode adds the title, the files and links that the page is based on and, for a page in `wiki`, its line in `index.md`. If the brain has a page about the same thing, the new text goes to its end, or into a note in the `inbox` that links to it. A card shows everything before it is saved, in Auto too, and **Undo** takes it back.
 
 The guide has [the details](GUIDE.md#save-what-a-chat-found-out).
 

@@ -242,7 +242,7 @@ test('a character that does not show is named first: the card would look differe
 
 test('a version check takes no other argument, so node --version cannot run a script', () => {
   assert.equal(verdict('node --version').safe, true);
-  assert.match(verdict('node --version --run test').reason, /"node --version" isn't on the list of safe commands with --run/);
+  assert.match(verdict('node --version --run test').reason, /"node --version" is on the list of safe commands, but not with "--run"/);
   const own = { safe: ['node --version'], denied: [] };
   assert.match(classifyCommand('node --version --run test', own, { base, inside: () => true }).reason, /takes no other argument/, 'also in a list of the user');
 });
