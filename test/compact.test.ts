@@ -17,6 +17,7 @@ test('a file counts as read while its text stands in front of the model', () => 
   const conv = [ask('1', [file('attached', 'x'), file('too long')]), ...read('old'), ask('2'), ...read('a'), ask('3'), ...read('gave way', shortResult('Read gave way')), ask('4'), ...read('now')];
   assert.deepEqual(inSight(conv), ['attached', 'a'], 'the last reply can write the file that it reads, without its text');
   assert.deepEqual(inSight([...conv, { role: 'assistant', content: 'I have read it.' }]), ['attached', 'a', 'now']);
+  assert.deepEqual(inSight([ask('1'), ...read('a'), { role: 'assistant', content: 'I have read it.' }]), ['a'], 'a short chat');
   assert.deepEqual(inSight([]), []);
 });
 

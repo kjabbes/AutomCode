@@ -153,8 +153,8 @@ test('what Git ignores is named below the tree, without build folders and what .
   assert.deepEqual(result.ignored, [{ rel: 'notes', dir: true }, { rel: 'config/kitchen.local.json', dir: false }]);
   assert.match(renderTree(result, './'), /\n {2}\.gitignore\n {2}\(also there, but ignored by Git: notes\/, config\/kitchen\.local\.json\)$/);
 
-  // also when a .gitignore nearer to it ignores the same
-  const nested = await tree({ '.automcodeignore': 'customers/\n*.draft\n', 'app/.gitignore': 'customers/\nold.draft\nlocal.json\n!new.draft\n', 'app/customers/a.txt': '', 'app/old.draft': '', 'app/new.draft': '', 'app/local.json': '' });
+  // also when a .gitignore nearer to it ignores the same. And what a nearer one ignores, no "!name" further up brings back
+  const nested = await tree({ '.gitignore': '!local.json\n', '.automcodeignore': 'customers/\n*.draft\n', 'app/.gitignore': 'customers/\nold.draft\nlocal.json\n!new.draft\n', 'app/customers/a.txt': '', 'app/old.draft': '', 'app/new.draft': '', 'app/local.json': '' });
   const inApp = await walk(nested, { maxDepth: 3, maxEntries: 100 });
   assert.deepEqual([inApp.ignored.map((e) => e.rel), inApp.entries.map((e) => e.rel).filter((rel) => /draft/.test(rel))], [['app/local.json'], ['app/new.draft']]);
 

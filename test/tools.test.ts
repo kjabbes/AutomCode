@@ -14,7 +14,7 @@ import { Place } from '../src/context/place';
 import { unreadNote, withPages } from '../src/context/scans';
 import { ChatFolder } from '../src/diag/folder';
 import { readDocument } from '../src/documents/read';
-import { inBareRepository, namelessContent, onlyReading } from '../src/exec/git';
+import { inBareRepository, namelessContent, onlyReading, workingTrees } from '../src/exec/git';
 import { DEFAULT_DENIED_COMMANDS, DEFAULT_SAFE_COMMANDS } from '../src/exec/policy';
 import { MASK } from '../src/secrets/filter';
 import type { Approval } from '../src/shared/protocol';
@@ -94,7 +94,7 @@ test("a file that the model hasn't read isn't written anew, because the lists le
   assert.deepEqual([blind.meta, asked, await readFile(file, 'utf8')], ['not read yet', [], '- a band\n- a cake\n']);
   // an empty file has nothing to lose
   assert.equal((await run(write('notes/empty.md', 'x\n'))).state, 'done');
-  env.inSight = [file];
+  env.inSight = [process.platform === 'win32' ? file.toUpperCase() : file]; // for Windows, both are one file
   assert.equal((await run(write('notes/ideas.md', '- a band\n- ask Mia\n'))).state, 'done');
 });
 
@@ -176,6 +176,8 @@ test('attached files are read, listed and searched without a card; a change in t
   assert.equal(await search([]), 'src/a.ts:1: needle', 'a search in the project leaves out the files of other chats');
   assert.equal(await search(['demo/report.txt', 'chat/picture-1.png', 'demo/gone.txt', 'elsewhere/private.txt']), 'src/a.ts:1: needle\nattached/report.txt:2: needle', 'but not those of this one');
   assert.match(await search(['demo/.env']), /\n\[1 file that may hold secrets was not searched\.\]$/);
+  env.seen = [path.join(kept, 'demo/report.txt')];
+  assert.equal((await run({ name: 'search_code', args: { query: 'needle', path: 'src' } })).content, 'src/a.ts:1: needle', 'a path leaves them out');
   assert.equal((await run(read('attached/picture-1.png'))).content, 'shown');
   assert.deepEqual(opened, [[path.join(kept, 'chat', 'picture-1.png'), 'attached/picture-1.png']]);
   assert.deepEqual(asked, []);
@@ -1252,6 +1254,40 @@ test('Git shows all of its repository, so its commands ask when notes that stay 
   git(app, 'init', '-q');
   assert.equal((await near.run(command('git status'))).state, 'done');
   assert.deepEqual(said, []);
+  assert.deepEqual(workingTrees(path.resolve('/no-such-folder/app')), [], 'without any, the whole drive is none');
+});
+
+test('the working trees of a repository have the same commits, so Git asks in each of them when such notes lie in one', async () => {
+  const notes = Object.fromEntries(Object.entries(BRAIN).map(([f, text]) => [`notes/${f}`, text]));
+  const shop = await repository({ ...notes, 'app/a.ts': 'const a = 1;\n' });
+  const around = await project({});
+  git(around, 'clone', '-q', '--bare', shop, 'bare.git');
+  const add = (repo: string, name: string): string => (git(repo, 'worktree', 'add', '-q', path.join(around, name)), path.join(around, name));
+  const [fix, docs] = ['fix', 'docs'].map((name) => add(shop, name));
+  const [one, two] = ['one', 'two'].map((name) => add(path.join(around, 'bare.git'), name));
+  const asks = async (brain: string, root: string): Promise<boolean> => {
+    const { run } = await withBrain({ dir: path.join(brain, 'notes'), root, outside: true, answer: () => 'reject', over: AUTO });
+    return (await run(command('git log -1'))).meta === 'not run';
+  };
+  for (const [brain, root] of [[shop, fix], [shop, path.join(docs, 'app')], [fix, shop], [fix, docs], [one, two]]) assert.equal(await asks(brain, root), true, `${brain} ${root}`);
+  assert.equal(await asks(one, shop), false, 'another repository');
+  // one that somebody has deleted stays on Git's list
+  await rm(docs, { recursive: true, force: true });
+  assert.equal(await asks(shop, fix), true);
+});
+
+test('the working trees of a repository are found from each of them, also with short paths between them, and a submodule stands alone', async () => {
+  const root = await project({
+    'shop/.git/worktrees/fix/gitdir': '../../../../fix/.git\n',
+    'shop/a.ts': '',
+    'shop/lib/.git': 'gitdir: ../.git/modules/lib\n',
+    'fix/.git': 'gitdir: ../shop/.git/worktrees/fix\n',
+    'fix/src/a.ts': '',
+  });
+  const trees = (dir: string): string[] => [...new Set(workingTrees(path.join(root, dir)).map((d) => path.relative(root, d)))].sort();
+  for (const dir of ['shop', 'fix', 'fix/src']) assert.deepEqual(trees(dir), ['fix', 'shop'], dir);
+  assert.deepEqual(trees('shop/lib'), [path.join('shop', 'lib')]);
+  assert.deepEqual(trees('.'), []);
 });
 
 test('a command that names the transcript of a chat with private notes asks when the model is outside, also without a brain near it', async () => {
@@ -1263,7 +1299,8 @@ test('a command that names the transcript of a chat with private notes asks when
     return 'reject';
   };
   const show = process.platform === 'win32' ? 'Get-Content' : 'cat';
-  const commands = [`${show} docs/chat.md`, 'git diff --no-index a.ts docs/chat.md', `git status; ${show} docs/chat.md`];
+  const windows = process.platform === 'win32' ? ['Get-Content -Path:docs/chat.md', 'type -LiteralPath:docs/chat.md -Raw'] : [];
+  const commands = [`${show} docs/chat.md`, 'git diff --no-index a.ts docs/chat.md', `git status; ${show} docs/chat.md`, ...windows];
   const outside = await withBrain({ root, outside: true, answer, over: AUTO });
   for (const c of commands) {
     assert.equal((await outside.run(command(c))).meta, 'not run', c);
@@ -1437,12 +1474,11 @@ test('in Auto, a change of what can make Git or VS Code start a program asks', a
   // the folder of a project can lie in such a folder itself, as an installed extension does
   const inside = await project({ '.vscode/extensions/mine/a.ts': 'x\n' });
   const mine = path.join(inside, '.vscode', 'extensions', 'mine');
-  const asksIn = async (dir: string): Promise<string[]> => {
+  const asksIn = async (dir: string, file: string): Promise<unknown[]> => {
     const own = await toolEnv(dir, () => 'reject', AUTO);
-    await own.run({ name: 'write_file', args: { path: 'b.ts', content: 'x\n' } });
-    return own.asked;
+    return [(await own.run({ name: 'write_file', args: { path: file, content: 'x\n' } })).state, ...own.asked];
   };
-  assert.deepEqual(await asksIn(mine), []);
+  assert.deepEqual(await asksIn(mine, 'b.ts'), ['done']);
 
   try {
     await symlink(mine, path.join(inside, 'mine'), 'junction');
@@ -1454,7 +1490,7 @@ test('in Auto, a change of what can make Git or VS Code start a program asks', a
     return t.skip('no links here');
   }
   for (const file of ['link/config', 'notes/.vscode/tasks.json']) assert.equal(await asks(file), true, `${file}: by its real name, and by the one it has in the project`);
-  assert.deepEqual(await asksIn(path.join(inside, 'mine')), [], 'the project is opened through a link');
+  assert.deepEqual(await asksIn(path.join(inside, 'mine'), 'c.ts'), ['done'], 'the project is opened through a link');
   assert.equal(await asks('store/node.cmd'), false);
   process.env.PATH = [gone, path.join(inside, 'bin'), before].join(path.delimiter);
   assert.equal(await asks('store/git.cmd'), true, 'a folder of PATH leads to it');

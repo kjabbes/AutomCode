@@ -30,8 +30,8 @@ import { type Added, CheckpointStore, readIfExists } from '../edits/checkpoints'
 import { DiffSummary, summarizeDiff } from '../edits/diff';
 import { applyEdits, type EditBlock, secretsAfter } from '../edits/matcher';
 import { countLines, decodeText, encodeText, findMaskedLines, findPlaceholders, TextFormat, toLf } from '../edits/text';
-import { isToolSetting, namelessContent, namesGit, onlyReading, repositoryOf } from '../exec/git';
-import { allowsReading, besideOwn, classifyCommand, classifyDiagCommand, CommandPolicy, diagPolicyOf, isGitView, PathCheck, tokenize, Verdict, withoutCd } from '../exec/policy';
+import { isToolSetting, namelessContent, namesGit, onlyReading, workingTrees } from '../exec/git';
+import { allowsReading, behindOption, besideOwn, classifyCommand, classifyDiagCommand, CommandPolicy, diagPolicyOf, isGitView, PathCheck, tokenize, Verdict, withoutCd } from '../exec/policy';
 import { computerIn, connectionProblem, runThere, There, Via } from '../exec/remote';
 import { plainText, programFolders, psQuoted, runCommand, RunResult, shQuoted, systemVariables } from '../exec/run';
 import { classifyHost, createGuardedFetch, isAllowlisted } from '../net/guard';
@@ -885,7 +885,7 @@ async function commandFolder(folder: string | undefined, env: ToolEnv): Promise<
 /** Where a command or a script runs, for the check of it. In a `foreign` folder it asks anyway, and Git doesn't start before the answer. */
 function placeOf(text: string, cwd: string, foreign: boolean, env: ToolEnv) {
   const guards = (p: string, real?: string): boolean => env.brains?.guards(p, real) === true;
-  const repository = once(repositoryOf);
+  const trees = once(workingTrees);
   const git = env.brains !== undefined && namesGit(text);
   return {
     base: cwd,
@@ -893,9 +893,9 @@ function placeOf(text: string, cwd: string, foreign: boolean, env: ToolEnv) {
     realPath: once(realPathOrUndefined),
     namelessContent: foreign ? undefined : namelessContent,
     guards(p: string, real?: string): boolean {
-      const around = git && real !== undefined ? repository(real) : undefined;
-      // both are asked: for a model inside, that is noted
-      return [guards(p, real), around !== undefined && guards(around, around)].includes(true);
+      const shown = git && real !== undefined ? trees(real) : [];
+      // all are asked: for a model inside, that is noted
+      return [guards(p, real), ...shown.map((tree) => guards(tree))].includes(true);
     },
   } satisfies ScriptPlace & PathCheck;
 }
@@ -925,7 +925,7 @@ async function runCommandTool(args: ToolArgs['run_command'], env: ToolEnv): Prom
   const foreign = !temporary && !place.inWorkspace(cwd);
   const folder = temporary ? "this chat's temporary folder" : foreign ? cwd : place.name(cwd);
   const where = placeOf(args.command, cwd, foreign, env);
-  const words = tokenize(args.command);
+  const words = tokenize(args.command).map(behindOption);
   const named = words.map((t) => placeOfWord(t, cwd));
   // a command can print a note in more ways than one, such as git diff, so what counts is where it can look
   const places = [cwd, ...env.focus.roots, ...named];

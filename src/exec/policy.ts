@@ -32,6 +32,9 @@ export const allowsReading = (policy: CommandPolicy): boolean => policy.safe.som
 /** What PowerShell runs itself: an entry of one word is no program. */
 const CMDLETS = new Set(Object.keys(readOnlyForms(true, true)).map((c) => c.toLowerCase()));
 
+/** The short names among them. The check of scripts asks PowerShell for all others. */
+const FULL_NAMES = new Map([['dir', 'Get-ChildItem'], ['ls', 'Get-ChildItem'], ['type', 'Get-Content']]);
+
 /** The parameters, with their aliases, that send a command to another computer or sign in as someone else. */
 const REMOTE_PARAMETERS = ['computername', 'cn', 'cimsession', 'session', 'pssession', 'credential', 'pscomputername', 'servername', '__server', 'ipaddress', 'storagefileserver', 'policystore'];
 
@@ -142,6 +145,9 @@ export function tokenize(command: string): string[] {
   return out;
 }
 
+/** What a word says behind an option: --output=x and PowerShell's -Path:x carry a path after the separator. */
+export const behindOption = (word: string): string => (/^--?[\w-]+[=:]/.test(word) ? word.slice(word.search(/[=:]/) + 1) : word);
+
 const words = (entry: string): string[] => entry.trim().split(/\s+/).filter(Boolean);
 
 /** Case-sensitive only where git cares (branch -d vs -D). */
@@ -168,8 +174,11 @@ function deniedAt(tokens: string[], at: number, entry: string[]): boolean {
   return false;
 }
 
+/** The name of a program without the ending that Windows doesn't need: docker.exe, npm.cmd. */
+export const withoutEnding = (name: string): string => name.replace(/\.(?:exe|cmd)$/i, '');
+
 function containsDenied(tokens: string[], entry: string[]): boolean {
-  return entry.length > 0 && tokens.some((t, i) => sameWord(t, entry[0]) && deniedAt(tokens, i + 1, entry.slice(1)));
+  return entry.length > 0 && tokens.some((t, i) => sameWord(withoutEnding(t), withoutEnding(entry[0])) && deniedAt(tokens, i + 1, entry.slice(1)));
 }
 
 /** The first denied entry that a command has in it, unless one of the `allowed` extends it. */
@@ -321,7 +330,9 @@ function classifyWords(command: string, policy: CommandPolicy, opts: PathCheck):
   const matched = policy.safe.filter((e) => !isOwnList(e)).map(words).filter((e) => startsWith(tokens, e));
   // a version check takes no other argument: `node --version --run script` would run a script
   const allowed = matched.filter((e) => !isVersionCheck(e) || tokens.length === e.length);
-  const denied = deniedIn(tokens, policy.denied, allowed);
+  // an entry for a command of PowerShell counts for its short names too, as in the check of scripts
+  const full = windows ? FULL_NAMES.get(tokens[0].toLowerCase()) : undefined;
+  const denied = deniedIn(tokens, policy.denied, allowed) ?? (full && deniedIn([full, ...tokens.slice(1)], policy.denied, allowed));
   if (denied) return asks(`"${denied}" always asks.`);
   if (!reads && allowed.length === 0) {
     if (listed) return asks(`"${listed.start}" is on the list of safe commands, but not with "${listed.misfit}".`);
@@ -347,8 +358,7 @@ function classifyWords(command: string, policy: CommandPolicy, opts: PathCheck):
   const dir = gitFolder(tokens, opts.base);
   const there = dir === opts.base ? [] : [opts.realPath?.(dir) ?? path.resolve(dir)];
   for (const base of [opts.base, ...there]) for (const t of [...named, ...there]) {
-    // --output=x and PowerShell's -Path:x carry a path after the separator
-    const value = /^--?[\w-]+[=:]/.test(t) ? t.slice(t.search(/[=:]/) + 1) : t;
+    const value = behindOption(t);
     if (value.startsWith('~')) return asks('points into your home folder.');
     // for grep and the others on the list for sh, "https://…", "TODO: x" and "std::vector" are only texts
     if (!plain) {

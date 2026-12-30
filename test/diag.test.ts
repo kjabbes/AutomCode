@@ -227,6 +227,9 @@ test("in Build, several commands in one line follow the user's lists, and what l
   await expectAll('readonly', [look], { ...place, policy: diagPolicyOf({ safe: [], denied: DEFAULT_DENIED_COMMANDS }) });
   const [diag] = await expectAll('unknown', [look], { ...place, policy: diagPolicyOf({ safe: [], denied: [...DEFAULT_DENIED_COMMANDS, 'docker', 'Get-Process'] }) });
   assert.deepEqual(diag.unknown, ['docker ps ("docker" always asks)', 'Get-Process ("Get-Process" always asks)']);
+  // with the ending of its file or without it, a program is the same
+  const [ending] = await expectAll('unknown', ['docker.exe ps; whoami /groups; hostname.exe'], { ...place, policy: diagPolicyOf({ safe: [], denied: ['docker', 'whoami.exe'] }) });
+  assert.deepEqual(ending.unknown, ['docker.exe ps ("docker" always asks)', 'whoami /groups ("whoami.exe" always asks)']);
 });
 
 test('the card says why a command asks that only the check of scripts knows', WINDOWS, async () => {
@@ -240,6 +243,7 @@ test('the card says why a command asks that only the check of scripts knows', WI
     'npm test': '"npm" isn\'t on the list of safe commands.',
     'git branch new': '"git branch" is on the list of safe commands, but not with "new".',
     'rm a.txt': '"rm" always asks.',
+    'git status; (': 'contains ";", which can chain, redirect or expand commands.',
   };
   const ratings = await rateScripts(Object.keys(why), { ...place, policy }, { shell: 'powershell', signal: new AbortController().signal });
   assert.deepEqual(ratings.map((r, i) => asVerdict(r, classifyCommand(Object.keys(why)[i], policy, place)).reason), Object.values(why).map((w) => `Needs your OK: ${w}`));
@@ -697,8 +701,13 @@ test('a script the parser refuses, or that can look different from what runs, is
   assert.deepEqual(ratings[3].unknown, ['#Requires']);
   assert.match(ratings[4].problem ?? '', /"configuration"/);
   await expectAll('readonly', ['# Query the services using CIM\nGet-CimInstance Win32_Service']);
+  const loads = ['\r\n\t using module x', '\u0085 using module x', '#> \u0085\n\nusing module x', 'if (1) {\n\n  configuration X { }\n}', '$x = \u0085\tconfiguration X { }'];
+  for (const { problem } of await expectAll('unknown', loads)) assert.match(problem ?? '', /^It uses "(?:using|configuration)", which loads code from elsewhere/);
+  const rows = ['\n', '\r\n', '\n\n', ' \n', '\u0085', ';', '( '].map((row) => `${row.repeat(19_900 / row.length)}x`);
+  await takesNoTime(() => rateScripts(rows, wholePc, { shell: 'powershell', signal: new AbortController().signal }));
   // each of these lines makes the check look at all the others
-  const [long, shorter] = await rateScripts([900, 100].map((lines) => '$x="//a";[void]$y.SelectNodes($x)\n'.repeat(lines)), wholePc, { shell: 'powershell', signal: new AbortController().signal });
+  // short enough to be parsed, with too many parts then
+  const [long, shorter] = await rateScripts([580, 100].map((lines) => '$x="//a";[void]$y.SelectNodes($x)\n'.repeat(lines)), wholePc, { shell: 'powershell', signal: new AbortController().signal });
   assert.equal(long.problem, 'It is too long to check.');
   assert.equal(shorter.problem, undefined);
 });

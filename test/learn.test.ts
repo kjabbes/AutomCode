@@ -375,11 +375,16 @@ test('without learn: wiki, the page is a note in the inbox, and the card and the
 
 test('a brain with rules of its own only gets notes in its inbox, whatever its header says', async () => {
   const own = '---\nname: homelab\nlearn: wiki\n---\n\nEach page needs a date and three tags.\n';
+  const ours = await readFile(path.join(await brainWith(), 'BRAIN.md'), 'utf8');
   const cases: [files: Record<string, string>, why: string][] = [
     [{ 'BRAIN.md': own }, 'has rules of its own'],
     [{ 'CLAUDE.md': 'Write into People/ or Projects/.' }, 'has rules of its own'],
     [{ 'AGENTS.md': 'Write into People/ or Projects/.' }, 'has rules of its own'],
-    [{ 'BRAIN.md': '---\nname: homelab\nlearn: wiki\n---\n' }, 'has no rules for its pages'],
+    [{ 'BRAIN.md': '---\nname: homelab\nlearn: wiki\n---\n\n' }, 'has no rules for its pages'],
+    [{ 'BRAIN.md': '---\nname: homelab\nlearn: wiki\n---\n', 'AGENTS.md': 'Write into People/.' }, 'has rules of its own'],
+    // one of AutomCode's rules is gone, so the user has others for that
+    [{ 'BRAIN.md': ours.replace(/\n- A new page gets its line in .*/, '') }, 'has rules of its own'],
+    [{ 'BRAIN.md': ours.replace(/\n- A page starts with .*/, '') }, 'has rules of its own'],
   ];
   for (const [files, why] of cases) {
     const { save, cards } = await learning([await brainWith(files)]);

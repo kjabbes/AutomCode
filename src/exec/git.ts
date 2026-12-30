@@ -1,3 +1,4 @@
+import { readdirSync, readFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { isInside, placeOfWord, realPathOrUndefined, samePath } from '../context/paths';
@@ -92,10 +93,28 @@ export function gitAsks(tokens: readonly string[], base: string): string | undef
 /** The top folder of the repository around this one, or of the drive. */
 const topOf = (dir: string): string => (isThere(path.join(dir, '.git')) || path.dirname(dir) === dir ? dir : topOf(path.dirname(dir)));
 
-/** The folder whose files Git can show here: all of the repository, also what lies next to the open folder. Undefined where there is none. */
-export function repositoryOf(dir: string): string | undefined {
+const orNothing = <T>(look: () => T, nothing: T): T => {
+  try {
+    return look();
+  } catch {
+    return nothing;
+  }
+};
+const textIn = (file: string): string => orNothing(() => readFileSync(file, 'utf8').trim(), '');
+
+/**
+ * The folders whose files Git can show here: all of the repository, also what lies next to the open folder, and the other working
+ * trees that `git worktree` has made of it, because all of them have the same commits. None where there is no repository.
+ */
+export function workingTrees(dir: string): readonly string[] {
   const top = topOf(dir);
-  return isThere(path.join(top, '.git')) ? top : undefined;
+  const git = path.join(top, '.git');
+  if (!isThere(git)) return [];
+  // in such a tree, .git is a file that says where the repository is: gitdir: /home/me/shop/.git/worktrees/fix
+  const shared = path.resolve(top, /^gitdir: (.+)[\\/]worktrees[\\/]/.exec(textIn(git))?.[1] ?? '.git');
+  const added = path.join(shared, 'worktrees');
+  const others = orNothing(() => readdirSync(added), []).map((name) => path.resolve(added, name, textIn(path.join(added, name, 'gitdir')), '..'));
+  return [top, ...(path.basename(shared) === '.git' ? [path.dirname(shared)] : []), ...others];
 }
 
 /** Whether a command or script may run Git. A shell also does that for g"i"t, and PowerShell for g`it. */

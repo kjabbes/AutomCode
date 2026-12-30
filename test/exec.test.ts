@@ -148,6 +148,8 @@ test('options cannot hide a denied command, also when the user lists the whole p
     ['npm --prefix . install left-pad', /"npm install"/],
     ['git -c core.sshCommand=calc fetch', /git -c can name a program to run/],
     ['git --exec-path=tools status', /can name a program/],
+    ['git.exe push', /"git push" always asks/],
+    ['NPM.CMD --prefix . install left-pad', /"npm install" always asks/],
   ] as [string, RegExp][]) {
     assert.match(check(c).reason, reason, c);
   }
@@ -156,6 +158,15 @@ test('options cannot hide a denied command, also when the user lists the whole p
   for (const c of ['git log --grep push', 'git -C src log', 'git --no-pager log', 'git log -c', 'npm run install-hooks', 'git push --dry-run']) {
     assert.equal(check(c).safe, true, `${c}: ${check(c).reason}`);
   }
+});
+
+test('an entry of the denied commands counts for the short names of a PowerShell command too', () => {
+  const list = { safe: DEFAULT_SAFE_COMMANDS, denied: ['Get-Content', 'Get-ChildItem -Recurse'] };
+  const check = (c: string, windows = true) => classifyCommand(c, list, { base, inside: (p) => isInside(p, base), windows });
+  for (const c of ['Get-Content a.ts', 'type a.ts', 'TYPE a.ts']) assert.match(check(c).reason, /"Get-Content" always asks/, c);
+  for (const c of ['ls -Recurse', 'dir -File -Recurse src', 'Get-ChildItem -Recurse']) assert.match(check(c).reason, /"Get-ChildItem -Recurse" always asks/, c);
+  for (const c of ['ls src', 'dir']) assert.equal(check(c).safe, true, c);
+  assert.equal(check('ls -Recurse', false).safe, true, 'in sh, ls is a program of its own');
 });
 
 test('chaining, redirection and expansion always ask', () => {
@@ -258,6 +269,10 @@ test("git's own options in front of a command do not hide what it is", () => {
   for (const c of ['git --git-dir=notes status', 'git --git-dir notes status', 'git -C src --exec-path=tools log', 'git --config-env=core.pager=X log']) assert.match(check(c).reason, /can name a program to run/, c);
   for (const c of ['git --no-pager show -a', 'git -C src diff -a', 'git --no-pager --work-tree src log --text', 'GIT DIFF -a']) assert.match(check(c).reason, /may hold secrets/, c);
   for (const c of ['git --no-pager diff', 'git -C src log -p', 'git --no-optional-locks --work-tree src status']) assert.deepEqual([check(c).safe, isGitView(c, { base, inside: () => true })], [true, true], c);
+  // some models write it in front of everything, and it is the same command
+  for (const c of ['git --no-pager diff', 'git -P log -3 --oneline', 'git --no-pager branch -a']) assert.equal(verdict(c).safe, true, c);
+  assert.match(verdict('git --no-pager branch new').reason, /"git branch" is on the list of safe commands, but not with "new"/);
+  for (const c of ['git --paginate log', 'git -p log', 'git -C src log']) assert.match(verdict(c).reason, /isn't on the list of safe commands/, c);
   // several commands in one, and one that does more than show, run as they are: their hooks have to run
   for (const c of ['git commit -m diff', 'git -C src add .', 'git status ; git commit -m x', 'git status && git commit -m x', 'git diff | Out-String', 'git diff -a', 'git branch --list', 'gitk diff', 'npm test diff']) assert.equal(isGitView(c, { base, inside: () => true }), false, c);
 });
@@ -602,6 +617,9 @@ test('behind a wildcard, the links in the folder count: one can lead out of the 
   // PowerShell takes the last ones for two patterns, and for do*
   for (const w of ['[cd]ocs', 'd[!x]cs', '*/a.txt', 'src*,do*', 'd`o*']) assert.deepEqual(behindWildcard(w, root), ['docs'], w);
   for (const w of ['[cd]oc', 'd*c', 'x*/docs', 'docs']) assert.deepEqual(behindWildcard(w, root), [], w);
+  await mkdir(path.join(root, 'more'));
+  await symlink(away, path.join(root, 'more', 'Docs'), 'junction');
+  assert.deepEqual(behindWildcard('more/d*', root), ['more/', 'more/Docs'], 'a link with a capital');
   // names from outside the focus are fine in Diag, but not those of such notes
   const how = { shell: 'powershell' as const, signal: new AbortController().signal };
   const rate = async (c: string, over = {}): Promise<unknown[]> => { const { verdict: v, unknown, outside } = await rateScript(c, { ...place, ...over }, how); return [v, ...unknown, ...(outside ?? [])]; };
@@ -628,12 +646,13 @@ test('a project in the folder of the modules brings no command of its own under 
   const listing = 'dir | ForEach-Object Name';
   const files = /^mine\.psd1\r?\nmine\.psm1$/;
   const env = { ...process.env, PSModulePath };
-  assert.match(await ran(listing, { env }), files, 'what runs without a card');
-  assert.equal(await ran('Get-Mine', { env }), 'my own', 'a name that only the project has is still found');
+  assert.match(await ran(`${listing}; Get-Mine`, { env }), /^mine\.psd1\r?\nmine\.psm1\r?\nmy own$/, 'what runs without a card, where a name that only the project has is still found');
   const before = process.env.PSModulePath;
   process.env.PSModulePath = PSModulePath;
   try {
-    assert.match((await runOwnPowerShell(`Set-Location '${project}'; (${listing}) -join "\n"`, '', { shell: 'powershell', timeoutMs: 30_000, signal: new AbortController().signal }))?.trim() ?? '', files, "AutomCode's own check of a script");
+    assert.equal(await ran('dir'), 'planted', 'what the user approved runs as in their terminal');
+    // no other command of the real module in front, or it is there already
+    assert.match((await runOwnPowerShell(`(dir '${project}' | ForEach-Object Name) -join "\n"`, '', { shell: 'powershell', timeoutMs: 30_000, signal: new AbortController().signal }))?.trim() ?? '', files, "AutomCode's own check of a script");
   } finally {
     process.env.PSModulePath = before;
   }

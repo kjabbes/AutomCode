@@ -223,6 +223,8 @@ test('an edit after which the model could read a masked value is noticed', () =>
   assert.equal(after(phrase, { search: 'PASSPHRASE=', replace: 'export PASSPHRASE=' }).shown, false);
   assert.equal(after(phrase.repeat(2).replace('PASS', 'FTP_PASS'), { search: 'FTP_PASSPHRASE=', replace: 'x; PASSPHRASE=' }).shown, true, 'the other one stays masked');
   assert.equal(after('db:\n  password: correct horse battery staple\n', { search: '  password:', replace: '  url: x?password=' }).shown, false, 'all of it is masked there');
+  assert.equal(after(`${phrase}x; ${phrase}port: 80\n`, { search: 'port: 80', replace: 'port: 81' }).shown, false, 'it could be read before');
+  assert.equal(after("DOOR_PASSWORD = 'xY7k'\n", { search: 'DOOR_PASSWORD', replace: 'DOOR' }).shown, true, 'a short one too');
   // both edits together show nothing, and the model knows what it writes itself or could read before
   assert.equal(after('- name: DB_PASSWORD\n  value: hunter2-secret\n', { search: '- name: DB_PASSWORD\n', replace: '' }, { search: `  value: hunter2-secret\n`, replace: '' }).shown, false);
   assert.equal(after('password: admin\nuser: ann\n', { search: 'user: ann', replace: 'user: admin' }).shown, false);

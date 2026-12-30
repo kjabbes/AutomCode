@@ -72,8 +72,8 @@ test('well-known token formats are masked, keeping the prefix', () => {
   assert.equal(masked(`the bot has M${part(23)}.${part(6)}.${part(38)}`), `the bot has ${MASK}`);
   for (const text of ['hvs.is_a_name_of_a_method_here', 'SG.Tools.StringUtilities.Join', 'hf_model_name_without_digits_in_it', 'glpat-', 'My.Name.Space']) assert.equal(masked(text), text);
   // a dotted value is the name of something in code, unless a part of it is long and mixed
-  assert.equal(masked(`api_token: v1.local.${part(24)}`), `api_token: ${MASK}`);
-  for (const text of ['api_token: process.env.API_TOKEN_V2', 'password: process.env.DB_PASSWORD_2', 'const secret = import.meta.env.VITE_SECRET_2', 'api_key = config.auth2.ServiceAccountKeyOfProduction2', 'token = a1.b2.c3']) assert.equal(masked(text), text);
+  for (const sign of [': ', '=', ' = ']) assert.equal(masked(`api_token${sign}v1.local.${part(24)}`), `api_token${sign}${MASK}`);
+  for (const text of ['api_token: process.env.API_TOKEN_V2', 'password: process.env.DB_PASSWORD_2', 'const secret = import.meta.env.VITE_SECRET_2', 'api_key = config.auth2.ServiceAccountKeyOfProduction2', 'token = a1.b2.c3', 'token = crypto.sha256v1hash.digest']) assert.equal(masked(text), text);
 });
 
 test('private key blocks are masked whole', () => {
@@ -244,6 +244,8 @@ test('code that handles a password stays readable: a masked line could not be ed
     'const password = req.body.password;',
     'const password = await prompt({',
     'this.password = password;',
+    'passwort = dbPasswort',
+    'kennwort = userKennwort',
     'self.password = password',
     'self.token = token',
     'user.password = hashedPassword;',
@@ -335,6 +337,8 @@ test('a name on the line above its value counts behind what a tool puts in front
     `@@ -1,3 +1,3 @@\n env:\n   - name: DB_PASSWORD\n-    value: ${MASK}\n+    value: ${MASK}`,
     `@@ -1,2 +1,2 @@\n password: |\n-  ${MASK}\n+  ${MASK}`, `@@ -0,0 +1,2 @@\n+password: |\n+  ${MASK}`,
     `| * commit 1a2b\n| | @@ -1,2 +1,2 @@\n| |  password: |\n| | -  ${MASK}\n| | +  ${MASK}\n|/\n|   @@ -1,2 +1,2 @@\n|    password: |\n|   +  ${MASK}`,
+    // the graph gets wider further down
+    `| @@ -1 +1 @@\n| -a\n| +b\n| | @@ -1,3 +1,3 @@\n| |  env:\n| |    - name: DB_PASSWORD\n| | -    value: ${MASK}\n| | +    value: ${MASK}`,
   ]);
   // the front of a line stays, and a private key counts once
   const pem = ['-----BEGIN PRIVATE KEY-----', 'MIIEowIBAAKCAQEAabcdefghijklmnopqrstuv', 'MIIEowIBAAKCAQEAabcdefghijklmnopqrstuw', '-----END PRIVATE KEY-----'];
@@ -400,9 +404,11 @@ test('the signs of other languages stand between a name and a value too', () => 
       `<AdministratorPassword>\n  <Value>${MASK}</Value>`, `<Password><Value>${MASK}</Value></Password>`, `<keyMaterial>${MASK}</keyMaterial>`,
       `password: |\n  ${MASK}`, `api_key: >-\n    ${MASK}\nport: 1`, `+password: |\n+  ${MASK}`,
       `"SecretString": "${MASK}"`, `passphrase: "${MASK}"`, `wifi_psk = "${MASK}"`, `wifi_psk: ${MASK}`, `passcode: ${MASK}`, `secret_key_base: ${MASK}`, `signing-key: ${MASK}`, `private.key=${MASK}`,
+      `Kennwort: ${MASK}`, `DB_PASSWORT=${MASK}`, `"contraseña": "${MASK}"`, `Contraseña = ${MASK}`, `mot de passe : ${MASK}`,
     ]);
   }
   assert.equal(masked('password=xY7(k)9'), `password=${MASK}`);
+  assert.equal(masked('Kennwort: 4711\nContraseña: 4711'), `Kennwort: ${MASK}\nContraseña: ${MASK}`, 'a PIN');
   // the whole text of a secret in JSON inside JSON
   assert.equal(masked('"SecretString": "{\\"username\\":\\"ann\\",\\"password\\":\\"hunter2-xy\\"}"'), `"SecretString": "${MASK}"`);
   const readable = [
@@ -443,6 +449,9 @@ test('a code for a colour between a name and its value hides nothing, and the co
   assert.deepEqual(maskSecrets(log), { text: `ok started\npassword=${MASK}`, count: 1 });
   assert.equal(maskSecretsKeepingLines(log), `ok started\npassword=${MASK}`);
   assert.equal(masked('\x1b[32mok\x1b[0m started\npassword=hunter2-xy'), `\x1b[32mok\x1b[0m started\npassword=${MASK}`);
+  // grep gives colours to what it puts in front of each line
+  const front = (n: number): string => `\x1b[35mapp.yaml\x1b[m\x1b[36m:\x1b[m${n}\x1b[36m:\x1b[m`;
+  assert.equal(masked(`${front(1)}password: |\n${front(2)}  hunter2-xy`), `app.yaml:1:password: |\napp.yaml:2:  ${MASK}`);
 });
 
 test('what follows an option or a login is masked', () => {
@@ -500,7 +509,7 @@ test('in a sentence, a table row or behind set, a value that looks like a secret
     `ansible_host=10.0.0.5 ansible_password=${MASK} ansible_port=22`, `vlan=1,authKey=${MASK},mtu=1500`,
   ]);
   for (const secret of ['12345678', 'HUNTER2026']) hides(secret, [`New password: ${MASK}`]);
-  for (const secret of [WORD, SECRET]) hides(secret, [`ENV DB_PASSWORD ${MASK}`, `setenv API_TOKEN ${MASK}`, `set -gx API_KEY ${MASK}`, `set password "${MASK}"`, `12:setx API_TOKEN ${MASK}`, `setx DB_PASSWORD ${MASK} /M`, `setx DB_PASSWORD ${MASK} & echo ok`, `export DB_PASSWORD ${MASK} # note`]);
+  for (const secret of [WORD, SECRET]) hides(secret, [`ENV DB_PASSWORD ${MASK}`, `setenv API_TOKEN ${MASK}`, `set -gx API_KEY ${MASK}`, `set password "${MASK}"`, `12:setx API_TOKEN ${MASK}`, `setx DB_PASSWORD ${MASK} /M`, `setx DB_PASSWORD ${MASK} & echo ok`, `export DB_PASSWORD ${MASK} # note`, `export DB_PASSWORD ${MASK}; echo ok`, `setenv DB_PASSWORD ${MASK} | tee x`]);
   for (const secret of ["xY7(k9)'z", '(xY7)k9z']) hides(secret, [`setx DB_PASSWORD ${MASK}`]);
   const readable = [
     'Password: required', 'API key: see below', 'The token: a short text.', 'Set password policy', '- name: Set credential parameter', '  password varchar(255),', 'password required', 'Cm2Token        uint32',
@@ -551,11 +560,13 @@ test('in the tables that AutomCode makes of Excel, Word, PDF and web pages, the 
     `1 | Host | db1\n2 | Password | ${MASK}\n3 | IPv4 | 10.0.0.1\n4 | Port2 | 5432`,
   ]);
   const readable = [
-    '1 | Server | Password\n2 | db1 | in the safe\n3 | db2 | 12345', '1 | Token | Costs\n2 | 128000 | 12.50', 'Password | required', 'Password | sha256',
+    '1 | Server | Password\n2 | db1 | in the safe\n3 | db2 | 12345', '1 | Token | Costs\n2 | 128000 | 12.50', 'Password | required',
+    ...['sha256', 'SHA-1', 'md5sum', 'utf-8', 'base64url', 'HS256', 'aes-256', 'oauth2', 'x509', 'argon2id', 'pbkdf2', 'ed25519'].map((coding) => `Password | ${coding}`),
     // code and commands
-    "type A = 'token' | 'utf16'", "  | 'password'\n  | 'code2'", '  | StringToken\n  | Utf16Literal', 'cat token | base64 | tr -d x', 'f() -> Rsa1PrivateKey | Ed448PrivateKey: ...\nf() -> Rsa1PublicKey | Ed448PublicKey: ...',
+    "type A = 'token' | 'utf16'", "  | 'password'\n  | 'code2'", '  | StringToken\n  | Utf16Literal', 'cat token | base64 | tr -d x', 'f() -> Rsa1PrivateKey | Ed448PrivateKey: ...\nf() -> Rsa1PublicKey | Ed448PublicKey: ...', 'f() -> str | AccessToken\ng() -> str | Utf16Reader',
   ];
   for (const text of readable) assert.equal(masked(text), text, text);
+  assert.deepEqual(maskSecrets('Password | sha256-x1'), { text: `Password | ${MASK}`, count: 1 }, 'more than the name of a coding');
 });
 
 test('more code and texts that only look like secrets stay readable', () => {

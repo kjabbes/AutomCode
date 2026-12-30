@@ -111,8 +111,9 @@ const PARSE_TIMEOUT_MS = 30_000;
 /**
  * The parser itself loads modules and assemblies for these two, before anything runs. `using` comes first
  * in a script, `configuration` can start any statement; a comment that begins with the word asks for nothing.
+ * Each line break is one of the signs in front, and not a blank behind one: with thousands of them that took seconds.
  */
-const LOADS = /(?:^|[;\r\n\u0085]|#>)[\s\u0085]*(using)(?![\w-])|(?:^|[;\r\n\u0085=({&|]|#>)[\s\u0085]*(configuration)(?![\w-])/im;
+const LOADS = /(?:^|[;\r\n\u0085]|#>)[^\S\r\n]*(using)(?![\w-])|(?:^|[;\r\n\u0085=({&|]|#>)[^\S\r\n]*(configuration)(?![\w-])/im;
 
 /** Why a script isn't given to the parser at all. */
 function notForParser(script: string): string | undefined {

@@ -12,6 +12,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { MOCK_APPROACH, MOCK_SUMMARY, startMockServer } from '../scripts/mock-llm.mjs';
 import { defaultModeText, LEARN_NUDGE, modeFile, withCommands } from '../src/agent/prompts';
 import { createBrain } from '../src/brains/connect';
+import { BrainGate } from '../src/brains/gate';
 import { ChatSession, SessionHooks, SessionSettings, WorkspaceInfo } from '../src/chat/session';
 import { attachedFolder } from '../src/context/attached';
 import { SUMMARY_MARK } from '../src/context/compact';
@@ -278,10 +279,14 @@ test('while the model writes a file, the reply says how far it is, and no longer
   for (const model of ['mock-coder:7b', 'mock-notools:1b']) {
     const { session, events } = await makeSession({ root: await project(), settings: { apiStyle: 'openai', serverUrl: `${mock.url}/v1`, model }, decide: choose('edit', 'apply') });
     await session.send('create src/long.ts 200', 'build');
-    const said = events.flatMap((e) => (e.type === 'itemUpdate' && e.item.kind === 'assistant' && e.item.progress ? [e.item.progress] : []));
+    const signs = (): string[] => events.flatMap((e) => (e.type === 'itemUpdate' && e.item.kind === 'assistant' && e.item.progress ? [e.item.progress] : []));
+    const said = signs();
     assert.deepEqual(said.filter((s) => !/^Writing(?: src\/long\.ts)?…(?: \d+ lines)?$/.test(s)), [], model);
     assert.ok(Number(/\d+/.exec(said.at(-1) ?? '')?.[0]) > 150, `${model}: ${said}`);
-    assert.deepEqual(replies(session).filter((r) => r.progress), [], model);
+    // of a reply that ends in the middle of a call, the rest stays in the chat
+    await session.send('cut command', 'build');
+    assert.equal(signs().at(-1), model === 'mock-coder:7b' ? 'Writing a command…' : 'Writing…');
+    assert.deepEqual(replies(session).flatMap((r) => (r.note ? [r.progress] : [])), [undefined], model);
   }
 });
 
@@ -498,6 +503,15 @@ test('a file that is there already is written anew only after the chat has read 
   assert.deepEqual([toolRows(session).at(-1)?.meta, await readFile(file, 'utf8')], ['not read yet', '- a band\n']);
   await session.send('read notes/ideas.md\ncreate notes/ideas.md', 'build');
   assert.equal(await readFile(file, 'utf8'), 'Created by the AutomCode mock.\n');
+});
+
+test('a pinned file and one that the model wrote itself can be written anew, but none that the user kept back', async () => {
+  const root = await project({ 'notes/ideas.md': '- a band\n', '.env': ENV });
+  const { session } = await makeSession({ root, decide: (item) => (item.kind === 'tool' && item.approval?.type === 'sensitive' ? 'skip' : 'apply') });
+  await session.addPins([path.join(root, 'notes', 'ideas.md')]);
+  for (const text of ['create notes/ideas.md', 'create src/own.ts 2', 'create src/own.ts', 'read .env', 'create .env']) await session.send(text, 'build');
+  assert.deepEqual(toolRows(session).map((r) => (r.state === 'done' ? 'done' : r.meta)), ['done', 'done', 'done', 'not shared', 'not read yet']);
+  assert.equal(await readFile(path.join(root, '.env'), 'utf8'), ENV);
 });
 
 test('a deleted file comes back with Undo', async () => {
@@ -1770,21 +1784,39 @@ test('code in a Build reply can be the answer: whether to change something too i
   assert.deepEqual([replies(stopped).map((r) => r.status), stopped.history().map((m) => m.role)], [['done'], ['user', 'assistant']]);
 });
 
+test('what the model changes after the quiet question shows like every other change, and the next request has it all', async (t) => {
+  const change = { message: { content: 'I add it.', tool_calls: [{ function: { name: 'write_file', arguments: { path: 'src/a.ts', content: 'const a = 1;\n' } } }] } };
+  const server = await heldServer(t, () => false, (body) => (body.includes('If the user asked for a change') && !body.includes('"role":"tool"') ? { status: 200, text: `${JSON.stringify(change)}\n{"done":true}\n` } : undefined));
+  const { session } = await makeSession({ root: await project(), settings: { serverUrl: server.url }, decide: choose('edit', 'apply') });
+  await session.send('What does readConfig do?', 'build');
+  assert.deepEqual(session.history().map((m) => m.role), ['user', 'assistant', 'user', 'assistant', 'tool', 'assistant']);
+  assert.deepEqual([toolRows(session).map((r) => r.state), replies(session).map((r) => r.quiet), replies(session)[1].text], [['done'], [undefined, undefined, undefined], 'I add it.']);
+});
+
 test('the quiet question shows when the server fails at it, or when a change is cut off', async (t) => {
   const stream = (content: string): string => `${JSON.stringify({ message: { content } })}\n${JSON.stringify({ done: true, done_reason: 'length' })}\n`;
   for (const [status, text, said] of [
     [500, '{"error":"out of memory"}', /out of memory/],
     [200, stream('<tool_call>{"name": "write_file", "arguments": {"path": "src/a.ts", "content": "const a'), /length limit/],
     [200, stream('No change. No change. No'), undefined],
+    // asked again without the tools, it is as quiet
+    [400, '{"error":"mock-coder:7b does not support tools"}', undefined],
   ] as const) {
-    const server = await heldServer(t, () => false, (body) => (body.includes('If the user asked for a change') ? { status, text } : undefined));
+    const server = await heldServer(t, () => false, (body) => (body.includes('If the user asked for a change') && body.includes('"tools":[') ? { status, text } : undefined));
     const { session } = await makeSession({ root: await project(), settings: { serverUrl: server.url } });
     await session.send('What does readConfig do?', 'build');
     const [first, second] = replies(session);
     assert.equal(first.status, 'done');
     if (said) assert.match(`${second?.error} ${second?.note}`, said);
     else assert.equal(second, undefined);
+    assert.equal(second?.quiet, undefined, 'so the page shows its text');
   }
+  // a reply that was cut off gets no question at all
+  let asked = 0;
+  const cut = await heldServer(t, () => false, (body) => (body.includes('"messages"') ? (asked++, { status: 200, text: stream('```js\nconst a = 1;\n') }) : undefined));
+  const { session } = await makeSession({ root: await project(), settings: { serverUrl: cut.url } });
+  await session.send('What does readConfig do?', 'build');
+  assert.deepEqual([asked, replies(session).length], [1, 1]);
 });
 
 test('a plan gets the Build card, which switches to Build', async () => {
@@ -1922,7 +1954,7 @@ for (const style of ['ollama', 'openai', 'anthropic'] as const) {
 }
 
 test('the model hears that the mode has changed, with the first message after it', async () => {
-  const { session } = await makeSession({ root: await project() });
+  const { session, events } = await makeSession({ root: await project() });
   await session.send('hello', 'ask');
   await session.send('/plan hello', 'ask');
   const note = '[The mode is Plan now, no longer Ask: you have other tools and rules than before.]';
@@ -1938,6 +1970,7 @@ test('the model hears that the mode has changed, with the first message after it
   assert.equal(userTexts().at(-1), inBuild);
   await session.retry('build');
   assert.equal(userTexts().at(-1), inBuild, 'once is enough');
+  assert.deepEqual(events.flatMap((e) => (e.type === 'itemUpdate' && e.item.kind === 'user' ? [e.item.mode] : [])), ['build'], 'the page hears of it too');
   await session.send('hello', 'build');
   assert.equal(userTexts().at(-1), `${inBuild}\n\nhello`);
   assert.match(await transcriptText(session), /· You · Build\n\nan error please\n/);
@@ -4436,6 +4469,13 @@ test('a message about something else gets no lines, and without a brain nothing 
   assert.doesNotMatch(bodyText(lastBody()), /user's brains|brains\/\w/);
 });
 
+test('Stop is heard while AutomCode looks which names of notes the model may have: for the project files, a listing and a search', async (t) => {
+  const visible = t.mock.method(BrainGate.prototype, 'visible');
+  const { session } = await makeSession({ root: await project({ '.gitignore': 'old/\n', 'old/a.txt': 'x\n' }), settings: { brains: [await homelab()] } });
+  await session.send('list .\nsearch nothing-like-it', 'ask');
+  assert.deepEqual(visible.mock.calls.map((c) => c.arguments[2] instanceof AbortSignal), [true, true, true]);
+});
+
 test('with a brain, Ask and Plan work without a folder, and its pages are read without a card', async () => {
   const { session, settings, asked } = await makeSession({ settings: { brains: [await homelab()] } });
   assert.deepEqual(Object.keys(session.toolsNotes()), ['build']);
@@ -5075,6 +5115,13 @@ test('/learn needs a brain, trust and something to save, and says so without ask
   later.workspace.trusted = false;
   await later.session.retry('ask');
   assert.match(lastNotice(later.session), /^This workspace isn't trusted/);
+
+  // a file alone is something to save
+  const root = await project({ 'plan.txt': 'The disk is new.\n' });
+  const { session: files } = await makeSession({ root, settings: { brains: [brain] }, decide: () => 'reject' });
+  await files.attachFiles([path.join(root, 'plan.txt')]);
+  await files.send('/learn', 'ask');
+  assert.match(userTexts().at(-1) ?? '', /The disk is new\./);
 });
 
 test('/learn with the name of a brain saves into that one only, also when it is off and no folder is open', async () => {

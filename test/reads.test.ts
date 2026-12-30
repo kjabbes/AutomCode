@@ -362,7 +362,8 @@ test("in Diag, the user's own denied entries ask too, alone and in a chain. The 
 });
 
 test("entries of the user's own count in a line too, one after another or one with filters behind it", async () => {
-  const own = { safe: [...DEFAULT_SAFE_COMMANDS, 'npm test', 'npm run build', 'cd', 'sl', 'popd', 'git fetch', 'npx tsc'], denied: DEFAULT_DENIED_COMMANDS };
+  const moves = ['cd', 'chdir', 'sl', 'Set-Location', 'pushd', 'Push-Location', 'popd', 'Pop-Location'];
+  const own = { safe: [...DEFAULT_SAFE_COMMANDS, 'npm test', 'npm run build', ...moves, 'git fetch', 'npx tsc'], denied: DEFAULT_DENIED_COMMANDS };
   for (const windows of [true, false]) {
     const left = (c: string): string | undefined => besideOwn(c, own, place(windows));
     for (const c of ['npm test 2>&1', 'npm run build; npm test', 'npm run build && npm test -- --watch=false 2>&1', 'npm test || npm run build', 'npm run build 2>&1\nnpm test', 'npm run build 2>&1 \r\nnpm test', 'npx tsc --noEmit 2>&1', 'npm run build; npm test -- -t "adds two" 2>&1']) assert.equal(left(c), '', c);
@@ -375,9 +376,9 @@ test("entries of the user's own count in a line too, one after another or one wi
       // nothing is piped into one, and it keeps the rules that it has alone
       'echo x | npm test', 'npm test .env | tail', 'npm test ../x | tail', 'npm test --output=x 2>&1', 'npm test > x', 'npm test 2>x | tail', 'npm test & npm run build', 'npm tests | tail', 'npm install; npm test', 'npx vite | tail', 'X=1 npm test | tail', 'npm test $(id) | tail', 'npm test *.js | tail',
       // Git would need its settings, also when the list has the command
-      'npm test; git status', 'git fetch 2>&1', 'npm test | git diff', 'git fetch | tail', 'npm test | g"i"t diff', "npm test | 'git' diff",
+      'npm test; git status', 'git fetch 2>&1', 'npm test | git diff', 'git fetch | tail', 'npm test | g"i"t diff', "npm test | 'git' diff", 'npm test | g`it diff',
       // behind it, a name can mean another file by now
-      'cd web; cat config', 'cd web; npm test', 'cd web && npm test -- config', 'cd web', 'sl web; npm test', 'popd; npm test -- config', 'npm test; ls', 'ls; npm test', 'npm test | tail; cat x', 'npm test | tail && cat x', 'npm test | tail\ncat x', 'npm test | cat a/b', 'npm test | cat a\\b', 'npm test | tail & cat x', 'npm test || cat x',
+      'cd web; cat config', ...moves.map((name) => `${name} web; npm test`), 'cd web && npm test -- config', 'cd web', 'popd; npm test -- config', 'npm test; ls', 'ls; npm test', 'npm test | tail; cat x', 'npm test | tail && cat x', 'npm test | tail\ncat x', 'npm test | cat a/b', 'npm test | cat a\\b', 'npm test | tail & cat x', 'npm test || cat x',
       // a quote goes on behind the sign, so sh runs one command there, with words that would ask
       'npm test "a | cat x"', "npm test 'a | tail", 'npm test "a; npm test | cat x"', 'npm test "; npm test " --prefix ../x', "npm test '; npm test ' .env", 'npm test "&& npm test " --output=x', 'npm "--foo=x; npm test" publish', 'npm test "\nnpm test " ~/x', `npm test "'; npm test '" ../x`, 'npm test "a" "; npm test " .env',
       // for sh, such a space belongs to the word
@@ -390,6 +391,8 @@ test("entries of the user's own count in a line too, one after another or one wi
   const both = { safe: [...own.safe, 'Get-Process', 'gps', 'ps'], denied: DEFAULT_DENIED_COMMANDS };
   for (const c of ['Get-Process | Select-Object StartInfo', 'gps | fl *', 'ps; npm test']) assert.equal(besideOwn(c, both, place(true)), undefined, c);
   assert.equal(besideOwn('ps | grep node', both, place(false)), 'hostname | grep node');
+  // the tools don't say which system it is
+  assert.equal(besideOwn('ps; npm test', both, { ...place(true), windows: undefined }), process.platform === 'win32' ? undefined : '');
 });
 
 test("filters of PowerShell count behind an entry of the user's own", { skip: process.platform !== 'win32' }, async () => {

@@ -231,8 +231,10 @@ export const readOnlyForms = (windows: boolean, system = false): Forms => ({
  * The entry that a command starts with, the longest one, and the first word behind it that doesn't fit. Case counts in sh, and
  * in options everywhere: on a Mac, ps -Eo shows the environment.
  */
-export function entryFor(tokens: readonly string[], windows: boolean, system?: boolean): { start: string; misfit?: string } | undefined {
+export function entryFor(command: readonly string[], windows: boolean, system?: boolean): { start: string; misfit?: string } | undefined {
   const forms = readOnlyForms(windows, system);
+  // some models always write git --no-pager diff. What a command prints goes into a pipe, so Git starts no pager anyway
+  const tokens = /^git$/i.test(command[0] ?? '') && /^(?:-P|--no-pager)$/.test(command[1] ?? '') ? command.toSpliced(1, 1) : command;
   const same = (word: string, i: number): boolean => word === tokens[i] || (windows && !word.startsWith('-') && word.toLowerCase() === tokens[i]?.toLowerCase());
   const [start] = Object.keys(forms).filter((s) => s.split(' ').every(same)).sort((a, b) => b.length - a.length);
   return start === undefined ? undefined : { start, misfit: tokens.slice(start.split(' ').length).find((t) => !forms[start].test(t)) };

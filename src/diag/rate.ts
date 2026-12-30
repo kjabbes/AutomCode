@@ -1,7 +1,7 @@
 import os from 'node:os';
 import path from 'node:path';
 import { behindWildcard, IS_WINDOWS, isInside, pathProblem, placeOfWord, placesOf } from '../context/paths';
-import { classifyCommand, CommandPolicy, deniedIn, DIAG_POLICY, isRemoteParameter, notToCheck, PathCheck, tokenize, Verdict } from '../exec/policy';
+import { classifyCommand, CommandPolicy, deniedIn, DIAG_POLICY, isRemoteParameter, notToCheck, PathCheck, tokenize, Verdict, withoutEnding } from '../exec/policy';
 import { DIAG_SYSTEM_COMMANDS, entryFor, SHOWS_NAMES } from '../exec/reads';
 import type { RunOptions } from '../exec/run';
 import { pipesIn } from '../exec/sh';
@@ -137,8 +137,8 @@ const SHOWING_PROGRAMS = new Map([
   ['where', /^[\w.-]+(?: [\w.-]+)*$/],
   ['whoami', /^(?:\/(?:all|groups|priv|user)(?: \/fo (?:csv|list|table)(?: \/nh)?)?)?$/i],
 ]);
-/** The name of a program without its ending; one with a folder in front isn't on the list. */
-const programOf = (name: string): string => name.toLowerCase().replace(/\.(?:exe|cmd)$/, '');
+/** How the list has a program; one with a folder in front isn't on it. */
+const programOf = (name: string): string => withoutEnding(name).toLowerCase();
 
 /** Those that look at the PC and not at a project. */
 const FOR_THE_SYSTEM = lower([...DIAG_SYSTEM_COMMANDS, 'Get-CimInstance', 'docker', 'ipconfig', 'netsh', 'netstat', 'nvidia-smi', 'powercfg', 'sc', 'systeminfo', 'tasklist', 'w32tm']);

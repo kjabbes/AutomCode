@@ -335,10 +335,11 @@ local-only: private
 ```
 
 A note with this tag, as `tags: [private]` at its top or as `#private` in its text, then never goes to a model outside your network: not its text, not its name, and not its line in the index with what is indented below it. Outside is every server for which the header of the chat says **Remote**. The chat tells you how many pages stayed in your network.
-- **A model on this PC or in your network** still gets these notes. When such a chat would go to a server outside, because you switch to another mode or model, a card asks first. The same goes for its transcript and its handoff, which name these notes in a line at the top: a card asks before you go on with one on a server outside, and a model there can't open it by itself, also not with a command that names it. If you commit such files, `git log -p` can still print them. Files that AutomCode 0.15.0 or older wrote don't have this line.
+- **A model on this PC or in your network** still gets these notes. When such a chat would go to a server outside, because you switch to another mode or model, a card asks first. The same goes for its transcript and its handoff, which name these notes in a line at the top: a card asks before you go on with one on a server outside, and a model there can't open it by itself, also not with a command that names it. Git can still print one that you have committed, as `git log -p`, `git diff` and `git show` do. Files that AutomCode 0.15.0 or older wrote don't have this line.
 - **It counts for every brain in the list,** also for one that is off, and also when its folder is open or pinned.
 - **In `index.md`** the tag works for a single line, for a heading with all that stands below it, and at the top of the file for the whole index.
-- **Commands** in or around such a brain ask, even in Auto, when the model is outside. The card says that they can print such notes. Git shows all of its repository, wherever you run it. So when the brain is a folder in the same repository as your project, each command of Git asks, also when only the project's folder is open.
+- **Commands** in or around such a brain ask, even in Auto, when the model is outside. The card says that they can print such notes. Git shows all of its repository, wherever you run it. So when the brain is a folder in the same repository as your project, each command of Git asks, also when only the project's folder is open, or another working tree of the repository (`git worktree`).
+- **A copy of the notes is no brain,** such as the one that Git puts into another working tree. Its files are read like all others, until you add it to the list too.
 - **The file of the [diagnostic mode](#diagnostic-mode)** is there to be handed on. So from a chat with such notes it has only the steps, and none of the texts.
 - **Only the tag counts.** If a page without it tells what a private note says, that goes out. So do the name and the description of the brain. In a file that isn't Markdown, such as a PDF in `raw`, the tag keeps back the text, but not the name.
 
@@ -481,7 +482,7 @@ These are on AutomCode's own list, each in the forms that only read. So `git bra
 - **A list that you already have** works as before, and its entries count only alone. Add `read-only commands` to it, and take out what this entry covers.
 - **On Windows, a line with a loop runs too** when it only counts or shows names and sizes, such as `Get-ChildItem src -Recurse -File | ForEach-Object { "$($_.Name): $((Get-Content $_.FullName).Count)" }`.
 
-Commands in `automcode.auto.deniedCommands`, such as `git push` and `npm install`, always ask. What you add to this list asks in Diag too. Of the entries it comes with, Diag runs the forms that only read, such as `sc.exe query`.
+Commands in `automcode.auto.deniedCommands`, such as `git push` and `npm install`, always ask. What you add to this list asks in Diag too. `docker` also stands for `docker.exe`, and `Get-Content` for its short names `gc`, `cat` and `type`. Of the entries it comes with, Diag runs the forms that only read, such as `sc.exe query`.
 
 To let Auto change files but ask before every command and script, set its scope:
 

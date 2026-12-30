@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { closeSync, openSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, rm, stat, symlink, unlink, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -156,7 +157,7 @@ test('a note in UTF-16, as > of Windows PowerShell writes it, counts with its ta
     assert.equal(brain.pages[0].words.has('remote'), true);
     assert.deepEqual(brain.topics(false), ['Home'], 'the other one has only local notes');
   }
-  const { gate, dir } = await gateOf(true, await folder({ 'BRAIN.md': HEAD, ...notes, 'inbox/Lawyer.md': utf16('#private\n'), 'inbox/Roof.md': utf16('Ask Ann.\n') }));
+  const { gate, dir } = await gateOf(true, await folder({ 'BRAIN.md': HEAD, ...notes, 'inbox/Lawyer.md': utf16('#private\n'), 'inbox/Odd one.md': notes['wiki/Odd.md'], 'inbox/Roof.md': utf16('Ask Ann.\n') }));
   const { entries } = await gate.visible(dir, await walk(dir, { maxDepth: 5, maxEntries: 100 }));
   assert.deepEqual(entries.filter((e) => !e.dir).map((e) => e.rel).sort(), ['BRAIN.md', 'inbox/Roof.md', 'wiki/Garage.md']);
 });
@@ -776,13 +777,23 @@ test('a transcript or handoff brings the notes of its chat along: inside, the ne
   assert.equal(await outside.gate.pass(file, text), text);
 
   // a command that names the file: a link leads to it too, and no file is read twice for nothing
-  const saved = path.join(await folder({ 't.md': text, 'other.txt': text, 'd.md/a.txt': 'x' }), 't.md');
+  const saved = path.join(await folder({ 't.md': text, 'Copy.MD': text, 'other.txt': text, 'd.md/a.txt': 'x' }), 't.md');
   const guarded = await gateOf(true);
-  assert.deepEqual([guarded.gate.guards(saved, saved), guarded.gate.guards('link.md', saved), guarded.gate.guards(saved), guarded.gate.guards('x', path.join(path.dirname(saved), 'd.md'))], [true, true, false, false]);
+  assert.deepEqual([guarded.gate.guards(saved, saved), guarded.gate.guards('link.md', saved), guarded.gate.guards(saved), ...['Copy.MD', 'other.txt', 'd.md'].map((name) => guarded.gate.guards('x', path.join(path.dirname(saved), name)))], [true, true, false, true, false, false]);
   assert.equal(guarded.given.size, 0);
   assert.equal(outside.gate.guards(saved, saved), false, 'this chat has them already');
   const noted = await gateOf(false);
   assert.deepEqual([noted.gate.guards(saved, saved), [...noted.given]], [false, notes]);
+  // each of a hundred names counts, and the file is closed again
+  const many = Array.from({ length: 100 }, (_, i) => `brains/homelab/wiki/Note ${i}.md`);
+  await writeFile(saved, ['# A chat', '', ...heldLine(many)].join('\n'));
+  const free = (): number => {
+    const fd = openSync(saved, 'r');
+    closeSync(fd);
+    return fd;
+  };
+  const [before, all] = [free(), await gateOf(false)];
+  assert.deepEqual([all.gate.guards(saved, saved), [...all.given], free()], [false, many, before]);
 
   // only at the top: a chat can be about such a line, and a document can quote one
   const quoted = ['# A chat', ...Array.from({ length: 12 }, () => ''), ...heldLine(notes)].join('\n');

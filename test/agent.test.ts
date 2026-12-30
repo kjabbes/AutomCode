@@ -294,14 +294,15 @@ test('while the model writes a call, its reply says once a second what it is and
   assert.deepEqual([at(5, file(1), 'write_file'), at(5.9, file(90), 'write_file')], [undefined, undefined], 'a short call is not worth a word');
   assert.deepEqual([at(6, file(120), 'write_file'), at(6.5, file(170), 'write_file')], ['Writing src\\app.ts… 120 lines', undefined]);
   const said = [
-    at(7, '{"command": "npm', 'run_command'),
+    at(7, '{"command": "npm test\\n', 'run_command'),
     at(8, '{"script": "Get-Date\\nGet-Host\\n', 'run_diag_script'),
     at(9, '{"title": "NAS', 'save_page'),
     at(10, '{"pa', 'write_file'),
     at(11, '\n```tool\n{"name": "write_file", "arguments": {"path": "a.md", "content": "One\\nTwo'),
     at(12, ''),
+    at(13, `{"path": "ghp_${'a1B2'.repeat(9)}.md", "content": "`, 'write_file'),
   ];
-  assert.deepEqual(said, ['Writing a command…', 'Writing a script… 2 lines', 'Writing the page…', 'Writing…', 'Writing a.md… 3 lines', undefined]);
+  assert.deepEqual(said, ['Writing a command…', 'Writing a script… 2 lines', 'Writing the page…', 'Writing…', 'Writing a.md… 3 lines', undefined, 'Writing ghp_«masked».md…']);
 });
 
 // ---------- prompts ----------
@@ -586,7 +587,7 @@ test('a rejected step ends the turn; later calls are answered "Not run"', async 
 
 test('one nudge when Build only announces work', async () => {
   const r = await loop({ replies: [reply("I'll fix it now."), reply("I'll fix it now.")] });
-  assert.equal(r.modelCalls, 2, 'nudged once, not twice');
+  assert.deepEqual(r.quiet, [false, false], 'nudged once, not twice, and the user sees what comes');
   assert.deepEqual(
     r.remembered.filter((m) => m.role === 'user').map((m) => m.content),
     [NUDGE],
