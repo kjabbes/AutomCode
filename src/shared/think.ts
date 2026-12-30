@@ -70,7 +70,7 @@ export function splitNext(reply: string): { text: string; next?: string } {
   next = /^["“]([^"“”]*)["”]$/.exec(next)?.[1].trim() ?? next;
   if (NO_STEP.test(next)) return { text };
   const command = commandIn(next);
-  const starts = !next.startsWith('/') || Boolean(modeIn(next)?.rest) || (command?.name === 'learn' && command.what !== '');
+  const starts = !next.startsWith('/') || Boolean(modeIn(next)?.rest) || (command?.name === 'learn' && command.text !== '');
   const usable = next.length <= MAX_NEXT && !MODELS_VOICE.test(next) && !/\p{C}/u.test(next) && starts;
   return usable ? { text, next } : { text: reply };
 }

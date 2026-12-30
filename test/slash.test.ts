@@ -8,9 +8,9 @@ const skills: SkillEntry[] = NAMES.map((name) => ({ name, description: `What ${n
 const labels = (field: string): string[] => slashRows(field, skills).map((r) => r.label);
 
 test('a command is the whole message', () => {
-  assert.deepEqual(commandIn('/compact'), { name: 'compact' });
-  assert.deepEqual(commandIn('  /NEW \n'), { name: 'new' });
-  assert.deepEqual(commandIn('/skills'), { name: 'skills' });
+  assert.deepEqual(commandIn('/compact'), { name: 'compact', text: '' });
+  assert.deepEqual(commandIn('  /NEW \n'), { name: 'new', text: '' });
+  assert.deepEqual(commandIn('/skills'), { name: 'skills', text: '' });
   for (const text of ['/compact now', '/undo on', '/skills on', '/skills off', '/skill', '/compact-more', '/windows-service-check', '/usr/bin', 'please /compact', 'compact', '/', '']) {
     assert.equal(commandIn(text), undefined, text);
   }
@@ -18,16 +18,16 @@ test('a command is the whole message', () => {
 });
 
 test('/learn and /remember are the commands with a text behind them', () => {
-  assert.deepEqual(commandIn('/learn'), { name: 'learn', what: '' });
-  assert.deepEqual(commandIn(' /Learn how the\n\nbackup runs '), { name: 'learn', what: 'how the\n\nbackup runs' });
+  assert.deepEqual(commandIn('/learn'), { name: 'learn', text: '' });
+  assert.deepEqual(commandIn(' /Learn how the\n\nbackup runs '), { name: 'learn', text: 'how the\n\nbackup runs' });
   for (const text of ['/learning x', '/learn-this x', '/learn/x', 'please /learn x']) assert.equal(commandIn(text), undefined, text);
   assert.equal(reservedName('learn'), 'command', 'no skill can take its name');
   // it needs no text, so Enter sends it; Tab leaves room for one
   assert.deepEqual(slashRows('/le', skills).map((r) => [r.label, r.act, r.text]), [['/learn', 'run', '/learn ']]);
 
-  assert.deepEqual(commandIn('/remember Use tabs'), { name: 'remember', note: 'Use tabs' });
-  assert.deepEqual(commandIn(' /Remember\n- Use tabs\n- Use npm\n'), { name: 'remember', note: '- Use tabs\n- Use npm' });
-  assert.deepEqual(commandIn('/remember '), { name: 'remember', note: '' });
+  assert.deepEqual(commandIn('/remember Use tabs'), { name: 'remember', text: 'Use tabs' });
+  assert.deepEqual(commandIn(' /Remember\n- Use tabs\n- Use npm\n'), { name: 'remember', text: '- Use tabs\n- Use npm' });
+  assert.deepEqual(commandIn('/remember '), { name: 'remember', text: '' });
   for (const text of ['/remembering x', '/remember-this x', '/remember/x', 'please /remember x']) assert.equal(commandIn(text), undefined, text);
   assert.equal(reservedName('remember'), 'command', 'no skill can take its name');
   // the menu puts it into the field, for the note

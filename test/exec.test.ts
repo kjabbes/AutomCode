@@ -594,7 +594,7 @@ test('behind a wildcard, the links in the folder count: one can lead out of the 
   const [root, away] = [path.join(dir, 'project'), path.join(dir, 'away')];
   await Promise.all([path.join(root, 'src'), away].map((d) => mkdir(d, { recursive: true })));
   await symlink(away, path.join(root, 'docs'), 'junction');
-  const place = { base: root, inside: (p: string) => isInside(p, root), realPath: realPathOrUndefined, guards: (p: string) => isInside(p, away) };
+  const place = { base: root, inside: (p: string) => isInside(p, root), realPath: realPathOrUndefined, guards: (p: string, real?: string) => isInside(real ?? p, away) };
   const sh = { ...place, windows: false };
   for (const c of ['ls *', 'ls -d */', 'ls ./*.md', 'grep -rl x *', 'wc -l ./*', 'du -sh ./*', 'ls -la src/* *.md']) assert.match(classifyCommand(c, policy, sh).reason, /^Needs your OK: (?:\.\/)?docs leads to .*away, outside the focus\.$/, c);
   for (const c of ['ls', 'ls src/*', 'wc -l src/*.js', "find . -name '*.md'", 'du -sh .']) assert.equal(classifyCommand(c, policy, sh).safe, true, c);
@@ -930,7 +930,7 @@ test('the line with a password can be replaced, and an edit or a new text that l
   assert.equal(done.content, 'Changed config.js (+1 −1).\n1 secret value is no longer in the file.');
   assert.equal(await readFile(file, 'utf8'), 'const PASSWORD = process.env.PASSWORD;\nconst PORT = 80;\n');
   await writeFile(file, code);
-  const whole = await executeTool({ name: 'write_file', args: { path: 'config.js', content: 'const PORT = 80;\n' } }, env);
+  const whole = await executeTool({ name: 'write_file', args: { path: 'config.js', content: 'const PORT = 80;\n' } }, { ...env, seen: [file] });
   assert.equal(whole.content, 'Changed config.js (+0 −1).\n1 secret value is no longer in the file.');
 });
 

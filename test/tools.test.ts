@@ -14,7 +14,6 @@ import { Place } from '../src/context/place';
 import { unreadNote, withPages } from '../src/context/scans';
 import { ChatFolder } from '../src/diag/folder';
 import { readDocument } from '../src/documents/read';
-import { CheckpointStore } from '../src/edits/checkpoints';
 import { inBareRepository, namelessContent, onlyReading } from '../src/exec/git';
 import { DEFAULT_DENIED_COMMANDS, DEFAULT_SAFE_COMMANDS } from '../src/exec/policy';
 import { MASK } from '../src/secrets/filter';
@@ -24,6 +23,7 @@ import { takesNoTime } from './cpu';
 import { excelOf, para, pdfOf, type PdfPage, scanOf, wordOf } from './documents';
 import { asShare, beforeFiles, failure, looksAtOnce, NO_SHARE } from './network-share';
 import { pngOf } from './pictures';
+import { toolEnvFor } from './tool-env';
 
 // One tool call at a time, without a session or a model: what happens on disk, and what the model reads.
 
@@ -45,47 +45,11 @@ async function project(files: Record<string, string | Buffer>): Promise<string> 
 /** The environment of a call in Manual mode with the whole project in focus. `answer` decides each card. */
 async function toolEnv(root: string, answer: (card: Approval) => string | Promise<string>, over: Partial<ToolEnv> = {}) {
   const asked: string[] = [];
-  const storage = await project({});
-  const place = new Place({ pins: [], roots: [root] });
-  const env: ToolEnv = {
-    resultChars: 40_000,
-    place,
-    trusted: true,
-    skills: [],
-    focus: await Focus.create([root]),
-    denied: [],
-    auto: false,
-    autoScope: 'editsAndSafeCommands',
-    policy: { safe: [], denied: [] },
-    home: storage,
-    readOnly: false,
-    computers: new Map(),
-    commands: '',
-    doubted: new Set(),
-    refused: new Set(),
-    links: new Map(),
-    seen: [],
-    changed: [],
-    chatHosts: new Set(),
-    written: [],
-    allowedHosts: [],
-    shell: 'powershell',
-    excludes: [],
-    newFileEol: '\n',
-    signal: new AbortController().signal,
-    checkpoints: new CheckpointStore(storage),
-    hooks: {},
-    ask: async (card): Promise<Decision> => {
-      asked.push(card.type);
-      return { choice: await answer(card) };
-    },
-    update: () => undefined,
-    addToFocus: async () => ({ place, focus: await Focus.create([root]) }),
-    rememberDiff: () => undefined,
-    // as the chat reads them, but without a thread
-    documents: { read: (data, format) => readDocument(data, format) },
-    ...over,
+  const ask = async (card: Approval): Promise<Decision> => {
+    asked.push(card.type);
+    return { choice: await answer(card) };
   };
+  const env = await toolEnvFor(root, await project({}), { ask, ...over });
   return { env, asked, run: (call: ValidCall) => executeTool(call, env) };
 }
 

@@ -548,9 +548,9 @@ export class ChatSession {
       case 'handoff':
         return this.handoffCommand();
       case 'learn':
-        return this.cannotLearn(command.what);
+        return this.cannotLearn(command.text);
       case 'remember':
-        return this.addNotes(command.note);
+        return this.addNotes(command.text);
       case 'skills':
         return this.showSkills();
       case 'brains':
@@ -1881,7 +1881,7 @@ export class ChatSession {
     const coming = await this.notesComing(chat, mode, route);
     /** Says why /learn can't save a page of this chat, with what comes along. */
     const noPage = (): boolean => {
-      const why = command?.name === 'learn' ? (this.noLearning(chat, command.what) ?? noTaker(this.current.brains, chat.localNotes.size + coming.length > 0)) : undefined;
+      const why = command?.name === 'learn' ? (this.noLearning(chat, command.text) ?? noTaker(this.current.brains, chat.localNotes.size + coming.length > 0)) : undefined;
       if (!why) return false;
       this.notice(chat, why);
       // unanswered, it would go along with the next message, and that model would write the page by other means
@@ -1902,7 +1902,7 @@ export class ChatSession {
     this.lookUp(chat);
     // what was attached or found can be a note that stays in the network
     if (noPage()) return undefined;
-    if (command?.name === 'learn' && this.current.brains) this.current.learn = maskSecrets(learnRequest(await this.current.brains.aboutTakers(), saysMore(command.what))).text;
+    if (command?.name === 'learn' && this.current.brains) this.current.learn = maskSecrets(learnRequest(await this.current.brains.aboutTakers(), saysMore(command.text))).text;
     await this.activateSkill(chat, route, signal);
     const host: TurnHost = {
       mode,

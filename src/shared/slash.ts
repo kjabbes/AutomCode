@@ -16,32 +16,30 @@ export const MODE_HINT: Record<Mode, string> = {
 
 const MODE_ICON = { ask: 'help', plan: 'list', build: 'edit', diag: 'search' } as const;
 
-const COMMANDS = [
+type CommandName = 'brains' | 'compact' | 'handoff' | 'learn' | 'new' | 'remember' | 'skills' | 'undo';
+type CommandIcon = 'library' | 'compact' | 'handoff' | 'plus' | 'bookmark' | 'book' | 'undo';
+
+/** `text`: what stands behind the name belongs to the command, and it can be missing, or it has to be there. Any other command only counts alone. */
+const COMMANDS: readonly { name: CommandName; hint: string; icon: CommandIcon; text?: 'may' | 'must' }[] = [
   { name: 'brains', hint: 'Connect your second brains, and switch them on or off', icon: 'library' },
   { name: 'compact', hint: 'Summarise older turns to free context', icon: 'compact' },
   { name: 'handoff', hint: 'Write a handoff document', icon: 'handoff' },
-  { name: 'learn', hint: 'Save what this chat found out as a page in a second brain', icon: 'library' },
+  { name: 'learn', hint: 'Save what this chat found out as a page in a second brain', icon: 'library', text: 'may' },
   { name: 'new', hint: 'Start a new chat', icon: 'plus' },
-  { name: 'remember', hint: 'Add a note to the project notes, and correct older ones', icon: 'bookmark' },
+  { name: 'remember', hint: 'Add a note to the project notes, and correct older ones', icon: 'bookmark', text: 'must' },
   { name: 'skills', hint: 'Show the modes and skills, and open their instructions', icon: 'book' },
   { name: 'undo', hint: 'Undo the last change', icon: 'undo' },
-] as const;
+];
 
-type CommandName = (typeof COMMANDS)[number]['name'];
-
-/** A command, as the chat runs it (chat/session.ts). A mode's name alone is one too: it only switches. */
-export type Command =
-  | { name: Exclude<CommandName, 'learn' | 'remember'> }
-  | { name: 'learn'; what: string }
-  | { name: 'remember'; note: string }
-  | { name: 'mode'; mode: Mode };
+/** A command, as the chat runs it (chat/session.ts), and the text behind its name. A mode's name alone is one too: it only switches. */
+export type Command = { name: CommandName; text: string } | { name: 'mode'; mode: Mode };
 
 export interface SlashRow {
   group: 'Modes' | 'Commands' | 'Skills' | 'Second brains';
   /** "/plan", "/compact", "/windows-service-check", "@homelab" */
   label: string;
   hint: string;
-  icon: (typeof MODE_ICON)[Mode] | (typeof COMMANDS)[number]['icon'];
+  icon: (typeof MODE_ICON)[Mode] | CommandIcon;
   /** run: `text` is sent at once; insert: it goes into the field, for the user to go on */
   act: 'run' | 'insert';
   text: string;
@@ -62,16 +60,13 @@ export function modeIn(text: string): { mode: Mode; rest: string } | undefined {
   return first && mode ? { mode, rest: first.rest } : undefined;
 }
 
-/** The command a message is; undefined when it is none, so it goes to the model. Only /learn and /remember take a text. */
+/** The command a message is; undefined when it is none, so it goes to the model. */
 export function commandIn(text: string): Command | undefined {
   const chosen = modeIn(text);
   if (chosen) return chosen.rest ? undefined : { name: 'mode', mode: chosen.mode };
   const first = firstWord(text);
-  const name = COMMANDS.find((c) => c.name === first?.word)?.name;
-  if (!first || !name) return undefined;
-  if (name === 'learn') return { name, what: first.rest };
-  if (name === 'remember') return { name, note: first.rest };
-  return first.rest ? undefined : { name };
+  const command = COMMANDS.find((c) => c.name === first?.word);
+  return first && command && (command.text || !first.rest) ? { name: command.name, text: first.rest } : undefined;
 }
 
 /** What already has this name, so that no skill can be called by it. */
@@ -103,11 +98,9 @@ export function slashRows(field: string, skills: readonly SkillEntry[]): SlashRo
   if (typed === undefined) return [];
   // Enter runs it. Tab puts `text` into the field, with a space behind a name that a text can follow
   const rows: SlashRow[] = MODES.filter((m) => m.startsWith(typed)).map((m) => ({ group: 'Modes', label: `/${m}`, hint: MODE_HINT[m], icon: MODE_ICON[m], act: 'run', text: `/${m} ` }));
-  for (const c of COMMANDS.filter((x) => x.name.startsWith(typed))) {
-    const label = `/${c.name}`;
-    rows.push({ group: 'Commands', label, hint: c.hint, icon: c.icon, ...(c.name === 'remember' ? { act: 'insert', text: `${label} ` } : { act: 'run', text: c.name === 'learn' ? `${label} ` : label }) });
+  for (const { name, hint, icon, text } of COMMANDS.filter((c) => c.name.startsWith(typed))) {
+    rows.push({ group: 'Commands', label: `/${name}`, hint, icon, act: text === 'must' ? 'insert' : 'run', text: text ? `/${name} ` : `/${name}` });
   }
-
   for (const s of fitting(skills, typed)) rows.push({ group: 'Skills', label: `/${s.name}`, hint: s.description, icon: 'book', act: 'insert', text: `/${s.name} ` });
   return rows;
 }

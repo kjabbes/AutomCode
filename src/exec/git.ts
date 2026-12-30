@@ -108,8 +108,9 @@ export function namelessContent(tokens: readonly string[], base: string): string
   const sides = git.rest.filter((t, i) => !t.startsWith('-') && (end < 0 || i < end)).flatMap((t) => t.split(/^\^|\.{2,}/));
   const words = [...new Set(sides.flatMap((s) => [s.split(':')[0], /-g([\da-f]+)$/i.exec(s)?.[1] ?? '']))].filter(Boolean);
   if (words.length === 0) return undefined;
-  // every repository knows the empty folder, so without any answer there is no repository, and each word can only be a path
-  const answer = askGit([...git.own, 'cat-file', '--batch-check=%(objecttype)'], [EMPTY, ...words].map((w) => `${w}^{}\n`).join(''), base);
+  // to an empty line, every repository says "missing" without a look at any object. So without any answer there is no
+  // repository, and each word can only be a path
+  const answer = askGit([...git.own, 'cat-file', '--batch-check=%(objecttype)'], `\n${words.map((w) => `${w}^{}\n`).join('')}`, base);
   if (answer === '') return undefined;
   const types = answer?.split('\n').slice(1) ?? [];
   // what is missing under its whole ID can still come from the server when the command runs

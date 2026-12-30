@@ -766,7 +766,7 @@ function whyNot(command: string, policy: CommandPolicy, place: PathCheck): strin
 
 export function rateParsed(script: string, parsed: Parsed, place: ScriptPlace): Rating {
   if (!parsed.ok) return unchecked(parsed.problem, parsed.broken);
-  if (parsed.nodes.length > MAX_PARTS) return unchecked('It is longer than AutomCode can follow, so read this one.');
+  if (parsed.nodes.length > MAX_PARTS) return unchecked('It is too long to check.');
   const check = new Check(script, parsed.nodes, place);
   const changing = [...check.changing];
   const unknown = [...check.unknown];

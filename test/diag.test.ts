@@ -678,8 +678,8 @@ test('a script the parser refuses, or that can look different from what runs, is
   assert.match(ratings[4].problem ?? '', /"configuration"/);
   await expectAll('readonly', ['# Query the services using CIM\nGet-CimInstance Win32_Service']);
   // each of these lines makes the check look at all the others
-  const [long, shorter] = await rateScripts([1500, 100].map((lines) => '$x = "//a"; [void]$y.SelectNodes($x)\n'.repeat(lines)), wholePc, { shell: 'powershell', signal: new AbortController().signal });
-  assert.match(long.problem ?? '', /longer than AutomCode can follow/);
+  const [long, shorter] = await rateScripts([900, 100].map((lines) => '$x="//a";[void]$y.SelectNodes($x)\n'.repeat(lines)), wholePc, { shell: 'powershell', signal: new AbortController().signal });
+  assert.equal(long.problem, 'It is too long to check.');
   assert.equal(shorter.problem, undefined);
 });
 

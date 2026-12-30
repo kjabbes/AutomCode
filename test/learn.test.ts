@@ -8,7 +8,6 @@ import type { ToolArgs } from '../src/agent/validate';
 import { BrainReader } from '../src/brains/brain';
 import { createBrain } from '../src/brains/connect';
 import { BrainGate } from '../src/brains/gate';
-import { Focus } from '../src/context/paths';
 import { Place } from '../src/context/place';
 import { CheckpointStore } from '../src/edits/checkpoints';
 import { isSensitiveFile } from '../src/secrets/filter';
@@ -17,6 +16,7 @@ import { pageName, pageText, withEntry, withPart } from '../src/tools/learn';
 import { day } from '../src/transcript/slug';
 import type { Approval, ToolItem } from '../src/shared/protocol';
 import { beforeFiles, failure, spellings } from './network-share';
+import { toolEnvFor } from './tool-env';
 
 // /learn without a chat and without a model: the page, its line in the index, the card, and what Undo brings back.
 
@@ -74,34 +74,10 @@ async function learning(dirs: string[], { off = [], names = [], answer = () => '
   const cards: Approval[] = [];
   const auto: unknown[] = [];
   const row: Partial<ToolItem> = {};
-  const place = new Place({ pins: [], roots: [root], brains: set.brains });
-  const env: ToolEnv = {
-    resultChars: 40_000,
-    place,
-    trusted: true,
-    skills: [],
-    focus: await Focus.create([root]),
+  const env = await toolEnvFor(root, root, {
+    place: new Place({ pins: [], roots: [root], brains: set.brains }),
     brains: new BrainGate(set, outside, notes),
-    denied: [],
     auto: true,
-    autoScope: 'editsAndSafeCommands',
-    policy: { safe: [], denied: [] },
-    home: root,
-    readOnly: false,
-    computers: new Map(),
-    commands: '',
-    doubted: new Set(),
-    refused: new Set(),
-    links: new Map(),
-    seen: [],
-    changed: [],
-    chatHosts: new Set(),
-    written: [],
-    allowedHosts: [],
-    shell: 'powershell',
-    excludes: [],
-    newFileEol: '\n',
-    signal: new AbortController().signal,
     checkpoints: store,
     hooks,
     ask: async (card, inAuto): Promise<Decision> => {
@@ -110,11 +86,8 @@ async function learning(dirs: string[], { off = [], names = [], answer = () => '
       return { choice: await answer(card) };
     },
     update: (patch) => Object.assign(row, patch),
-    addToFocus: async () => ({ place, focus: await Focus.create([root]) }),
-    rememberDiff: () => undefined,
-    documents: { read: () => Promise.reject(new Error('no document here')) },
     ...over,
-  };
+  });
   const save = async (args: Partial<ToolArgs['save_page']> = {}) => {
     await env.brains?.look(); // as the chat does before each step
     return executeTool({ name: 'save_page', args: { title: 'NAS backups', summary: 'When the NAS is backed up.', content: 'Every night at 2.', ...args } }, env);
