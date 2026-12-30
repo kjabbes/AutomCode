@@ -1,7 +1,6 @@
 # Changelog
 
-## Unreleased
-
+## 0.19.0
 In Auto, many more commands and Diag scripts that only read run without a card. `/learn` saves what a chat found out as a page in a second brain, and `@homelab` in a message asks this brain. More passwords are masked, and some gaps in the check of commands are closed. Long replies, big web pages and paths with many slashes can't stop VS Code any more.
 
 **Second brains**
