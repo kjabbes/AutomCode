@@ -431,7 +431,7 @@ const warnedPlainHttp = new Set<string>();
 /**
  * A key sent over plain http can be read by anyone on the network who sees the traffic, so the user
  * hears it once per server, before typing the key. The key is still accepted: LAN servers often
- * have no https (section 8). Loopback never leaves the PC, so it gets no warning.
+ * have no https (ARCHITECTURE.md, section 8). Loopback never leaves the PC, so it gets no warning.
  */
 function warnPlainHttp(baseUrl: string): void {
   const url = new URL(baseUrl);

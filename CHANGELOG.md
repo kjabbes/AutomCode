@@ -23,6 +23,7 @@ A gap in the check of Git commands is closed, more passwords are masked, and a p
 - **Colours in the output of a command can't hide a secret any more.** Some programs print codes for colours, such as `jq -C` and `git diff --color`, and PowerShell 7 (`automcode.exec.shell`) does it for errors and tables. With such a code between `DB_PASSWORD` and its value, the value wasn't masked. The codes also stood in the chat, as in `[31;1m`. Now the model and the chat get the text without them.
 - **A command that names a folder on a server that is off no longer stops VS Code.** Before, all extensions of the window stood still for half a minute, and only then the card came. Now it comes after three seconds, and nothing stands still.
 - **The output of `sfc` and `wsl` is readable.** These programs of Windows print UTF-16, so the model got a zero byte behind each letter, and a secret in such an output wasn't masked.
+- **More files count as secret:** keys of Apple (`*.p8`), `.htpasswd`, the passwords and tokens of Cargo, rclone, Ansible and Vault, and on Windows `_netrc`, `pgpass.conf` and `unattend.xml`. As with a `.env`, the model gets them only when you agree.
 - **Git's list of files with secrets is never half there.** AutomCode writes it before the first command for Git. When two windows of VS Code did that at the same moment, it was empty for an instant, and a diff could show what is in a `.env`. All versions since 0.16.0 have this fault, and it is very rare.
 
 **Secrets**

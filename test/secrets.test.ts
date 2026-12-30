@@ -8,7 +8,7 @@ import { countMasked, isSensitiveFile, MASK, maskSecrets, maskSecretsKeepingLine
 import { cpuMs } from './cpu';
 
 test('files that typically hold secrets are recognized', () => {
-  for (const name of ['.env', '.env.local', 'config/.env.production', 'server.pem', 'tls.key', 'cert.pfx', 'id_rsa', 'id_ed25519.pub', 'credentials.json', 'secrets.yaml', '.npmrc', '.netrc', 'vault.kdbx', 'C:\\proj\\.git-credentials', 'server.ppk', 'C:\\Users\\me\\.kube\\config', 'deploy/.docker/config.json', '.aws/config']) {
+  for (const name of ['.env', '.env.local', 'config/.env.production', 'server.pem', 'tls.key', 'cert.pfx', 'id_rsa', 'id_ed25519.pub', 'credentials.json', 'secrets.yaml', '.npmrc', '.netrc', 'vault.kdbx', 'C:\\proj\\.git-credentials', 'server.ppk', 'C:\\Users\\me\\.kube\\config', 'deploy/.docker/config.json', '.aws/config', 'AuthKey_ABC123.p8', '.cargo/credentials.toml', 'site/.htpasswd', '.vault_pass.txt', 'C:\\Users\\me\\_netrc', 'C:\\Windows\\Panther\\unattend.xml']) {
     assert.equal(isSensitiveFile(name), true, name);
   }
   for (const name of ['.env.example', '.env.sample', '.env.template', 'app.ts', 'keyboard.ts', 'monkey.json', 'README.md', 'tokens.css', 'secret-santa.md', '.git/config', 'kube/config', 'docker/config.json', '.docker/daemon.json']) {
@@ -20,8 +20,9 @@ test('Git gets the same list, and reads it the same way, in small and large lett
   const names = [
     ...['.env', '.env.local', 'config/.env.production', '.ENV', 'server.pem', 'TLS.KEY', 'a/cert.pfx', 'cert.p12', 'vault.kdbx', 'my.keystore', 'my.jks', 'login.ppk', 'id_rsa', 'a/b/id_ed25519.pub', 'id_ecdsa', 'id_dsa'],
     ...['credentials', 'credentials.json', 'credentials-prod.json', 'secret.txt', 'Secrets.yaml', '.npmrc', '.netrc', '.pgpass', '.git-credentials', '.pypirc', '.my.cnf', '.dockercfg', '.aws/credentials', 'home/.aws/config', '.kube/config', 'a/b/.kube/Config', '.docker/config.json'],
+    ...['AuthKey_ABC123.p8', 'credentials.toml', '_netrc', 'pgpass.conf', '.htpasswd', '.vault_pass', '.vault_pass.txt', '.vault-token', 'rclone.conf', 'Unattend.xml', 'Autounattend.xml'],
     // and what only looks like one
-    ...['.env.example', 'config/.env.local.sample', '.env.template', '.ENV.DIST', 'app.ts', 'env.ts', 'x.env', 'keyboard.ts', 'monkey.json', 'secrets', 'secret.', 'secret-santa.md', 'credentials.md', 'aws/config', 'kube/config', '.kube/config.md', 'a.kube/config', 'docker/config.json', 'config.json'],
+    ...['.env.example', 'config/.env.local.sample', '.env.template', '.ENV.DIST', 'app.ts', 'env.ts', 'x.env', 'keyboard.ts', 'monkey.json', 'secrets', 'secret.', 'secret-santa.md', 'credentials.md', 'credentials.ts', 'htpasswd.ts', 'vault_pass.ts', 'my_netrc', 'aws/config', 'kube/config', '.kube/config.md', 'a.kube/config', 'docker/config.json', 'config.json'],
   ];
   const dir = await mkdtemp(path.join(tmpdir(), 'automcode-list-'));
   try {

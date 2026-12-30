@@ -27,8 +27,9 @@ export const MASK = '«masked»';
  * in front counts only in that folder. Git gets the same list (secretFilesForGit), so a new name goes only in here.
  */
 const SECRET_FILES = [
-  '.env*', '*.pem', '*.key', '*.pfx', '*.p12', '*.kdbx', '*.keystore', '*.jks', '*.ppk', 'id_rsa*', 'id_ed25519*', 'id_ecdsa*', 'id_dsa*',
-  'credentials', 'credentials*.json', 'secret.?*', 'secrets.?*', '.npmrc', '.netrc', '.pgpass', '.git-credentials', '.pypirc', '.my.cnf', '.dockercfg',
+  '.env*', '*.pem', '*.key', '*.pfx', '*.p12', '*.p8', '*.kdbx', '*.keystore', '*.jks', '*.ppk', 'id_rsa*', 'id_ed25519*', 'id_ecdsa*', 'id_dsa*',
+  'credentials', 'credentials*.json', 'credentials.toml', 'secret.?*', 'secrets.?*', '.npmrc', '.netrc', '_netrc', '.pgpass', 'pgpass.conf', '.git-credentials',
+  '.pypirc', '.my.cnf', '.dockercfg', '.htpasswd', '.vault_pass*', '.vault-token', 'rclone.conf', 'unattend.xml', 'autounattend.xml',
   '.aws/credentials', '.aws/config', '.kube/config', '.docker/config.json',
 ];
 /** Those of them that are only templates, without values. */

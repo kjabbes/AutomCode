@@ -988,8 +988,10 @@ The pages of a scan are pictures, so there is no text to take out. A model that 
 ## 15. Secret protection (`secrets/filter.ts`)
 - **Sensitive files by name.** There is one list, `SECRET_FILES`. Git gets the same one (`secretFilesForGit`, section 12).
   - `.env*`, except names that end in `.example`, `.sample`, `.template` or `.dist`.
-  - `*.pem`, `*.key`, `*.pfx`, `*.p12`, `*.kdbx`, `*.keystore`, `*.jks`, `*.ppk`, and `id_rsa*`, `id_ed25519*`, `id_ecdsa*`, `id_dsa*`.
-  - `credentials`, `credentials*.json`, `secret.*`, `secrets.*`, `.npmrc`, `.netrc`, `.pgpass`, `.git-credentials`, `.pypirc`, `.my.cnf`, `.dockercfg`, `.aws/credentials`, `.aws/config`, `.kube/config` and `.docker/config.json`.
+  - `*.pem`, `*.key`, `*.pfx`, `*.p12`, `*.p8`, `*.kdbx`, `*.keystore`, `*.jks`, `*.ppk`, and `id_rsa*`, `id_ed25519*`, `id_ecdsa*`, `id_dsa*`.
+  - `credentials`, `credentials*.json`, `credentials.toml`, `secret.*`, `secrets.*`, `.npmrc`, `.netrc`, `.pgpass`, `.git-credentials`, `.pypirc`, `.my.cnf`, `.dockercfg`, `.aws/credentials`, `.aws/config`, `.kube/config` and `.docker/config.json`.
+  - `.htpasswd`, `.vault_pass*` (Ansible), `.vault-token` and `rclone.conf`.
+  - On Windows also `_netrc` and `pgpass.conf`, as `.netrc` and `.pgpass` are called there, and `unattend.xml` and `autounattend.xml`, the answers for the setup of a PC with its first passwords.
   - AutomCode's own copies for Undo, `.automcode/cache/checkpoints/` (section 13).
 - **The name Windows opens (Phase 5):** a name also counts without a trailing dot or space and without a `:stream`, so `key.pem.` and `.env::$DATA` are sensitive. Reads, edits, deletes and a search in one named file check the real name on disk too, so an 8.3 short name or a link gets the same card. The walker for listings and searches never follows links, and `readdir` gives long names.
 - **Reading a sensitive file:** a card asks "Share .env with the model?" with "Share" and "Skip". Values that look like secrets are masked either way. "Skip" tells the model that you chose not to share the file.
