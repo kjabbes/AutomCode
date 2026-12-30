@@ -328,7 +328,7 @@ test('tables in a Word document: merged cells, several lines in a cell, and a ta
     ].join(''),
   );
   assert.deepEqual(lines, [
-    'Vorher', '', 'Kosten', 'Position | 2026 | 2026 | Bemerkung', 'Position | Q1 | Q2', '', 'Support | 300 | 310 | nach Aufwand', 'höchstens 10 Stunden', '', 'Total | 1500', '',
+    'Vorher', '', 'Kosten', 'Position | 2026 | 2026 | Bemerkung', 'Position | Q1 | Q2', 'Support | 300 | 310 | nach Aufwand / höchstens 10 Stunden', 'Total | 1500', '',
     'Nachher', '', 'Ein Rahmen um', 'zwei Absätze', '', 'innen a | innen b | aussen',
   ]);
   // a deleted row, and rows and cells in a content control, as Word writes the ones that a form repeats
@@ -338,6 +338,10 @@ test('tables in a Word document: merged cells, several lines in a cell, and a ta
   // a long text that belongs to several rows stands there once
   const long = 'A text of more than forty characters, which would only be in the way';
   assert.deepEqual(await word(wordTable([[cell(long, '<w:vMerge w:val="restart"/>'), 'one'], [cell('', '<w:vMerge/>'), 'two']])), [`${long} | one`, ' | two']);
+  // a table that holds the page together has long texts, or tables: these keep their lines
+  const page = Array.from({ length: 5 }, (_, i) => `${long} ${i}`);
+  assert.deepEqual(await word(wordTable([['left', page.map((line) => para(line)).join('')], ['a', 'b']])), [`left | ${page[0]}`, ...page.slice(1), '', 'a | b']);
+  assert.deepEqual(await word(wordTable([['left', wordTable([['a', 'b'], ['c', 'd']])]])), ['left | a | b', 'c | d']);
 });
 
 test('in a Word document, notes and comments stand where they belong, and what was deleted or hidden is left out', async () => {

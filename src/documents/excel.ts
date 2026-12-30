@@ -1,6 +1,6 @@
 import type { OfficeFile } from './office';
 import { plural } from '../shared/text';
-import { again, type DocumentText, type Room, Unreadable } from './text';
+import { again, type DocumentText, joinLines, type Room, Unreadable } from './text';
 import { attr, child, childrenOf, type El, walkXml } from './xml';
 
 // The cells of an Excel workbook, as the sheets show them, with the letter of each column and the number of each row.
@@ -164,8 +164,6 @@ function valueOf({ type, style, value, formula }: Cell, strings: readonly string
   if (type === 'str' || type === 'inlineStr' || type === 'e' || !Number.isFinite(n)) return joinLines(value);
   return shown(n, formats[Number(style ?? 0)] ?? [], from1904);
 }
-
-const joinLines = (text: string): string => text.trim().replace(/\s*\n\s*/g, ' / ');
 
 // ---------- how a number is shown ----------
 

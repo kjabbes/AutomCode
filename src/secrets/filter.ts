@@ -106,11 +106,14 @@ const LINE_NAME = String.raw`[\w.-]{0,200}${either(LINE_KEY_END, PASS)}`;
 const SECRET_NAME = new RegExp(`${KEY_END}$`, 'i');
 
 /** In a sentence and as the title of a column, the name has blanks: API key, Client secret. */
-const NAME_IN_TEXT = KEY_END.replaceAll('[_', '[ _');
-const SECRET_TITLE = new RegExp(`${NAME_IN_TEXT}$`, 'i');
+const NAME_IN_TEXT = either(KEY_END.replaceAll('[_', '[ _'), /(?:api|wlan|wi-?fi|netzwerk|zugangs|sicherheits)[ -]?schlüssel|zugangscode/);
+/** A title can also be short or in the plural: PW, Passwords, Passwörter. */
+const SECRET_TITLE = new RegExp(`(?:${NAME_IN_TEXT}s?|(?:pass|kenn)wörter|(?<![a-z])pw)$`, 'i');
+/** Or it only begins with a password: Passwort Admin, Password for SAP, Pass. */
+const LONG_TITLE = /^(?:passwor[dt]s?|passwörter|kennwort|pass|pw|mot de passe|contraseña)(?![\w-])/i;
 
 /** The marks of a diff, a list, a quotation or a comment in front of a line: `+  - KEY=…`, `> KEY=…`, `# KEY = …`, `| | +KEY=…` (git log --graph). */
-const MARKS = String.raw`[ \t]*(?:(?:[-+<>!|;#]|\/{2,3})[ \t]*){0,8}`;
+const MARKS = String.raw`[ \t]*(?:(?:[-+<>!|;#│]|\/{2,3})[ \t]*){0,8}`;
 
 /** What a tool puts in front of a line of a file. */
 const PLACE = either(
@@ -171,19 +174,33 @@ function harmless(key: string, value: string, sep = ''): boolean {
   return !SECRET_KEY.test(key) && NUMBER_OR_DOTTED.test(v) && !v.split('.').some((part) => part.length >= 20 && /[a-z_$]\d+[a-z_$]+\d/i.test(part));
 }
 
-/** The name of a coding, as in `cat token | base64` or | password | sha256 |. */
-const CODING = /^(?:base(?:32|58|64)(?:url)?|sha-?(?:1|224|256|384|512)(?:sum)?|md5(?:sum)?|utf-?8|[hre]s(?:256|384|512)|aes-?(?:128|256)|oauth2|x509|argon2\w{0,2}|pbkdf2|ed25519)$/i;
+/** The name of a coding or a standard, or several of them: cat token | base64, | password | sha256 |, WPA2-PSK, AES-256-GCM. */
+const CODING =
+  /^(?:(?:base(?:32|58|64)(?:url)?|(?:sha-?(?:1|224|256|384|512)|md5|b2)(?:sum)?|utf-?8|[hre]s(?:256|384|512)|aes(?:-?(?:128|256))?|oauth2(?:\.\d)?|x509|argon2\w{0,2}|pbkdf2|ed25519|hmac|wpa[23]?|psk|gcm|cbc|rfc\d+|encoded)(?:[-_/]|$))+$/i;
+
+/** What stands in many tables next to the name of a secret, and is none. */
+const ORDINARY = oneOf(
+  /(?:\d{4}|\d\d?)-\d\d?(?:-\d{1,4})?(?:t\d\d:.*)?|20\d\d-20\d\d|(?:[hqw]|[ck]w)\d{1,2}(?:[-/]\d{2,4})?/, // 2026-12-30T10:00, 15-20, 2026-2027, Q1/2027
+  /[€£~≈≥≤±v]?(?:\d{1,4}(?:[.,:/'’]\d{1,4})+|\d{1,3})(?:[%€£]|[a-z]{1,2}|[kmg]ib|min|days|-(?:alpha|beta|rc)[.\d]*)?[*+.)]?/, // €0.15, 128'000, 12.5%, 90d, v2.1.0-rc1
+  /\d{1,6}\/[a-z]{1,6}|[a-z]{1,6}\/\d{1,6}/, // 100/day, tcp/443
+  /\w*(?:char2?|string|text|int|binary|decimal|numeric|float|bit|time)\(\d[\d,]*\)/, // varchar(255)
+  /(?:alt|ctrl|strg|shift|cmd)\+.+/, // Ctrl+Shift+K
+  /[a-z/]{1,4}\*+/, // Yes*
+);
 
 /**
  * A word that looks like a secret: it has a digit or a sign in it, and is no short number, version, path, option or variable,
- * no name of one (AUTH0_CLIENT_SECRET) or of a coding, and no list of settings (docker build --secret id=npmrc,src=.npmrc). Behind a token or
- * a key, a number (128000), a name with one (spacing-4) and the code of an error (AADSTS50126) are none either.
+ * no name of one (AUTH0_CLIENT_SECRET) or of a coding, no list of settings (docker build --secret id=npmrc,src=.npmrc), and nothing
+ * ORDINARY. Behind a token or a key, a number (128000), a name with one (spacing-4) and the code of an error or an article
+ * (AADSTS50126, AB-88123) are none either.
  */
 const looksSecret = (value: string, name = 'password'): boolean =>
+  value.length >= 4 &&
   /[\d!@#$%^&*+=~]/.test(value) &&
-  !/\s|^(?:\W*$|\d{1,5}$|\d+(?:\.\d+)+$|[-*$%<{[/\\@~]|\.{1,2}[\\/]|\w{1,6}[:=]|[A-Z\d]+(?:_[A-Z\d]+)+$)/.test(value) &&
-  (SECRET_KEY.test(name) || !/^(?:(?:[a-z]+[-._])*\d{1,9}|[A-Z]+\d{1,6})$/.test(value)) &&
+  !/\s|^(?:\W*$|\d{1,5}$|\d+(?:\.\d+)+$|[-*$%<{[/\\@~]|\.{1,2}[\\/[]|\w{1,6}[:=]|[A-Z\d]+(?:_[A-Z\d]+)+$)/.test(value) &&
+  (SECRET_KEY.test(name) || !/^(?:(?:[a-z]+[-._])*\d{1,9}|[A-Z]+-?\d{1,8})$/.test(value)) &&
   !CODING.test(value) &&
+  !ORDINARY.test(value) &&
   !harmless('password', value);
 
 /**
@@ -353,9 +370,22 @@ function maskKeys(text: string, keepLines: boolean): Masked {
 /** The text of a cell, which can be in quotes (CSV), or bold or code (Markdown). */
 const cellText = (cell: string): string => cell.match(/[^\s"'*\x60](?:[^]*[^\s"'*\x60])?/)?.[0] ?? '';
 /** Titles worth a look. */
-const TITLES = new RegExp(`value|${QUICK_LOOK}`, 'i');
+const TITLES = new RegExp(`value|pw|schlüssel|${QUICK_LOOK}`, 'i');
 /** Stands for a comma inside a cell of CSV ("Lee, Ann") while the line is cut. No text has this character. */
 const COMMA = '\uffff';
+
+/** The name of a secret in a cell: Password, API key (old), db_password:, Login/Passwort. */
+function nameIn(cell: string): string {
+  const name = cell.replace(/[ \t]*(?:\([^()]*\)|[:*])$/, '');
+  return /^[\p{L}\d](?:[\p{L}\d _./&+-]|\p{L}['’]\p{L}){0,60}$/u.test(name) && (SECRET_TITLE.test(name) || LONG_TITLE.test(name)) ? name : '';
+}
+
+/** True for the secret in a cell. Under a long name (Password policy), it needs all four kinds of characters, or three and some length. */
+function isCellSecret(value: string, name: string): boolean {
+  if (!looksSecret(value, name) || SECRET_TITLE.test(name)) return looksSecret(value, name);
+  const kinds = [/[A-Z]/, /\d/, /[^A-Za-z\d]/].filter((kind) => kind.test(value)).length;
+  return /[a-z]/.test(value) && (kinds === 3 || (kinds === 2 && value.length >= 10));
+}
 
 /**
  * Masks the cells under a title such as Password, and those under Value when a name in the same row is secret (Get-ChildItem
@@ -377,7 +407,7 @@ function maskTables(text: string): Masked {
     // no blank stands behind the comma in the titles of a CSV, as it does in code: import name, token
     if (first.length < 2 || (!dashes && !first.every((title) => /^"?[A-Za-z#][\w .#/-]{0,40}"?$/.test(title)))) continue;
     // what the value of a cell belongs to: a title such as Password, or, under Value, the secret name in its row
-    const names = first.map((title) => cellText(title).slice(-99)).map((title) => (SECRET_TITLE.test(title) ? title : /^value$/i.test(title) ? 'value' : ''));
+    const names = first.map((title) => cellText(title).slice(-99)).map((title) => (SECRET_TITLE.test(title) ? title : /^value$/i.test(title) ? 'value' : nameIn(title)));
     while (lines[++n]?.trim()) {
       const cells = sep ? cut(lines[n]) : (lines[n].match(/\S+\s*|\s+/g) ?? []);
       const named = cells.some((cell) => SECRET_NAME.test(cellText(cell)));
@@ -390,7 +420,8 @@ function maskTables(text: string): Masked {
         at += cell.length;
         const name = names[sep ? i : column];
         const value = cellText(cell);
-        const secret = name === 'value' ? named && looksSecret(value) : name && looksSecret(value, name);
+        const read = value.replaceAll(COMMA, sep);
+        const secret = name === 'value' ? named && looksSecret(read) : name && isCellSecret(read, name);
         return secret ? cell.replace(value, () => MASK) : cell;
       });
       count += masked.filter((cell, i) => cell !== cells[i]).length;
@@ -400,40 +431,54 @@ function maskTables(text: string): Masked {
   return { text: count ? lines.join('\n') : text, count };
 }
 
-/** The name in a cell: Password, API key (old), db_password: */
-function nameIn(cell: string): string {
-  const name = cell.replace(/[ \t]*(?:\([^()]*\)|:)$/, '');
-  return /^[\p{L}\d][\p{L}\d _.-]{0,60}$/u.test(name) && SECRET_TITLE.test(name) ? name : '';
+/** A line of a cell that may have a name of its own: Passwort: x1. What is longer than that is no cell, but code. */
+const OWN_NAME = new RegExp(`^(?=.{1,300}$).*(?:schlüssel|${QUICK_LOOK}).*[:=]`, 'i');
+
+/** Masks the secrets in a cell. Its lines have " / " between them (documents/text.ts). `name` is the title, or the cell on the left. */
+function maskCell(cell: string, name: string, first: boolean): Masked {
+  let count = 0;
+  const lines = cell.split(' / ').map((line, i) => {
+    // the rules see the beginning of a row anyway
+    const own = (i > 0 || !first) && OWN_NAME.test(line) ? maskByRules(line) : undefined;
+    if (!own?.count && (!name || !isCellSecret(line, name))) return line;
+    count++;
+    return own?.count ? own.text : MASK;
+  });
+  return { text: lines.join(' / '), count };
 }
 
 /**
  * The same for the tables that AutomCode itself makes of Excel, Word, PDF and web pages. They have " | " between the cells and
- * no line of dashes. The name can also stand in the next filled cell on the left.
+ * no line of dashes. The name can also stand in the next filled cell on the left, or in the cell itself: SAP | Passwort: x1.
  */
 function maskCells(text: string): Masked {
   if (!text.includes(' | ')) return { text, count: 0 };
   let count = 0;
   let titles: string[] = [];
-  const lines = text.split('\n').map((line) => {
+  const lines = text.split('\n').map((line, n, all) => {
     const parts = line.split(' | ');
-    // the row of a table in Markdown has one more at each end, and a diff has its mark in front
-    const cells = parts.map((part) => /[^\s|+-](?:.*[^\s|])?/.exec(part)?.[0] ?? '');
+    // the row of a table in Markdown has one more at each end, and a diff has its mark in front. **Password** is bold there
+    const cells = parts.map((part) => (/[^\s|+-](?:.*[^\s|])?/.exec(part)?.[0] ?? '').replace(/^(\*\*|[*\x60])([^*\x60]+)\1$/, '$2'));
+    // an empty line can be the end of a table, and it stands between all rows of a web page
+    const begins = !all[n - 1]?.trim();
     if (cells.filter(Boolean).length < 2) {
-      if (line.trim()) titles = []; // a web page has empty lines between the rows
+      if (line.trim() && begins) titles = []; // text ends a table, but a heading between two rows doesn't
       return line;
     }
     const names = cells.map(nameIn);
     let left = '';
     let hits = 0;
     const masked = parts.map((part, i) => {
-      const name = left || titles[i];
+      // below a title, Password123 is no name
+      const cell = maskCell(cells[i], names[i] && !titles[i] ? '' : left || titles[i], i === 0);
       if (cells[i]) left = names[i];
-      if (!name || names[i] || !looksSecret(cells[i], name)) return part;
-      hits++;
-      return part.replace(cells[i], () => MASK);
+      hits += cell.count;
+      return cell.count ? part.replace(cells[i], () => cell.text) : part;
     });
-    // a row with a name and its value has no titles, and neither has code: f() -> str | AccessToken
-    if (hits === 0 && names.some(Boolean)) titles = cells.some((cell) => /[=<>{}[\];"'\x60\\$]/.test(cell)) ? [] : names;
+    // a row with a name and its value has no titles, and neither has a row with a value under one, or code: f() -> str | AccessToken
+    if (hits === 0 && names.some(Boolean) && (begins || !cells.some((cell, i) => cell && titles[i]))) {
+      titles = cells.some((cell) => /[={}\x60]|->|:\s|;$|\w[<[]|\w\(\)/.test(cell)) ? [] : names;
+    }
     count += hits;
     return masked.join(' | ');
   });
@@ -496,7 +541,7 @@ const RULES: Rule[] = [
   // curl -u user:password
   [/(\s-u\s*["']?(?!\d+:)[^\s:"'+%()]+:)(?!\/\/|\\)([^\s"']{4,})/g, behind],
   // a URL's query string, where the parameter name ends in a secret word: ?token=…, &X-Amz-Signature=…
-  [/([?&][\w.-]{0,100}(?:token|secret|password|passwd|pwd|pass|signature|sig|api[_-]?key|auth)(?:[_-][\w.-]{0,100})?=)([\w.~%+/=-]{8,})/gi, behind],
+  [/([?&][\w.-]{0,100}(?:token|secret|password|passwd|pwd|pass|signature|sig|api[_-]?key|auth)(?:[_-][\w.-]{0,100})?=)(?!=)([\w.~%+/=-]{8,})/gi, behind],
   // a header whose name begins with X-, in a command, in code or alone: curl -H X-Functions-Key:x1, "X-Api-Key": "x1"
   [
     /(\bX-[\w-]{0,60}(?:key|token|secret|password)(?:\\{0,3}["'])?\s*[:=]\s*(\\{0,3}["'])?)([^\s"'\\,;]{8,})/gi,
@@ -523,7 +568,7 @@ const RULES: Rule[] = [
     maskField,
   ],
   // the new value in a diff: it stands below the old one, which is masked already
-  [new RegExp(String.raw`(${field('value|default')}["']?${MASK}[^\r\n]*\r?\n\+\s*["'<]?${field('value|default')})${fieldValue('\\2')}`, 'gi'), maskField],
+  [new RegExp(String.raw`(${field('value|default')}["']?${MASK}[^\r\n]{0,300}\r?\n\+\s*["'<]?${field('value|default')})${fieldValue('\\2')}`, 'gi'), maskField],
   // the same with the value first, in quotes (JSON, XML)
   [new RegExp(String.raw`(${field('value')})(\\{0,3}["'])${quotedValue('\\2')}(?=${BETWEEN}${NAME_FIELD})`, 'gi'), maskField],
   // KEY=value, KEY: value or KEY = value on its own line (.env, YAML, INI, a set or export line, $env:KEY), also behind what
@@ -657,8 +702,13 @@ function maskPlain(text: string, keepLines: boolean): Masked {
   const keys = maskKeys(text, keepLines);
   const cells = maskCells(keys.text);
   const tables = maskTables(cells.text);
-  let out = tables.text;
-  let count = keys.count + cells.count + tables.count;
+  const rules = maskByRules(tables.text);
+  return { text: rules.text, count: keys.count + cells.count + tables.count + rules.count };
+}
+
+function maskByRules(text: string): Masked {
+  let out = text;
+  let count = 0;
   for (const [pattern, replace] of RULES) {
     out = out.replace(pattern, (...args: unknown[]) => {
       // args: match, groups…, offset, whole string

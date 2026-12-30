@@ -569,8 +569,64 @@ test('in the tables that AutomCode makes of Excel, Word, PDF and web pages, the 
   assert.deepEqual(maskSecrets('Password | sha256-x1'), { text: `Password | ${MASK}`, count: 1 }, 'more than the name of a coding');
 });
 
+test('a table can have any titles and headings, and a cell several lines or a name of its own', () => {
+  // the sign in another title says nothing about the table
+  for (const title of ["Nom d'utilisateur", 'Nom d’utilisateur', 'Lizenz [CHF]', 'Price ($)', 'Domain\\User', 'Login "admin"', 'User; since', 'User <mail>', 'User(s)', '**User**']) {
+    hides(SECRET, [`System | ${title} | Password\nSAP | anna | ${MASK}`]);
+  }
+  // the name of the column, and the same as a name on the left
+  for (const name of ['Passwords', 'Passwörter', 'Kennwörter', 'PW', 'Login/Passwort', 'Login / Passwort', "The domain's password", 'Password*', '**Password**', '\`db_password\`', 'API-Schlüssel', 'WLAN-Schlüssel', 'Zugangscode']) {
+    hides(SECRET, [`System | ${name}\nSAP | ${MASK}`, `${name} | ${MASK}`]);
+  }
+  // a longer name counts with a strong value only
+  for (const name of ['Passwort Admin', 'Password for SAP', 'Mot de passe Wi-Fi', 'PW neu', 'Pass']) {
+    for (const strong of ['Winter2026!', 'correct2horse!']) hides(strong, [`${name} | ${MASK}`, `System | ${name}\nSAP | ${MASK}`, `| System | ${name} |\n|---|---|\n| SAP | ${MASK} |`, `System,${name}\nSAP,${MASK}`]);
+    for (const other of ['1Password', 'ISO-27001', 'TEST-12', 'sha-9f2']) {
+      for (const text of [`${name} | ${other}`, `| System | ${name} |\n|---|---|\n| SAP | ${other} |`]) assert.equal(masked(text), text);
+    }
+  }
+  hides(SECRET, [
+    // a heading between the rows, and a row that has only its first cell
+    `System | User | Password\nSAP | anna | ${MASK}\nTest systems\nOther ones\nJira | bob | ${MASK}`,
+    // a row below a title is no row of titles, also when its value is a plain word and can't be recognized
+    `What for | User | Password\nSAP password | anna | summer\nJira password | bob | ${MASK}`,
+    // but behind an empty line, another table can begin
+    `System | User | Password\nSAP | anna | ${MASK}\n\nServer | API key | Since\ndb1 | ${MASK} | 2026-12-30`,
+    // the lines of a cell stand in one row
+    `System | User | Password\nSAP | anna / bob | ${MASK} / ${MASK}`, `System | User / Password\nSAP | anna / ${MASK}`,
+    `SAP | Passwort: ${MASK} | old`, `SAP | Passwort:${MASK} | old`, `SAP | User: anna / API key: ${MASK} | old`, `User: anna / Password: ${MASK} | old`, `SAP | API-Schlüssel: ${MASK} | old`,
+  ]);
+  assert.equal(maskSecrets(`System | User | Password\nSAP | anna / bob | ${SECRET} / ${SECRET}`).count, 2);
+  // behind a sign, any value counts there too, as on a line of its own
+  hides(WORD, [`SAP | anna | Password: ${MASK}`, `SAP | User: anna / db_password=${MASK} | old`]);
+  // the most common password has the form of a name
+  hides('Password123', [`User | Password\nanna | ${MASK}\nbob | ${MASK}`]);
+  assert.equal(masked('User | Password1 | Password2\nanna | old | older'), 'User | Password1 | Password2\nanna | old | older');
+  hides(WORD, [`  14 │ password: ${MASK}`]); // bat
+  // what is longer than a cell is code or a text, where " | " separates nothing
+  const long = `x | password: ${'word1 '.repeat(60)}| y`;
+  assert.equal(masked(long), long);
+});
+
+test('dates, amounts and other ordinary things stay readable in a table, also next to the name of a secret', () => {
+  const values = [
+    '2026-12-30', '2026-12-30T10:00:00Z', '31/12/2026', '10:30', '15-20', '2026-2027', 'Q1/2027', 'KW52', '128,000', "128'000", '1,299.00', '€0.15', '12,50€', '12.5%', '1.2k', '0.35s', '350ms', '365d', '30min.', '90days', '16GiB',
+    'v2.1.0-rc1', '2.1.0-beta.3', '12+', '100/day', '8200/tcp', 'tcp/443', '10.0.0.0/24', 'varchar(255)', 'char(60)', 'decimal(10,2)', 'Ctrl+Shift+K', 'Alt+1', 'Yes*', 'n/a*', 'x1',
+    'WPA2-PSK', 'AES-256-GCM', 'HMAC-SHA256', 'base64-encoded', 'OAuth2.0', 'RFC6238', 'b2sum',
+  ];
+  for (const value of values) {
+    for (const text of [`Reset password | ${value} | anna`, `Task | Password\nx | ${value}`, `| Task | Password |\n|---|---|\n| x | ${value} |`, `name,password\nx,"${value}"`]) assert.equal(masked(text), text, text);
+  }
+  // the numbers of articles and tickets next to a token or a key. Next to a password, they could be one
+  for (const value of ['AB-88123', 'INC0012345', 'E1234']) assert.equal(masked(`API key | ${value}`), `API key | ${value}`);
+  hides('WLAN2026', [`Password | ${MASK}`]);
+  hides('Geheimnis*', [`Password | ${MASK}`]); // only a short word with a star, such as Yes*, has a note
+});
+
 test('more code and texts that only look like secrets stay readable', () => {
   const readable = [
+    // a comparison without blanks, as in the code that a bundler makes
+    'a.id===b.id&&a.credentials.password===b.credentials.password',
     // rights, rules, versions, numbers and types
     'id-token: write', "password: 'required|min:8'", "'password' => 'hashed',", '"registry-auth-token": "^3.0.1"', 'MY_KEY = 0x1F', 'password: bytes | bytearray', 'password: str = None', 'password: String!',
     // fill-ins
@@ -668,6 +724,7 @@ test('a very long line is masked in no time, whatever it holds', async () => {
   lines.push(['a long cell', `|password|\n|--|\n|a${' '.repeat(300_000)}b|`], ['dashes and short rows', `password\n${'-- '.repeat(50_000)}\n${'x1\n'.repeat(50_000)}`], ['a long title', `|${'token'.repeat(100_000)}|x|\n|--|--|\n${'|x1|y|\n'.repeat(75_000)}`]);
   // the name of a parameter in an address, and blanks below the BEGIN of a key
   lines.push(['& and a long name', `&${'APWD-U'.repeat(50_000)}`], ['BEGIN and blanks', `-----BEGIN PRIVATE KEY-----\n${' '.repeat(300_000)}x`]);
+  lines.push(['JSON without line breaks', '{"name":"DB_PASSWORD","value":"Winter1!x"},'.repeat(24_000)]);
   for (const [part, line] of lines) {
     await takesNoTime(() => {
       maskSecrets(line);
