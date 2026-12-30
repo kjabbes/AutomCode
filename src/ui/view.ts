@@ -94,9 +94,9 @@ export class ChatView implements vscode.WebviewViewProvider {
     return this.views.get(viewId)?.visible === true;
   }
 
-  /** The number at the icon of the chat; undefined takes it away. */
+  /** The number at the icon of the chat; undefined takes it away. VS Code 1.106 keeps the old one then, and shows none for a 0. */
   set badge(badge: vscode.ViewBadge | undefined) {
-    for (const view of this.views.values()) view.badge = badge;
+    for (const view of this.views.values()) view.badge = badge ?? { value: 0, tooltip: '' };
   }
 
   postAppearance(): void {

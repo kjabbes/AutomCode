@@ -1474,7 +1474,7 @@ body.vscode-high-contrast-light[data-look] {
 - **Below a reply:** **Copy** takes all of it, as Markdown. It isn't there while the reply arrives, and not below what the model says before a step. **Retry** stands below a stopped or failed reply, as long as it is the last entry of the chat.
 - **Below the chat** (0.18.0): after a request with two or more changes, a quiet line counts them ("3 changes in 2 files"), with **Undo all** at its right end (section 13). It isn't there while a reply runs, and a single change has its Undo in its row. `latestChanges()` in `protocol.ts` says for both sides which changes count.
 - **A card out of view** (0.17.0): **Waiting for you ↓** sticks to the lower edge of the chat while a card stops the turn and the user has scrolled up. It leads to the end of the chat, where such a card always is. The chat never moves by itself while the user reads. `isWaiting()` in `protocol.ts` says for both sides which cards count: a finished plan doesn't, because it can wait.
-- **The badge:** for the same cards, the icon of the chat and the one in the Activity Bar show a 1, because another view can cover the chat.
+- **The badge:** for the same cards, the icon of the chat and the one in the Activity Bar show a 1, because another view can cover the chat. Without a card the chat's badge is a 0, which VS Code doesn't show: 1.106 has no other way to take one away.
 - **Tool rows:** a chevron (only when there are details), the tool's icon, the title and a quiet meta, with row actions on the right (Open file, Open diff, Undo).
   - Running: the icon pulses in the accent colour; a running command also says "running…".
   - Waiting for you: an accent icon, "waiting for you" in accent text, and the card below the row.

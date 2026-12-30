@@ -318,7 +318,7 @@ test('a model given to Diag and a hidden model reach the header at once', async 
 
 test('while a card waits for the user, the icon of the chat and the one in the Activity Bar show it', async () => {
   const { page, posted } = await start(await folder({}));
-  const badges = (): (string | undefined)[] => [page.view, trees.get('automcode.launcher')?.view].map((v) => v?.badge?.tooltip);
+  const badges = (): (string | undefined)[] => [page.view, trees.get('automcode.launcher')?.view].map((v) => (v?.badge?.value ? v.badge.tooltip : undefined));
   const card = (): ToolItem | undefined => posted.flatMap((m) => ((m.type === 'itemAdd' || m.type === 'itemUpdate') && m.item.kind === 'tool' ? [m.item] : [])).at(-1);
   assert.deepEqual(badges(), [undefined, undefined]);
   page.receive({ type: 'send', text: 'ask', mode: 'build' });
@@ -327,6 +327,7 @@ test('while a card waits for the user, the icon of the chat and the one in the A
   page.receive({ type: 'decide', id: card()?.id, choice: 'answer', text: 'slugify' });
   await until(() => card()?.state === 'done');
   assert.deepEqual(badges(), [undefined, undefined]);
+  assert.deepEqual(page.view.badge, { value: 0, tooltip: '' }, 'VS Code 1.106 would keep the 1 for undefined');
 });
 
 test('Undo and Undo all on the page put files back, and Undo all asks in a dialog', async () => {
