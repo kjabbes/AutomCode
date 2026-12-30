@@ -30,10 +30,10 @@ import { type Added, CheckpointStore, readIfExists } from '../edits/checkpoints'
 import { DiffSummary, summarizeDiff } from '../edits/diff';
 import { applyEdits, type EditBlock, secretsAfter } from '../edits/matcher';
 import { countLines, decodeText, encodeText, findMaskedLines, findPlaceholders, TextFormat, toLf } from '../edits/text';
-import { isToolSetting, namelessContent, onlyReading } from '../exec/git';
+import { isToolSetting, namelessContent, namesGit, onlyReading, repositoryOf } from '../exec/git';
 import { allowsReading, besideOwn, classifyCommand, classifyDiagCommand, CommandPolicy, diagPolicyOf, isGitView, PathCheck, tokenize, Verdict, withoutCd } from '../exec/policy';
 import { computerIn, connectionProblem, runThere, There, Via } from '../exec/remote';
-import { plainText, psQuoted, runCommand, RunResult, shQuoted, systemVariables } from '../exec/run';
+import { plainText, programFolders, psQuoted, runCommand, RunResult, shQuoted, systemVariables } from '../exec/run';
 import { classifyHost, createGuardedFetch, isAllowlisted } from '../net/guard';
 import { countMasked, isSensitiveFile, MASK, maskedLine, maskSecrets, maskSecretsKeepingLines, maskTexts } from '../secrets/filter';
 import { type Approval, MAX_FILE_BYTES, type ToolItem } from '../shared/protocol';
@@ -409,7 +409,11 @@ export async function alwaysAsks(abs: string, env: ToolEnv): Promise<boolean> {
   // both of its names count from the project, which can lie below a folder such as .vscode itself, or behind a link
   const project = env.place.projectOf(abs);
   const names = [[abs, project], [real, project && (await canonical(project))]] as const;
-  return (await mayHoldSecrets(abs)) || names.some(([p, from]) => isToolSetting(p, path.relative(from ?? path.parse(p).root, p))) || isInside(real, await canonical(env.home));
+  // a folder of PATH can be a link too, such as ~/bin to the one of the project
+  const folders = programFolders(process.env);
+  const off = await placesAway(folders);
+  const inPath = [...folders, ...(await Promise.all(folders.filter((d) => !off.has(d)).map(canonical)))];
+  return (await mayHoldSecrets(abs)) || names.some(([p, from]) => isToolSetting(p, path.relative(from ?? path.parse(p).root, p), inPath)) || isInside(real, await canonical(env.home));
 }
 
 async function statOrUndefined(p: string): Promise<Stats | undefined> {
@@ -881,13 +885,31 @@ async function commandFolder(folder: string | undefined, env: ToolEnv): Promise<
 }
 
 /** Where a command or a script runs, for the check of it. In a `foreign` folder it asks anyway, and Git doesn't start before the answer. */
-const placeOf = (cwd: string, foreign: boolean, env: ToolEnv): ScriptPlace & PathCheck => ({
-  base: cwd,
-  inside: (p) => env.focus.containsLexically(p),
-  realPath: realPathOrUndefined,
-  namelessContent: foreign ? undefined : namelessContent,
-  guards: (p, real) => env.brains?.guards(p, real) === true,
-});
+function placeOf(text: string, cwd: string, foreign: boolean, env: ToolEnv) {
+  const guards = (p: string, real?: string): boolean => env.brains?.guards(p, real) === true;
+  const repository = once(repositoryOf);
+  const git = env.brains !== undefined && namesGit(text);
+  return {
+    base: cwd,
+    inside: (p: string): boolean => env.focus.containsLexically(p),
+    realPath: once(realPathOrUndefined),
+    namelessContent: foreign ? undefined : namelessContent,
+    guards(p: string, real?: string): boolean {
+      const around = git && real !== undefined ? repository(real) : undefined;
+      // both are asked: for a model inside, that is noted
+      return [guards(p, real), around !== undefined && guards(around, around)].includes(true);
+    },
+  } satisfies ScriptPlace & PathCheck;
+}
+
+/** Remembers each answer. In a line with a hundred wildcards, each one leads to the same links, and looking them up again took seconds. */
+function once<T>(look: (p: string) => T): (p: string) => T {
+  const found = new Map<string, T>();
+  return (p) => {
+    if (!found.has(p)) found.set(p, look(p));
+    return found.get(p) as T;
+  };
+}
 
 /** What a text names that can be on a server, whatever stands around it: the drives of Windows, and elsewhere every folder. The checks go by the name of a network path. */
 const farPlaces = (text: string): string[] =>
@@ -904,7 +926,7 @@ async function runCommandTool(args: ToolArgs['run_command'], env: ToolEnv): Prom
   // VS Code's trust is for the workspace. Elsewhere, even git status can start a program that the folder's own settings name
   const foreign = !temporary && !place.inWorkspace(cwd);
   const folder = temporary ? "this chat's temporary folder" : foreign ? cwd : place.name(cwd);
-  const where = placeOf(cwd, foreign, env);
+  const where = placeOf(args.command, cwd, foreign, env);
   const words = tokenize(args.command);
   const named = words.map((t) => placeOfWord(t, cwd));
   // a command can print a note in more ways than one, such as git diff, so what counts is where it can look
@@ -935,7 +957,7 @@ async function runCommandTool(args: ToolArgs['run_command'], env: ToolEnv): Prom
   if (foreign && verdict.safe) verdict = { ...verdict, safe: false, reason: 'Needs your OK: the folder is outside the workspace.' };
   // a wildcard also finds links, and they lead somewhere else
   const linked = words.filter((_w, i) => !off.has(named[i])).flatMap((w) => behindWildcard(w, cwd)).map((w) => placeOfWord(w, cwd));
-  const guarded = [...places, ...linked].filter((p) => env.brains?.guards(p, off.has(p) ? undefined : realPathOrUndefined(p))); // each is asked: for a model inside, that is noted
+  const guarded = [...places, ...linked].filter((p) => where.guards(p, off.has(p) ? undefined : where.realPath(p)));
   if (guarded.length > 0) verdict = { ...verdict, safe: false, reason: `${verdict.safe ? 'Needs your OK: it' : `${verdict.reason} It`} can print notes that stay in your network, and the model runs outside it.` };
   const mayInAuto = (): boolean => env.autoScope === 'editsAndSafeCommands' && verdict.safe;
   env.trace?.('May this command run without a card?', () => `${env.auto && mayInAuto() ? 'Yes' : 'No'}. Auto is ${env.auto ? 'on' : 'off'}, automcode.auto.scope is ${env.autoScope}. ${verdict.reason}`);
@@ -1158,7 +1180,7 @@ async function runDiagScriptTool({ purpose, script, computer }: ToolArgs['run_di
   const paths: ScriptPlace = there
     ? { base: windows ? 'C:\\' : '/', realPath: () => undefined, windows }
     : {
-        ...placeOf(cwd, command?.foreign === true, env),
+        ...placeOf(script, cwd, command?.foreign === true, env),
         inside: (p) => env.focus.containsLexically(p) || isInside(p, scratch.dir),
         // a command belongs to the project. A script looks at the whole PC, and so does a command without a project
         everywhere: !command || env.place.projects.length === 0,
@@ -1202,7 +1224,7 @@ async function runDiagScriptTool({ purpose, script, computer }: ToolArgs['run_di
   if (env.signal.aborted) return { ...stopped(), details: script };
   const { outside = [] } = rating;
   // without a path, a command looks at the folder it runs in, or where that leads
-  const notes = !there && env.brains?.guards(cwd, realPathOrUndefined(cwd)) === true;
+  const notes = paths.guards?.(cwd, paths.realPath(cwd)) === true;
   // after a Deny too: a script can reach that folder in more ways than the check of it sees
   const asks = there !== undefined || command?.foreign || notes || outside.length > 0 || env.denied.length > 0;
   const mayInAuto = (): boolean => !asks && env.autoScope === 'editsAndSafeCommands' && rating.verdict === 'readonly';

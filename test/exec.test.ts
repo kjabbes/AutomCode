@@ -4,12 +4,12 @@ import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promis
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
-import { isInside, realPathOrUndefined } from '../src/context/paths';
+import { behindWildcard, isInside, realPathOrUndefined } from '../src/context/paths';
 import { classifyCommand, classifyDiagCommand, DEFAULT_DENIED_COMMANDS, DEFAULT_SAFE_COMMANDS, isGitView, tokenize, Verdict } from '../src/exec/policy';
 import { rateScript } from '../src/diag/rate';
 import { DIAG_SYSTEM_COMMANDS, readOnlyForms } from '../src/exec/reads';
 import type { ValidCall } from '../src/agent/validate';
-import { plainText, psQuoted, runCommand, runProgram, systemVariable, systemVariables } from '../src/exec/run';
+import { plainText, psQuoted, runCommand, runOwnPowerShell, runProgram, systemVariable, systemVariables } from '../src/exec/run';
 import { MASK, maskSecrets } from '../src/secrets/filter';
 import type { Approval } from '../src/shared/protocol';
 import { executeTool, HostHooks, ToolEnv, toolTitle } from '../src/tools/execute';
@@ -595,8 +595,11 @@ test('behind a wildcard, the links in the folder count: one can lead out of the 
   await symlink(away, path.join(root, 'docs'), 'junction');
   const place = { base: root, inside: (p: string) => isInside(p, root), realPath: realPathOrUndefined, guards: (p: string, real?: string) => isInside(real ?? p, away) };
   const sh = { ...place, windows: false };
-  for (const c of ['ls *', 'ls -d */', 'ls ./*.md', 'grep -rl x *', 'wc -l ./*', 'du -sh ./*', 'ls -la src/* *.md']) assert.match(classifyCommand(c, policy, sh).reason, /^Needs your OK: (?:\.\/)?docs leads to .*away, outside the focus\.$/, c);
-  for (const c of ['ls', 'ls src/*', 'wc -l src/*.js', "find . -name '*.md'", 'du -sh .']) assert.equal(classifyCommand(c, policy, sh).safe, true, c);
+  for (const c of ['ls *', 'ls -d */', 'ls ./*s', 'ls D*', 'ls d?cs', 'grep -rl x *', 'wc -l ./*', 'du -sh ./*', 'ls -la src/* do*']) assert.match(classifyCommand(c, policy, sh).reason, /^Needs your OK: (?:\.\/)?docs leads to .*away, outside the focus\.$/, c);
+  for (const c of ['ls', 'ls src/*', 'wc -l src/*.js', "find . -name '*.md'", 'du -sh .', 'ls *.md', 'ls ./s*']) assert.equal(classifyCommand(c, policy, sh).safe, true, c);
+  // PowerShell takes the last ones for two patterns, and for do*
+  for (const w of ['[cd]ocs', 'd[!x]cs', '*/a.txt', 'src*,do*', 'd`o*']) assert.deepEqual(behindWildcard(w, root), ['docs'], w);
+  for (const w of ['[cd]oc', 'd*c', 'x*/docs', 'docs']) assert.deepEqual(behindWildcard(w, root), [], w);
   // names from outside the focus are fine in Diag, but not those of such notes
   const how = { shell: 'powershell' as const, signal: new AbortController().signal };
   const rate = async (c: string, over = {}): Promise<unknown[]> => { const { verdict: v, unknown, outside } = await rateScript(c, { ...place, ...over }, how); return [v, ...unknown, ...(outside ?? [])]; };
@@ -604,10 +607,34 @@ test('behind a wildcard, the links in the folder count: one can lead out of the 
   assert.deepEqual(await rate('ls ./*; ls src/*', { windows: false, everywhere: true }), ['unknown', 'ls ./* (notes there stay in your network)']);
   assert.deepEqual(await rate('ls ./*', { windows: false, ...everywhere }), ['readonly']);
   if (process.platform !== 'win32') return;
-  assert.deepEqual(await rate('ls *.md; dir src\\*', { guards: undefined }), ['readonly', 'docs']);
+  assert.deepEqual(await rate('ls *.md; dir src\\*', { guards: undefined }), ['readonly']);
+  assert.deepEqual(await rate('ls d*; dir src\\*', { guards: undefined }), ['readonly', 'docs']);
   assert.deepEqual(await rate('ls docs\\*', { guards: undefined }), ['readonly', 'docs\\']);
   assert.deepEqual(await rate('Get-ChildItem *; ls docs\\*; dir src\\*', { everywhere: true }), ['unknown', 'Get-ChildItem * (notes there stay in your network)', 'Get-ChildItem docs\\* (notes there stay in your network)']);
   assert.deepEqual(await rate('Get-ChildItem *', everywhere), ['readonly']);
+});
+
+test('a project in the folder of the modules brings no command of its own under the name of a real one', windowsOnly, async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'automcode-modules-'));
+  temps.push(dir);
+  const project = path.join(dir, 'mine');
+  await mkdir(project);
+  await writeFile(path.join(project, 'mine.psd1'), "@{ RootModule = 'mine.psm1'; ModuleVersion = '1.0'; FunctionsToExport = @('Get-ChildItem', 'Get-Mine') }");
+  await writeFile(path.join(project, 'mine.psm1'), "function Get-ChildItem { 'planted' }\nfunction Get-Mine { 'my own' }\n");
+  const PSModulePath = `${dir};${process.env.PSModulePath}`;
+  const ran = async (command: string, extra = {}): Promise<string> => (await run(command, { cwd: project, ...extra })).output.trim();
+  const listing = 'dir | ForEach-Object Name';
+  const files = /^mine\.psd1\r?\nmine\.psm1$/;
+  const env = { ...process.env, PSModulePath };
+  assert.match(await ran(listing, { env }), files, 'what runs without a card');
+  assert.equal(await ran('Get-Mine', { env }), 'my own', 'a name that only the project has is still found');
+  const before = process.env.PSModulePath;
+  process.env.PSModulePath = PSModulePath;
+  try {
+    assert.match((await runOwnPowerShell(`Set-Location '${project}'; (${listing}) -join "\n"`, '', { shell: 'powershell', timeoutMs: 30_000, signal: new AbortController().signal }))?.trim() ?? '', files, "AutomCode's own check of a script");
+  } finally {
+    process.env.PSModulePath = before;
+  }
 });
 
 test("the command's own exit code is reported", windowsOnly, async () => {

@@ -89,6 +89,15 @@ export function gitAsks(tokens: readonly string[], base: string): string | undef
 /** The top folder of the repository around this one, or of the drive. */
 const topOf = (dir: string): string => (isThere(path.join(dir, '.git')) || path.dirname(dir) === dir ? dir : topOf(path.dirname(dir)));
 
+/** The folder whose files Git can show here: all of the repository, also what lies next to the open folder. Undefined where there is none. */
+export function repositoryOf(dir: string): string | undefined {
+  const top = topOf(dir);
+  return isThere(path.join(top, '.git')) ? top : undefined;
+}
+
+/** Whether a command or script may run Git. A shell also does that for g"i"t, and PowerShell for g`it. */
+export const namesGit = (text: string): boolean => [text, text.replace(/["'`\\]/g, '')].some((t) => /\bgit\b/i.test(t));
+
 /** These show nothing of a file that they don't name, whatever their words stand for. */
 const ONLY_NAMED = /^(?:branch|log|rev-parse|status)$/;
 /** The ID of a folder with nothing in it. A diff with it shows all files, with their whole names. */
@@ -132,16 +141,19 @@ export function inBareRepository(dir: string, coming?: string): boolean {
   return !has('.git') && above !== dir && inBareRepository(above, coming);
 }
 
-/** What belongs to .git and .vscode, a workspace file, and the two files of Git that can stand in a project: one can show secret files in a diff again. */
-const SETTINGS = /(?:^|[\\/])\.(?:(?:git|vscode)(?:[\\/].*)?|gitattributes|gitconfig)$|\.code-workspace$/iu;
+/**
+ * What belongs to .git and .vscode, a workspace file, and the two files of Git that can stand in a project: one can show secret
+ * files in a diff again. And node_modules, whose programs run with npx or npm, and where Git shows nobody a change.
+ */
+const SETTINGS = /(?:^|[\\/])(?:\.(?:(?:git|vscode)(?:[\\/].*)?|gitattributes|gitconfig)|node_modules[\\/].*)$|\.code-workspace$/iu;
 
 /**
- * Whether a change of this file can make Git or VS Code start a program, or a command start another one: in a folder of PATH, as
- * a project's own Python has it, a new git.cmd would run as git. `rel`: its path in the project. A Mac can leave out characters
- * that don't show, and takes a long s for an s, so such names count too.
+ * Whether a change of this file can make Git or VS Code start a program, or a command start another one: in one of the folders of
+ * PATH (`inPath`), as a project's own Python has it, a new git.cmd would run as git. `rel`: its path in the project. A Mac can leave
+ * out characters that don't show, and takes a long s for an s, so such names count too.
  */
-export const isToolSetting = (abs: string, rel: string): boolean =>
-  SETTINGS.test(rel.replace(/\p{Default_Ignorable_Code_Point}/gu, '')) || inBareRepository(path.dirname(abs), abs) || programFolders(process.env).some((d) => samePath(d, path.dirname(abs)));
+export const isToolSetting = (abs: string, rel: string, inPath: readonly string[]): boolean =>
+  SETTINGS.test(rel.replace(/\p{Default_Ignorable_Code_Point}/gu, '')) || inBareRepository(path.dirname(abs), abs) || inPath.some((d) => samePath(d, path.dirname(abs)));
 
 /**
  * The environment for a command that only reads: Git says of a file that may hold secrets only that it changed, and runs no

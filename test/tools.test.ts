@@ -1212,6 +1212,48 @@ test('the other commands of Git that only read show nothing of a file with secre
   for (const c of ['git tag "--format=%(raw)" --points-at light', 'git for-each-ref "--format=%(raw)" refs/tags/light', 'git blame .env', 'git cat-file -p light', 'git grep walrus', 'git archive HEAD']) assert.equal((await run(command(c))).meta, 'not run', c);
 });
 
+test('Git shows all of its repository, so its commands ask when notes that stay in the network lie next to the open folder', async () => {
+  const notes = Object.fromEntries(Object.entries(BRAIN).map(([f, text]) => [`notes/${f}`, text]));
+  const root = await repository({ ...notes, 'app/a.ts': 'const a = 1;\n' });
+  await writeFile(path.join(root, 'notes', 'wiki', 'people', 'Logins.md'), '#private\nwalrus\n');
+  const [dir, app] = ['notes', 'app'].map((d) => path.join(root, d));
+  const said: string[] = [];
+  const answer = (card: Approval): string => {
+    said.push(card.type === 'command' ? card.reason ?? '' : card.type === 'script' ? card.unknown.join() : card.type);
+    return 'reject';
+  };
+  const here = { dir, root: app, answer };
+  const near = await withBrain({ ...here, outside: true, over: AUTO });
+  for (const c of ['git diff', 'git show', 'git log -3 -p', 'git status', 'git status; git diff']) {
+    assert.equal((await near.run(command(c))).meta, 'not run', c);
+    assert.match(said.splice(0).join(), /can print notes that stay in your network, and the model runs outside it\.$/, c);
+  }
+  assert.match((await near.run(command('ls'))).content, /a\.ts/, 'other commands show only their own folder');
+  // in Diag too, also when it goes the way of a script
+  const diag = await withBrain({ ...here, outside: true, over: { ...AUTO, readOnly: true, scratch: new ChatFolder(await project({})) } });
+  for (const c of ['git log -1', 'git log -1; git status']) {
+    assert.equal((await diag.run(command(c))).meta, 'not run', c);
+    assert.match(said.splice(0).join(), /notes (?:there|that) stay in your network/, c);
+  }
+  // a model inside may have them, and that is noted
+  const inside = await withBrain({ ...here, over: AUTO });
+  assert.match((await inside.run(command('git diff'))).content, /walrus/);
+  assert.deepEqual([...inside.given], ['what a command printed in or around brains/homelab']);
+  // in a repository of its own, Git sees nothing of them
+  git(app, 'init', '-q');
+  assert.equal((await near.run(command('git status'))).state, 'done');
+  assert.deepEqual(said, []);
+});
+
+test('a line with many wildcards in a folder with many links is read in no time', async () => {
+  const root = await project({ 'away/a.txt': 'x\n' });
+  await mkdir(path.join(root, 'links'));
+  await Promise.all(Array.from({ length: 150 }, (_, i) => symlink(path.join(root, 'away'), path.join(root, 'links', `l${i}`), 'junction')));
+  const { run, asked } = await toolEnv(root, () => 'reject', AUTO);
+  await takesNoTime(() => run(command(`ls ${'links/* '.repeat(150)}; whoami x`)), 1500);
+  assert.deepEqual(asked, ['command']);
+});
+
 test('no program of the project runs in place of a real one: a folder of PATH such as ./tools is left out', async () => {
   const name = process.platform === 'win32' ? 'git.cmd' : 'git';
   const root = await project({ [`tools/${name}`]: process.platform === 'win32' ? '@echo not the real one' : '#!/bin/sh\necho not the real one\n' });
@@ -1341,11 +1383,11 @@ test('in Auto, a change of what can make Git or VS Code start a program asks', a
     await run({ name: 'write_file', args: { path: file, content: 'new\n' } });
     return asked.splice(0).length > 0;
   };
-  const settings = ['.git/config', '.git/hooks/pre-commit', '.GIT/config', 'sub/.git', 'sub/.git/config', '.vscode/tasks.json', 'sub/.vscode/settings.json', 'app.code-workspace', '.gitattributes', 'sub/.gitattributes', '.gitconfig', '.g\u200cit/config', '.v\u017fcode/tasks.json'];
+  const settings = ['.git/config', '.git/hooks/pre-commit', '.GIT/config', 'sub/.git', 'sub/.git/config', '.vscode/tasks.json', 'sub/.vscode/settings.json', 'app.code-workspace', '.gitattributes', 'sub/.gitattributes', '.gitconfig', '.g\u200cit/config', '.v\u017fcode/tasks.json', 'node_modules/.bin/tsc', 'web/node_modules/left-pad/index.js'];
   // each of these makes a repository out of its folder, as Git sees it
   const making = ['notes/objects/x', 'tree/commondir', 'store/HEAD'];
   for (const file of [...settings, ...making]) assert.equal(await asks(file), true, file);
-  for (const file of ['a.ts', '.gitignore', '.github/workflows/x.yml', 'git/config', 'vscode/settings.json', 'notes/a.ts', 'store/a.ts', 'x.code-workspace.md']) assert.equal(await asks(file), false, file);
+  for (const file of ['a.ts', '.gitignore', '.github/workflows/x.yml', 'git/config', 'vscode/settings.json', 'notes/a.ts', 'store/a.ts', 'x.code-workspace.md', 'my_node_modules/a.ts']) assert.equal(await asks(file), false, file);
   await run({ name: 'delete_file', args: { path: '.vscode/settings.json' } });
   assert.deepEqual(asked.splice(0), ['delete']);
 
@@ -1355,6 +1397,7 @@ test('in Auto, a change of what can make Git or VS Code start a program asks', a
   t.after(() => (process.env.PATH = before));
   assert.equal(await asks('.venv/Scripts/git.cmd'), true);
   assert.equal(await asks('.venv/Lib/a.py'), false);
+  const gone = path.join(root, 'no-such-folder');
 
   // the folder of a project can lie in such a folder itself, as an installed extension does
   const inside = await project({ '.vscode/extensions/mine/a.ts': 'x\n' });
@@ -1370,9 +1413,14 @@ test('in Auto, a change of what can make Git or VS Code start a program asks', a
     await symlink(mine, path.join(inside, 'mine'), 'junction');
     await symlink(path.join(root, '.git'), path.join(root, 'link'), 'junction');
     await symlink(path.join(root, 'store'), path.join(root, 'notes', '.vscode'), 'junction');
+    // as ~/bin can lead to the programs of a project
+    await symlink(path.join(root, 'store'), path.join(inside, 'bin'), 'junction');
   } catch {
     return t.skip('no links here');
   }
   for (const file of ['link/config', 'notes/.vscode/tasks.json']) assert.equal(await asks(file), true, `${file}: by its real name, and by the one it has in the project`);
   assert.deepEqual(await asksIn(path.join(inside, 'mine')), [], 'the project is opened through a link');
+  assert.equal(await asks('store/node.cmd'), false);
+  process.env.PATH = [gone, path.join(inside, 'bin'), before].join(path.delimiter);
+  assert.equal(await asks('store/git.cmd'), true, 'a folder of PATH leads to it');
 });

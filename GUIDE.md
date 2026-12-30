@@ -338,7 +338,7 @@ A note with this tag, as `tags: [private]` at its top or as `#private` in its te
 - **A model on this PC or in your network** still gets these notes. When such a chat would go to a server outside, because you switch to another mode or model, a card asks first. The same goes for its transcript and its handoff, which name these notes in a line at the top: a card asks before you go on with one on a server outside, and a model there can't open it by itself. Files that AutomCode 0.15.0 or older wrote don't have this line.
 - **It counts for every brain in the list,** also for one that is off, and also when its folder is open or pinned.
 - **In `index.md`** the tag works for a single line, for a heading with all that stands below it, and at the top of the file for the whole index.
-- **Commands** in or around such a brain ask, even in Auto, when the model is outside. The card says that they can print such notes.
+- **Commands** in or around such a brain ask, even in Auto, when the model is outside. The card says that they can print such notes. Git shows all of its repository, wherever you run it. So when the brain is a folder in the same repository as your project, each command of Git asks, also when only the project's folder is open.
 - **The file of the [diagnostic mode](#diagnostic-mode)** is there to be handed on. So from a chat with such notes it has only the steps, and none of the texts.
 - **Only the tag counts.** If a page without it tells what a private note says, that goes out. So do the name and the description of the brain. In a file that isn't Markdown, such as a PDF in `raw`, the tag keeps back the text, but not the name.
 
@@ -452,7 +452,7 @@ Every new chat starts in **Manual**: each edit, delete, command and script waits
 - several commands in one line, unless all of them only read, all of them are [entries of yours](#let-auto-run-more-or-less), or one of those has filters behind it
 - commands that write to a file, show the files that a wildcard matches, because one can hold secrets, or have quotes in unusual places. What a Git command has in quotes is only text, so `git log --format="%h | %an"` needs no card
 - changes outside the focus, and every command in a folder outside the workspace
-- changes of the settings that Git and VS Code read in a project: all of `.git` and `.vscode`, `.gitattributes`, `.gitconfig` and workspace files. They can name a program, and the next `git status` would start it. For the same reason, changes in a folder of the project that is in `PATH` ask
+- changes of the settings that Git and VS Code read in a project: all of `.git` and `.vscode`, `.gitattributes`, `.gitconfig` and workspace files. They can name a program, and the next `git status` would start it. For the same reason, changes in `node_modules` and in a folder of the project that is in `PATH` ask
 - commands of Git in a repository without `.git`, such as one from `git init --bare`, because its settings are ordinary files
 - connecting to another computer, and every script for it
 - commands in or around a second brain with [notes that must not leave your network](#second-brains), when the model is outside it

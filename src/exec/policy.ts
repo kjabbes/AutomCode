@@ -1,7 +1,7 @@
 import path from 'node:path';
 import { behindWildcard, IS_WINDOWS, placeOfWord, samePath } from '../context/paths';
 import { isSecretFolder, isSensitiveFile } from '../secrets/filter';
-import { canNameFiles, gitAsks, gitDiffs, gitFolder, gitShows } from './git';
+import { canNameFiles, gitAsks, gitDiffs, gitFolder, gitShows, namesGit } from './git';
 import { DIAG_SYSTEM_COMMANDS, entryFor, READ_ONLY, readOnlyForms, takesAnyFile } from './reads';
 import { startsScript } from './run';
 import { pipesIn } from './sh';
@@ -263,8 +263,9 @@ const INVISIBLE = /[\0-\x08\x0b\x0c\x0e-\x1f\x7f\u00ad\u061c\u180e\u200b-\u200f\
 
 /**
  * With more of them, a check takes seconds, and VS Code stands still meanwhile: it looks up a file for each word, and asks Git about
- * each of its commands. Small models that repeat themselves write such lines.
+ * each of its commands. One word of 60,000 dots also takes seconds. Small models that repeat themselves write such lines.
  */
+const MOST_CHARS = 20_000;
 const MOST_WORDS = 2000;
 const MOST_GITS = 20;
 
@@ -272,7 +273,7 @@ const MOST_GITS = 20;
 export function notToCheck(text: string): string | undefined {
   const code = INVISIBLE.exec(text)?.[0].codePointAt(0);
   if (code !== undefined) return `has a character that doesn't show (U+${code.toString(16).toUpperCase().padStart(4, '0')}), so it can look different from what runs.`;
-  const long = text.split(/[\s,;|&]+/).length > MOST_WORDS || text.split(/\bgit\b/i).length > MOST_GITS + 1;
+  const long = text.length > MOST_CHARS || text.split(/[\s,;|&]+/).length > MOST_WORDS || text.split(/\bgit\b/i).length > MOST_GITS + 1;
   return long ? 'is too long to check.' : undefined;
 }
 
@@ -388,10 +389,11 @@ function classifyWords(command: string, policy: CommandPolicy, opts: PathCheck):
  * Git needs the settings that the user's commands don't get.
  */
 export function besideOwn(line: string, policy: CommandPolicy, opts: PathCheck): string | undefined {
-  // sh also runs Git for g"i"t
-  if (notToCheck(line) || /\bgit\b/i.test(line.replace(/["'\\]/g, ''))) return undefined;
+  if (notToCheck(line) || namesGit(line)) return undefined;
   // behind a cd, the names in the next command stand for other files, also when the user's list has it
-  const denied = [...policy.denied, 'cd', 'pushd', 'Set-Location'];
+  const denied = [...policy.denied, 'cd', 'chdir', 'sl', 'Set-Location', 'pushd', 'Push-Location', 'popd', 'Pop-Location'];
+  // and on Windows a filter can get all variables of the environment out of a process
+  if (opts.windows ?? IS_WINDOWS) denied.push('Get-Process', 'gps', 'ps');
   const isOwn = (part: string): boolean => {
     // a quote that is still open goes on behind the sign that ends the part
     if (/["']/.test(part.replace(QUOTED, ''))) return false;
@@ -400,8 +402,8 @@ export function besideOwn(line: string, policy: CommandPolicy, opts: PathCheck):
   };
   if (line.split(/;|&&|\|\||\n/).every(isOwn)) return '';
   const [own, ...filters] = line.split('|');
-  // a filter that names a folder doesn't read what it gets
-  return isOwn(own) && filters.every((f) => /^[^;&/\\\r\n]+$/.test(f)) ? `echo x |${filters.join('|')}` : undefined;
+  // a filter that names a folder doesn't read what it gets. For the check of scripts, hostname prints text like every other program
+  return isOwn(own) && filters.every((f) => /^[^;&/\\\r\n]+$/.test(f)) ? `hostname |${filters.join('|')}` : undefined;
 }
 
 /** A command without the `cd /home/me/shop &&` in front that models like to write. In `cwd`, where the command starts, it changes nothing. */

@@ -302,7 +302,7 @@ test('nobody looks closer at a very long line or script, so VS Code stays quick'
   let asked = 0;
   const namelessContent = ([name]: readonly string[]): undefined => void (asked += name === 'git' ? 1 : 0);
   const git = (n: number): string => Array.from({ length: n }, (_, i) => `git show HEAD~${i}`).join('; ');
-  const long = [git(21), `ls ${'src '.repeat(2000)}`, 'ls;'.repeat(2000), `ls ${'src,'.repeat(2000)}src`, `ls${' | sort'.repeat(2000)}`];
+  const long = [git(21), `ls ${'src '.repeat(2000)}`, 'ls;'.repeat(2000), `ls ${'src,'.repeat(2000)}src`, `ls${' | sort'.repeat(2000)}`, `ls ${'.'.repeat(20_000)}`];
   for (const windows of [true, false]) {
     const at = { ...place(windows), namelessContent };
     for (const c of long) {
@@ -362,22 +362,22 @@ test("in Diag, the user's own denied entries ask too, alone and in a chain. The 
 });
 
 test("entries of the user's own count in a line too, one after another or one with filters behind it", async () => {
-  const own = { safe: [...DEFAULT_SAFE_COMMANDS, 'npm test', 'npm run build', 'cd', 'git fetch', 'npx tsc'], denied: DEFAULT_DENIED_COMMANDS };
+  const own = { safe: [...DEFAULT_SAFE_COMMANDS, 'npm test', 'npm run build', 'cd', 'sl', 'popd', 'git fetch', 'npx tsc'], denied: DEFAULT_DENIED_COMMANDS };
   for (const windows of [true, false]) {
     const left = (c: string): string | undefined => besideOwn(c, own, place(windows));
     for (const c of ['npm test 2>&1', 'npm run build; npm test', 'npm run build && npm test -- --watch=false 2>&1', 'npm test || npm run build', 'npm run build 2>&1\nnpm test', 'npm run build 2>&1 \r\nnpm test', 'npx tsc --noEmit 2>&1', 'npm run build; npm test -- -t "adds two" 2>&1']) assert.equal(left(c), '', c);
     // the check of scripts looks at the filters
-    assert.equal(left('npm test 2>&1 | tail -40'), 'echo x | tail -40');
-    assert.equal(left('npm test -- greet | grep -E "fail|pass" | rm x'), 'echo x | grep -E "fail|pass" | rm x');
-    assert.equal(left('npm run build | npm test'), 'echo x | npm test');
-    assert.equal(left('npm test -- -t "adds two" | tail -40'), 'echo x | tail -40');
+    assert.equal(left('npm test 2>&1 | tail -40'), 'hostname | tail -40');
+    assert.equal(left('npm test -- greet | grep -E "fail|pass" | rm x'), 'hostname | grep -E "fail|pass" | rm x');
+    assert.equal(left('npm run build | npm test'), 'hostname | npm test');
+    assert.equal(left('npm test -- -t "adds two" | tail -40'), 'hostname | tail -40');
     for (const c of [
       // nothing is piped into one, and it keeps the rules that it has alone
       'echo x | npm test', 'npm test .env | tail', 'npm test ../x | tail', 'npm test --output=x 2>&1', 'npm test > x', 'npm test 2>x | tail', 'npm test & npm run build', 'npm tests | tail', 'npm install; npm test', 'npx vite | tail', 'X=1 npm test | tail', 'npm test $(id) | tail', 'npm test *.js | tail',
       // Git would need its settings, also when the list has the command
       'npm test; git status', 'git fetch 2>&1', 'npm test | git diff', 'git fetch | tail', 'npm test | g"i"t diff', "npm test | 'git' diff",
       // behind it, a name can mean another file by now
-      'cd web; cat config', 'cd web; npm test', 'cd web && npm test -- config', 'cd web', 'npm test; ls', 'ls; npm test', 'npm test | tail; cat x', 'npm test | tail && cat x', 'npm test | tail\ncat x', 'npm test | cat a/b', 'npm test | cat a\\b', 'npm test | tail & cat x', 'npm test || cat x',
+      'cd web; cat config', 'cd web; npm test', 'cd web && npm test -- config', 'cd web', 'sl web; npm test', 'popd; npm test -- config', 'npm test; ls', 'ls; npm test', 'npm test | tail; cat x', 'npm test | tail && cat x', 'npm test | tail\ncat x', 'npm test | cat a/b', 'npm test | cat a\\b', 'npm test | tail & cat x', 'npm test || cat x',
       // a quote goes on behind the sign, so sh runs one command there, with words that would ask
       'npm test "a | cat x"', "npm test 'a | tail", 'npm test "a; npm test | cat x"', 'npm test "; npm test " --prefix ../x', "npm test '; npm test ' .env", 'npm test "&& npm test " --output=x', 'npm "--foo=x; npm test" publish', 'npm test "\nnpm test " ~/x', `npm test "'; npm test '" ../x`, 'npm test "a" "; npm test " .env',
       // for sh, such a space belongs to the word
@@ -385,7 +385,22 @@ test("entries of the user's own count in a line too, one after another or one wi
       '', ';', 'npm test |', 'ls',
     ]) assert.equal(left(c), undefined, c);
   }
-  for (const [c, unknown] of [['echo x | tail -40', []], ['echo x | npm test', ['npm test']], ['echo x | rm x', ['rm x']]] as const) assert.deepEqual((await rate(c, { policy: own })).unknown, unknown, c);
+  for (const [c, unknown] of [['hostname | tail -40', []], ['hostname | npm test', ['npm test']], ['hostname | rm x', ['rm x']]] as const) assert.deepEqual((await rate(c, { policy: own })).unknown, unknown, c);
+  // what Get-Process prints has the environment of each program, also behind an entry for it
+  const both = { safe: [...own.safe, 'Get-Process', 'gps', 'ps'], denied: DEFAULT_DENIED_COMMANDS };
+  for (const c of ['Get-Process | Select-Object StartInfo', 'gps | fl *', 'ps; npm test']) assert.equal(besideOwn(c, both, place(true)), undefined, c);
+  assert.equal(besideOwn('ps | grep node', both, place(false)), 'hostname | grep node');
+});
+
+test("filters of PowerShell count behind an entry of the user's own", { skip: process.platform !== 'win32' }, async () => {
+  const own = { safe: [...DEFAULT_SAFE_COMMANDS, 'npm test'], denied: DEFAULT_DENIED_COMMANDS };
+  const at = { base: process.cwd(), inside: () => true, realPath: () => undefined, windows: true, policy: own };
+  const checked = async (c: string): Promise<string[]> => {
+    const { verdict, unknown, changing } = await rateScript(besideOwn(c, own, at) ?? c, at, { shell: 'powershell', signal: new AbortController().signal });
+    return verdict === 'readonly' ? [] : [...unknown, ...changing];
+  };
+  for (const c of ['npm test 2>&1 | Select-String fail', "npm test 2>&1 | Select-String -Pattern 'fail|error' -Context 2,3 | Select-Object -Last 40", 'npm test | Select-Object -Last 20', 'npm test 2>&1 | Out-String', "npm test | Where-Object { $_ -match 'fail' } | Measure-Object"]) assert.deepEqual(await checked(c), [], c);
+  for (const c of ['npm test | Set-Content x', 'npm test | Select-String fail | Out-File x', 'npm test | ForEach-Object { Remove-Item x }']) assert.notDeepEqual(await checked(c), [], c);
 });
 
 test('outside Windows, the commands that Diag suggests run in Auto without a card', async () => {

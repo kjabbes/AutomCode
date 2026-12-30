@@ -47,12 +47,20 @@ const WIDE = 'try { $Host.UI.RawUI.BufferSize = New-Object System.Management.Aut
 const PLAIN_ERRORS = '$ErrorView = "NormalView"';
 
 /**
+ * Windows PowerShell takes a command from the first folder with a module that has it. A project can lie in one of these
+ * folders, and a Get-ChildItem that a model writes there would run as dir. So the folder with the real ones comes first.
+ */
+const OWN_MODULES_FIRST = '$env:PSModulePath = "$PSHOME\\Modules;$env:PSModulePath"';
+
+/**
  * The script PowerShell runs: UTF-8 output, then the command, then the command's own exit code
  * (powershell -Command only reports 0 or 1 otherwise).
  */
-function powershellScript(command: string, readable = false): string {
+function powershellScript(command: string, { readable, env }: Pick<RunOptions, 'readable' | 'env'>): string {
   return [
     '$ProgressPreference = "SilentlyContinue"',
+    // what runs without a card has an environment of its own. In what the user approved, the modules count as in their terminal
+    ...(env ? [OWN_MODULES_FIRST] : []),
     '[Console]::OutputEncoding = [System.Text.Encoding]::UTF8',
     '$OutputEncoding = [System.Text.Encoding]::UTF8',
     ...(readable ? [WIDE, PLAIN_ERRORS] : []),
@@ -156,7 +164,7 @@ export function runOwnPowerShell(code: string, input: string, opts: Pick<RunOpti
   const exe = shellPath(opts.shell);
   if (!IS_WINDOWS || !exe || opts.signal.aborted) return Promise.resolve(undefined);
   return new Promise((resolve) => {
-    const child = spawn(exe, ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', code], { windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'] });
+    const child = spawn(exe, ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', `${OWN_MODULES_FIRST}\n${code}`], { windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'] });
     let out = '';
     const stop = (): void => {
       if (child.pid) killTree(child.pid);
@@ -208,7 +216,7 @@ export async function runCommand(command: string, opts: RunOptions): Promise<Run
   if (!IS_WINDOWS) return runProgram('/bin/sh', ['-c', command], opts);
   const exe = shellPath(opts.shell);
   if (!exe) return notStarted("Couldn't start pwsh.exe: it isn't in any folder of PATH.");
-  const script = powershellScript(command, opts.readable);
+  const script = powershellScript(command, opts);
   const how = opts.readable ? ['-Command', script] : ['-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')];
   return runProgram(exe, ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'RemoteSigned', ...how], opts);
 }

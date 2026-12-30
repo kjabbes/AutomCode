@@ -96,14 +96,18 @@ export function placeOfWord(word: string, base: string, windows = IS_WINDOWS): s
   return path.isAbsolute(p) ? p : `${base}/${p}`;
 }
 
-/** Where a wildcard in a word looks: the folder in front of it, and each link in there, because it leads somewhere else. */
+/** Where a wildcard in a word looks: the folder in front of it, and each link in there that it can stand for, because that leads somewhere else. */
 export function behindWildcard(word: string, base: string): string[] {
   const at = word.search(/[*?[]/);
   if (at < 0) return [];
   const folder = word.slice(0, Math.max(word.lastIndexOf('/', at), word.lastIndexOf('\\', at)) + 1);
+  // such a name begins and ends as the pattern does, so *.py stands for no link called data. With a , or a ` PowerShell reads others
+  const pattern = word.slice(folder.length).split(/[\\/]/)[0].toLowerCase();
+  const [start, end] = /[,`]/.test(pattern) ? ['', ''] : [pattern.slice(0, pattern.search(/[*?[]/)), /[^*?\]]*$/.exec(pattern)?.[0] ?? ''];
+  const fits = (name: string): boolean => name.startsWith(start) && name.endsWith(end);
   let links: string[] = [];
   try {
-    links = readdirSync(placeOfWord(folder || '.', base), { withFileTypes: true }).filter((e) => e.isSymbolicLink()).map((e) => folder + e.name);
+    links = readdirSync(placeOfWord(folder || '.', base), { withFileTypes: true }).filter((e) => e.isSymbolicLink() && fits(e.name.toLowerCase())).map((e) => folder + e.name);
   } catch {
     // there is no such folder
   }
