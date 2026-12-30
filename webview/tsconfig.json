@@ -9,7 +9,8 @@
     "noEmit": true,
     "skipLibCheck": true,
     "forceConsistentCasingInFileNames": true,
-    "noImplicitReturns": true
+    "noImplicitReturns": true,
+    "noUnusedLocals": true
   },
   "include": ["./**/*.ts", "../src/shared/**/*.ts", "../test/chat-page.ts"]
 }

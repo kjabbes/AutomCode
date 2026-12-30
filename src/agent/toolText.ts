@@ -1,6 +1,7 @@
 import { IS_WINDOWS } from '../context/paths';
 import { type ChatMessage, joinUser, type ToolSpec } from '../providers/types';
 import type { ToolName } from '../shared/protocol';
+import { functionTag } from '../shared/think';
 import { specsFor, TOOL_NAMES } from './tools';
 import { normalizeToolName, parseLenient } from './validate';
 
@@ -76,11 +77,28 @@ function tryCall(raw: string, strict: boolean): RawCall | undefined {
   }
 }
 
+/** <parameter=path>src/app.ts</parameter>, with the value on lines of its own or not. Models lose the word at times, <=path>, or the end tag. */
+const PARAMETER = /<(?:parameter)?=([\w.-]+)>\r?\n?([\s\S]*?)\r?\n?(?:<\/parameter>|(?=\n[ \t]*<parameter=)|$)/g;
+
+/**
+ * The form of Qwen and others: <function=read_file>, a tag for each argument, </function>. The server passes it on as
+ * text when it is broken. If something can't be read here either, or the end is missing, the model hears that.
+ */
+function functionCall(text: string): ParsedText | undefined {
+  const at = functionTag(text);
+  const [call = '', name = ''] = at < 0 ? [] : (/<function=([\w.-]+)>[\s\S]*/.exec(text.slice(at)) ?? []);
+  if (!TOOL_NAMES.has(normalizeToolName(name))) return undefined;
+  const body = /^[^>]*>([\s\S]*)<\/function>/.exec(call)?.[1];
+  const isWhole = body?.replace(PARAMETER, '').trim() === '';
+  const args = isWhole ? Object.fromEntries([...body.matchAll(PARAMETER)].map(([, key, value]) => [key, value])) : call;
+  return { visible: text.slice(0, at).replace(/<tool_call>\s*$/, '').trim(), calls: [{ name, args }] };
+}
+
 /**
  * Finds the first tool call in a reply: a ```tool block, a ```json block shaped like a call,
- * <tool_call> tags, or a reply that is one JSON object. Only that call runs; everything after it is
- * dropped, so an invented "[Result of …]" or a second block never counts. A fence inside a string
- * (a README) doesn't end a block.
+ * <tool_call> or <function=…> tags, or a reply that is one JSON object. Only that call runs; everything
+ * after it is dropped, so an invented "[Result of …]" or a second block never counts. A fence inside a
+ * string (a README) doesn't end a block.
  */
 export function parseTextToolCalls(text: string): ParsedText {
   for (const m of text.matchAll(/```(tool|json)\b[ \t]*\r?\n?/g)) {
@@ -95,6 +113,8 @@ export function parseTextToolCalls(text: string): ParsedText {
     const name = /"(?:name|tool)"\s*:\s*"([^"]+)"/.exec(args)?.[1] ?? 'invalid';
     return { visible, calls: [{ name, args }] };
   }
+  const called = functionCall(text);
+  if (called) return called;
   const tag = /<tool_call>([\s\S]*?)(?:<\/tool_call>|$)/.exec(text);
   const tagged = tag ? tryCall(tag[1], true) : undefined;
   if (tag && tagged) return { visible: text.slice(0, tag.index).trim(), calls: [tagged] };

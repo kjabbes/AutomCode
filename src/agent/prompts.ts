@@ -49,8 +49,9 @@ export interface PromptContext {
 /** Kept short on purpose: small local models follow short prompts better. */
 const BASE = [
   'You are AutomCode, a coding assistant inside VS Code.',
-  'Reply in English. Be concise and concrete; skip filler and repetition.',
+  'Reply in English, unless the project notes ask for another language. Be concise and concrete; skip filler and repetition.',
   'Use Markdown. Put code in fenced blocks with a language tag.',
+  "You don't know AutomCode's own features: when the user asks about them, say so and point to its page in VS Code's Extensions view.",
 ].join('\n');
 
 const WITH_TOOLS = [
@@ -92,12 +93,12 @@ const DIAG_REPORT = [
 
 const MODE_LINES: Record<Mode, { tools: string; none: string }> = {
   ask: {
-    tools: "Mode: Ask. Answer questions about the code. You can read and search files; you can't change them in this mode.",
+    tools: "Mode: Ask. Answer questions about the code. You can read and search files; you can't change them in this mode, nor run commands. When only a command can answer, such as one of Git, say that the mode Diag can run it.",
     none: "Mode: Ask. Answer questions and explain code. Don't propose changes unless the user asks for them.",
   },
   plan: {
     tools:
-      "Mode: Plan. Read what you need, then reply with a plan: Goal, Steps (numbered), Files likely affected, Risks, Open questions. Don't change files in this mode.",
+      "Mode: Plan. Read what you need, then reply with a plan: Goal, Steps (numbered), Files likely affected, Risks, Open questions. Don't change files in this mode. The user starts the work with the button \"Build this plan\" below your reply, so don't offer to start it, and name no other mode.",
     none: "Mode: Plan. Don't write the implementation yet. Reply with a short plan: Goal, Steps (numbered), Files likely affected, Risks, Open questions.",
   },
   build: {
@@ -218,7 +219,9 @@ export function placeText(place: Place, tools: readonly ToolName[]): string {
 export function nextRule(mode: Mode, changes: boolean): string {
   const how = !changes
     ? ' Nothing can be changed in this chat: suggest a further check or nothing, never a change.'
-    : mode === 'build' ? '' : " This mode can't change files, so start it with /build when the step changes something.";
+    : mode === 'build' ? ''
+    : mode === 'diag' ? " This mode can't change files, so start it with /build when the step changes something."
+    : " This mode can't change files or run commands, so start it with /build when the step changes something, and with /diag when it only looks something up with a command.";
   return [
     'When your final answer leaves one step open that clearly follows from it, such as a fix or the option you recommend, add that step as the very last line, in exactly this form:',
     'Next: <the message the user would send to get it done>',
@@ -256,6 +259,10 @@ export const NUDGE = 'Go ahead: use the tools to do it now.';
 export const ANSWER_NUDGE = 'Your reply was empty. Answer now, from what you have found.';
 /** For a Build reply that shows code but changed nothing: small models often answer a change request that way. */
 export const APPLY_NUDGE = 'If the user asked for a change, apply it now with replace_in_file or write_file instead of showing the code.';
+/** Up to six lines for a shell. */
+const TO_TYPE = /```(?:powershell|pwsh|ps1|bash|zsh|sh|shell|console|terminal|cmd|bat|batch)\b(?:[^\n]*\n){1,7}?[ \t]*```/gi;
+/** True when a reply shows code that can be a change. A few lines for a shell are what the user can type. */
+export const showsCode = (text: string): boolean => text.replace(TO_TYPE, '').includes('```');
 
 /** For a reply to /learn that saved nothing: small models write the page as text, or say that they have saved it. */
 export const LEARN_NUDGE = 'No page is saved yet. Call save_page now, or answer "Nothing to save:" and why.';

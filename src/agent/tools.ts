@@ -35,7 +35,7 @@ export const TOOL_SPECS: Record<ToolName, ToolSpec> = {
   },
   list_files: {
     name: 'list_files',
-    description: 'List files and folders as a tree. Ignored and build folders are left out.',
+    description: 'List files and folders as a tree. Build folders such as node_modules and dist can exist without being listed.',
     parameters: {
       type: 'object',
       properties: {
@@ -208,5 +208,3 @@ export function toolsFor(mode: Mode): ToolName[] {
   if (mode === 'diag') return [...READ_TOOLS, 'run_command', 'run_diag_script', 'check_system'];
   return READ_TOOLS;
 }
-
-export const CHANGING_TOOLS = new Set<ToolName>(['replace_in_file', 'write_file', 'delete_file', 'run_command', 'run_diag_script', 'save_page']);

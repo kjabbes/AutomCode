@@ -23,7 +23,7 @@ import { isAllAttached, isAllBrains, isEverything, listed, Place, withoutLead } 
 import { unreadIn } from '../context/scans';
 import { placesAway } from '../context/share';
 import { charsThatFit, weight } from '../context/tokens';
-import { isBinaryBuffer, renderTree, startOfFile, walk, WalkResult } from '../context/tree';
+import { isBinaryBuffer, MAX_IGNORED, renderTree, startOfFile, walk, WalkResult } from '../context/tree';
 import type { DocumentReader } from '../documents/reader';
 import { partOf, type DocumentText } from '../documents/text';
 import { type Added, CheckpointStore, readIfExists } from '../edits/checkpoints';
@@ -37,7 +37,7 @@ import { plainText, psQuoted, runCommand, RunResult, shQuoted, systemVariables }
 import { classifyHost, createGuardedFetch, isAllowlisted } from '../net/guard';
 import { countMasked, isSensitiveFile, MASK, maskedLine, maskSecrets, maskSecretsKeepingLines, maskTexts } from '../secrets/filter';
 import { type Approval, MAX_FILE_BYTES, type ToolItem } from '../shared/protocol';
-import { cut, escapeRegExp, plural } from '../shared/text';
+import { cut, escapeRegExp, few, plural } from '../shared/text';
 import { bodyForModel, escapeTags, loadSkill, MAX_FILE, parseSkill, SkillMeta } from '../skills/skills';
 import { savePage } from './learn';
 import { matchLines, SlowPatternError, WorkerMatcher } from './lineMatch';
@@ -102,8 +102,10 @@ export interface ToolEnv {
   chatHosts: Set<string>;
   /** what the user wrote in this chat: a link in it is one the user gave */
   written: readonly string[];
-  /** the files that this chat has read, changed or got: only these can be the source of a page */
-  seen?: readonly string[];
+  /** the files that this chat has read, changed or got: only these can be the source of a page, and only these can be written anew */
+  seen: readonly string[];
+  /** the ones it has changed, as long as the change stands: the user has allowed that, so nobody is asked again if the chat may go there */
+  changed: readonly string[];
   /** the hosts the settings allow */
   allowedHosts: readonly string[];
   shell: 'powershell' | 'pwsh';
@@ -302,8 +304,9 @@ const brainPages = async (abs: string, env: ToolEnv): Promise<{ rel: string; fil
 
 /**
  * Checks a path from the model. What isn't there is an error at once, unless the call creates it, so nobody
- * is asked about it. What is outside the focus asks first, except to read a brain or an attached file, and to
- * change a page of a brain, which has a card of its own. A denied folder stays denied until the user's next message.
+ * is asked about it. What is outside the focus asks first, except to read a brain or an attached file, and to change a
+ * page of a brain or a file that this chat has written: such a change has a card of its own. A denied folder stays
+ * denied until the user's next message.
  */
 async function resolvePath(given: string, env: ToolEnv, use: 'read' | 'change' | 'create', hint?: string): Promise<Resolved | ToolOutcome> {
   const { place } = env;
@@ -331,7 +334,7 @@ async function resolvePath(given: string, env: ToolEnv, use: 'read' | 'change' |
   const isFolder = st?.isDirectory() === true;
   if (use === 'read' && (await isAttached(abs, env))) return r;
   // the card that shows the change is enough: the user has read the path and the new text there
-  if ((use === 'read' || !isFolder) && (await env.brains?.isOpen(abs, isFolder))) return r;
+  if (env.changed.some((f) => samePath(f, abs)) || ((use === 'read' || !isFolder) && (await env.brains?.isOpen(abs, isFolder)))) return r;
   const lost = !st && (await env.brains?.outsideWiki(abs));
   if (lost) return fail(lost, 'not in the wiki');
 
@@ -353,7 +356,7 @@ async function resolvePath(given: string, env: ToolEnv, use: 'read' | 'change' |
   const rest = all ? `, and without the rest of ${place.show(covered).replace(/\/?$/, '/')}` : '';
   const where = place.title && ` You work in ${place.title}.`;
   return {
-    content: `The user didn't allow access to ${r.rel}. Do without it${rest}.${where}`,
+    content: `The user didn't allow access to ${r.rel}. Do without it${rest}, and say so if it matters.${where}`,
     state: 'rejected',
     meta: 'not allowed',
     details: denied && `You denied access to ${short(denied)} before, so AutomCode didn't ask again. Your next message ends that.`,
@@ -505,7 +508,7 @@ async function listFilesTool(args: ToolArgs['list_files'], env: ToolEnv): Promis
     const pages = await brainPages(abs, env);
     let result: WalkResult;
     if (pages) {
-      result = { entries: pages.slice(0, maxEntries).map((p) => ({ rel: p.rel, dir: false })), more: Math.max(0, pages.length - maxEntries), cut: new Set() };
+      result = { entries: pages.slice(0, maxEntries).map((p) => ({ rel: p.rel, dir: false })), ignored: [], more: Math.max(0, pages.length - maxEntries), cut: new Set() };
     } else {
       result = await walk(abs, { maxDepth: depth, maxEntries, ignoreBase: env.place.projectOf(abs) ?? abs, excludes: env.excludes, signal: env.signal });
     }
@@ -543,6 +546,8 @@ async function searchCodeTool(args: ToolArgs['search_code'], env: ToolEnv): Prom
   const documents: string[] = [];
   /** why some files weren't searched; without it "no matches" would claim too much */
   let incomplete = '';
+  /** what Git ignores in the folders that were searched */
+  const ignored: [root: string, found: WalkResult][] = [];
   const searched = new Set<string>();
   const deadline = Date.now() + SEARCH_TIMEOUT_MS;
   // a pattern from the model runs in a worker, so one that backtracks forever can't hang VS Code
@@ -611,6 +616,7 @@ async function searchCodeTool(args: ToolArgs['search_code'], env: ToolEnv): Prom
       let files = (await brainPages(root, env))?.map((p) => p.file);
       if (!files) {
         const result = await walk(root, { maxDepth: 30, maxEntries: MAX_SEARCH_ENTRIES, ignoreBase: env.place.projectOf(root) ?? root, excludes: env.excludes, signal: env.signal });
+        if (result.ignored.length > 0) ignored.push([root, { ...result, entries: [] }]);
         if (result.more > 0) incomplete = `Only the first ${MAX_SEARCH_ENTRIES} files and folders of ${env.place.show(root)} were searched: narrow the path.`;
         files = result.entries.filter((e) => !e.dir).map((e) => path.join(root, ...e.rel.split('/')));
       }
@@ -642,7 +648,11 @@ async function searchCodeTool(args: ToolArgs['search_code'], env: ToolEnv): Prom
   const counted = many ? `over ${MAX_COUNTED_HITS} hits` : plural(total, 'hit');
   let content = hits.length ? hits.join('\n') : `No matches for "${args.query}".`;
   if (total === 0 && everywhere && env.focus.roots.length > 0 && env.brains?.brains.some((b) => !env.focus.containsLexically(b.dir))) content += '\n[The user\'s brains weren\'t searched: that takes the path "brains".]';
-  if (total === 0 && documents.length > 0) content += `\n[PDF and Office files are only searched when the path names them: ${documents.slice(0, 5).join(', ')}${documents.length > 5 ? ` and ${documents.length - 5} more` : ''}.]`;
+  if (total === 0 && documents.length > 0) content += `\n[PDF and Office files are only searched when the path names them: ${few(documents, 5)}.]`;
+  if (total === 0) {
+    const names = await Promise.all(ignored.map(async ([root, found]) => ((await env.brains?.visible(root, found)) ?? found).ignored.map((e) => `${env.place.show(path.join(root, ...e.rel.split('/')))}${e.dir ? '/' : ''}`)));
+    if (names.flat().length > 0) content += `\n[Git ignores these, so they are only searched when the path names them: ${few(names.flat(), MAX_IGNORED)}.]`;
+  }
   if (more) content += `\n[${MAX_HITS} of ${counted} shown. ${incomplete || 'Narrow the query or the path.'}]`;
   else if (incomplete) content += `\n[${incomplete}]`;
   if (skippedLarge) content += `\n[${plural(skippedLarge, 'file')} over 1 MB ${skippedLarge === 1 ? 'was' : 'were'} not searched.]`;
@@ -815,6 +825,10 @@ async function writeFileTool(args: ToolArgs['write_file'], env: ToolEnv): Promis
   if (seen !== dec.text) return fail(`Refused: some lines of ${r.rel} stay in the user's network, and a new text for the whole file would lose them. Change the other lines with replace_in_file.`, 'not all shown');
   if (dec.text.endsWith('\n') && afterText !== '' && !afterText.endsWith('\n')) afterText += '\n';
   if (afterText === dec.text) return { content: `${r.rel} already has exactly this content.`, state: 'done', meta: 'no change' };
+  // the lists leave out what Git ignores, so models take such a file for missing
+  if (st.size > 0 && !env.seen.some((f) => samePath(f, r.abs))) {
+    return fail(`${r.rel} exists already, and you haven't read it in this chat. Nothing was changed. Read it first, then change it with replace_in_file, or write all of it again with what has to stay.`, 'not read yet');
+  }
   return applyChange({ ...r, before: buf, beforeText: dec.text, afterText, format: dec }, env);
 }
 
@@ -948,7 +962,7 @@ async function runCommandTool(args: ToolArgs['run_command'], env: ToolEnv): Prom
   const output = masked.text.slice(masked.text.length - room) || '(no output)';
   const details = inRow(masked.text.slice(-DETAIL_CHARS) || '(no output)');
   const note = res.truncated || masked.text.length > room ? ' (only the end of the output is shown)' : '';
-  const held = reads && /Binary files .+ differ$|\| +Bin \d+ -> \d+ bytes$/m.test(output) ? `\n${HELD_BACK}` : '';
+  const held = reads && /Binary files .+ differ$|\| +Bin \d+ -> \d+ bytes$|^-\t-\t/m.test(output) ? `\n${HELD_BACK}` : '';
   if (res.stopped) return { content: `Stopped by the user. Output so far:\n${output}`, state: 'stopped', meta: 'stopped', details, masked: masked.count };
   if (res.timedOut) {
     return { content: `The command didn't finish within ${COMMAND_TIMEOUT_MS / 60000} minutes and was stopped. Output so far${note}:\n${output}`, state: 'error', meta: 'timed out', details, masked: masked.count };

@@ -233,7 +233,8 @@ function renameKeys(obj: Record<string, unknown>): Record<string, unknown> {
   for (const [k, v] of Object.entries(obj)) {
     const lower = k.toLowerCase();
     const key = aliasOf(KEY_ALIASES, lower) ?? lower;
-    if (!(key in out)) out[key] = v;
+    // a model that fills in two names of an argument means the one with a value: an empty "replace" would delete
+    if (out[key] === undefined || out[key] === null || out[key] === '') out[key] = v;
   }
   return out;
 }
@@ -247,7 +248,15 @@ function asInt(v: unknown): number | undefined {
 
 const asBool = (v: unknown): boolean | undefined => (typeof v === 'boolean' ? v : v === 'true' ? true : v === 'false' ? false : undefined);
 
-function asStringList(v: unknown): string[] | undefined {
+function asStringList(given: unknown): string[] | undefined {
+  let v = given;
+  if (typeof v === 'string' && /^\s*\[\s*"[\s\S]*\]\s*$/.test(v)) {
+    try {
+      v = parseLenient(v);
+    } catch {
+      // a text that only looks like a list in JSON
+    }
+  }
   if (Array.isArray(v)) return v.map((x) => (typeof x === 'string' ? x : typeof x === 'object' && x ? (asString((x as Record<string, unknown>).label) ?? JSON.stringify(x)) : String(x))).filter((s) => s.trim() !== '');
   if (typeof v === 'string') return v.split(/\r?\n|\s*\|\s*/).map((s) => s.replace(/^\s*(?:[-*]|\d+[.)])\s*/, '').trim()).filter(Boolean);
   return undefined;

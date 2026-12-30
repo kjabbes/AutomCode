@@ -373,7 +373,7 @@ Nothing is written before the last step. The key is stored right before the entr
 - **Iterations:** at most `agent.maxIterations` (default 25) model calls per user turn. At the limit, a pause card offers "Continue" or "Stop".
 - **Validation:**
   - Every tool call is checked against its schema.
-  - Lenient repairs come first: strip code fences, parse stringified `arguments`, drop trailing commas and escape raw line breaks inside strings (a comma inside a string stays), and map common aliases for tool names (`readfile` → `read_file`) and keys (`file_path` → `path`, `old_string` → `search`).
+  - Lenient repairs come first: strip code fences, parse stringified `arguments`, drop trailing commas and escape raw line breaks inside strings (a comma inside a string stays), and map common aliases for tool names (`readfile` → `read_file`) and keys (`file_path` → `path`, `old_string` → `search`). When a model fills in two names of one argument, the one with a value counts, because an empty `replace` deletes.
   - Anything still invalid is sent back as an error tool result.
 - **Failures:** the model sees each error and can correct itself. After **3 failed tries in a row** (invalid calls, failed edits, tool errors) a pause card shows the last problem and offers "Continue" or "Stop". The failed calls of one reply count as one try, because the model sees their errors together. A successful call, or Continue, resets the count.
 - **Repetition:** 3 identical calls in a row (same name and same arguments, however the model writes them) show the pause card.
@@ -382,7 +382,7 @@ Nothing is written before the last step. The key is stored right before the entr
 - **A call that was cut off** at the output limit isn't run. The answer says what to do instead, in words that suit the tool: write a large file in parts, or a much shorter script. If the model repeated itself without end (section 8), the answer says so. A script that listed values without end is answered with the start of that list, because the model doesn't see its own broken call, and with the commands of Diag that fit (section 11).
 - **Checks that find nothing (Diag):** from the second one in a row, the result says that the model should answer if the outputs above are enough. Small models go on looking after they have found the cause, until that output has to give way.
 - **An empty reply,** such as one with only a thought in it, gets the one nudge of the request too, also without tools.
-- **Prose without a tool call** gets one nudge per request, then the turn goes back to the user. In Build and Diag it is sent when the last sentence announces work ("I will now…"), and in Build also when the reply shows code and no tool has run yet. A new page of a second brain without its line in the index gets it too, whatever the reply says, and so does a reply to `/learn` that saved nothing (section 14.2). An offer or a wait ("If you want, I'll…", "I'll wait for your OK") gets no nudge.
+- **Prose without a tool call** gets one nudge per request, then the turn goes back to the user. In Build and Diag it is sent when the last sentence announces work ("I will now…"), and in Build also when the reply shows code and no tool has run yet. Up to six lines for a shell aren't such code: the user has asked what to type (`showsCode`). A new page of a second brain without its line in the index gets it too, whatever the reply says, and so does a reply to `/learn` that saved nothing (section 14.2). An offer or a wait ("If you want, I'll…", "I'll wait for your OK") gets no nudge.
 - **A script in a code block (Diag, 0.7.0)** stands for a call of `run_diag_script`, because many local models show a script instead of calling the tool. It counts when the reply has no tool call and exactly one block in the script language of this PC (`powershell`, `pwsh` or `ps1`; `sh` or `bash` elsewhere), and it takes the same way as a call, with the same check and the same card. It stays text when it starts with `# Remote:`, when it changes something (then it is probably the suggested fix), when it has a syntax error (a fix with a placeholder such as `<name>`), and when it already ran in this chat. After a check of another computer, the block is meant for that one: it goes there if that runs Windows, and stays text otherwise, because only PowerShell can be checked.
 - **Stop** works at any point of a turn: while a server search runs, while the model answers, between two steps and at a card. The chat then shows "Stopped", and nothing more is written.
 - **Rejections end the turn:** when you reject an edit, a delete, a command or a script, the model isn't called again. The other calls of the same reply are answered with "Not run: …", so the history stays valid. Denying access outside the focus or to a sensitive file only fails that call, and the loop goes on. A denied folder stays denied until the next message (section 14), and each further try there counts as a failed one. A page that `/learn` has saved ends the turn too, because nothing is left to do.
@@ -391,19 +391,19 @@ Nothing is written before the last step. The key is stored right before the entr
   - **The rule** (`nextRule()` in `prompts.ts`) is the last part of the system prompt. When one step clearly follows from the final answer, the model writes it as the last line: `Next: <the message the user would send>`. In a mode that can't change files, a change starts with `/build`. Where Build has no tools either, such as in Diag without a folder, the rule allows further checks only.
   - **No rule in Plan,** where the plan card is the next step, and none without tools, because nothing could be carried out.
   - **The line leaves the reply** as soon as the reply is finished (`splitNext()` in `shared/think.ts`), in every mode, because a model can copy it from earlier replies in Plan too. While a reply streams, the chat hides a last line that may become one.
-  - **Checked by code:** one line of at most 160 characters, without hidden characters. It has to be a message from the user, so not what the model says for itself ("Let me know…"), and no question. A `/` only counts with one of the four modes and a task behind it, so a line that comes from a file or a web page can't offer a command such as `/undo`. What doesn't pass stays in the reply as text. "Next: none" goes without a trace.
+  - **Checked by code:** one line of at most 160 characters, without hidden characters. It has to be a message from the user, so not what the model says for itself ("Let me know…"), and no question. A `/` only counts with one of the four modes or `learn`, and a text behind it, so a line that comes from a file or a web page can't offer a command such as `/undo`. What it offers still has its cards. What doesn't pass stays in the reply as text. "Next: none" goes without a trace.
   - **Only a finished reply** without a tool call has one, not one that was stopped or cut off.
   - **The conversation keeps the line,** so the model knows what a "yes" is about. The thread, the transcript and the nudges have the reply without it.
 - **System message:** exactly one, always first. Where the chat works, the focus summary and the project memory are part of it.
 - **A picture that the model opens** with `read_file` stands in a user message of its own behind the results of that step, because in the OpenAI style a result can only hold text. The message says `This is what you opened with read_file. Go on with my request.`, because a small model would take a bare picture for a new request.
 - **User and model take turns.** Some chat templates, such as the ones of Mistral's models, refuse a user message right behind the result of a tool. That happens with a picture that the model has opened, and with the next message after Stop or after a rejected edit. So the request then has a short answer in between, "OK." (`takeTurns` in `providers/types.ts`). It isn't added to the conversation itself.
 - **Tool support** is read from the server (Ollama `/api/show` capabilities) and cached per server and model. A server that answers a request with tools with HTTP 400 "does not support tools" marks the model, and the request is repeated without native tools. vLLM's answer when it runs without tool parsing ("auto" tool choice requires `--enable-auto-tool-choice` …) counts the same way.
-- **Without native tools** the model gets the text format below; the composer says so. AutomCode only chats, without tools, in an untrusted workspace, and without an open or pinned folder in every mode but Diag.
+- **Without native tools** the model gets the text format below; the composer says so. AutomCode only chats, without tools, in an untrusted workspace, and mostly also without an open or pinned folder (section 17).
 - **Text tool format** (`toolText.ts`), for every model without native tools:
   - **Prompt:** the tools are described in the system prompt.
   - **Call format:** the model answers with one fenced block, ```` ```tool {"name": "...", "arguments": {...}} ``` ````.
   - **Results** go back as user messages that start with `[Result of NAME]`.
-  - **Parsing:** after the stream ends. The first ```` ```tool ```` or ```` ```json ```` block counts (a ```` ```json ```` block only when it is a call to a known tool), then `<tool_call>` tags, then a bare JSON object; the names `name`/`tool`/`function.name` and `arguments`/`args`/`parameters` are all read. A model with native tools that writes such a block anyway is parsed the same way. A block ends at the first fence outside the strings of its JSON, so a README in one doesn't cut it, and each block is read once.
+  - **Parsing:** after the stream ends. The first ```` ```tool ```` or ```` ```json ```` block counts (a ```` ```json ```` block only when it is a call to a known tool), then `<function=…>` with a tag for each argument, then `<tool_call>` tags, then a bare JSON object; the names `name`/`tool`/`function.name` and `arguments`/`args`/`parameters` are all read. A model with native tools that writes such a block anyway is parsed the same way. `<function=…>` is the form of Qwen and others, which a server passes on as text when it can't read it. Without its end, or with a part that belongs to no argument, it goes back to the model, so half a file is never written. In a code block it is an example. A block ends at the first fence outside the strings of its JSON, so a README in one doesn't cut it, and each block is read once.
 
 ## 10. Tools
 | Tool | Ask, Plan | Diag | Build | Manual | Auto |
@@ -422,7 +422,7 @@ Nothing is written before the last step. The key is stored right before the entr
 | `check_system(computer)` | – | ✓ | – | this PC: no prompt; another computer: connect card, once per chat | same |
 | `run_diag_script(purpose, script, computer?)` | – | ✓ | – | script card | on this PC, runs if the check finds only commands that read and `auto.scope` includes commands (section 12); otherwise, and always for another computer, card |
 
-- **Outside the focus:** every access outside the focus asks first, in every mode (section 14). In Diag, scripts look at the whole PC, but not at what is in its files (section 12), and the chat's own folder with the scripts and their output is readable without a card (section 11). So are the pages of the second brains and the attached files, in every mode (sections 14.2 and 14.4). To change a page of a second brain, the card of the change is enough.
+- **Outside the focus:** every access outside the focus asks first, in every mode (section 14). In Diag, scripts look at the whole PC, but not at what is in its files (section 12), and the chat's own folder with the scripts and their output is readable without a card (section 11). So are the pages of the second brains and the attached files, in every mode (sections 14.2 and 14.4). To change a page of a second brain, the card of the change is enough. The same goes for a file that the chat has written itself, as long as that change isn't undone, and reading it needs no card.
 - **What isn't there** is an error at once, without a card, unless the call creates it. The error names the folder that was searched, so a model that looks in the wrong one can tell. The price: outside the focus, a model can learn whether a file exists, but nothing that is in it.
 - **No path** in `list_files` and `search_code`, or `.`, means every folder the chat works in. The path `brains` means the pages of all second brains, and `attached` all attached files. `folder` in `run_command` is offered only while there are several projects.
 - **Links:** a new host always asks, in Auto too (section 14.1). A link already read in the chat never asks again.
@@ -435,12 +435,15 @@ Nothing is written before the last step. The key is stored right before the entr
   - `check_system` is stopped after 30 seconds on this PC, and after 60 on another computer.
 
 ## 11. Modes
+- **In every mode:**
+  - After a change of the mode, the next message tells the model which one it is now and which it was. Without that, it went by its earlier replies, and in Build it said that it can't run commands.
+  - The prompt says that the model doesn't know AutomCode's own features. Without that, it made some up, such as a way to keep a note private.
 - **Ask:**
   - Answers questions about the code using the read tools.
-  - Never edits.
+  - Never edits. When only a command can answer, it names Diag.
 - **Plan:**
   - Reads and asks questions, then writes a plan as Markdown: goal, steps, files, risks.
-  - A reply that looks like a plan (numbered steps or a "Steps" heading) ends in a **plan card** with "Build this plan" and "Keep planning". Build switches the composer to Build and sends "Build the plan above.", so the plan is the latest thing in the conversation. A brain that the user named for the plan is named there again, as in "Build the plan above. @homelab", because a name only counts for one message (section 14.2). A newer plan closes the card of the older one. While a reply runs, only "Keep planning" can be chosen.
+  - A reply that looks like a plan (numbered steps or a "Steps" heading) ends in a **plan card** with "Build this plan" and "Keep planning". The prompt names the first one, because models offered to go on in a mode that doesn't exist. Build switches the composer to Build and sends "Build the plan above.", so the plan is the latest thing in the conversation. A brain that the user named for the plan is named there again, as in "Build the plan above. @homelab", because a name only counts for one message (section 14.2). A newer plan closes the card of the older one. While a reply runs, only "Keep planning" can be chosen.
 - **Build:**
   - All tools.
   - The system prompt requires `ask_user` whenever the goal, the target files or the expected behaviour is unclear. It should not build on guesses.
@@ -633,6 +636,7 @@ Nothing is written before the last step. The key is stored right before the entr
   - All blocks of one call are applied, or none of them.
   - On failure the model gets the line numbers of the closest region and its text, masked, or the list of ambiguous locations. For a file that may hold secrets it gets no text.
 - **Placeholder guard:** a replacement or a whole file is rejected if it adds placeholder lines such as `// ... rest of file`, `(unchanged)` or `... existing code ...` that weren't there before. Such lines would delete code. So is a new line with `«masked»`, because it would put the mark in place of what the model wasn't shown (sections 14.2 and 15). `write_file` is refused for an index of which the model wasn't shown every line, because the others would be lost. So is every change that would take the line of a page out of the index of a second brain while the page is still there (section 14.2).
+- **A file it hasn't read:** `write_file` is refused for a file that is there already, until the chat has read it (`seen`). Models took a file that Git ignores for missing, because the lists left it out. Asked to add an idea to `notes/ideas.md`, one wrote a new file with this idea alone in 8 of 8 runs, and the others were gone.
 - **Diff view** (`ui/diffDocs.ts`):
   - `vscode.diff` between two read-only virtual documents, so an accidental save can't accept anything.
   - **Pending change:** the right side uses the `automcode-proposed` scheme. Only that scheme gets **Apply** and **Reject** in the editor title bar, next to the same buttons on the card in the chat.
@@ -704,6 +708,7 @@ Nothing is written before the last step. The key is stored right before the entr
   - **No folder pinned:** each folder the chat works in (at most 3) adds a tree of 2 levels and at most 150 entries.
   - **Cap:** the focus, the project notes and the links share a quarter of the context (counted at 4 characters per token), at most 64,000 characters. The focus takes at most 40,000 of them, and the links between 1,000 and 12,000. A long message can leave no room for that, even after compaction. Then these shares, and those of the skills, the brains and the files attached before, are counted with half the context, then with a quarter and so on, until the prompt is below 85 % (`callModel`). A prompt that fits keeps them whole.
   - **Ignore rules:** `.gitignore` and `.automcodeignore` (root and nested; the nearest file that names a path decides) and `files.exclude`. A folder these rules hide is still listed when you pin it or the model names it.
+  - **What a `.gitignore` hides is named** in one line below the tree, at most 20 names, and by `search_code` when it finds nothing. Models took such a file for missing: asked to turn on `debug` in the local settings, one changed `config/default.json` instead of the ignored `config/kitchen.local.json` in 4 of 4 chats. What `.automcodeignore` or `files.exclude` hides isn't named.
   - **Always skipped:** the folders `node_modules`, `.git`, `.hg`, `.svn`, `dist`, `out`, `build`, `coverage`, `bin`, `obj`, `.venv`, `venv`, `__pycache__`, `.vs`, `.next`, `.turbo` and `.cache`, files named `*.min.*`, and `.automcode`, so the model doesn't read its own transcripts unless you pin one. A file called `build` is listed.
   - **Binary files** (a NUL byte in the first 8 KB) are listed, but never read as text.
 - **Budget** (`context/tokens.ts`):
@@ -805,7 +810,7 @@ homelab/
 **Reading a page**
 - **Paths** start with `brains/<name>/`, from every project (`context/place.ts`). What the project has itself comes first. A page is also found by its name alone, because `[[Backup plan]]` doesn't say in which folder it is. In `list_files` and `search_code`, `brains` means all pages of all brains.
 - **No card** for `BRAIN.md` and the Markdown files in `wiki/`, in every mode. All other files and every command in there ask, as everywhere outside the focus (section 14).
-- **Without a folder,** Ask and Plan have their tools while a brain is on, and for a message that names one. In an untrusted workspace the brains are off, like every tool.
+- **Without a folder,** Ask and Plan have their tools while a brain is on, for a message that names one, and in a chat with attached files. In an untrusted workspace the brains are off, like every tool.
 
 **Writing a page** (`gate.ts`)
 - **One card for each change** of a page or of `BRAIN.md`: the one with the diff, or the one for a deletion. It names the file, so there is no question about the folder before it. In Auto it comes too, unless the brain is in the focus.
@@ -831,6 +836,7 @@ homelab/
 - **One card,** in Auto too, with all of the page and with what else happens: the line in the index, the tag, masked values. Switching Auto on doesn't answer it. After the answer the turn ends, and a second page in the same reply isn't saved.
 - **After the card** code looks again. The brain has to be in reach, an index with unsaved changes is saved first, and the line goes into the index as it is by then. If that fails, the index gets its old text back, and the page goes too, because no chat would find it.
 - **Private notes:** when the chat can hold local notes, the page gets the tag of its brain, and so does a new topic in the index. A brain without such a tag isn't offered, and if no other is on, nothing is saved. A model outside the network doesn't hear of a local page that is like the new one. It only hears that the name of the file is taken, when it is the same.
+- **A wish afterwards:** the tool is gone when the turn ends, so its last result tells the model what the user can send, such as `/learn` with what should be different. Without that, models offered to save the page in Ask.
 - **When the model saves nothing,** it is asked once more, unless it says "Nothing to save". If there is still no page, the chat says so, because small models say that they have saved it.
 
 **Notes that stay in the network** (`gate.ts`)
@@ -862,7 +868,7 @@ A second brain or the second skills folder can be on a NAS or a file server, suc
 - **A command or a script that names a place there asks,** and nothing else looks at that place. The checks look at files at once (`realpathSync`), and such a look would stop all extensions of the window until Windows gives up. Whether private notes are near is then judged by the name.
 - **A missing folder isn't out of reach:** its server has answered. So a deleted file and a server that is off get different messages.
 - **What was read of the brain before still counts:** no page is offered, but its local notes stay local. A brain that was never read counts as local as a whole (section 14.2).
-- **The skills folder** has its own limit of a second ([HISTORY.md](HISTORY.md#where-the-skills-are-0100)).
+- **A second skills folder** has its own limit of a second. AutomCode's own one is on this PC, so it is waited for ([HISTORY.md](HISTORY.md#where-the-skills-are-0100)).
 
 ### 14.4 Attached files (`context/attached.ts`, `context/kinds.ts`)
 Any file can go with a message: a screenshot from the clipboard, a log, a PDF. The model gets what AutomCode can read of it, and opens it again later by its name. An attached file says nothing about where the chat works. It isn't a pin either: the text of a pinned file is in the system prompt of every message (section 14).
@@ -992,7 +998,7 @@ The pages of a scan are pictures, so there is no text to take out. A model that 
   - `*.pem`, `*.key`, `*.pfx`, `*.p12`, `*key*.p8` (a game for PICO-8 is a `.p8` too), `*.kdbx`, `*.keystore`, `*.jks`, `*.ppk`, and `id_rsa*`, `id_ed25519*`, `id_ecdsa*`, `id_dsa*`.
   - `credentials`, `credentials*.json`, `credentials.toml`, `secret.*`, `secrets.*`, `.npmrc`, `.netrc`, `.pgpass`, `.git-credentials`, `.pypirc`, `.my.cnf`, `.dockercfg`, `.aws/credentials`, `.aws/config`, `.kube/config` and `.docker/config.json`.
   - `*htpasswd`, `.vault?pass*` and `*vault?pass*.txt` (Ansible), `.vault-token` and `rclone.conf`.
-  - `wp-config.php` (WordPress) and `*.tfstate*` (Terraform): most of the secrets in them have a form that the content rules don't know.
+  - `wp-config.php` (WordPress) and `*.tfstate*` (Terraform): some of the secrets in them have a form that the content rules don't know.
   - On Windows also `_netrc` and `pgpass.conf`, as `.netrc` and `.pgpass` are called there, and `unattend.xml` and `autounattend.xml`, the answers for the setup of a PC with its first passwords.
   - AutomCode's own copies for Undo, `.automcode/cache/checkpoints/` (section 13).
 - **The name Windows opens (Phase 5):** a name also counts without a trailing dot or space and without a `:stream`, so `key.pem.` and `.env::$DATA` are sensitive. Reads, edits, deletes and a search in one named file check the real name on disk too, so an 8.3 short name or a link gets the same card. The walker for listings and searches never follows links, and `readdir` gives long names.
@@ -1170,7 +1176,7 @@ The pages of a scan are pictures, so there is no text to take out. A model that 
 
 **Machine scope:** `servers`, `server.url`, `server.apiStyle`, `hiddenModels`, `network.allowedHosts`, `auto.scope`, `auto.safeCommands`, `auto.deniedCommands`, `exec.shell`, `transcripts.folder`, `skills.folder`, `brains`, `diagnostics` and `cache.keep` are declared with `"scope": "machine"`, so only user settings count. A workspace's `.vscode/settings.json` can't point AutomCode at another server, widen the allowlist, make more commands run by themselves, send the transcripts elsewhere, bring its own skills, open a folder as a second brain or delete what other projects still need. `model` and `models` may differ per workspace, but they can only choose among the servers in the user settings.
 
-**Untrusted workspaces:** AutomCode chats, but the tools stay off until you trust the workspace. When no folder is open or pinned, they are off too, except in Diag, which can still examine this PC (section 11), and in Ask and Plan while a second brain is on or the message names one (section 14.2).
+**Untrusted workspaces:** AutomCode chats, but the tools stay off until you trust the workspace. When no folder is open or pinned, they are off too, except in Diag, which can still examine this PC (section 11), and in Ask and Plan while a second brain is on, the message names one (section 14.2), or the chat has an attached file that the model may want to read on in (section 14.4).
 
 **Commands:**
 - AutomCode: Open Chat

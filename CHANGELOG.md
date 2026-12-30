@@ -53,6 +53,15 @@ A gap in the check of Git commands is closed, more passwords are masked, and a p
 - **On a busy PC, your skills stay in the chat.** When reading AutomCode's own skills folder took more than a second, for example while a local model used the whole processor, the skills were missing for one message, and the server had to read the whole chat again.
 - **Ctrl+Z also takes back what you chose in the menu behind `/`,** and the next step that Tab put into the field. Before, it did nothing after that. And after Esc, the menu stays closed while you type on.
 - **A question about your skills brings no card any more.** The model often wanted to look into the folders with the skills, although it knows where they are and how many of them can be used.
+- **A file that the model hasn't read isn't replaced any more.** The model didn't hear of files that Git ignores. So it took such a file for missing and wrote a new one in its place, in Auto without a card. Now it has to read the file first. All versions up to 0.18.1 have this fault.
+- **The model knows which files Git ignores,** such as your own settings and notes. It gets their names with the list of files. Before, it said that they don't exist, or changed another file instead.
+- **A long attached file can be read to its end without an open folder,** in Ask and Plan too. Before, the model got only the start of it, and could draw a wrong conclusion from that.
+- **A question in Build gets one answer.** After "What do I type to commit this?", a second one came that made no sense, because AutomCode took the command in the first one for a change.
+- **The modes know each other.** When only a command can answer a question, Ask says that Diag can run it. A plan names the button that starts it, and no longer a mode that doesn't exist. And after a change of the mode, the model knows what it can do now. In Build, it sometimes still said that it can't run commands.
+- **Asked about AutomCode itself, the model says that it doesn't know,** and where to look. Before, it made up answers, for example how to keep a note private.
+- **AutomCode can answer in your language.** Put a line such as "Reply in German." into `AUTOMCODE.md`.
+- **A tool call that the server couldn't read works all the same.** Before, it stood in the chat as text, such as `<function=read_file>`, and nothing happened.
+- **An edit no longer deletes a block that it should replace.** That happened when a model gave the new text twice and left it empty once.
 
 **Links**
 - **Big web pages are read fast.** The specification of JavaScript stopped VS Code for more than 10 seconds, and the index of the Python documentation for more than 3. Now each takes less than one.

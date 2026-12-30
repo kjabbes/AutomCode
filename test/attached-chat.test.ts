@@ -547,12 +547,26 @@ test('a model that takes no tools gets them as text, and a picture it opened in 
   assert.match(sent()[0].at(-1) ?? '', /^user with 1: \[Result of read_file\]\nattached\/error\.png is a picture\. You see it in the next message\.\n\n<attached path="attached\/error\.png">\nPicture 1 of this message/);
 });
 
-test('without a folder there are no tools, so the model goes on seeing the pictures of the latest three requests', async () => {
+test('without a folder, Ask and Plan can read on in an attached file', async () => {
+  const c = await chat();
+  attach(c, 'error.png', ERROR);
+  assert.deepEqual(Object.keys(c.session.toolsNotes()).sort(), ['ask', 'build', 'plan'], 'a picture goes along as a whole');
+  attach(c, 'long.log', Array.from({ length: 5000 }, (_, i) => `Line ${i + 1} of the log`).join('\n'));
+  assert.deepEqual(Object.keys(c.session.toolsNotes()), ['build'], 'the note is right before the message goes, too');
+  await c.session.send('What does it say?', 'ask');
+  assert.match(sent()[0][0], /read_file with offset=\d+ reads on, and search_code with this path finds words in it\.\]/);
+  await c.session.send('searchfile attached/long.log Line 4711 of', 'plan');
+  assert.match(sent()[0].at(-1) ?? '', /^tool: attached\/long\.log:4711: Line 4711 of the log$/);
+  c.session.newChat();
+  assert.deepEqual(Object.keys(c.session.toolsNotes()).sort(), ['ask', 'build', 'plan']);
+});
+
+test('without a folder Build has no tools, so the model goes on seeing the pictures of the latest three requests', async () => {
   const c = await chat();
   attach(c, 'error.png', ERROR);
   attach(c, 'long.txt', 'word '.repeat(10_000));
-  assert.doesNotMatch(c.session.toolsNote('ask') ?? '', /error\.png/);
-  for (let i = 0; i < 4; i++) await c.session.send('hello', 'ask');
+  assert.doesNotMatch(c.session.toolsNote('build') ?? '', /error\.png/);
+  for (let i = 0; i < 4; i++) await c.session.send('hello', 'build');
   assert.deepEqual(sent(4).map((m) => m[0].split(':')[0]), ['user with 1', 'user with 1', 'user with 1', 'user']);
   const [first, , , last] = sent(4).map((m) => m[0]);
   assert.match(first, /\[The first \d+ of 50000 characters\. The rest doesn't fit into your context\.\]/);

@@ -431,10 +431,13 @@ export class BrainGate {
       const text = await readFile(file, 'utf8').then(toLf, () => undefined);
       return near.find((b) => text === undefined || b.isLocal(text))?.name;
     };
-    const names: (string | undefined)[] = [];
-    for (const entry of found.entries) names.push(await brainOf(entry));
-    if (this.outside) return { ...found, entries: found.entries.filter((_, i) => !names[i]) };
-    for (const name of names) if (name) this.given.add(`the names of notes in brains/${name}`);
+    const local = new Map<Entry, string>();
+    for (const entry of [...found.entries, ...found.ignored]) {
+      const name = await brainOf(entry);
+      if (name) local.set(entry, name);
+    }
+    if (this.outside) return { ...found, entries: found.entries.filter((e) => !local.has(e)), ignored: found.ignored.filter((e) => !local.has(e)) };
+    for (const name of local.values()) this.given.add(`the names of notes in brains/${name}`);
     return found;
   }
 

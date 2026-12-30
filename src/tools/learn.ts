@@ -122,7 +122,7 @@ function realSources(named: readonly string[], brain: Brain, own: string | undef
     // "src/a.ts:12-40" means the file
     const said = raw.replace(/[`'"[\]]/g, '').replace(/:\d[\d\s,:-]*$/, '').trim();
     const meant = env.place.resolve(said);
-    const file = env.seen?.find((f) => ('abs' in meant && samePath(f, meant.abs)) || same(path.basename(f), said) || same(nameOf(f), said));
+    const file = env.seen.find((f) => ('abs' in meant && samePath(f, meant.abs)) || same(path.basename(f), said) || same(nameOf(f), said));
     if (!file || (own && samePath(file, own)) || samePath(file, brain.indexFile)) return [];
     if (brain.pages.some((p) => samePath(p.file, file))) return [`[[${nameOf(file)}]]`];
     const name = isInside(file, brain.dir) ? path.relative(brain.dir, file).split(path.sep).join('/') : (env.place.name(file) ?? file);
@@ -351,7 +351,7 @@ async function save(args: ToolArgs['save_page'], env: ToolEnv): Promise<ToolOutc
   // without a choice for Auto, the card also stays open when the user switches Auto on
   const d = await env.ask({ type: 'edit', path: change.label, isNew: !before, added: sum.added, removed: sum.removed, diff: sum.preview, notes });
   if (d.choice === 'stop') return stopped();
-  if (d.choice !== 'apply') return { content: 'The user rejected the page. Nothing was saved.', state: 'rejected', meta: 'not saved', endTurn: true };
+  if (d.choice !== 'apply') return { content: 'The user rejected the page. Nothing was saved. You can only save it when the user sends /learn: if they want it in another way, say that they can send /learn with what should be different.', state: 'rejected', meta: 'not saved', endTurn: true };
 
   // the card can have been open for long: the brain can be out of reach by now, and its index can have changed
   await brains.look();
@@ -370,5 +370,5 @@ async function save(args: ToolArgs['save_page'], env: ToolEnv): Promise<ToolOutc
     });
   }
   await brains.pass(file, afterText); // the chat has the text of this note, so it counts as read
-  return { content: `Saved as ${change.rel}${entry ? ', with its line in the index' : ''}.${inbox ? ` ${chats}` : ''}`, state: 'done', meta: sum.meta, notice: toInbox, checkpoint: done.checkpoint, endTurn: true };
+  return { content: `Saved as ${change.rel}${entry ? ', with its line in the index' : ''}.${inbox ? ` ${chats}` : ''} When the user wants to add something and you can't change files, say that they can send /learn with it.`, state: 'done', meta: sum.meta, checkpoint: done.checkpoint, endTurn: true };
 }

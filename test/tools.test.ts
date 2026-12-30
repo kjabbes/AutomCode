@@ -64,6 +64,8 @@ async function toolEnv(root: string, answer: (card: Approval) => string | Promis
     doubted: new Set(),
     refused: new Set(),
     links: new Map(),
+    seen: [],
+    changed: [],
     chatHosts: new Set(),
     written: [],
     allowedHosts: [],
@@ -115,6 +117,21 @@ test('a file that changed while its card was open is not written over', async ()
   const gone = await run(edit('gone.ts', 'x = 1', 'x = 2'));
   assert.match(gone.content, /gone\.ts changed in the meantime/);
   await assert.rejects(readFile(path.join(root, 'gone.ts')), { code: 'ENOENT' }, 'a file the user deleted does not come back');
+});
+
+test("a file that the model hasn't read isn't written anew, because the lists leave out what Git ignores", async () => {
+  const root = await project({ '.gitignore': 'notes/\n', 'notes/ideas.md': '- a band\n- a cake\n', 'notes/empty.md': '' });
+  const file = path.join(root, 'notes', 'ideas.md');
+  const { env, run, asked } = await toolEnv(root, () => 'apply');
+  const listed = await run({ name: 'list_files', args: {} });
+  assert.doesNotMatch(listed.content, /ideas/);
+  const blind = await run(write('notes/ideas.md', '- ask Mia\n'));
+  assert.match(blind.content, /^Error: notes\/ideas\.md exists already, and you haven't read it in this chat\. Nothing was changed\. Read it first/);
+  assert.deepEqual([blind.meta, asked, await readFile(file, 'utf8')], ['not read yet', [], '- a band\n- a cake\n']);
+  // an empty file has nothing to lose
+  assert.equal((await run(write('notes/empty.md', 'x\n'))).state, 'done');
+  env.seen = [file];
+  assert.equal((await run(write('notes/ideas.md', '- a band\n- ask Mia\n'))).state, 'done');
 });
 
 test('changes typed into the editor while the card was open are asked about before the write', async () => {
@@ -344,6 +361,17 @@ test('read_file on a scan ends when no page more is read, when the user says no,
   assert.deepEqual([(await stopped.read()).state, stopped.asked], ['stopped', [1]]);
 });
 
+test('search_code names what Git ignores when it finds nothing, and searches it when the path names it', async () => {
+  const root = await project({ '.gitignore': '*.local.json\nnotes/\n', 'a.ts': 'port\n', 'config/kitchen.local.json': '{ "debug": false }\n', 'notes/ideas.md': 'debug the oven\n' });
+  const { run } = await toolEnv(root, () => 'reject');
+  const search = async (query: string, at?: string) => (await run({ name: 'search_code', args: { query, path: at } })).content;
+  assert.equal(await search('debug'), 'No matches for "debug".\n[Git ignores these, so they are only searched when the path names them: notes/, config/kitchen.local.json.]');
+  assert.equal(await search('debug', 'config'), 'No matches for "debug".\n[Git ignores these, so they are only searched when the path names them: config/kitchen.local.json.]');
+  assert.equal(await search('port'), 'a.ts:1: port');
+  assert.equal(await search('debug', 'config/kitchen.local.json'), 'config/kitchen.local.json:1: { "debug": false }');
+  assert.equal(await search('debug', 'notes'), 'notes/ideas.md:1: debug the oven');
+});
+
 test('search_code finds words in the pages of a scan that are written down, and names the others', async () => {
   const s = await scan();
   const search = async (query: string) => (await s.run({ name: 'search_code', args: { query, path: 'lease.pdf' } })).content;
@@ -500,7 +528,8 @@ async function withBrain({ dir, outside = false, root, isProject = false, answer
   const brains = new BrainGate(await new BrainReader().read([dir, ...broken], off), outside, given);
   const roots = isProject ? [dir] : root ? [root] : [];
   const place = new Place({ pins: [], roots, brains: brains.brains });
-  return { dir, given, ...(await toolEnv(dir, answer, { place, focus: await Focus.create(roots), brains, ...over })) };
+  const seen = Object.keys(BRAIN).map((f) => path.join(dir, f));
+  return { dir, given, ...(await toolEnv(dir, answer, { place, focus: await Focus.create(roots), brains, seen, ...over })) };
 }
 
 test('the pages of a brain are read without a card, by the paths models use for them', async () => {
@@ -882,8 +911,8 @@ test('in Auto, git says of a file that may hold secrets only that it changed, an
     for (const f of open) assert.match(content, new RegExp(`note: .*${f} `), `${reads[i]} shows ${f}`);
     assert.match(content, /\n\[A file that may hold secrets counts as binary here\. read_file asks the user before it shows one\.\]$/, reads[i]);
   });
-  const others = await Promise.all(['git diff app.ts', 'git diff --stat app.ts', 'git diff --stat', 'git show --stat', 'git log --stat -1'].map((c) => run(command(c))));
-  assert.deepEqual(others.map(({ content }) => /counts as binary/.test(content)), [false, false, true, true, true]);
+  const others = await Promise.all(['git diff app.ts', 'git diff --stat app.ts', 'git diff --numstat app.ts', 'git diff --stat', 'git diff --numstat', 'git show --stat', 'git log --stat -1'].map((c) => run(command(c))));
+  assert.deepEqual(others.map(({ content }) => /counts as binary/.test(content)), [false, false, false, true, true, true, true]);
   assert.deepEqual(asked, []);
 
   // the same after an OK, unless the command says that it shows them
@@ -1302,7 +1331,7 @@ test('in a folder that Git takes for a repository without .git, every command as
 
 test('in Auto, a change of what can make Git or VS Code start a program asks', async (t) => {
   const root = await project({ '.git/config': 'x', '.vscode/settings.json': '{}', 'notes/HEAD': 'x', 'tree/HEAD': 'x', 'store/objects/x': '' });
-  const { run, asked } = await toolEnv(root, () => 'reject', AUTO);
+  const { run, asked } = await toolEnv(root, () => 'reject', { ...AUTO, seen: ['.git/config', 'link/config', '.vscode/settings.json'].map((f) => path.join(root, f)) });
   const asks = async (file: string): Promise<boolean> => {
     await run({ name: 'write_file', args: { path: file, content: 'new\n' } });
     return asked.splice(0).length > 0;

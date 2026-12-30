@@ -472,6 +472,18 @@ test('a new file can be created and undone', async () => {
   assert.equal(await exists(file), false);
 });
 
+test('a file that is there already is written anew only after the chat has read it', async () => {
+  const root = await project({ '.gitignore': 'notes/\n', 'notes/ideas.md': '- a band\n' });
+  const file = path.join(root, 'notes', 'ideas.md');
+  const { session, asked } = await makeSession({ root, decide: choose('edit', 'apply') });
+  await session.send('create notes/ideas.md', 'build');
+  const row = toolRows(session).find((t) => t.tool === 'write_file');
+  assert.deepEqual([row?.state, row?.meta, asked.length], ['error', 'not read yet', 0]);
+  assert.equal(await readFile(file, 'utf8'), '- a band\n');
+  await session.send('read notes/ideas.md\ncreate notes/ideas.md', 'build');
+  assert.equal(await readFile(file, 'utf8'), 'Created by the AutomCode mock.\n');
+});
+
 test('a deleted file comes back with Undo', async () => {
   const root = await project({ 'old.txt': 'keep me\r\n' });
   const file = path.join(root, 'old.txt');
@@ -1052,7 +1064,7 @@ test('Deny covers the other project until the next message', async () => {
   assert.deepEqual(cardOf(asked[0]), { type: 'outside', path: 'blog/b.txt', full: path.join(blog, 'b.txt'), works: 'web/', add: 'blog/', deny: 'blog/', outsideWorkspace: false });
   assert.deepEqual(toolRows(session).map((t) => t.state), ['rejected', 'rejected', 'done', 'rejected']);
   assert.match(toolRows(session)[1].details ?? '', /^You denied access to blog\/ before/);
-  assert.match(bodyText(lastBody()), /didn't allow access to blog\/b\.txt\. Do without it, and without the rest of blog\/\. You work in web\/\./);
+  assert.match(bodyText(lastBody()), /didn't allow access to blog\/b\.txt\. Do without it, and without the rest of blog\/, and say so if it matters\. You work in web\/\./);
   assert.doesNotMatch(bodiesSince(from), /secret plan/);
   assert.equal(await exists(path.join(blog, 'new.txt')), false);
   await session.send('read blog/src/c.txt', 'ask');
@@ -1861,6 +1873,17 @@ for (const style of ['ollama', 'openai', 'anthropic'] as const) {
   });
 }
 
+test('the model hears that the mode has changed, with the first message after it', async () => {
+  const { session } = await makeSession({ root: await project() });
+  await session.send('hello', 'ask');
+  await session.send('/plan hello', 'ask');
+  const note = '[The mode is Plan now, no longer Ask: you have other tools and rules than before.]';
+  assert.equal(userTexts().at(-1), `${note}\n\nhello`);
+  await session.send('hello again', 'plan');
+  assert.equal(userTexts().at(-1), 'hello again');
+  assert.deepEqual(session.items.flatMap((i) => (i.kind === 'user' ? [i.text] : [])), ['hello', 'hello', 'hello again'], 'the user sees none of it');
+});
+
 test('without a folder or trust, the tools are off', async () => {
   const none = await makeSession();
   assert.match(none.session.toolsNote('ask') ?? '', /No folder is open/);
@@ -2514,7 +2537,7 @@ test('a refused prompt that only fits without the pins is answered at the second
     muchLess(answered);
     assert.deepEqual([replies(session).at(-1)?.status, session.context?.size], ['done', 3500]);
     // the size is known now, so nothing is refused any more: the first turn is summarised, and the answer comes
-    await session.send(`hello ${'b'.repeat(1500)}`, 'ask');
+    await session.send(`hello ${'b'.repeat(1300)}`, 'ask');
     assert.deepEqual([gw.stats.bodies.length, gw.stats.special.summary, replies(session).at(-1)?.status, session.context?.size], [2, 1, 'done', 3500]);
   } finally {
     await gw.close();
@@ -3120,13 +3143,13 @@ test("in Diag, the commands stand in front of the latest question, and they are 
   assert.deepEqual(questions(), ['hello', withCommands(commands, 'hello again')], 'once, so an old question takes no room for them');
   assert.ok((session.context?.used ?? 0) > commands.length / 4, 'the context line counts them');
   await session.send('hello', 'ask');
-  assert.deepEqual(questions(), ['hello', 'hello again', 'hello']);
+  assert.deepEqual(questions(), ['hello', 'hello again', '[The mode is Ask now, no longer Diag: you have other tools and rules than before.]\n\nhello']);
 
   const file = path.join(skillsFolder(home), 'diag', 'SKILL.md');
   await mkdir(path.dirname(file), { recursive: true });
   await writeFile(file, modeFile('diag').replace(commands, '- Disks: Get-MyDisks'));
   await session.send('hello', 'diag');
-  assert.equal(questions().at(-1), withCommands('- Disks: Get-MyDisks', 'hello'));
+  assert.match(questions().at(-1) ?? '', /^\[Commands that work on this PC, by task\. [^\n]+\n- Disks: Get-MyDisks\]\n\n\[The mode is Diag now, no longer Ask: /);
   assert.ok(session.items.every((i) => i.kind !== 'user' || !i.text.includes('Get-MyDisks')), 'the chat shows what was typed');
 });
 
@@ -3927,7 +3950,7 @@ test('a chat from 0.8.1 goes on: what the user saw, what the model knew, the pin
   const sent = bodyText(lastBody());
   assert.ok(sent.includes(SUMMARY_MARK));
   assert.match(sent, /\[Question · slugify · output removed to save space\]/);
-  assert.match(sent, /\[The user undid your change to src\/app\.js; it is back to how it was before that step\.\]\n\ngo on$/);
+  assert.match(sent, /\[The user undid your change to src\/app\.js; it is back to how it was before that step\.\]\n\[The mode is Ask now, no longer Plan: [^\n]+\]\n\ngo on$/);
   const calls = session.history().flatMap((m) => (m.role === 'assistant' ? (m.toolCalls ?? []).map((c) => c.id) : []));
   assert.equal(calls.length, 9);
   assert.deepEqual(session.history().flatMap((m) => (m.role === 'tool' ? [m.callId] : [])), calls);
@@ -4923,8 +4946,23 @@ test('a page that the user turns down is not saved, and the chat goes on', async
   assert.deepEqual(toolRows(session).map((t) => [t.state, t.meta, t.undo]), [['rejected', 'not saved', undefined]]);
   assert.equal(notices(session).length, 0, 'the row says it');
   await session.send('hello', 'ask');
-  assert.match(bodyText(lastBody()), /The user rejected the page\. Nothing was saved\./);
+  assert.match(bodyText(lastBody()), /The user rejected the page\. Nothing was saved\. You can only save it when the user sends \/learn: if they want it in another way, say that they can send \/learn with what should be different\./);
   assert.equal(await exists(path.join(brain, 'wiki', 'Backup time.md')), false);
+});
+
+test('a note that the chat has saved is read without a question, as long as it stands', async () => {
+  const home = await homelab(); // it has rules of its own, so a page goes into its inbox, where each other file asks
+  const { session, asked } = await makeSession({ settings: { brains: [home] }, decide: (item) => (cardOf(item)?.type === 'outside' ? 'deny' : 'apply') });
+  await session.send(SAVE, 'ask');
+  const [note] = await readdir(path.join(home, 'inbox'));
+  const read = async (): Promise<unknown[]> => {
+    await session.send(`read brains/homelab/inbox/${note}`, 'ask');
+    return [asked.length, cardOf(asked.at(-1))?.type, toolRows(session).at(-1)?.state];
+  };
+  assert.deepEqual(await read(), [1, 'edit', 'done']);
+  await session.undoLast();
+  await writeFile(path.join(home, 'inbox', note), 'Another one\n');
+  assert.deepEqual(await read(), [2, 'outside', 'rejected']);
 });
 
 test('/learn needs a brain, trust and something to save, and says so without asking a model', async () => {
@@ -5125,7 +5163,8 @@ test('a page of a chat with a private note is private too, and without a place f
   assert.match(note, /^\d{4}-\d\d-\d\d The attic\.md$/);
   assert.match(await readFile(path.join(home, 'inbox', note), 'utf8'), /^# The attic\n\n.*\n\n#private\n\n/);
   assert.doesNotMatch(userTexts().at(-1) ?? '', /garden/);
-  assert.match(lastNotice(session), /^This brain has rules of its own, so its pages go to inbox\/\. Chats don't look into inbox\//);
+  const card = cardOf(asked[0]);
+  assert.match((card?.type === 'edit' && card.notes?.[0]) || '', /^This brain has rules of its own, so its pages go to inbox\/\. Chats don't look into inbox\//);
 
   settings.brains = [garden];
   const from = mock.stats.bodies.length;

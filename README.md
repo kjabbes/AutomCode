@@ -235,7 +235,7 @@ Then name the computer in your question, such as `/diag which services failed on
 ## Notes and skills
 
 ### Project notes
-An `AUTOMCODE.md` in the project root tells the model what it should always know, such as the build command, the code style or folders to leave alone.
+An `AUTOMCODE.md` in the project root tells the model what it should always know, such as the build command, the code style, folders to leave alone or the language of its answers.
 
 **Set up:** send a note with `/remember`. AutomCode creates the file if there is none:
 

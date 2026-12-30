@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { callSignature, ConvMessage, ModelReply, runTurn, ToolRun, TurnHost } from '../src/agent/loop';
-import { announcesWork, ANSWER_NUDGE, defaultModeText, learnRequest, looksLikePlan, APPLY_NUDGE, nextRule, NUDGE, savesNothing, systemPrompt } from '../src/agent/prompts';
-import { CHANGING_TOOLS, specsFor, TOOL_SPECS, toolsFor } from '../src/agent/tools';
+import { announcesWork, ANSWER_NUDGE, defaultModeText, learnRequest, looksLikePlan, APPLY_NUDGE, nextRule, NUDGE, savesNothing, showsCode, systemPrompt } from '../src/agent/prompts';
+import { specsFor, TOOL_SPECS, toolsFor } from '../src/agent/tools';
 import { parseTextToolCalls, textToolPrompt, TEXT_TOOL_MARKER, toTextConversation } from '../src/agent/toolText';
 import { normalizeToolName, parseLenient, validateCall } from '../src/agent/validate';
 import type { ToolCall } from '../src/providers/types';
@@ -11,16 +11,17 @@ import { hideNext, splitNext, stripToolBlocks, visibleText } from '../src/shared
 
 // ---------- tools per mode ----------
 
+const CHANGING = ['replace_in_file', 'write_file', 'delete_file', 'run_command', 'run_diag_script', 'save_page'];
+
 test('Ask and Plan only get tools that change nothing', () => {
   for (const mode of ['ask', 'plan'] as const) {
-    assert.deepEqual(toolsFor(mode).filter((t) => CHANGING_TOOLS.has(t)), [], mode);
+    assert.deepEqual(toolsFor(mode).filter((t) => CHANGING.includes(t)), [], mode);
   }
   assert.deepEqual([...toolsFor('build'), 'run_diag_script', 'check_system', 'save_page'].sort(), Object.keys(TOOL_SPECS).sort(), 'Build gets every tool except the two of Diag, and the one of /learn');
   assert.equal(Object.keys(TOOL_SPECS).length, 13);
 });
 
 test('no mode has save_page: only /learn adds it', () => {
-  assert.ok(CHANGING_TOOLS.has('save_page'));
   for (const mode of ['ask', 'plan', 'build', 'diag'] as const) {
     assert.equal(toolsFor(mode).includes('save_page'), false, mode);
     const v = validateCall('save_page', { title: 'a', summary: 'b', content: 'c' }, toolsFor(mode));
@@ -61,9 +62,8 @@ test('where paths start with a folder\'s name, the tools say so, and a command c
   assert.match(textToolPrompt(build, ['web', 'blog']), /run_command\(purpose, command, folder\?\)[\s\S]*"path": "web\/src\/app\.ts"/);
 });
 
-test('read_link is offered in every mode, and it changes nothing', () => {
+test('read_link is offered in every mode', () => {
   for (const mode of ['ask', 'plan', 'diag', 'build'] as const) assert.ok(toolsFor(mode).includes('read_link'), mode);
-  assert.equal(CHANGING_TOOLS.has('read_link'), false);
 });
 
 test('the Diag prompt says that the model reaches this PC, looks before it asks, checks another computer first, and answers readably', () => {
@@ -76,7 +76,7 @@ test('the Diag prompt says that the model reaches this PC, looks before it asks,
   assert.match(native, /For another computer, call check_system with its name first/);
   assert.match(native, /First the result in one or two sentences\. Then, if there are several items, a table/);
   const { commands = '' } = defaultModeText('diag');
-  assert.ok(native.length + commands.length < 5100, `with the commands, which go in front of the question, the prompt stays short (${native.length} + ${commands.length})`);
+  assert.ok(native.length + commands.length < 5150, `with the commands, which go in front of the question, the prompt stays short (${native.length} + ${commands.length})`);
   assert.ok(!native.includes(commands.split('\n')[0]));
   // the text format also takes the script as it is, which weak models get right more often
   assert.match(systemPrompt({ mode: 'diag', format: 'text', tools: toolsFor('diag') }), /you can write only the script, in one ```\w+ block/);
@@ -86,7 +86,10 @@ test('the Diag prompt says that the model reaches this PC, looks before it asks,
   assert.match(none, /Mode: Diag\./);
   assert.match(none, /ask the user to run it and paste the output back/);
   assert.doesNotMatch(none, /run_diag_script/);
-  assert.doesNotMatch(systemPrompt({ mode: 'ask', format: 'native', tools: toolsFor('ask') }), /Diag/);
+  // Ask has none of this, but it names Diag for what only a command can answer
+  const ask = systemPrompt({ mode: 'ask', format: 'native', tools: toolsFor('ask') });
+  assert.doesNotMatch(ask, /examine this PC|check_system|Mode: Diag/);
+  assert.match(ask, /say that the mode Diag can run it\./);
 });
 
 // ---------- validation ----------
@@ -131,6 +134,19 @@ test('arguments are repaired: aliases, wrappers and strings', () => {
   assert.deepEqual(edit, { ok: true, call: { name: 'replace_in_file', args: { path: 'a.ts', edits: [{ search: 'x', replace: 'y' }] } } });
   const ask = validateCall('ask_user', { question: 'Which?', options: '- one\n- two' }, toolsFor('ask'));
   assert.deepEqual(ask.ok && ask.call.args, { question: 'Which?', options: ['one', 'two'], recommended: undefined });
+  for (const [options, list] of [['["one", "two"]', ['one', 'two']], ['["one" | two]', ['["one"', 'two]']]] as const) {
+    const v = validateCall('ask_user', { question: 'Which?', options }, toolsFor('ask'));
+    assert.deepEqual(v.ok && v.call.args, { question: 'Which?', options: list, recommended: undefined }, 'a list as a string');
+  }
+});
+
+test('of two names for an argument, the one with a value counts: an empty one would delete the text', () => {
+  const replaced = (block: object): unknown => {
+    const v = validateCall('replace_in_file', { path: 'a.ts', edits: [{ search: 'x', ...block }] }, toolsFor('build'));
+    return v.ok && v.call.name === 'replace_in_file' && v.call.args.edits;
+  };
+  for (const block of [{ new_text: '', replace: 'y' }, { replace: '', new_text: 'y' }, { replace: null, new_text: 'y' }, { replace: 'y', new_text: 'z' }]) assert.deepEqual(replaced(block), [{ search: 'x', replace: 'y' }], JSON.stringify(block));
+  assert.deepEqual(replaced({ replace: '' }), [{ search: 'x', replace: '' }], 'to delete is fine');
 });
 
 test('a command can name its folder, under any of the usual names', () => {
@@ -209,6 +225,25 @@ test('the text format reads the shapes small models write, and runs only the fir
   assert.deepEqual(parseTextToolCalls('{"name": "Ada", "arguments": {"x": 1}}').calls, [], 'a bare object needs a known tool');
 });
 
+test('a call with <function=…> that the server passed on as text runs, and a broken one goes back to the model', () => {
+  // as a server sent it: the word "parameter" is missing once, and so is the first tag
+  const page = '<function=save_page>\n<parameter=content>\nPort <b>8085</b>\n\n- one\n\n</parameter>\n<parameter=sources>\n["a.json", "b.md"]\n</parameter>\n<=title>\nRouter\n</parameter>\n<parameter=summary>What it does</parameter>\n</function>\n</tool_call>';
+  assert.deepEqual(parseTextToolCalls(page), { visible: '', calls: [{ name: 'save_page', args: { content: 'Port <b>8085</b>\n\n- one\n', sources: '["a.json", "b.md"]', title: 'Router', summary: 'What it does' } }] });
+  const read = 'Let me look.\r\n\r\n<tool_call>\r\n<function=read_file>\r\n<parameter=path>\r\nsrc/a.ts\r\n<parameter=offset>\r\n5\r\n</parameter>\r\n</function>';
+  assert.deepEqual(parseTextToolCalls(read), { visible: 'Let me look.', calls: [{ name: 'read_file', args: { path: 'src/a.ts', offset: '5' } }] }, 'an end tag is missing');
+  assert.deepEqual(parseTextToolCalls('<function=list_files>\n</function>').calls, [{ name: 'list_files', args: {} }]);
+  // half of a file is no file, and neither is one with a part that belongs nowhere
+  const file = '<function=write_file>\n<parameter=path>\na.xml\n</parameter>\n<parameter=content>\n<a>\n';
+  for (const text of [file, `${file}</parameter>\n</a>\n</parameter>\n</function>`]) {
+    const { visible, calls } = parseTextToolCalls(text);
+    assert.deepEqual([visible, calls[0].name, calls[0].args], ['', 'write_file', text]);
+    assert.equal(validateCall('write_file', calls[0].args, toolsFor('build')).ok, false);
+  }
+  for (const text of ['Models write this:\n```xml\n<function=read_file>\n<parameter=path>a.ts</parameter>\n</function>\n```', 'The tag <function=read_file> begins a call.', '<function=main>\n</function>']) {
+    assert.deepEqual(parseTextToolCalls(text), { visible: text, calls: [] }, text);
+  }
+});
+
 test('tool messages become text for models without tool messages', () => {
   const conv = toTextConversation([
     { role: 'user', content: 'read a.ts' },
@@ -226,6 +261,9 @@ test('tool messages become text for models without tool messages', () => {
 test('streaming text hides a tool block as soon as it starts', () => {
   assert.equal(stripToolBlocks('Reading now.\n```tool\n{"name": "rea'), 'Reading now.');
   assert.equal(stripToolBlocks('Reading now.\n<tool_call>\n{"name": "rea'), 'Reading now.');
+  assert.equal(stripToolBlocks('Reading now.\n\n<function=read_file>\n<param'), 'Reading now.');
+  const example = 'Like this:\n```xml\n<function=read_file>\n```\nIt has a tag.';
+  assert.equal(stripToolBlocks(example), example);
   assert.deepEqual(visibleText('<think>hmm</think>Hello'), { text: 'Hello', thinking: false });
   assert.deepEqual(visibleText('<think>still thinking'), { text: '', thinking: true });
 });
@@ -309,7 +347,7 @@ test('the next step is the last line of a reply, in whatever dress the model giv
     assert.deepEqual(splitNext(`The test fails.\n\n${line}`), { text: 'The test fails.', next: 'Run npm test' }, line);
   }
   assert.deepEqual(splitNext('Next: Run npm test'), { text: '', next: 'Run npm test' });
-  for (const next of ['/build Fix the loop in src/sum.ts', '/diag Check why the disk is full', 'Say "hello" in src/greet.ts', 'README.md auf Deutsch übersetzen', 'テストを実行して']) {
+  for (const next of ['/build Fix the loop in src/sum.ts', '/diag Check why the disk is full', '/learn add that the update was version 7.4', 'Say "hello" in src/greet.ts', 'README.md auf Deutsch übersetzen', 'テストを実行して']) {
     assert.deepEqual(splitNext(`Done.\nNext: ${next}`), { text: 'Done.', next });
   }
 });
@@ -324,7 +362,7 @@ test('a line that says there is no next step goes, and nothing is offered', () =
 test('what the user could not send as it stands stays in the reply', () => {
   const lines = [
     "Next: I'll fix the loop", 'Next: I’ll fix the loop', 'Next: Let me run the tests', 'Next: You can now run npm test', 'Next: Shall I fix it?', // the model speaks
-    'Next: /undo', 'Next: /build', 'Next: /remember Use tabs', 'Next: /git-review src', 'Next: /etc/hosts lesen', // only a mode, and with a task
+    'Next: /undo', 'Next: /build', 'Next: /learn', 'Next: /remember Use tabs', 'Next: /git-review src', 'Next: /etc/hosts lesen', // only a mode or /learn, and with a task
     'Next: Run npm test\u202e now', 'Next: Run\u200b npm test', // characters that nobody sees
     `Next: ${'x'.repeat(161)}`,
     'Next steps: Run npm test', 'Nextcloud: Run npm test', 'What comes next: Run npm test', 'Next: Run npm test\n\nThat is all.', // no such line, or not the last one
@@ -522,6 +560,16 @@ test('one nudge when a Build reply shows code but changed nothing', async () => 
   );
   const ask = await loop({ mode: 'ask', replies: [reply(code)] });
   assert.equal(ask.modelCalls, 1, 'Ask may show code');
+});
+
+test('a few lines for a shell are commands to type, not a change that a Build reply only shows', () => {
+  const block = (language: string, lines: number): string => `Type this:\n\n  \`\`\`${language}\n${'  git status\n'.repeat(lines)}  \`\`\`\nThen look again.`;
+  for (const language of ['bash', 'PowerShell', 'sh', 'console', 'cmd']) assert.equal(showsCode(block(language, 2)), false, language);
+  assert.equal(showsCode(block('bash', 6).replaceAll('\n', '\r\n')), false);
+  assert.equal(showsCode(block('bash', 7)), true, 'that is a script');
+  for (const language of ['ts', '', 'shader', 'markdown']) assert.equal(showsCode(block(language, 2)), true, language);
+  assert.equal(showsCode(`${block('bash', 1)}\n${block('ts', 1)}\n${block('bash', 1)}`), true, 'the code between them counts');
+  assert.equal(showsCode('Run `npm test`.'), false);
 });
 
 test('a plan reply in Plan mode gets the plan card', async () => {

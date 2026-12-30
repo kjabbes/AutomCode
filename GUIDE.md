@@ -246,7 +246,7 @@ Pin with **Add to Chat** in the Explorer or an editor tab, by dropping on the **
 - The chat pins only what is inside the workspace. To pin files from elsewhere, drop them on the Focus view or use **Add to Chat**.
 
 ### Project notes: AUTOMCODE.md
-Put an `AUTOMCODE.md` in the project root or in a pinned folder to tell the model what it should always know: the build command, the code style, folders to leave alone. AutomCode adds its first 200 lines to the system prompt of every request, masked like any other file. An `AGENTS.md`, which other coding agents read too, works in the same way in a folder without an `AUTOMCODE.md`.
+Put an `AUTOMCODE.md` in the project root or in a pinned folder to tell the model what it should always know: the build command, the code style, folders to leave alone. It answers in English, unless a line there says otherwise, such as "Reply in German." AutomCode adds its first 200 lines to the system prompt of every request, masked like any other file. An `AGENTS.md`, which other coding agents read too, works in the same way in a folder without an `AUTOMCODE.md`.
 
 **`/remember` adds a note from the chat** and corrects the older ones, for example `/remember Use yarn, not npm`:
 1. If the file has notes already, the model compares them with the new one in one short request. Without older notes, no model is asked.

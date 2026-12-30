@@ -801,6 +801,8 @@ async function toolEnv(hooks: HostHooks = {}): Promise<{ dir: string; env: ToolE
     update: () => undefined,
     addToFocus: async () => undefined,
     rememberDiff: () => undefined,
+    seen: ['config.yaml', 'app.js'].map((f) => path.join(dir, f)),
+    changed: [],
   } as unknown as ToolEnv;
   return { dir, env, asked };
 }

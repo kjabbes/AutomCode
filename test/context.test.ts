@@ -143,6 +143,20 @@ test('a nested .gitignore can bring back what the one above it ignores, as in gi
   );
 });
 
+test('what Git ignores is named below the tree, without build folders and what .automcodeignore hides', async () => {
+  const root = await tree({
+    '.gitignore': '*.local.json\nnotes/\nnode_modules/\nprivate/\n',
+    '.automcodeignore': 'private/\nold.local.json\n',
+    'config/default.json': '', 'config/kitchen.local.json': '', 'old.local.json': '', 'notes/ideas.md': '', 'private/x.txt': '', 'node_modules/a/index.js': '', 'tmp/x.txt': '',
+  });
+  const result = await walk(root, { maxDepth: 3, maxEntries: 100, excludes: ['**/tmp'] });
+  assert.deepEqual(result.ignored, [{ rel: 'notes', dir: true }, { rel: 'config/kitchen.local.json', dir: false }]);
+  assert.match(renderTree(result, './'), /\n {2}\.gitignore\n {2}\(also there, but ignored by Git: notes\/, config\/kitchen\.local\.json\)$/);
+
+  const logs = await tree({ '.gitignore': '*.log', ...Object.fromEntries(Array.from({ length: 25 }, (_, i) => [`${String(i).padStart(2, '0')}.log`, ''])) });
+  assert.match(renderTree(await walk(logs, { maxDepth: 2, maxEntries: 100 })), /\(also there, but ignored by Git: 00\.log, .+, 19\.log and 5 more\)$/);
+});
+
 test('a capped walk says how much more there is, and renders as a tree', async () => {
   const files: Record<string, string> = { 'src/deep/er/file.ts': '' };
   for (let i = 0; i < 12; i++) files[`f${String(i).padStart(2, '0')}.txt`] = '';

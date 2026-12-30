@@ -39,7 +39,7 @@ import { callIn, commandIn, MODE_HINT, modeIn, namesIn, saysMore } from '../shar
 import { defaultFiles, installDefaults } from '../skills/defaults';
 import { folderNotes, problemWith, readLibrary, Skill, SkillLibrary, skillPlaces, skillSources } from '../skills/library';
 import { activeBlock, catalogText, hasBlock, parseSkill, plain, readMode } from '../skills/skills';
-import { messageOf, oneLine, plural } from '../shared/text';
+import { few, messageOf, oneLine, plural } from '../shared/text';
 import { splitNext, stripThinking, visibleText } from '../shared/think';
 import { Decision, executeTool, HostHooks, titleText, ToolEnv, ToolOutcome, toolTitle } from '../tools/execute';
 import { noTaker } from '../tools/learn';
@@ -176,8 +176,6 @@ interface NewMessage {
 }
 
 const clone = <T>(v: T): T => structuredClone(v);
-/** "a, b, c and 4 more" */
-const few = (names: readonly string[], most: number): string => names.slice(0, most).join(', ') + (names.length > most ? ` and ${names.length - most} more` : '');
 
 /** For the model, behind a message that is nothing but "/name". */
 const ONLY_A_SKILL = '[The user called this skill without further text: do what it says.]';
@@ -381,8 +379,10 @@ export class ChatSession {
   // ---------- tools on or off ----------
 
   private toolsOffReason(chat: Chat, mode: Mode, namesBrain = this.namesBrain): string | undefined {
-    // Diag examines the PC, and the user's brains can be asked anywhere: neither needs a folder
-    const needless = mode === 'diag' || (mode !== 'build' && (this.deps.settings().brains.length > 0 || namesBrain));
+    // Diag examines the PC, and the user's brains can be read anywhere: none of them needs a folder. Nor does an attached
+    // file, which can hold more than a message takes. A picture goes along as a whole
+    const files = [...this.waiting, ...chat.items.flatMap((i) => (i.kind === 'user' ? (i.files ?? []) : []))];
+    const needless = mode === 'diag' || (mode !== 'build' && (this.deps.settings().brains.length > 0 || namesBrain || files.some((f) => !f.picture)));
     if (this.place(chat).projects.length === 0 && !needless) return "No folder is open, so AutomCode can't read or change files. Open a folder to use the tools, or pin one.";
     if (!this.deps.workspace().trusted) return "This workspace isn't trusted, so AutomCode's tools are off. Trust the workspace to let it read and change files.";
     return undefined;
@@ -549,7 +549,6 @@ export class ChatSession {
     if (command) return command;
     const files = this.waiting;
     this.waiting = [];
-    if (files.length > 0) this.emitAttachments();
     await this.start(content || `Look at ${listed(files.map((f) => f.label))}.`, mode, files);
   }
 
@@ -557,9 +556,12 @@ export class ChatSession {
   private async start(content: string, mode: Mode, files: readonly Waiting[] = []): Promise<void> {
     const { chat } = this;
     this.startRecord(chat, content, mode);
+    const before = this.lastMessage(chat)?.mode ?? mode;
+    if (before !== mode) chat.notes.push(`The mode is ${MODE_LABEL[mode]} now, no longer ${MODE_LABEL[before]}: you have other tools and rules than before.`);
     const item: UserItem = { kind: 'user', id: randomUUID(), text: content, mode };
     if (files.length > 0) item.files = files.map(chipOf);
     this.add(chat, item);
+    if (files.length > 0) this.emitAttachments(); // the field is empty, and the chat has the files
     const notes = chat.notes.splice(0);
     const message: ConvMessage = { role: 'user', content: notes.length ? `${notes.map((n) => `[${n}]`).join('\n')}\n\n${content}` : content, request: true };
     this.remember(chat, message);
@@ -2278,6 +2280,7 @@ export class ChatSession {
       chatHosts: chat.chatHosts,
       written: chat.items.flatMap((i) => (i.kind === 'user' ? [i.text] : [])),
       seen: [...where.place.files, ...chat.items.flatMap((i) => (i.kind === 'user' ? (i.files ?? []).map((f) => f.path) : i.kind === 'tool' && i.state === 'done' ? [i.path] : []))].filter((f) => f !== undefined),
+      changed: chat.items.flatMap((i) => (i.kind === 'tool' && i.undo === 'available' && i.path ? [i.path] : [])),
       allowedHosts: allowedHostsFor(s),
       shell: s.shell,
       excludes: ws.excludes,

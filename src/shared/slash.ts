@@ -80,11 +80,6 @@ export function reservedName(name: string): 'mode' | 'command' | undefined {
   return command && (command.name === 'mode' ? 'mode' : 'command');
 }
 
-/** True for a name that a skill can't be called by, because a mode or a command has it. */
-export function isCommandName(name: string): boolean {
-  return reservedName(name) !== undefined;
-}
-
 /**
  * The word after "/" at the start of a message, up to a space or the end, and the text behind it.
  * It calls a skill when one has exactly this name; a path such as "/usr/bin" is never a call.

@@ -33,6 +33,7 @@ async function emptyFolder(): Promise<string> {
 
 const TODAY = day(new Date());
 const SOURCE = `_AutomCode chat, ${TODAY}_`;
+const AGAIN = "When the user wants to add something and you can't change files, say that they can send /learn with it.";
 const RULES = { name: 'homelab', description: 'My servers', localOnly: ['private'] };
 
 /** A brain as AutomCode makes it, with these files in it. `head`: further lines of its header. */
@@ -92,6 +93,8 @@ async function learning(dirs: string[], { off = [], names = [], answer = () => '
     doubted: new Set(),
     refused: new Set(),
     links: new Map(),
+    seen: [],
+    changed: [],
     chatHosts: new Set(),
     written: [],
     allowedHosts: [],
@@ -325,7 +328,7 @@ test('with learn: wiki, one card shows the page and its line, and one Undo takes
   const before = await everything(dir);
   const { save, cards, auto, row, store } = await learning([dir]);
   const done = await save({ topic: 'Network' });
-  assert.deepEqual([done.state, done.endTurn, done.notice, done.content], ['done', true, undefined, 'Saved as brains/homelab/wiki/NAS backups.md, with its line in the index.']);
+  assert.deepEqual([done.state, done.endTurn, done.content], ['done', true, `Saved as brains/homelab/wiki/NAS backups.md, with its line in the index. ${AGAIN}`]);
   assert.equal(cards.length, 1);
   assert.deepEqual([cards[0].type, cards[0].path, cards[0].isNew], ['edit', 'brains/homelab/wiki/NAS backups.md', true]);
   const page = `# NAS backups\n\nWhen the NAS is backed up.\n\nEvery night at 2.\n\n${SOURCE}\n`;
@@ -349,7 +352,7 @@ test('the line goes into an index called Index.md too', async (t: TestContext) =
   const { env, save, cards, store } = await learning([dir]);
   Object.assign(env, { seen: [index] });
   const done = await save({ sources: ['brains/homelab/wiki/Index.md'] });
-  assert.equal(done.content, 'Saved as brains/homelab/wiki/NAS backups.md, with its line in the index.');
+  assert.equal(done.content, `Saved as brains/homelab/wiki/NAS backups.md, with its line in the index. ${AGAIN}`);
   assert.equal(textOf(cards[0]).split('\n').at(-1), SOURCE, 'the index is no source');
   assert.match(await readFile(index, 'utf8'), /\n- \[\[NAS backups\]\]: When the NAS is backed up\.\n$/);
   await store.restore(done.checkpoint as string);
@@ -361,7 +364,7 @@ test('a page that the index names already gets no second line there', async () =
   const index = '# Index\n\n- [[Nas Backups]]: still to write\n';
   const dir = await brainWith({ 'wiki/index.md': index });
   const { save, cards } = await learning([dir]);
-  assert.equal((await save()).content, 'Saved as brains/homelab/wiki/NAS backups.md.');
+  assert.equal((await save()).content, `Saved as brains/homelab/wiki/NAS backups.md. ${AGAIN}`);
   assert.deepEqual(cards[0].notes, []);
   assert.equal(await readFile(path.join(dir, 'wiki', 'index.md'), 'utf8'), index);
 });
@@ -389,7 +392,7 @@ test('without learn: wiki, the page is a note in the inbox, and the card and the
     const done = await save();
     const file = `inbox/${TODAY} NAS backups.md`;
     const say = `Chats don't look into inbox/. They find this once it is in the wiki. With "learn: wiki" in the header of BRAIN.md, /learn writes there itself.`;
-    assert.deepEqual([done.state, done.notice, cards[0].notes, cards[0].path], ['done', say, [say], `brains/homelab/${file}`]);
+    assert.deepEqual([done.state, done.notice, cards[0].notes, cards[0].path], ['done', undefined, [say], `brains/homelab/${file}`], 'the card has said it');
     assert.match(done.content, /Chats don't look into inbox\//);
     assert.deepEqual(Object.keys(await everything(dir)).sort(), [...Object.keys(before), file].sort());
     await store.restore(done.checkpoint as string);

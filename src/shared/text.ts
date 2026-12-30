@@ -3,6 +3,9 @@
 /** "1 file", "3 files" */
 export const plural = (n: number, word: string): string => `${n} ${word}${n === 1 ? '' : 's'}`;
 
+/** "a, b, c and 4 more" */
+export const few = (names: readonly string[], most: number): string => names.slice(0, most).join(', ') + (names.length > most ? ` and ${names.length - most} more` : '');
+
 /** The same words on one line. */
 export const oneLine = (text: string): string => text.replace(/\s+/g, ' ').trim();
 

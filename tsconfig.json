@@ -13,6 +13,7 @@
     "checkJs": false,
     "forceConsistentCasingInFileNames": true,
     "noImplicitReturns": true,
+    "noUnusedLocals": true,
     "noFallthroughCasesInSwitch": true
   },
   "include": ["src/**/*.ts", "test/**/*.ts"],

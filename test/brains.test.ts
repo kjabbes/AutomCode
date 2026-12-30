@@ -839,6 +839,15 @@ test('a listing for a server outside the network leaves out the names of local n
   assert.deepEqual([...inside.given], ['the names of notes in brains/homelab'], 'the chat has them now');
 });
 
+test('a local note that Git ignores is not named for a server outside the network either', async () => {
+  const files = { ...HOMELAB, 'BRAIN.md': `${HEAD}\n- Logins get the tag #private.\n`, '.gitignore': '*.own.md\n', 'raw/Dentist.own.md': '#private\n', 'raw/Garden.own.md': 'Roses\n' };
+  const named = async (outside: boolean): Promise<string[]> => {
+    const { gate, dir } = await gateOf(outside, await folder(files));
+    return (await gate.visible(dir, await walk(dir, { maxDepth: 5, maxEntries: 100 }))).ignored.map((e) => e.rel);
+  };
+  assert.deepEqual([await named(true), await named(false)], [['raw/Garden.own.md'], ['raw/Dentist.own.md', 'raw/Garden.own.md']]);
+});
+
 test('the names of local notes outside the wiki stay in the network too, wherever they lie', async () => {
   const [open, local] = [['BRAIN.md', 'CLAUDE.md', 'inbox/empty.md', 'inbox/later.md', 'raw/invoice.md', 'wiki/index.md'], ['Taxes.md', 'daily/2026-03-14.md', 'inbox/Lawyer.md', 'raw/bills/Dentist.md']];
   const files = { ...HOMELAB, 'BRAIN.md': `${HEAD}\n- Logins get the tag #private.\n`, 'CLAUDE.md': 'Logins get the tag #private.\n', 'inbox/empty.md': '', 'wiki/index.md': '## Health #private\n', ...Object.fromEntries(local.map((rel, i) => [rel, i % 2 ? '---\ntags: [private]\n---\n' : 'Only for me. #private\n'])) };
@@ -863,9 +872,7 @@ test('a command in or around a brain with local notes needs an OK for a server o
   const old = path.join(path.dirname(outside.dir), 'project [old]');
   assert.deepEqual([outside.gate.guards(old, old), outside.gate.guards(old, outside.dir)], [false, true]);
   assert.equal(outside.given.size, 0);
-  const from = cpuMs();
-  outside.gate.guards(path.join(outside.dir, 'a'.repeat(100_000)));
-  assert.ok(cpuMs() - from < 1000, 'a long word in a command takes no time');
+  await takesNoTime(() => outside.gate.guards(path.join(outside.dir, 'a'.repeat(100_000))));
   const inside = await gateOf(false);
   assert.deepEqual([inside.gate.guards(tmpdir()), [...inside.given]], [false, ['what a command printed in or around brains/homelab']]);
   const open = await gateOf(true, await folder({ ...HOMELAB, 'BRAIN.md': '---\nname: open\ndescription: x\n---\n' }));

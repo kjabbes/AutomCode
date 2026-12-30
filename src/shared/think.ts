@@ -1,4 +1,4 @@
-import { modeIn } from './slash';
+import { commandIn, modeIn } from './slash';
 
 /**
  * Reasoning models wrap their thinking in <think>…</think>. It is never shown and
@@ -16,13 +16,20 @@ export function stripThinking(raw: string): { text: string; thinking: boolean } 
   return { text, thinking: false };
 }
 
+/** Where a line begins with <function=…>, a call that the server didn't understand; -1 for none, and for an example in a code block. */
+export function functionTag(text: string): number {
+  const at = text.search(/^[ \t]*<function=[\w.-]+>/m);
+  const fences = at > 0 ? text.slice(0, at).match(/^[ \t]*```/gm) : null;
+  return (fences?.length ?? 0) % 2 === 0 ? at : -1;
+}
+
 /**
  * Models without native tools call them in a ```tool block (see agent/toolText.ts).
  * The block is cut from what people see, also while it is still streaming.
  */
 export function stripToolBlocks(text: string): string {
-  const start = text.search(/```tool\b|<tool_call>/);
-  return start >= 0 ? text.slice(0, start).trimEnd() : text;
+  const starts = [text.search(/```tool\b|<tool_call>/), functionTag(text)].filter((at) => at >= 0);
+  return starts.length > 0 ? text.slice(0, Math.min(...starts)).trimEnd() : text;
 }
 
 /** What the chat shows of a reply: no thinking, no tool blocks. */
@@ -42,8 +49,8 @@ const MODELS_VOICE = /^(?:I(?:['’]ll|['’]m| will| can| could)|let me|you)\b|
 /**
  * Takes the next step off the end of a reply: its last line, "Next: …", which nextRule() in agent/prompts.ts
  * asks for. `next` is the message the user can send for it, and missing when the line says that there is none.
- * What the user couldn't send as it stands stays in the text. That includes a "/" with anything but a mode
- * behind it, and characters that nobody sees: the model may have the line from a file or a web page.
+ * What the user couldn't send as it stands stays in the text. That includes a "/" with anything but a mode or
+ * "learn" behind it, and characters that nobody sees: the model may have the line from a file or a web page.
  */
 export function splitNext(reply: string): { text: string; next?: string } {
   const whole = reply.trimEnd();
@@ -56,7 +63,9 @@ export function splitNext(reply: string): { text: string; next?: string } {
   if (before && !behind && !after && next.endsWith(before)) next = next.slice(0, -before.length).trim();
   next = /^["“]([^"“”]*)["”]$/.exec(next)?.[1].trim() ?? next;
   if (NO_STEP.test(next)) return { text };
-  const usable = next.length <= MAX_NEXT && !MODELS_VOICE.test(next) && !/\p{C}/u.test(next) && (!next.startsWith('/') || Boolean(modeIn(next)?.rest));
+  const command = commandIn(next);
+  const starts = !next.startsWith('/') || Boolean(modeIn(next)?.rest) || (command?.name === 'learn' && command.what !== '');
+  const usable = next.length <= MAX_NEXT && !MODELS_VOICE.test(next) && !/\p{C}/u.test(next) && starts;
   return usable ? { text, next } : { text: reply };
 }
 

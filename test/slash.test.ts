@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { SkillEntry } from '../src/shared/protocol';
-import { atRows, callIn, commandIn, isCommandName, modeIn, namesIn, rowToSelect, slashRows } from '../src/shared/slash';
+import { atRows, callIn, commandIn, modeIn, namesIn, reservedName, rowToSelect, slashRows } from '../src/shared/slash';
 
 const NAMES = ['disk-check', 'git-review', 'win-updates', 'windows-service-check'];
 const skills: SkillEntry[] = NAMES.map((name) => ({ name, description: `What ${name} does.` }));
@@ -14,14 +14,14 @@ test('a command is the whole message', () => {
   for (const text of ['/compact now', '/undo on', '/skills on', '/skills off', '/skill', '/compact-more', '/windows-service-check', '/usr/bin', 'please /compact', 'compact', '/', '']) {
     assert.equal(commandIn(text), undefined, text);
   }
-  assert.deepEqual(['skills', 'undo', 'skill', 'git-review'].map(isCommandName), [true, true, false, false]);
+  assert.deepEqual(['skills', 'undo', 'plan', 'skill', 'git-review'].map(reservedName), ['command', 'command', 'mode', undefined, undefined]);
 });
 
 test('/learn and /remember are the commands with a text behind them', () => {
   assert.deepEqual(commandIn('/learn'), { name: 'learn', what: '' });
   assert.deepEqual(commandIn(' /Learn how the\n\nbackup runs '), { name: 'learn', what: 'how the\n\nbackup runs' });
   for (const text of ['/learning x', '/learn-this x', '/learn/x', 'please /learn x']) assert.equal(commandIn(text), undefined, text);
-  assert.ok(isCommandName('learn'), 'no skill can take its name');
+  assert.equal(reservedName('learn'), 'command', 'no skill can take its name');
   // it needs no text, so Enter sends it; Tab leaves room for one
   assert.deepEqual(slashRows('/le', skills).map((r) => [r.label, r.act, r.text]), [['/learn', 'run', '/learn ']]);
 
@@ -29,7 +29,7 @@ test('/learn and /remember are the commands with a text behind them', () => {
   assert.deepEqual(commandIn(' /Remember\n- Use tabs\n- Use npm\n'), { name: 'remember', note: '- Use tabs\n- Use npm' });
   assert.deepEqual(commandIn('/remember '), { name: 'remember', note: '' });
   for (const text of ['/remembering x', '/remember-this x', '/remember/x', 'please /remember x']) assert.equal(commandIn(text), undefined, text);
-  assert.ok(isCommandName('remember'), 'no skill can take its name');
+  assert.equal(reservedName('remember'), 'command', 'no skill can take its name');
   // the menu puts it into the field, for the note
   assert.deepEqual(slashRows('/rem', skills).map((r) => [r.label, r.act, r.text]), [['/remember', 'insert', '/remember ']]);
 });
@@ -50,7 +50,7 @@ test('a mode is chosen by its name, and the text behind it goes along', () => {
   // the name alone needs no model, so it is a command; with a text it is a message
   assert.deepEqual(['/ask', '/plan', '/build', '/diag'].map((t) => commandIn(t)), ['ask', 'plan', 'build', 'diag'].map((mode) => ({ name: 'mode', mode })));
   assert.equal(commandIn('/ask why?'), undefined);
-  assert.deepEqual(['ask', 'plan', 'build', 'diag', 'planner'].map(isCommandName), [true, true, true, true, false], 'no skill can take the name of a mode');
+  assert.deepEqual(['ask', 'plan', 'build', 'diag', 'planner'].map(reservedName), ['mode', 'mode', 'mode', 'mode', undefined], 'no skill can take the name of a mode');
 });
 
 test('"/" opens three groups: the modes, the commands and every skill', () => {

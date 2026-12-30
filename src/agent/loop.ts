@@ -3,7 +3,7 @@ import type { MessageFile } from '../context/attached';
 import type { ChatMessage, ToolCall } from '../providers/types';
 import { errorLine } from '../secrets/filter';
 import type { Mode } from '../shared/protocol';
-import { announcesWork, ANSWER_NUDGE, APPLY_NUDGE, looksLikePlan, NUDGE } from './prompts';
+import { announcesWork, ANSWER_NUDGE, APPLY_NUDGE, looksLikePlan, NUDGE, showsCode } from './prompts';
 import { READ_TOOLS } from './tools';
 import { normalizeToolName, parseLenient } from './validate';
 
@@ -131,7 +131,7 @@ export async function runTurn(h: TurnHost): Promise<void> {
       let nudge: string | undefined;
       if (empty) nudge = ANSWER_NUDGE;
       else if ((h.mode === 'build' || h.mode === 'diag') && announcesWork(reply.text)) nudge = NUDGE;
-      else if (h.mode === 'build' && !toolRan && reply.text.includes('```')) nudge = APPLY_NUDGE;
+      else if (h.mode === 'build' && !toolRan && showsCode(reply.text)) nudge = APPLY_NUDGE;
       else nudge = await h.leftToDo(reply.text);
       if (nudge && (empty || h.toolsOn()) && !nudged) {
         nudged = true;

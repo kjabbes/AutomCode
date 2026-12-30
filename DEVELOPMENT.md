@@ -5,7 +5,7 @@ This page is for changing AutomCode itself: running it from source, trying it wi
 ## Run it from source
 1. Install Node.js 22 or later. Clone the repository, run `npm install` in it and open the folder in VS Code.
 2. Press **F5** to start **Run AutomCode (mock server)**. It builds the extension, starts a small test server on `127.0.0.1:11434` and opens a second VS Code window with AutomCode in its Secondary Side Bar.
-3. In that window, open a small project (**File › Open Folder**). Without a folder, only Diag has tools, and Ask and Plan while a [second brain](README.md#second-brains) is on. In a workspace you haven't trusted, AutomCode only chats.
+3. In that window, open a small project (**File › Open Folder**). Without a folder, only Diag has tools, and Ask and Plan while a [second brain](README.md#second-brains) is on or a file is attached. In a workspace you haven't trusted, AutomCode only chats.
 4. Send a message. The test server answers by itself, and [some words and lines](#what-you-can-write-to-the-test-server) make it do something particular.
 
 Two more configurations are in the **Run and Debug** view:

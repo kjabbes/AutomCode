@@ -232,7 +232,7 @@ export class Diagnostics {
       for await (const ev of events) {
         if (ev.type === 'text' || ev.type === 'tool_call') first ??= Date.now() - started;
         if (ev.type === 'text') raw += ev.delta;
-        else if (ev.type === 'tool_call') calls.push({ name: ev.call.name, args: ev.call.args, ...(ev.call.cut ? { cut: true } : {}) });
+        else if (ev.type === 'tool_call') calls.push({ name: ev.call.name, args: ev.call.args });
         else if (ev.type === 'usage') usage = `, ${ev.input ?? '?'} tokens in, ${ev.output ?? '?'} out`;
         else if (ev.type === 'waiting') this.note(chat, ev.message ? `Reply ${n}: the server is busy` : `Request ${n} once more`, () => ev.message ?? '');
         else [end, said] = [[ev.reason, ev.code].filter(Boolean).join(': '), ev.message ?? ''];

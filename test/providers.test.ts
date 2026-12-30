@@ -686,11 +686,13 @@ for (const style of ['openai', 'anthropic'] as const) {
   });
 }
 
-test("a reply that repeats itself up to the server's own limit counts to the end of its first round, a long one to its end", async () => {
-  const ended = async (line: (n: number) => string) =>
-    (await streamed('openai', (n) => ({ choices: [n < 200 ? { delta: { content: line(n) } } : { delta: {}, finish_reason: 'length' }] }))).events.at(-1);
+test("a reply that repeats itself up to the server's own limit counts to the end of its first round; one that goes on or ends by itself counts whole", async () => {
+  const ended = async (line: (n: number) => string, reason = 'length') =>
+    (await streamed('openai', (n) => ({ choices: [n < 200 ? { delta: { content: line(n) } } : { delta: {}, finish_reason: reason }] }))).events.at(-1);
   assert.deepEqual(await ended(() => 'The service is running.\n'), { type: 'done', reason: 'length', message: REPEATED, keep: 24 });
   assert.deepEqual(await ended((n) => `| ${n} | the service is running |\n`), { type: 'done', reason: 'length' });
+  // such as "write this line 200 times"
+  assert.deepEqual(await ended(() => 'The service is running.\n', 'stop'), { type: 'done', reason: 'stop' });
 });
 
 test('a text that goes round in a circle is found with its first round; a table, a few copies or one that goes on are not', () => {
@@ -1052,11 +1054,12 @@ test('a page or other JSON instead of a stream is an error that shows its start'
 
 test('what a server says about an error holds no secret, also where it is cut', async () => {
   const token = `ghp_${'a1b2'.repeat(9)}`;
-  const said = (status: number, body: string): Promise<string> =>
-    withServer((res) => void res.writeHead(status, { 'content-type': 'text/plain' }).end(body), async (url) => messageOf((await run('openai', request('hi'), undefined, url)).last));
+  const said = (status: number, body: string, style: 'openai' | 'ollama' = 'openai'): Promise<string> =>
+    withServer((res) => void res.writeHead(status, { 'content-type': 'text/plain' }).end(body), async (url) => messageOf((await run(style, request('hi'), undefined, url)).last));
   assert.equal(await said(500, JSON.stringify({ error: { message: `Not allowed: ${token}` } })), 'The server answered 500: Not allowed: ghp_«masked»');
   assert.equal(await said(500, `${'x'.repeat(280)} ${token}`), `The server answered 500: ${'x'.repeat(280)} ghp_«masked»`);
   assert.equal(await said(200, `${'x'.repeat(60)} ${token}`), `The server didn't stream its reply: ${'x'.repeat(60)} ghp_«masked»`);
+  assert.equal(await said(200, `${'x'.repeat(60)} ${token}`, 'ollama'), `The server sent a line that isn't JSON: ${'x'.repeat(60)} ghp_«masked»`);
 });
 
 test("llama-server's error line in the middle of a stream is an error", async () => {
