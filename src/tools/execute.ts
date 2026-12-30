@@ -6,7 +6,7 @@ import { purposeOf, type ToolArgs, type ValidCall } from '../agent/validate';
 import type { ChatFolder, SavedScript } from '../diag/folder';
 import { missingCommands, missingNames } from '../diag/lookup';
 import { foundNothing, shortErrors, squeeze, squeezeWideTables, unshown } from '../diag/output';
-import { asVerdict, rateScript, ScriptPlace } from '../diag/rate';
+import { asVerdict, rateScript, ScriptPlace, unchecked } from '../diag/rate';
 import { commandsLike, commandsOf, Computer, knownComputer, parseSystem, systemCheck, systemLabel, systemText } from '../diag/system';
 import { findOperation, findSchema, operationText, outlineText, schemaProblem, schemaText } from '../api/render';
 import type { LoadedApi } from '../api/types';
@@ -21,7 +21,7 @@ import { behindWildcard, canonical, displayPath, Focus, IS_WINDOWS, isInside, pa
 import { kindOf } from '../context/kinds';
 import { isAllAttached, isAllBrains, isEverything, listed, Place, withoutLead } from '../context/place';
 import { unreadIn } from '../context/scans';
-import { outOfReach } from '../context/share';
+import { placesAway } from '../context/share';
 import { charsThatFit, weight } from '../context/tokens';
 import { isBinaryBuffer, renderTree, startOfFile, walk, WalkResult } from '../context/tree';
 import type { DocumentReader } from '../documents/reader';
@@ -33,11 +33,11 @@ import { countLines, decodeText, encodeText, findMaskedLines, findPlaceholders, 
 import { isToolSetting, namelessContent, onlyReading } from '../exec/git';
 import { allowsReading, besideOwn, classifyCommand, classifyDiagCommand, CommandPolicy, isGitView, PathCheck, tokenize, Verdict, withoutCd } from '../exec/policy';
 import { computerIn, connectionProblem, runThere, There, Via } from '../exec/remote';
-import { plainText, psQuoted, runCommand, RunResult, systemVariables } from '../exec/run';
+import { plainText, psQuoted, runCommand, RunResult, shQuoted, systemVariables } from '../exec/run';
 import { classifyHost, createGuardedFetch, isAllowlisted } from '../net/guard';
 import { countMasked, isSensitiveFile, MASK, maskedLine, maskSecrets, maskSecretsKeepingLines, maskTexts } from '../secrets/filter';
 import { type Approval, MAX_FILE_BYTES, type ToolItem } from '../shared/protocol';
-import { cut, escapeRegExp, oneLine, plural } from '../shared/text';
+import { cut, escapeRegExp, plural } from '../shared/text';
 import { bodyForModel, escapeTags, loadSkill, MAX_FILE, parseSkill, SkillMeta } from '../skills/skills';
 import { savePage } from './learn';
 import { matchLines, SlowPatternError, WorkerMatcher } from './lineMatch';
@@ -865,6 +865,10 @@ const placeOf = (cwd: string, foreign: boolean, env: ToolEnv): ScriptPlace & Pat
   guards: (p, real) => env.brains?.guards(p, real) === true,
 });
 
+/** What a text names that can be on a server, whatever stands around it: the drives of Windows, and elsewhere every folder. The checks go by the name of a network path. */
+const farPlaces = (text: string): string[] =>
+  IS_WINDOWS ? (text.match(/(?<![\w$])[a-z]:(?![\w:])/gi) ?? []).map((drive) => `${drive}\\`) : tokenize(text).flatMap((t) => /(?:^|=)(\/.*)/.exec(t)?.[1] ?? []);
+
 async function runCommandTool(args: ToolArgs['run_command'], env: ToolEnv): Promise<ToolOutcome> {
   const cwd = await commandFolder(args.folder, env);
   if (typeof cwd !== 'string') return cwd;
@@ -881,10 +885,9 @@ async function runCommandTool(args: ToolArgs['run_command'], env: ToolEnv): Prom
   const named = words.map((t) => placeOfWord(t, cwd));
   // a command can print a note in more ways than one, such as git diff, so what counts is where it can look
   const places = [cwd, ...env.focus.roots, ...named];
-  // the checks below look at each place at once. On a server that is off, that would stop all extensions for half a minute
-  const off = new Set<string>();
-  await Promise.all(places.map(async (p) => (await outOfReach(p)) === 'away' && off.add(p)));
-  const lost = named.find((p) => off.has(p));
+  const far = farPlaces(args.command);
+  const off = await placesAway([...places, ...far]);
+  const lost = [...named, ...far].find((p) => off.has(p));
   let verdict: Verdict;
   if (lost) verdict = { safe: false, reason: `Needs your OK: ${lost} can't be reached.` };
   else verdict = env.readOnly ? classifyDiagCommand(args.command, where) : classifyCommand(args.command, env.policy, where);
@@ -1023,8 +1026,7 @@ async function runScript(script: string, saved: SavedScript, { there, windows, c
     ? await runThere(there, { script, file: saved.file, windows }, opts, env.ssh)
     : // Write-Host prints at once, while PowerShell holds a table back to measure its columns: without 6>&1,
       // which puts both into one stream, the headings would come before all tables.
-      // For sh, '\'' is a quote in a text in quotes: it ends the text, adds the quote and starts the text again.
-      await runCommand(IS_WINDOWS ? `& ${psQuoted(saved.file)} 6>&1` : `sh '${saved.file.replace(/'/g, "'\\''")}'`, { ...opts, readable: true, env: reads ? await onlyReading(env.home, variables) : variables });
+      await runCommand(IS_WINDOWS ? `& ${psQuoted(saved.file)} 6>&1` : `sh ${shQuoted(saved.file)}`, { ...opts, readable: true, env: reads ? await onlyReading(env.home, variables) : variables });
   live.end();
   const printed = squeeze(res.output.trimEnd());
   const masked = maskSecrets(windows ? shortErrors(printed) : printed);
@@ -1138,7 +1140,8 @@ async function runDiagScriptTool({ purpose, script, computer }: ToolArgs['run_di
         everywhere: !command || env.place.projects.length === 0,
       };
   const how = { shell: env.shell, signal: env.signal };
-  const rating = await rateScript(script, paths, how);
+  const [away] = there ? [] : await placesAway(farPlaces(script));
+  const rating = away ? unchecked(`${away} can't be reached.`) : await rateScript(script, paths, how);
   if (env.signal.aborted) return { ...stopped(), details: script };
   if (command && rating.verdict !== 'readonly') {
     const why = asVerdict(rating, command.verdict).reason.replace(/^Needs your OK: /, '');

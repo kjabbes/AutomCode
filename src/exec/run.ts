@@ -68,6 +68,9 @@ function powershellScript(command: string, readable = false): string {
 /** A text in quotes for PowerShell, which gets it unchanged. Each single quote is written twice, also the four curly ones, which end a text there too. */
 export const psQuoted = (text: string): string => `'${text.replace(/['\u2018-\u201b]/g, '$&$&')}'`;
 
+/** The same for sh, and for settings that Git gets in a variable: '\'' ends the text, adds the quote and starts the text again. */
+export const shQuoted = (text: string): string => `'${text.replace(/'/g, "'\\''")}'`;
+
 const SYSTEM_VARIABLES = new Set([
   'ALLUSERSPROFILE', 'APPDATA', 'COMMONPROGRAMFILES', 'COMMONPROGRAMFILES(X86)', 'COMMONPROGRAMW6432', 'COMPUTERNAME', 'COMSPEC', 'HOMEDRIVE', 'HOMEPATH', 'LOCALAPPDATA',
   'NUMBER_OF_PROCESSORS', 'OS', 'PATH', 'PATHEXT', 'PROCESSOR_ARCHITECTURE', 'PROCESSOR_IDENTIFIER', 'PROGRAMDATA', 'PROGRAMFILES', 'PROGRAMFILES(X86)', 'PROGRAMW6432',
@@ -243,7 +246,9 @@ export function runProgram(exe: string, args: readonly string[], opts: ProgramOp
       clearTimeout(timer);
       clearTimeout(afterExit);
       opts.signal.removeEventListener('abort', onAbort);
-      resolve({ output: plainText(output), truncated, timedOut, stopped, ...result });
+      // cut off, it starts within a line, and what is left of a secret there looks like none. All of it can also be one long line
+      const whole = truncated ? output.replace(/^[^\n]{0,1000}\n/, '') : output;
+      resolve({ output: plainText(whole), truncated, timedOut, stopped, ...result });
     };
 
     /** One decoder per stream: a character split across chunks must not mix with the other stream. */

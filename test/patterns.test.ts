@@ -1,4 +1,3 @@
-import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { looksLikePlan } from '../src/agent/prompts';
 import { parseTextToolCalls } from '../src/agent/toolText';

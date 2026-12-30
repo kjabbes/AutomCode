@@ -1,10 +1,10 @@
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
-import { isInside, realPathOrUndefined, samePath } from '../context/paths';
+import { isInside, placeOfWord, realPathOrUndefined, samePath } from '../context/paths';
 import { cacheFolder, makeFolder } from '../home';
 import { isSecretFolder, secretFilesForGit } from '../secrets/filter';
 import { writeAtomic } from '../transcript/writer';
-import { askGit, isThere, programFolders } from './run';
+import { askGit, isThere, programFolders, shQuoted } from './run';
 
 /**
  * What Git does on top of its command (ARCHITECTURE.md, section 12). Even `git status` starts the programs that the settings
@@ -23,6 +23,10 @@ function partsOf(tokens: readonly string[]): { own: readonly string[]; name: str
   const words = /^stash$/i.test(tokens[at] ?? '') ? 2 : 1;
   return { own: tokens.slice(1, at), name: tokens.slice(at, at + words).join(' ').toLowerCase(), rest: tokens.slice(at + words) };
 }
+
+/** The folder that a command of Git works in, and takes names from: -C can name another one. As it is written, because link/.. can be any folder. */
+export const gitFolder = (tokens: readonly string[], base: string): string =>
+  partsOf(tokens)?.own.reduce((dir, t, i, own) => (own[i - 1] === '-C' ? placeOfWord(t, dir, false) : dir), base) ?? base;
 
 /** Whether Git would show what is in files, and whether it would compare them. */
 export const gitShows = (tokens: readonly string[]): boolean => /^(?:status|diff|log|show|reflog|stash (?:list|show))$/.test(partsOf(tokens)?.name ?? '');
@@ -55,8 +59,9 @@ export function gitAsks(tokens: readonly string[], base: string): string | undef
   if (config) return `git ${config} can name a program to run.`;
   if (tokens.includes('--help')) return '--help opens the manual in another program.';
   // behind a link, an old Git looks for the repository above the path as it is written, and a newer one above the real one
-  const dir = own.reduce((d, t, i) => (own[i - 1] === '-C' ? path.resolve(d, t) : d), base);
-  const dirs = [dir, realPathOrUndefined(dir) ?? dir];
+  const at = gitFolder(tokens, base);
+  const dir = path.resolve(at);
+  const dirs = [dir, realPathOrUndefined(at) ?? dir];
   if (dirs.some((d) => inBareRepository(d))) return 'it runs in a Git repository without .git, whose settings can name programs to run.';
   // the options of one letter, also several in a word: -wa. Behind -S and -G comes a text to look for
   const letters = rest.map((t) => /^-(?![SG])\w+/.exec(t)?.[0] ?? '').join('');
@@ -150,7 +155,6 @@ export async function onlyReading(home: string, env: NodeJS.ProcessEnv = process
     await makeFolder(path.dirname(file));
     await writeAtomic(file, text);
   }
-  const set = (setting: string): string => `'${setting.replace(/'/g, "'\\''")}'`;
-  const settings = [env.GIT_CONFIG_PARAMETERS, set(`core.attributesFile=${file}`), set('core.hooksPath=/dev/null'), set('diff.submodule=short')].filter(Boolean).join(' ');
-  return { ...env, PATH: programFolders(env).join(path.delimiter) || undefined, NoDefaultCurrentDirectoryInExePath: '1', GIT_CONFIG_PARAMETERS: settings };
+  const settings = [`core.attributesFile=${file}`, 'core.hooksPath=/dev/null', 'diff.submodule=short'].map(shQuoted);
+  return { ...env, PATH: programFolders(env).join(path.delimiter) || undefined, NoDefaultCurrentDirectoryInExePath: '1', GIT_CONFIG_PARAMETERS: [env.GIT_CONFIG_PARAMETERS, ...settings].filter(Boolean).join(' ') };
 }

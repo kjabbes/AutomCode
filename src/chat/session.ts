@@ -39,7 +39,7 @@ import { callIn, commandIn, MODE_HINT, modeIn, namesIn, saysMore } from '../shar
 import { defaultFiles, installDefaults } from '../skills/defaults';
 import { folderNotes, problemWith, readLibrary, Skill, SkillLibrary, skillPlaces, skillSources } from '../skills/library';
 import { activeBlock, catalogText, hasBlock, parseSkill, plain, readMode } from '../skills/skills';
-import { cut, messageOf, oneLine, plural } from '../shared/text';
+import { messageOf, oneLine, plural } from '../shared/text';
 import { splitNext, stripThinking, visibleText } from '../shared/think';
 import { Decision, executeTool, HostHooks, titleText, ToolEnv, ToolOutcome, toolTitle } from '../tools/execute';
 import { noTaker } from '../tools/learn';

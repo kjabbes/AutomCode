@@ -228,4 +228,9 @@ test('a failed connection is told apart from a script that fails', () => {
   assert.match(connectionProblem(ssh, res('', 255)) ?? '', /no SSH server answers there/);
   assert.equal(connectionProblem(ssh, res('Permission denied', 1)), undefined);
   assert.equal(connectionProblem(ssh, { ...res('', 0), exitCode: null, error: 'There is no ssh program on this PC.' }), 'There is no ssh program on this PC.');
+  // a script can print something before the connection breaks, or end with 255 itself
+  const secret = 'port: 80\npassword: hunter2hunter2\n';
+  assert.equal(connectionProblem(ssh, res(`${secret}client_loop: send disconnect: Connection reset\r\n`, 255)), 'port: 80 password: «masked» client_loop: send disconnect: Connection reset.');
+  assert.equal(connectionProblem(ssh, res(`ghp_${'a1b2'.repeat(9)} ${'x'.repeat(385)}`, 255)), `ghp_«masked» ${'x'.repeat(385)}.`, 'where the cut goes through a token');
+  assert.match(connectionProblem(winrm, res(secret + refused, 1)) ?? '', /^port: 80 password: «masked» \[web01\] Connecting/);
 });

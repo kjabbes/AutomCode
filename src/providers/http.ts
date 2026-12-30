@@ -1,5 +1,7 @@
 import { setTimeout as pause } from 'node:timers/promises';
 import { NetFetch, NetworkBlockedError } from '../net/guard';
+import { maskedLine, maskSecrets } from '../secrets/filter';
+import { loopIn } from '../shared/text';
 import { readLines } from './stream';
 import { isBusy, objectOf, ProviderError, REPEATED, repeatsAt, ServerEvent, StreamEvent, textOf } from './types';
 
@@ -65,16 +67,16 @@ export function toProviderError(e: unknown, url: string, timedOut: boolean, idle
   return new ProviderError(typeof cause === 'string' && cause ? `Couldn't reach ${host}: ${cause}.` : `Couldn't reach ${host}.`, 'unreachable');
 }
 
-/** Extracts the error text from typical JSON error bodies. */
+/** The error text of typical JSON error bodies. Some servers repeat a part of the request in it, so it is masked at once, and before it is cut. */
 function errorText(body: string): string {
   try {
     const json = objectOf(JSON.parse(body));
     const text = textOf(json?.error) ?? textOf(objectOf(json?.error)?.message) ?? textOf(json?.message) ?? textOf(json?.detail);
-    if (text !== undefined) return text;
+    if (text !== undefined) return maskSecrets(text).text;
   } catch {
     // not JSON
   }
-  return body.trim().slice(0, 300);
+  return maskedLine(body, 300);
 }
 
 /**
@@ -215,8 +217,13 @@ export async function* finish(ask: () => AsyncGenerator<ServerEvent>, signal: Ab
     try {
       for await (const ev of ask()) {
         begun = true;
+        if (ev.type === 'done') {
+          // where the context is small, the server's own limit comes first
+          const keep = ev.reason === 'length' && !ev.message ? loopIn(said.text, 2000) : undefined;
+          yield keep === undefined ? ev : { ...ev, message: REPEATED, keep };
+          return;
+        }
         if (ev.type !== 'thought') yield ev;
-        if (ev.type === 'done') return;
         if (ev.type !== 'thought' && ev.type !== 'text') continue;
         said[ev.type] += ev.delta;
         const keep = repeatsAt(said[ev.type], ev.delta.length);

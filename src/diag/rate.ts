@@ -37,7 +37,7 @@ export interface Rating {
 const MAX_PARTS = 5_000;
 
 /** The rating of a script that can't be checked. */
-const unchecked = (problem: string, broken?: boolean): Rating => ({ verdict: 'unknown', changing: [], unknown: [], problem, broken });
+export const unchecked = (problem: string, broken?: boolean): Rating => ({ verdict: 'unknown', changing: [], unknown: [], problem, broken });
 
 /** Where a script runs, for the paths in it. */
 export interface ScriptPlace {
@@ -757,9 +757,11 @@ const forGit = ({ base, inside, realPath, namelessContent }: ScriptPlace, window
 
 /** Why AutomCode's own list doesn't let a command through: undefined when it does, and without a reason when it doesn't have it. */
 function whyNot(command: string, policy: CommandPolicy, place: PathCheck): string | undefined {
+  // before a look at the folder of git -C, which can be on a server that is off
+  if (!entryFor(tokenize(command), place.windows === true, policy.system)) return '';
   const { safe, reads, reason } = classifyCommand(command, policy, place);
-  if (safe && reads) return undefined;
-  return safe || !entryFor(tokenize(command), place.windows === true, policy.system) ? '' : reason.replace(/^Needs your OK: |\.$/g, '');
+  if (safe) return reads ? undefined : '';
+  return reason.replace(/^Needs your OK: |\.$/g, '');
 }
 
 export function rateParsed(script: string, parsed: Parsed, place: ScriptPlace): Rating {

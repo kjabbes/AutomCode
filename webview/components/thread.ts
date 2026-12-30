@@ -370,6 +370,8 @@ export class Thread {
     if (t.masked) p.meta.append(h('span', { class: 'masked', title: 'Values that looked like secrets were masked before the model saw them' }, icon('lock'), plural(t.masked, 'secret') + ' masked'));
     // The meta is the first thing cut in a narrow sidebar; the tooltip keeps it readable.
     p.meta.title = [...words, t.masked ? `${plural(t.masked, 'secret')} masked` : ''].filter(Boolean).join(' · ');
+    // from the parts of the title, a screen reader would get a path with blanks in it
+    p.toggle.setAttribute('aria-label', `${t.title} ${p.meta.title}`.trim());
 
     const hasDetails = Boolean(t.details || purpose);
     const open = hasDetails && this.expanded.has(t.id);

@@ -16,13 +16,13 @@ test('the server of a network path is its first part, and other paths have none'
 });
 
 test('a folder that is blocked or out of reach says so, and one that is only missing does not', async (t) => {
-  const codes: Record<string, string> = { gone: 'ENOENT', file: 'ENOTDIR', long: 'ENAMETOOLONG', off: 'UNKNOWN', host: 'EHOSTUNREACH', login: 'EPERM', blocked: 'ERR_UNC_HOST_NOT_ALLOWED' };
+  const codes: Record<string, string> = { gone: 'ENOENT', file: 'ENOTDIR', long: 'ENAMETOOLONG', closed: 'EACCES', off: 'UNKNOWN', host: 'EHOSTUNREACH', login: 'EPERM', blocked: 'ERR_UNC_HOST_NOT_ALLOWED' };
   beforeFiles(t, (p) => {
     const code = codes[serverOf(p) ?? ''];
     if (code) throw failure(code);
   });
   const states = Object.fromEntries(await Promise.all(Object.keys(codes).map(async (server) => [server, await outOfReach(`\\\\${server}\\notes`)])));
-  assert.deepEqual(states, { gone: undefined, file: undefined, long: undefined, off: 'away', host: 'away', login: 'away', blocked: 'blocked' });
+  assert.deepEqual(states, { gone: undefined, file: undefined, long: undefined, closed: undefined, off: 'away', host: 'away', login: 'away', blocked: 'blocked' });
   assert.equal(await outOfReach(process.cwd()), undefined);
 });
 

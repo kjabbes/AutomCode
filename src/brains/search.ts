@@ -62,6 +62,12 @@ export function likeness(a: string, b: string): number {
   return shared * 2 > few.length ? shared / many.length : 0;
 }
 
+/** Whether a heading has no word that isn't in the title: "Backups of my NAS" above "NAS backups". A number always counts. */
+export function saysNoMore(heading: string, title: string): boolean {
+  const known = new Set(wordsIn(title));
+  return wordsIn(heading).every((w) => known.has(w) || FILLER.has(w) || /^\D{1,2}$/.test(w));
+}
+
 export interface Hit<P> {
   page: P;
   /** the words of the message that led to it, the one that counts most first */

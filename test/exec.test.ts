@@ -556,6 +556,22 @@ test('a command runs in the given folder with UTF-8 output', async () => {
   assert.equal(text, 'grüße ✓');
 });
 
+test('behind -C, git takes names from another folder, so they count from there too', async () => {
+  const dir = realpathSync.native(await mkdtemp(path.join(tmpdir(), 'automcode-from-')));
+  temps.push(dir);
+  const root = path.join(dir, 'project');
+  await Promise.all(['server/.kube/cache', 'docs', '../outside'].map((d) => mkdir(path.join(root, d), { recursive: true })));
+  await symlink(path.join(root, 'server', '.kube', 'cache'), path.join(root, 'docs', 'link'), 'junction');
+  await symlink(path.join(dir, 'outside'), path.join(root, 'docs', 'out'), 'junction');
+  const own = { safe: ['git'], denied: DEFAULT_DENIED_COMMANDS };
+  const check = (c: string): Verdict => classifyCommand(c, own, { base: root, inside: (p) => isInside(p, root), realPath: realPathOrUndefined });
+  // a file of a commit needn't be on the disk any more, so only its name can tell
+  const secret = ['server/.kube show HEAD:./config', 'server/.kube blame config', 'server -C .kube show HEAD:./config', 'server/.kube/cache show HEAD:../config', 'docs/link show HEAD:../config'];
+  for (const c of secret) assert.match(check(`git -C ${c}`).reason, /config may contain secrets/, c);
+  for (const c of ['docs/out log', 'docs -C out log']) assert.match(check(`git -C ${c}`).reason, /outside(?: is|,) outside the focus/, c);
+  for (const c of ['server show HEAD:./config', 'server/.kube log -3', '. show HEAD:config']) assert.equal(check(`git -C ${c}`).safe, true, c);
+});
+
 test('a dot or a blank at the end of a name, which Windows drops, hides no link', windowsOnly, async () => {
   const dir = realpathSync.native(await mkdtemp(path.join(tmpdir(), 'automcode-ends-')));
   temps.push(dir);
@@ -699,6 +715,12 @@ test('only the end of long output is kept', async () => {
   assert.equal(r.truncated, true);
   assert.ok(r.output.length <= 1000);
   assert.match(r.output, /line 2999\n$/);
+});
+
+test('what is kept of a long output starts with a whole line, so no half of a secret is in it', async () => {
+  const long = await run('node -e "for (let i = 0; i < 3000; i++) console.log(\'token ghp_\' + \'a1b2\'.repeat(9))"', { maxChars: 1000 });
+  assert.deepEqual([long.truncated, new Set(long.output.trimEnd().split('\n'))], [true, new Set([`token ghp_${'a1b2'.repeat(9)}`])]);
+  assert.equal((await run('node -e "console.log(\'x\'.repeat(5000))"', { maxChars: 3000 })).output, `${'x'.repeat(2999)}\n`, 'one long line');
 });
 
 test('live output arrives while the command runs', async () => {

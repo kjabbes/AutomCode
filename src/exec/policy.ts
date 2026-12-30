@@ -1,7 +1,7 @@
 import path from 'node:path';
 import { behindWildcard, IS_WINDOWS, placeOfWord, samePath } from '../context/paths';
 import { isSecretFolder, isSensitiveFile } from '../secrets/filter';
-import { canNameFiles, gitAsks, gitDiffs, gitShows } from './git';
+import { canNameFiles, gitAsks, gitDiffs, gitFolder, gitShows } from './git';
 import { DIAG_SYSTEM_COMMANDS, entryFor, READ_ONLY, readOnlyForms, takesAnyFile } from './reads';
 import { startsScript } from './run';
 import { pipesIn } from './sh';
@@ -336,7 +336,10 @@ function classifyWords(command: string, policy: CommandPolicy, opts: PathCheck):
   }
   const shows = gitShows(tokens);
   const diffs = gitDiffs(tokens);
-  for (const t of named) {
+  // for git -C server/.kube show HEAD:./config, the name counts from there
+  const dir = gitFolder(tokens, opts.base);
+  const there = dir === opts.base ? [] : [opts.realPath?.(dir) ?? path.resolve(dir)];
+  for (const base of [opts.base, ...there]) for (const t of [...named, ...there]) {
     // --output=x and PowerShell's -Path:x carry a path after the separator
     const value = /^--?[\w-]+[=:]/.test(t) ? t.slice(t.search(/[=:]/) + 1) : t;
     if (value.startsWith('~')) return asks('points into your home folder.');
@@ -348,15 +351,15 @@ function classifyWords(command: string, policy: CommandPolicy, opts: PathCheck):
       if ((/^[a-z][\w-]+:/i.test(value) && !shows) || value.includes('::')) return asks(`${value} points to a PowerShell drive or provider.`);
     }
     const looksLikePath = /[\\/]/.test(value) || value.startsWith('.') || /^[a-zA-Z]:/.test(value);
-    if (looksLikePath && !opts.inside(path.resolve(opts.base, value))) return asks(`${value} is outside the focus.`);
+    if (looksLikePath && !opts.inside(path.resolve(base, value))) return asks(`${value} is outside the focus.`);
     // a name can stand behind each of them, and with thousands that takes seconds
     if (value.split(/[:)]/).length > 101) return asks('has a word with more than 100 ":" or ")" in it.');
-    const files = filesIn(value, opts.base);
+    const files = filesIn(value, base);
     // The checks above see the name as typed. An argument that names an existing file or folder is
     // judged by its real place on disk too: a short name (CREDEN~1.JSO), a link, or a bare name
     // such as notes.txt that sits outside a narrower focus
-    const abs = path.resolve(opts.base, value);
-    const real = opts.realPath?.(placeOfWord(value, opts.base, windows));
+    const abs = path.resolve(base, value);
+    const real = opts.realPath?.(placeOfWord(value, base, windows));
     // git diff doesn't always see that config is in .kube: for main:.kube the name is config, and for server\.kube it is "server\.kube"/config
     const folder = diffs && [...files, real ?? abs].some(isSecretFolder);
     if (folder || files.some((f) => isSensitiveFile(f))) return asks(`${value} may contain secrets.`);

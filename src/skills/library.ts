@@ -85,7 +85,7 @@ export function skillPlaces(library: SkillLibrary): string {
   return [
     'AutomCode reads skills from these folders, anew for every message:',
     ...places,
-    'Only the user calls a skill, with / and its name. /skills lists all of them, and why one was skipped.',
+    'These numbers are of this moment, so look into the folders only when the user wants to read or change a skill. Only the user calls one, with / and its name. /skills lists all of them, and why one was skipped.',
   ].join('\n');
 }
 

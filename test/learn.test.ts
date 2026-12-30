@@ -170,15 +170,21 @@ test('a title becomes the name of a file that every system takes and that links 
 test('a page has its title, its summary and its source once, whatever the model wrote around the text', () => {
   const page = { title: 'NAS backups', summary: 'When the NAS is backed up.', marks: '', source: SOURCE };
   const whole = `# NAS backups\n\nWhen the NAS is backed up.\n\nEvery night at 2.\n\n${SOURCE}\n`;
-  for (const content of ['Every night at 2.', '# NAS backups\n\nEvery night at 2.', '# Backups of my NAS\nWhen the NAS is  backed up.\n\nEvery night at 2.\n\n', 'When the NAS is backed up.\n\nEvery night at 2.']) {
+  for (const content of ['Every night at 2.', '# NAS backups\n\nEvery night at 2.', '# The backups of my NAS\nWhen the NAS is  backed up.\n\nEvery night at 2.\n\n', 'When the NAS is backed up.\n\nEvery night at 2.', `Every night at 2.\n\n${SOURCE}`]) {
     assert.equal(pageText({ ...page, content }), whole, content);
   }
   // a heading that says something else belongs to the text
   assert.equal(pageText({ ...page, content: '# Schedule\n\nEvery night at 2.\n\n# Restore\n\n40 minutes.' }), `# NAS backups\n\nWhen the NAS is backed up.\n\n# Schedule\n\nEvery night at 2.\n\n# Restore\n\n40 minutes.\n\n${SOURCE}\n`);
   // a header only counts at the very top of a file
-  assert.equal(pageText({ ...page, content: '---\ntags: [nas, backup]\naliases:\n  - NAS\n---\n# NAS backups\nEvery night at 2.' }), `---\ntags: [nas, backup]\naliases:\n  - NAS\n---\n\n${whole}`);
-  // and two lines around a text aren't one
-  assert.equal(pageText({ ...page, content: '---\nEvery night at 2.\n---' }), `# NAS backups\n\nWhen the NAS is backed up.\n\n---\nEvery night at 2.\n---\n\n${SOURCE}\n`);
+  for (const header of ['---\ntags: [nas, backup]\naliases:\n  - NAS\n---', '---\nTitle: NAS\nTags: [private]\n---']) {
+    assert.equal(pageText({ ...page, content: `${header}\n# NAS backups\nEvery night at 2.` }), `${header}\n\n${whole}`);
+  }
+  // and two lines around a text aren't one, nor does a heading only say the title when it has a word more
+  for (const content of ['---\nEvery night at 2.\n---', '---\n\n- Every night\n- At 2\n\n---', '---\nNote: every night at 2.\n---', '# NAS backups fail on Sunday\n\nSince the update.', '# NAS backups 2\n\nAt 3.']) {
+    assert.equal(pageText({ ...page, content }), `# NAS backups\n\nWhen the NAS is backed up.\n\n${content}\n\n${SOURCE}\n`);
+  }
+  // empty lines in the code stay
+  assert.equal(pageText({ ...page, content: 'When the NAS is backed up.\n\n```sh\nstop\n\n\nstart\n```' }), `# NAS backups\n\nWhen the NAS is backed up.\n\n\`\`\`sh\nstop\n\n\nstart\n\`\`\`\n\n${SOURCE}\n`);
   // the source stands behind a code block that never ends, and not in it
   assert.equal(pageText({ ...page, marks: '#private', content: '```sh\nrestic backup' }), `# NAS backups\n\nWhen the NAS is backed up.\n\n#private\n\n\`\`\`sh\nrestic backup\n\`\`\`\n\n${SOURCE}\n`);
   assert.equal(pageText({ ...page, content: 'When the NAS is backed up.' }), `# NAS backups\n\nWhen the NAS is backed up.\n\n${SOURCE}\n`);
@@ -190,7 +196,12 @@ test('a new part stands at the end of a page, with a heading, and what is there 
   assert.equal(withPart(page, { ...part, content: 'The restore took 40 minutes.' }, TODAY), `# NAS backups\n\nWhen.\n\nEvery night at 2.\n\n## ${TODAY}\n\nThe restore took 40 minutes.\n\n${SOURCE}\n`);
   assert.equal(withPart(page, { ...part, content: '# NAS backups\n\n## Restore\n\nIt took 40 minutes.' }, TODAY), `# NAS backups\n\nWhen.\n\nEvery night at 2.\n\n## Restore\n\nIt took 40 minutes.\n\n${SOURCE}\n`);
   assert.equal(withPart(page, { ...part, content: '# Duration\n\n40 minutes.' }, TODAY), `# NAS backups\n\nWhen.\n\nEvery night at 2.\n\n# Duration\n\n40 minutes.\n\n${SOURCE}\n`);
-  assert.equal(withPart(page, { ...part, content: 'Every night\nat 2.' }, TODAY), undefined, 'nothing new');
+  for (const content of ['Every night\nat 2.', '# NAS backups', SOURCE]) assert.equal(withPart(page, { ...part, content }, TODAY), undefined, `nothing new: ${content}`);
+  // a note between two lines isn't a header, which a part doesn't take along
+  assert.equal(withPart(page, { ...part, content: '---\ntags: [nas]\n---\n40 minutes.' }, TODAY), withPart(page, { ...part, content: '40 minutes.' }, TODAY));
+  assert.ok(withPart(page, { ...part, content: '---\nNote: 40 minutes.\n---' }, TODAY)?.includes('\n---\nNote: 40 minutes.\n---\n'));
+  // a number that only begins like the one on the page
+  assert.equal(withPart('# NAS backups\n\n- Port: 8080\n', { ...part, content: '- Port: 80' }, TODAY), `# NAS backups\n\n- Port: 8080\n\n## ${TODAY}\n\n- Port: 80\n\n${SOURCE}\n`);
   // a code block that never ends would hold the new part too
   assert.equal(withPart('# NAS backups\n\n```sh\nrestic backup\n', { ...part, content: '40 minutes.' }, TODAY), `# NAS backups\n\n\`\`\`sh\nrestic backup\n\`\`\`\n\n## ${TODAY}\n\n40 minutes.\n\n${SOURCE}\n`);
 });
@@ -205,6 +216,7 @@ test('a text that begins with the end of the page goes on there, and any other i
   const cases: [what: string, content: string, after: string | undefined][] = [
     ['the whole page, and more', `# Servers\n\nWhen.\n\n${nas}\n\n${web}\n\nIt takes 10 minutes.\n\n\n## Fans\n\nLoud.`, 'It takes 10 minutes.\n\n\n## Fans\n\nLoud.'],
     ['with the lines that say where it comes from', `${nas}\n\n${SOURCE}\n\n${web}\n\n${SOURCE}\n\nMore.`, 'More.'],
+    ['with such a line at its end too', `${web}\n\nMore.\n\n${SOURCE}`, 'More.'],
     ['its last part, and more', `${web}\n\nMore.`, 'More.'],
     ['a fact that has changed, which stands on the page below another heading', '## NAS\n\nThe backup runs at 04:00.', '## NAS\n\nThe backup runs at 04:00.'],
     ['a part from the middle, and more', `${nas}\n\nMore.`, `${nas}\n\nMore.`],

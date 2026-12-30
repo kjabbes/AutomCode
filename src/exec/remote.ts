@@ -1,4 +1,5 @@
 import { hostname } from 'node:os';
+import { maskSecrets } from '../secrets/filter';
 import { oneLine } from '../shared/text';
 import { notStarted, psQuoted, runCommand, runProgram, sshPath, type RunOptions, type RunResult } from './run';
 
@@ -76,17 +77,19 @@ export async function runThere(at: There, { script, file, windows }: RemoteScrip
 /** Why the connection itself failed, with what the user can do about it; undefined when it worked. */
 export function connectionProblem(at: There, res: RunResult): string | undefined {
   if (res.error) return res.error;
+  // what the script printed before is in there too. Masked first: on one line, or cut, a secret looks like none
+  const output = maskSecrets(res.output).text;
   if (at.via === 'winrm') {
     // the id of the error is the same in every language of Windows
-    if (!res.output.includes('PSSessionStateBroken')) return undefined;
+    if (!output.includes('PSSessionStateBroken')) return undefined;
     // its first sentences say what is wrong, the others where to read more
-    const why = oneLine(res.output.split(/\n\s+\+ /)[0]);
+    const why = oneLine(output.split(/\n\s+\+ /)[0]);
     return `${/^.{1,300}\.(?= |$)/.exec(why)?.[0] ?? said(why)} PowerShell remoting has to be on there (Enable-PSRemoting), and your Windows account needs the right to use it.`;
   }
   if (res.exitCode !== 255) return undefined; // ssh's own code for its errors
   // the ssh of Windows says nothing when a connection is refused
-  if (!res.output.trim()) return 'Most likely no SSH server answers there. Many Windows computers only have PowerShell remoting.';
-  const why = said(res.output);
+  if (!output.trim()) return 'Most likely no SSH server answers there. Many Windows computers only have PowerShell remoting.';
+  const why = said(output);
   if (/host key|host identification/i.test(why)) return `${why} Connect once in a terminal with "ssh ${at.name}" and check the key.`;
   if (/permission denied|authentication/i.test(why)) return `${why} AutomCode never asks for a password: "ssh ${at.name}" has to work in a terminal without one, with a key or an agent.`;
   return why;

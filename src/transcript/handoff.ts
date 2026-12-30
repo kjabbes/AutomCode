@@ -64,7 +64,10 @@ function unfinished(items: readonly ThreadItem[]): string | undefined {
   return undefined;
 }
 
-const quote = (text: string): string[] => text.split('\n').map((l) => (l ? `> ${l}` : '>'));
+/** What was said, masked by itself: behind "> " or a name, the filter wouldn't find a line such as "password: …". */
+const masked = (text: string): string => maskSecrets(text.trim()).text;
+
+const quote = (text: string): string[] => masked(text).split('\n').map((l) => (l ? `> ${l}` : '>'));
 
 /**
  * The handoff document (ARCHITECTURE.md, section 16). Everything but the "Architecture and
@@ -95,7 +98,7 @@ export function renderHandoff(h: HandoffInput): string {
     ...heldLine(h.localNotes ?? []),
     '## Goal',
     '',
-    ...(goal?.kind === 'user' ? quote(goal.text.trim()) : ['Not stated.']),
+    ...(goal?.kind === 'user' ? quote(goal.text) : ['Not stated.']),
   ];
   if (plan?.built) lines.push('', '### Approved plan', '', closeFences(plan.text));
 
@@ -150,9 +153,9 @@ export function renderHandoff(h: HandoffInput): string {
 export function conversationText(record: SessionRecord, items: readonly ThreadItem[], maxChars: number): string {
   const parts: string[] = [];
   for (const it of items) {
-    if (it.kind === 'user') parts.push(`User (${MODE_LABEL[it.mode]}): ${it.text.trim()}${it.files?.length ? `\n(attached: ${attachedTo([it])})` : ''}`);
+    if (it.kind === 'user') parts.push(`User (${MODE_LABEL[it.mode]}): ${masked(it.text)}${it.files?.length ? `\n(attached: ${attachedTo([it])})` : ''}`);
     else if (it.kind === 'assistant') {
-      const text = visibleText(it.text).text.trim();
+      const text = masked(visibleText(it.text).text);
       if (text) parts.push(`AutomCode: ${text}`);
     } else if (it.kind === 'tool') parts.push(`- ${record.toolLine(it)}`);
   }

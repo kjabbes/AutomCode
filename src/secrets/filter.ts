@@ -30,7 +30,8 @@ export const MASK = '«masked»';
 const SECRET_FILES = [
   '.env*', '*.pem', '*.key', '*.pfx', '*.p12', '*key*.p8', '*.kdbx', '*.keystore', '*.jks', '*.ppk', 'id_rsa*', 'id_ed25519*', 'id_ecdsa*', 'id_dsa*',
   'credentials', 'credentials*.json', 'credentials.toml', 'secret.?*', 'secrets.?*', '.npmrc', '.netrc', '_netrc', '.pgpass', 'pgpass.conf', '.git-credentials',
-  '.pypirc', '.my.cnf', '.dockercfg', '.htpasswd', '.vault_pass*', '.vault-token', 'rclone.conf', 'unattend.xml', 'autounattend.xml',
+  '.pypirc', '.my.cnf', '.dockercfg', '*htpasswd', '.vault?pass*', '*vault?pass*.txt', '.vault-token', 'rclone.conf', 'wp-config.php', '*.tfstate*',
+  'unattend.xml', 'autounattend.xml',
   '.aws/credentials', '.aws/config', '.kube/config', '.docker/config.json',
 ];
 /** Those of them that are only templates, without values. */
@@ -508,7 +509,7 @@ const RULES: Rule[] = [
       return harmless(key, value) || value.startsWith(MASK) || !secret ? m : `${lead}${set}${key}${blanks}${q}${MASK}${q}`;
     },
   ],
-  // KEY=value inside a line: docker run -e DB_PASSWORD=…, set "API_KEY=…", Environment=API_TOKEN=…, web1 ansible_password=x1
+  // KEY=value inside a line: docker run -e DB_PASSWORD=…, set "API_KEY=…", Environment=API_TOKEN=…, web1 ansible_password=x1, and in Markdown `DB_PASSWORD=…`
   // In the source of a program a line begins and ends at an escaped line break: 'DEBUG=true\nAPI_KEY=…\nPORT=80'
   [
     new RegExp(String.raw`(\\[nrt]|[^\w.$%&?\\-])(\w*${LINE_KEY_END})=((?:[^\s"'\x60\\]|\\(?![nrt"'\x60]))+)(?=([^\r\n]{0,200}))`, 'gi'),

@@ -12,6 +12,7 @@ import { BrainGate } from '../src/brains/gate';
 import { Focus } from '../src/context/paths';
 import { Place } from '../src/context/place';
 import { unreadNote, withPages } from '../src/context/scans';
+import { ChatFolder } from '../src/diag/folder';
 import { readDocument } from '../src/documents/read';
 import { CheckpointStore } from '../src/edits/checkpoints';
 import { inBareRepository, namelessContent, onlyReading } from '../src/exec/git';
@@ -1083,6 +1084,30 @@ test('a command that names a server that is off asks, and nothing stops for a lo
   const pinned = await withBrain({ root, answer, over: { ...AUTO, focus: await Focus.create([root, `${off}work`]) } });
   assert.equal((await pinned.run(command('node --version'))).meta, 'exit 0');
   assert.deepEqual(looks.filter((p) => p.startsWith(off)), []);
+});
+
+test('a Diag script that names a server or a drive that is off asks, and nothing stops for a look at it', async (t) => {
+  const windows = process.platform === 'win32';
+  // a drive can stand for a folder on a server, as every folder can on macOS and Linux
+  const [off, drive] = windows ? ['\\\\127.0.0.3\\notes\\', 'Q:\\'] : ['/off/notes/', '/away/'];
+  beforeFiles(t, (p) => {
+    if (p.startsWith(off) || p.startsWith(drive)) throw failure('EHOSTUNREACH');
+  });
+  const root = await project({ 'a.txt': 'x\n' });
+  const cards: Extract<Approval, { type: 'script' }>[] = [];
+  const over = { ...AUTO, readOnly: true, scratch: new ChatFolder(await project({})) };
+  const { run } = await toolEnv(root, (card) => (card.type === 'script' && cards.push(card), 'reject'), over);
+  const looks = looksAtOnce(t);
+  const scripts = [`git -C ${off}homelab log -3`, `git -C "${off}homelab" status; git status`, `git --git-dir=${off}homelab/.git log`];
+  const named = windows ? ['Get-ChildItem -Path:Q:\\data | Select-Object Name', 'Test-Path "Q:"', "Get-Content 'Q:\\my data\\a.txt' -Tail 5"] : ['ls /away/data | head', "cat '/away/my data/a.txt'", 'du -sh --exclude=/away/data .'];
+  for (const script of [...scripts, ...named]) {
+    assert.equal((await run({ name: 'run_diag_script', args: { purpose: 'Look', script } })).meta, 'not run', script);
+    const card = cards.pop();
+    if (named.includes(script)) assert.match(card?.problem ?? '', windows ? /^Q:\\ can't be reached\.$/ : /^\/away\/.* can't be reached\.$/, script);
+    else assert.ok(card?.problem || card?.unknown.length, script);
+  }
+  assert.ok(looks.length > 0);
+  assert.deepEqual(looks.filter((p) => p.startsWith(off) || p.startsWith(drive)), []);
 });
 
 test('a clone that is not complete fetches nothing before the OK', async () => {

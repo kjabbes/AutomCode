@@ -54,11 +54,17 @@ export async function outOfReach(dir: string): Promise<'blocked' | 'away' | unde
   const look = readOnce(`look ${server}`, () =>
     stat(dir).then(
       () => undefined,
-      (e: NodeJS.ErrnoException) => (isBlocked(e) ? 'blocked' : ['ENOENT', 'ENOTDIR', 'ENAMETOOLONG'].includes(e.code ?? '') ? undefined : 'away'),
+      (e: NodeJS.ErrnoException) => (isBlocked(e) ? 'blocked' : ['ENOENT', 'ENOTDIR', 'ENAMETOOLONG', 'EACCES'].includes(e.code ?? '') ? undefined : 'away'),
     ),
   );
   const state = await within(look, lost.has(server) ? 1000 : 3000, 'away');
   if (state === 'away') lost.add(server);
   else lost.delete(server);
   return state;
+}
+
+/** Those of these places that are out of reach. The checks of a command look at each place at once, and there that would stop all extensions for half a minute. */
+export async function placesAway(places: readonly string[]): Promise<Set<string>> {
+  const states = await Promise.all(places.map(outOfReach));
+  return new Set(places.filter((_, i) => states[i] === 'away'));
 }

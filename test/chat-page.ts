@@ -274,6 +274,7 @@ async function checkView(): Promise<void> {
   const narrow = (width: string): void => rowTitle.closest<HTMLElement>('.tool')?.style.setProperty('width', width);
   narrow('300px');
   check('in a narrow side bar, a row cuts the folders and not the name of the file', [roomy.filter(([, isCut]) => isCut), cut(), rowTitle.title], [[], [['Edit ', false], ['src/components/forms/fields', true], ['/LoginForm.tsx', false]], 'src/components/forms/fields/LoginForm.tsx']);
+  check('a screen reader gets the path without blanks', rowTitle.closest('button')?.getAttribute('aria-label'), 'Edit src/components/forms/fields/LoginForm.tsx +12 −4');
   narrow('220px');
   check('and there is always a sign that it stands in a folder', [cut().map(([, isCut]) => isCut), (rowTitle.children[1] as HTMLElement).clientWidth > 8], [[false, true, true], true]);
   tell({ type: 'itemRemove', id: 'long' });

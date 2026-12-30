@@ -427,7 +427,7 @@ The guide shows [what an entry looks like, and what counts as a problem](GUIDE.m
 ### What has been tried
 - **More than 1,000 tests** cover the features above, against a test server and on Windows. On a real Mac or Linux computer, AutomCode hasn't been tried yet.
 - **Few real models have been tried** so far: three over the OpenAI-compatible API, among them `google/gemma-4-e4b` in LM Studio, and Claude over Anthropic's own. The other online APIs are set up from their docs. Ollama's own API has only been tried with the test server.
-- **Second brains** have been tried with two of the first three models, and one in the network only with a share on a Windows PC. The next step, attached files and `/learn` have been tried with one model.
+- **Second brains** and `/learn` have been tried with two of the first three models, and a brain in the network only with a share on a Windows PC. The next step and attached files have been tried with one model.
 - **Other computers in Diag** have been tried over SSH, with a server on the same PC. PowerShell remoting has only been tried up to the connection.
 
 If something doesn't work for you, please [report it](#report-a-problem).

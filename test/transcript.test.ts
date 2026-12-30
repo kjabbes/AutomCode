@@ -359,3 +359,14 @@ test('the conversation for the handoff paragraph keeps the start and the end', (
   assert.match(text, /\[… \d+ characters left out …\]/);
   assert.match(text, /User \(Build\): the LAST request with ghp_«masked»$/);
 });
+
+test('a line of a config file stays secret in a handoff, also behind "> " or a name', () => {
+  const pasted = 'password: hunter2hunter2\nIs this right?';
+  const items: ThreadItem[] = [
+    { kind: 'user', id: 'u1', text: pasted, mode: 'ask' },
+    { kind: 'assistant', id: 'a1', text: 'password: hunter2hunter2', status: 'done', mode: 'ask' },
+  ];
+  const md = renderHandoff({ record: newRecord(), items, approach: { text: 'x' }, written: new Date(2026, 11, 23, 15, 0), focus: 'src/' });
+  assert.match(md, /## Goal\n\n> password: «masked»\n> Is this right\?\n/);
+  assert.equal(conversationText(newRecord(), items, 2000), 'User (Ask): password: «masked»\nIs this right?\n\nAutomCode: password: «masked»');
+});

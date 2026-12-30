@@ -4,7 +4,7 @@ import type { ToolArgs } from '../agent/validate';
 import { Brain, entryLink, INBOX, INDEX, splitHead, WIKI } from '../brains/brain';
 import { rulesOf } from '../brains/connect';
 import type { BrainGate } from '../brains/gate';
-import { likeness } from '../brains/search';
+import { likeness, saysNoMore } from '../brains/search';
 import { isInside, samePath, withoutHome } from '../context/paths';
 import { listed } from '../context/place';
 import { type Added, readIfExists } from '../edits/checkpoints';
@@ -51,11 +51,17 @@ export function pageName(title: string): string {
   return TAKEN.test(name) || isSensitiveFile(`${name}.md`) ? `About ${name}` : name;
 }
 
-/** The text without a heading that only says the title again, and the header above it, which only counts at the very top of a file. */
-function withoutTop(content: string, title: string): { header: string; text: string } {
+/**
+ * The text without what AutomCode puts around it: a heading that only says the title again, and at the end the line about the
+ * source, which models copy from other pages. The header above it only counts at the very top of a file, and has keys such
+ * as tags: a list or a "Note:" between two lines is text.
+ */
+function withoutFrame(content: string, title: string): { header: string; text: string } {
   const { head, body } = splitHead(content);
-  const isHeader = head !== '' && head.split('\n').every((l) => /^(?:[\w-]+:|- |\s|$)/.test(l));
-  const text = (isHeader ? body : content).trim().replace(/^# (.*)\n*/, (line, heading: string) => (fit(title, heading) > 0 ? '' : line));
+  const isHeader = /^(?:[a-z]|Tags:)/m.test(head) && head.split('\n').every((l) => /^(?:[\w-]+:|- |\s|$)/.test(l));
+  const own = (isHeader ? body : content).trim().replace(/^# (.*)\n*/, (line, heading: string) => (saysNoMore(heading, title) ? '' : line));
+  const end = own.lastIndexOf('\n') + 1;
+  const text = own.startsWith(FROM, end) ? own.slice(0, end).trimEnd() : own;
   return { header: isHeader ? `---\n${head}---` : '', text };
 }
 
@@ -71,9 +77,9 @@ interface PageText {
 
 /** The text of a new page: its title and its summary once, also when the content has them too. */
 export function pageText({ title, summary, content, marks, source }: PageText): string {
-  const { header, text } = withoutTop(content, title);
-  const [first, ...rest] = text.split(/\n{2,}/);
-  const body = same(oneLine(first), summary) ? rest.join('\n\n') : text;
+  const { header, text } = withoutFrame(content, title);
+  const end = text.search(/\n\s*\n|$/);
+  const body = same(oneLine(text.slice(0, end)), summary) ? text.slice(end).replace(/^\s*\n/, '') : text;
   return `${[header, `# ${title}`, summary, marks, closeFences(body), source].filter(Boolean).join('\n\n')}\n`;
 }
 
@@ -98,8 +104,9 @@ function commonPart(page: string, text: string): number {
 
 /** A page with a new part at its end. Undefined when it says all of that already. */
 export function withPart(page: string, { title, content, marks, source }: Omit<PageText, 'summary'>, date: string): string | undefined {
-  const { text } = withoutTop(content, title);
-  if (oneLine(page).includes(oneLine(text))) return undefined;
+  const { text } = withoutFrame(content, title);
+  // whole words: "Port: 80" is new on a page with "Port: 8080"
+  if (!text || ` ${oneLine(page)} `.includes(` ${oneLine(text)} `)) return undefined;
   const common = commonPart(page, text);
   // what goes on where the page ends has its heading there
   const heading = common > 0 || /^#{1,6}\s/.test(text) ? '' : `## ${date}`;

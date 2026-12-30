@@ -5,7 +5,7 @@ import type { ConvMessage } from '../agent/loop';
 import { startOfFile } from '../context/tree';
 import { CHAT_ID } from '../diag/folder';
 import type { ToolCall } from '../providers/types';
-import { maskedLine, maskSecrets, maskTexts } from '../secrets/filter';
+import { maskedLine, maskTexts } from '../secrets/filter';
 import { type Mode, MODES, type ThreadItem } from '../shared/protocol';
 import type { RecordRoot } from '../transcript/location';
 import type { SavedRecord, SessionRecord } from '../transcript/record';
@@ -65,8 +65,6 @@ export interface SavedChat {
 const NOT_MASKED = new Set(['id', 'itemId', 'callId', 'path', 'dir', 'transcript', 'thumb']);
 
 const masked = (key: string, value: unknown): unknown => (NOT_MASKED.has(key) ? value : maskTexts(key, value));
-
-/** Masked before the cut, which could leave a part of a secret that no rule recognises. */
 
 export function renderChat(chat: Omit<SavedChat, 'record'> & { record: SessionRecord }): string {
   const messages = chat.items.filter((i) => i.kind === 'user');
