@@ -22,7 +22,7 @@ AutomCode is a coding agent for VS Code that runs against an LLM server you cont
 - **Only to [build it yourself](#build-it-yourself):** Node.js 22 or later and git.
 
 ## 2. Install
-AutomCode is on the [VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=visualgate.automcode). The current version is 0.19.1.
+AutomCode is on the [VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=visualgate.automcode). The current version is 0.19.2.
 - **In VS Code:** open the Extensions view (**Ctrl+Shift+X**), search for **AutomCode** and click **Install**. The extension ID is `visualgate.automcode`.
 - **On the command line:** `code --install-extension visualgate.automcode`
 
@@ -212,7 +212,7 @@ In a scan, such as a letter from the copier, the pages are pictures, and there i
 When something clearly follows from a reply, the empty text field shows it in gray. After Ask has found a bug, for example, it can be `/build Fix the loop start in src/sum.ts`.
 - **Tab** puts it into the field, and so does a click on the small **Tab** button next to it. Change it if you like, and send it with **Enter**. AutomCode never sends it by itself.
 - **If you don't want it,** type something else. It is gone with your next message.
-- **A step that starts with `/build`** goes to Build, because the other modes change nothing. You get the same cards as for any other message.
+- **A step that starts with `/build`** goes to Build, because the other modes change nothing. You get the same cards as for any other message. One that starts with `/diag` only checks something.
 - **Often there is none:** after a plain fact, after a question to you, or when the work is done. After a plan, the **Build this plan** card is the next step.
 - **It takes no further request,** because the model writes it at the end of its reply. How good it is depends on the model. To switch it off, set `automcode.suggestNextStep` to `false`.
 

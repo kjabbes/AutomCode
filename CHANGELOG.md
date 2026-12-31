@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.19.2
+The suggested next step takes the place of an offer in the reply, and in Diag it no longer sends a further check to Build.
+
 **Chat**
 - **An offer at the end of a reply becomes the next step.** Some replies ended with "Would you like me to…?" or "Let me know if…", and then the next step was missing in the text field. Now the model is told to write it there instead.
 - **A further check stays in Diag.** There, a next step that only checks something often started with `/build`. Now it starts with `/diag`.
