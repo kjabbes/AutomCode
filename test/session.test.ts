@@ -2639,7 +2639,7 @@ test('pins, AUTOMCODE.md, brains and earlier files stay whole while the prompt f
 });
 
 test('a refused prompt that only fits without the pins is answered at the second try, and the size stays', async () => {
-  const gw = await startMockServer({ port: 0, quiet: true, tokenDelayMs: 0, apis: ['openai'], contextLength: 3580, contextFrom: 'error' });
+  const gw = await startMockServer({ port: 0, quiet: true, tokenDelayMs: 0, apis: ['openai'], contextLength: 3660, contextFrom: 'error' });
   try {
     const { session, parts } = await withContext(gw.url, gw.stats.bodies);
     await session.send('hello', 'ask');
@@ -2648,10 +2648,10 @@ test('a refused prompt that only fits without the pins is answered at the second
     const [refused, answered, ...more] = parts();
     assert.deepEqual([refused, more], [WHOLE, []]);
     muchLess(answered);
-    assert.deepEqual([replies(session).at(-1)?.status, session.context?.size], ['done', 3580]);
+    assert.deepEqual([replies(session).at(-1)?.status, session.context?.size], ['done', 3660]);
     // the size is known now, so nothing is refused any more: the first turn is summarised, and the answer comes
     await session.send(`hello ${'b'.repeat(1300)}`, 'ask');
-    assert.deepEqual([gw.stats.bodies.length, gw.stats.special.summary, replies(session).at(-1)?.status, session.context?.size], [2, 1, 'done', 3580]);
+    assert.deepEqual([gw.stats.bodies.length, gw.stats.special.summary, replies(session).at(-1)?.status, session.context?.size], [2, 1, 'done', 3660]);
   } finally {
     await gw.close();
   }
@@ -2795,14 +2795,14 @@ test('a turn that wrote more than fits in becomes a summary for the next message
 test('what the latest message needs of one that became a summary goes along again: the skill, the pages of the brains and the names of its files', async () => {
   // the second one leaves the context nearly full, also with the summary
   for (const more of ['', ` ${'y'.repeat(5750)}`]) {
-    const gw = await startMockServer({ port: 0, quiet: true, tokenDelayMs: 0, apis: ['openai'], contextLength: 3580, contextFrom: 'error' });
+    const gw = await startMockServer({ port: 0, quiet: true, tokenDelayMs: 0, apis: ['openai'], contextLength: 3660, contextFrom: 'error' });
     try {
       const { session } = await makeSession({ root: await project(), settings: { servers: [{ url: gw.url }], brains: [await homelab()] }, defaultSkills: await project({ 'git-review/SKILL.md': GIT_SKILL }) });
       await session.attachFiles([path.join(await project({ 'disk.txt': 'Disk full\n' }), 'disk.txt')]);
       await session.send(`/git-review ${ATTIC} ${'z'.repeat(13_000)}`, 'ask');
       assert.equal(replies(session).at(-1)?.status, 'error');
       await session.send(`/git-review ${ATTIC}${more}`, 'ask');
-      assert.deepEqual([replies(session).at(-1)?.status, kept(session), (session.context?.used ?? 0) > 3580 * 0.85], ['done', ['request'], more !== '']);
+      assert.deepEqual([replies(session).at(-1)?.status, kept(session), (session.context?.used ?? 0) > 3660 * 0.85], ['done', ['request'], more !== '']);
       const [system, user] = (gw.stats.bodies.at(-1)?.messages as { content: string }[]).map((m) => m.content);
       assert.match(system, /\n- attached\/disk\.txt \(text file, 1 line, /);
       assert.match(user, /^\[Earlier conversation, [^<]*\n\n<active_skill name="git-review"[^<]*<\/active_skill>\n\n\[Pages of the user's brains [^\]]*Backups\.md [^\]]*\]\n\n\/git-review Which attic has the disk for the backups\?(?: y{5750})?$/);

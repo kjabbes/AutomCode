@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+**Chat**
+- **An offer at the end of a reply becomes the next step.** Some replies ended with "Would you like me to…?" or "Let me know if…", and then the next step was missing in the text field. Now the model is told to write it there instead.
+- **A further check stays in Diag.** There, a next step that only checks something often started with `/build`. Now it starts with `/diag`.
+
 ## 0.19.1
 The README says what 0.19.0 brought, two of its pictures are new, and it and the guide say more exactly what asks in Auto.
 

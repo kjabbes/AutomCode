@@ -402,7 +402,10 @@ test('the rule for the next step ends the prompt, asks for the form that the cha
     const [intro, form] = rule.split('\n');
     assert.deepEqual(splitNext(`${intro}\n${form}`), { text: intro, next: '<the message the user would send to get it done>' }, mode);
     assert.match(rule, /below any ending that the project notes ask for/, 'both want the last line');
-    assert.ok(rule.length < 780, `the rule stays short (${rule.length})`);
+    assert.equal(rule.includes('with /diag when it only'), changes && mode !== 'build', 'without it, further checks in Diag were sent to Build');
+    assert.match(rule, /replaces an offer in your text: never end with/, 'after an offer in the text, the line is missing');
+    assert.doesNotMatch(rule, /when you ask the user something/, 'an offer asks something too, and would keep the line out');
+    assert.ok(rule.length < 900, `the rule stays short (${rule.length})`);
   }
 });
 

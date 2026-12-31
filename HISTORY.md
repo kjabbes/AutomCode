@@ -445,13 +445,17 @@ Asked for by the user: the chat should suggest the next step to carry out. What 
   | None where nothing follows | 10 of 10 | 10 of 10 |
   | What it costs after each reply | writing one line | 0.2 to 0.7 s and 1,550 to 2,480 prompt tokens |
 
-- **The price is the rule in the system prompt,** about 150 tokens (estimated).
+- **The price is the rule in the system prompt,** about 150 tokens at first, and about 200 with the additions below (estimated).
 - **The wording decides how good the steps are.** In eleven situations with six to nine runs each, the first wording was right in 58 of 67 runs. Seven of the others were general tips, such as running the tests of a project that had none. The final one was right in 68 of 69, with one step missing and none wrong. It asks for a file or a command that the model has seen, and names what is no next step: tests, commits and checks that nobody mentioned.
 - **Rather none than a weak one.** In the tasks of `npm run smoke`, one reply in six had a step. With more of them, users would learn to look past the gray text.
 - **One step, and no button that sends.** Several would have to be read and compared, and a button would skip the look at what goes out.
 - **The conversation keeps the line.** The worry was that the model would then repeat it. Over several turns, the step was right 15 of 15 times with the line kept and 14 of 15 without it, and there was rightly none 18 of 18 and 17 of 18 times. Only in Plan did two of three replies copy the line, so it leaves the reply in every mode.
 - **`/build` only where Build has its tools.** In Diag without a folder, the first version suggested a change that nobody could have carried out there.
 - **A project can want the last line too (0.19.0).** Four rules in `AGENTS.md` were tried, such as "Finish each answer with …" and "End every reply with a line that says how sure you are". Asked for the step "as the very last line", the model left such an ending out in up to 14 of 24 replies. With the words "below any ending that the project notes ask for" it kept 309 of 320, and 0.18.1 kept 239 of 264. Two other wordings did well with one rule and badly with the next.
+- **An offer in the text keeps the step out (after 0.19.1).** In a user's chats with a large model on a server, the last eleven answers outside Plan had no step, and about five of them ended with an offer such as "Would you like me to…?". The rule itself left the line out "when you ask the user something". Now the line replaces such an offer, and only a question that has to be answered first keeps it out.
+  - **Measured** in made-up chats with the same model: where a step was due, it was there 86 of 89 times, and 67 of 75 times with the old rule. That difference can still be chance. Where nothing was due, there was rightly none 36 of 36 and 33 of 33 times. An ending that the project notes ask for stayed 32 of 32 times with both.
+  - **Still open:** the old rule did too well there to explain all eleven answers.
+- **A further check stays in Diag (after 0.19.1).** The rule named only `/build` there, so 14 of 19 steps that just looked something up went to Build. With `/diag` in the rule, none of 27 did. One of 21 changes went to `/diag` by mistake.
 
 ### Second brains in the network (0.11.0)
 A user picked a folder on a network share, and adding the brain ended with "UNC host '…' access is not allowed". The output channel said nothing about it. Section 14.3 describes how it works now.

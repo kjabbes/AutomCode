@@ -216,18 +216,21 @@ export function placeText(place: Place, tools: readonly ToolName[]): string {
  * the same reason as above: the chat counts on its form, and a setting switches it off. The wording was
  * measured against others (HISTORY.md, "The next step"): the last sentence keeps out tips such as running
  * tests that aren't there, and without the project notes, a rule in them for the end of a reply got lost.
+ * The sentence about offers came later: a model that ended with "Would you like me to…?" left the line out.
+ * Diag names /diag too, because further checks were sent to Build without it.
  */
 export function nextRule(mode: Mode, changes: boolean): string {
   const how = !changes
     ? ' Nothing can be changed in this chat: suggest a further check or nothing, never a change.'
     : mode === 'build' ? ''
-    : mode === 'diag' ? " This mode can't change files, so start it with /build when the step changes something."
+    : mode === 'diag' ? " This mode can't change files, so start it with /build when the step changes something, and with /diag when it only checks something."
     : " This mode can't change files or run commands, so start it with /build when the step changes something, and with /diag when it only looks something up with a command.";
   return [
     'When your final answer leaves one step open that clearly follows from it, such as a fix or the option you recommend, add that step as the very last line, below any ending that the project notes ask for, in exactly this form:',
     'Next: <the message the user would send to get it done>',
     `Write it as the user's own short order of at most 12 words, and name the file or command it is about, one that you have seen.${how}`,
-    "Leave the line out when the user only wanted to know something, when you ask the user something, or when the work is done: don't suggest tests, commits or checks that nobody mentioned.",
+    'The line replaces an offer in your text: never end with "Would you like me to ...?" or "Let me know if ...".',
+    "Leave the line out when the user only wanted to know something, when you need an answer from the user first, or when the work is done: don't suggest tests, commits or checks that nobody mentioned.",
   ].join('\n');
 }
 
